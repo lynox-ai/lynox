@@ -3864,6 +3864,13 @@ export class BulkLedger {
     return run !== undefined && this.shopifyFormOfRun(run) === 'shopify_product';
   }
 
+  /** Whether a run writes translations to a store: a Shopify run whose family was planned from a
+   *  translation list, an undo of one included (`translationWriteAccess` holds it, bulk-apply.ts). */
+  writesTranslations(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.shopifyFormOfFamily(run) === 'shopify_product_translation';
+  }
+
   /** The list source form of a run, or of the first run up its `source_run_id` chain that has one; null without. */
   private listFormOfFamily(run: RunRow): BulkListSourceForm | null {
     let current: RunRow | undefined = run;

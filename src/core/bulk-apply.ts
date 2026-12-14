@@ -30,7 +30,7 @@ import { processUmask } from './workspace-rel.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
-import { shopifyConsentBlock, shopifyProductWriteAccess } from './bulk-shopify.js';
+import { shopifyConsentBlock, shopifyProductWriteAccess, translationWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
 import { statEntry, unlinkAt, WorkspaceAccessError, writeFileAt } from './workspace-fd.js';
@@ -367,9 +367,16 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.shopifyWriteOff, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
   }
+  const host = externalHostOf(run.targetSystem);
+  // A translation run, or an undo of one, writes only through a connection whose grant and confirmed
+  // customer text cover translations (`translationWriteAccess`). Read on every call and before the
+  // hold below that lets an undo restore without it: an undo writes translations as much as a run.
+  if (ledger.writesTranslations(runId) && translationWriteAccess(host === null ? undefined : deps.shopifyGrantOf?.(host)) !== 'writable') {
+    if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
+    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
+  }
   // A run on a store host that is not a Shopify run by its rows (`shopifyApplyOf` null) writes
   // nothing: neither the consent below nor the markup check before sending would read it.
-  const host = externalHostOf(run.targetSystem);
   const apply = ledger.shopifyApplyOf(runId);
   if (apply === null && host !== null && isShopifyStoreHostName(host)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
