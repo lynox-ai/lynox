@@ -552,6 +552,15 @@ describe('bulk_plan over data-store rows', () => {
     const undoRun = formatStatus({ ...planned, phase: 'done', applied: 1, kind: 'undo' });
     expect(undoRun).not.toContain('An undo ');
     expect(undoRun).toContain('Never promise that everything returns to how it was.');
+    // An undo run on which no undo can follow says nothing either: one that wrote nothing, and an
+    // atomic one that rolled back.
+    for (const ended of [
+      { phase: 'done', applied: 0 },
+      { phase: 'aborted', applied: 0 },
+      { phase: 'aborted', applied: 1, atomic: true },
+    ] as const) {
+      expect(formatStatus({ ...planned, ...ended, kind: 'undo' })).not.toContain('Never promise');
+    }
   });
 });
 
