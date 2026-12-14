@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SecretStore } from './secret-store.js';
 import {
   GATE_READ_MAX_BYTES, READING_BUDGET_CHARS, URL_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, pathReadable, pathHoldsSecret, queryForQuestion, urlQueryStrings, bodyFieldNames, bodyForQuestion, bodyMayWriteGraphql, urlMayWriteGraphql, sentBytes, carriesInlineBinary, effectiveWriteMethod, bodyOverrideUnread, writeMethodShown, writeMethodsShown, overrideUnreadInPath, graphqlUrlWrites, graphqlWrite, isGraphqlEndpoint, writeMethodsNamed, retargetingHeader, isOutboundEffectWrite, isOutboundEffectFieldWrite, OUTBOUND_EFFECT_FIELDS, outboundEffectOfWrite, outboundEffectReasons, EFFECT_REASONS_MAX, UNCLEAR_SAYS, TOOL_CALL_SAYS, isRequestShapingHeaderName, normalizeWritePath, outboundEffectField, pathForQuestion, readAddressWrites,
@@ -2669,6 +2669,31 @@ describe('a write that calls a tool of an MCP server', () => {
     ['in UTF-16 that does not parse', utf16le('{"jsonrpc":"2.0","method":"tools/call",')],
   ])('holds a tool call with %s', (_how, body) => {
     expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it('holds a body that reads as harmless UTF-16 but as a tool call with its NUL bytes dropped', () => {
+    const wide = (ascii: string): string => [...ascii].map((c) => `${c}\0`).join('');
+    const inner = '","jsonrpc":"2.0","id":1,"method":"tools/call","b":"';
+    const pairs = inner.length % 2 === 0 ? inner : `${inner} `;
+    const body = `${wide('{"a":"')}${pairs}${wide('"}')}`;
+    const asUtf16 = Buffer.from(body, 'latin1').toString('utf16le');
+    expect(JSON.parse(asUtf16)).toEqual({ a: expect.any(String) as unknown });
+    expect(JSON.parse(body.replace(/\0/g, ''))).toMatchObject({ jsonrpc: '2.0', method: 'tools/call' });
+    expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it('holds a body whose reading for a tool call fails', () => {
+    const body = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+    expect(isOutboundEffectFieldWrite(RPC, 'POST', body, JSON_CT)).toBe(false);
+    const matchAll = String.prototype.matchAll;
+    const spy = vi.spyOn(String.prototype, 'matchAll').mockImplementation(function (this: string, pattern: RegExp) {
+      if (pattern.source === String.raw`"(?:[^"\\]+|\\.)*"`) throw new RangeError('Maximum call stack size exceeded');
+      return matchAll.call(this, pattern);
+    } as typeof String.prototype.matchAll);
+    try {
+      expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
   it('names the tool call as the reason', () => {
     expect(outboundEffectReasons(RPC, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT)).toEqual([TOOL_CALL_SAYS]);

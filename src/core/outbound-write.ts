@@ -1509,7 +1509,8 @@ function namesToolCall(text: string): boolean {
 /**
  * Whether a body calls a tool of an MCP server ({@link WriteRequestReading.toolCall}): JSON that
  * parses as sent, or once decoded by its encoding, by its keys; a body that parses neither way by
- * what it names, read both ways. A reading that fails holds.
+ * what it names, read both ways. A body decoded by its encoding is read with its NUL bytes dropped
+ * as well, as a server that drops them reads it. A reading that fails holds.
  */
 function bodyCallsTool(text: string): boolean {
   const parses = (candidate: string): boolean => {
@@ -1518,6 +1519,8 @@ function bodyCallsTool(text: string): boolean {
   try {
     if (parses(text)) return jsonCallsTool(text);
     const decoded = decodedJsonText(text);
+    const stripped = text.replace(/\0/g, '');
+    if (stripped !== decoded && stripped !== text && parses(stripped) && jsonCallsTool(stripped)) return true;
     if (decoded !== text && parses(decoded)) return jsonCallsTool(decoded);
     return namesToolCall(text) || namesToolCall(decoded);
   } catch {
