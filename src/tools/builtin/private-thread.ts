@@ -18,7 +18,8 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
  * ({@link chatThreadOf}), and within the run of a plan (`currentRunOfPlan`) every chat whose reader
  * decides whether that plan shows its words (`planReaderChats`). The run's own thread is not the
  * plan's chat, and a workflow step has none, so without them a plan the run writes would be judged
- * by the run alone and show a person with access what the plan it came from hides from them.
+ * by the run alone and show a person with access what the plan it came from hides from them. A
+ * saved workflow (a template) is judged without its chats, so for one this changes nothing.
  * Throws when the running plan or its chats cannot be read, so the write is refused rather than
  * recorded without them.
  */

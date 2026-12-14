@@ -276,8 +276,8 @@ export interface TaskUpdateParams {
   /** What the editing turn had taken in (`describeTurnUntrusted`). On a trigger whose title or
    *  description this changes, anything but `none` is recorded as its mark; it never clears one. */
   untrusted?: UntrustedCause | undefined;
-  /** The chat the edit comes from (`chatThreadOf`). On a trigger whose title or description this
-   *  changes, it is recorded as a chat that wrote its words (`content-chats.ts`). */
+  /** The chats the edit comes from (`writeChatsOf`). On a trigger whose title or description this
+   *  changes, they are recorded as chats that wrote its words (`content-chats.ts`). */
   contentChat?: WritingChats;
   /** Who wrote the new `title` or `description` (see {@link TaskCreateParams.textBy}). Read only
    *  with a title or description change on a trigger; a change without it leaves the writer

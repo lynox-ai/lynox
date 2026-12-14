@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
-import { taskCreateTool, taskListTool } from './task.js';
+import { taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
 import { writeChatsOf } from './private-thread.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -119,6 +119,18 @@ describe('what the run of a plan writes records the chats of that plan', () => {
     const out = await writeIn('t-gone', 'Written by a lost run', 'c-run').catch((e: unknown) => `threw: ${String(e)}`);
     expect(out).toMatch(/cannot be read/);
     expect(history.getTriggers()).toHaveLength(before);
+  });
+
+  it('CONTROL: still files a to-do and a change that leaves a plan\'s words as they are, in a run whose plan cannot be read', async () => {
+    const todo = await runAsRunOfPlan('t-gone', () => taskCreateTool.handler({ title: 'Follow up' }, agent(OWNER_PRINCIPAL, 'c-run')));
+    expect(todo).toContain('Created');
+    const moved = await runAsRunOfPlan('t-gone', () => taskUpdateTool.handler({ task_id: 't-open', schedule: '0 10 * * 1' }, agent(OWNER_PRINCIPAL, 'c-run')));
+    expect(moved).toContain('Task updated');
+    // A rewrite of the words is refused.
+    const renamed = await runAsRunOfPlan('t-gone', () => taskUpdateTool.handler({ task_id: 't-open', title: 'Renamed' }, agent(OWNER_PRINCIPAL, 'c-run')))
+      .catch((e: unknown) => `threw: ${String(e)}`);
+    expect(renamed).toMatch(/cannot be read/);
+    expect(history.getTriggers().find((t) => t.id === 't-open')?.title).toBe('Words of t-open');
   });
 });
 

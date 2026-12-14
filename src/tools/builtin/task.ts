@@ -817,14 +817,15 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           ? { createdBy: agent.writeAuthor === principalTag(OWNER_PRINCIPAL) ? principalTag(OWNER_PRINCIPAL) : runTagOf(agent) }
           : { createdBy: principalTag(agent.principal), createdMandateId: mandateIdOf(agent.principal) }),
         ...(createdUntrusted !== 'none' ? { createdUntrusted } : {}),
-        // The chat this is created from wrote the trigger's words, and within a plan's run the chats
-        // of that plan too: a person who may not read them does not read the trigger's words
-        // (`content-chats.ts`, `planChatUnreadable`).
-        contentChat: writeChatsOf(agent),
         // The model formulates the title and description here, whoever's turn asked for them: a
         // turn the owner or a mandate typed still has the model write the words.
         textBy: MODEL_TEXT_AUTHOR,
       };
+      // A trigger's params: the chat this is created from wrote its words, and within a plan's run
+      // the chats of that plan too, so a person who may not read them does not read the trigger's
+      // words (`content-chats.ts`, `planChatUnreadable`). Read only where a trigger is written: a
+      // to-do records no chat, so a run whose plan cannot be read still files one.
+      const forTrigger = (): typeof baseParams & { contentChat: string[] } => ({ ...baseParams, contentChat: writeChatsOf(agent) });
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
 
@@ -912,7 +913,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         const workflowId = input.workflow_id;
         return withInstanceWrite(agent, { site: 'task_create#workflow', kind: 'create', store: 'tasks', target: () => [['type', 'workflow'], ['workflow', plannedId]], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.createPipelineTask({
-            ...baseParams,
+            ...forTrigger(),
             // The workflow checked above: a prefix the store resolves on its own may name another.
             pipelineId: plannedId ?? workflowId,
             scheduleCron: input.schedule,
@@ -931,7 +932,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         const scheduleCron = input.schedule;
         return withInstanceWrite(agent, { site: 'task_create#scheduled', kind: 'create', store: 'tasks', target: () => [['type', 'scheduled']], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.createScheduled({
-            ...baseParams,
+            ...forTrigger(),
             scheduleCron,
           }), ifReturned);
           w.created('create', task.id);
@@ -951,7 +952,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         const watchUrl = input.watch_url;
         return withInstanceWrite(agent, { site: 'task_create#watch', kind: 'create', store: 'tasks', target: () => [['type', 'watch']], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.createWatch({
-            ...baseParams,
+            ...forTrigger(),
             watchUrl,
             watchIntervalMinutes: intervalMinutes,
           }), ifReturned);
@@ -965,7 +966,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
           return `Error: invalid run_at "${input.run_at}". Use ISO 8601 datetime (e.g. "2026-04-25T09:00:00").`;
         }
         return withInstanceWrite(agent, { site: 'task_create#one-shot', kind: 'create', store: 'tasks', target: () => [['type', 'one-shot']], main: ['create'] }, (w) => {
-          const task = w.run('create', () => managerRef.create({ ...baseParams, nextRunAt: input.run_at }), ifReturned);
+          const task = w.run('create', () => managerRef.create({ ...forTrigger(), nextRunAt: input.run_at }), ifReturned);
           w.created('create', task.id);
           return `Task scheduled for ${input.run_at}: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
         });
@@ -1106,8 +1107,9 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
           // created here does (`instructionTakenIn`, the same rule); the manager records it only
           // with a title or description change.
           untrusted: instructionTakenIn(agent),
-          // The chats a rewrite of the title or description comes from wrote the trigger's words too.
-          contentChat: writeChatsOf(agent),
+          // The chats a rewrite of the title or description comes from wrote the trigger's words too;
+          // read only for such a rewrite, the one change the manager records them with.
+          contentChat: input.title !== undefined || input.description !== undefined ? writeChatsOf(agent) : undefined,
           // The model wrote any new title or description, as on create; the manager records it
           // only with a title or description change.
           textBy: MODEL_TEXT_AUTHOR,
