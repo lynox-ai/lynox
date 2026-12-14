@@ -104,7 +104,7 @@ const frame = (text: string): PromptText => ({ [PROMPT_TEXT_BRAND]: true, segmen
 const danger = (warning: string): { warning: string; prompt: PromptText } => ({ warning, prompt: frame(warning) });
 import type { PromptText } from '../types/index.js';
 import { buildDedupReference } from './tool-result-hygiene.js';
-import { TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MISSING_REPLY_PROMPT } from './render-projection.js';
+import { TOOL_RESULT_CONTINUATION_HINT, TOOL_GUIDANCE_MARKER, MISSING_REPLY_PROMPT, MAX_TOKENS_CONTINUATION_PROMPT } from './render-projection.js';
 import { SYSTEM_PROMPT, lockedTurnPrompt } from './prompts.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { getBetasForProvider } from '../types/index.js';
@@ -1044,15 +1044,94 @@ describe('Agent', () => {
         expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
       });
 
-      it('makes no extra call when an earlier response of the turn held the reply text', async () => {
+      it('asks once and returns the second answer when the turn wrote only remarks between its searches', async () => {
+        // The recorded form: a remark and a search, another remark and a search, then a response
+        // with nothing but the chips. The turn holds text, but none after its last tool results.
+        const research = makeTool('web_research');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Die erste Suche hat nichts geliefert.', [{ id: 'tu_1', name: 'web_research', input: { q: 'a' } }]))
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich prüfe deshalb eine zweite Quelle.', [{ id: 'tu_2', name: 'web_research', input: { q: 'b' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_3', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Die Antwort: beide Quellen nennen 2025.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [research, followUpTool()] });
+        const result = await agent.send('Wann wurde das eingeführt?');
+
+        expect(result).toBe('Die Antwort: beide Quellen nennen 2025.');
+        expect(mockProcess).toHaveBeenCalledTimes(4);  // exactly one call more than the turn made
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+        // The request rides the chips' own carrier, not the carrier of a search.
+        const carrier = agent.getMessages().find(m => Array.isArray(m.content)
+          && m.content.some(b => b.type === 'text' && b.text === MISSING_REPLY_PROMPT));
+        expect(Array.isArray(carrier?.content) && carrier.content.map(b => b.type === 'tool_result' ? b.tool_use_id : b.type))
+          .toEqual(['tu_3', 'text']);
+      });
+
+      it('asks once when the turn saved an artifact after its only remark and then sent only chips', async () => {
+        const research = makeTool('web_research');
+        const save = makeTool('artifact_save');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich recherchiere das.', [{ id: 'tu_1', name: 'web_research', input: {} }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'artifact_save', input: { title: 'Bericht' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_3', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Der Bericht ist gespeichert; das Wichtigste in Kürze.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [research, save, followUpTool()] });
+        expect(await agent.send('Mach mir einen Bericht')).toBe('Der Bericht ist gespeichert; das Wichtigste in Kürze.');
+        expect(mockProcess).toHaveBeenCalledTimes(4);
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+      });
+
+      it('makes no extra call when the terminal response carries the reply text after earlier tool steps', async () => {
+        const research = makeTool('web_research');
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Ich suche.', [{ id: 'tu_1', name: 'web_research', input: {} }]))
+          .mockResolvedValueOnce(toolUseWithTextResponse('Hier ist die Antwort.', [{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [research, followUpTool()] });
+        expect(await agent.send('Frage')).toBe('Hier ist die Antwort.');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('makes no extra call when the last tool batch asked the user and earlier text exists', async () => {
+        const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
+        mockProcess
+          .mockResolvedValueOnce(toolUseWithTextResponse('Dafür brauche ich eine Angabe.', [{ id: 'tu_1', name: 'ask_user', input: { question: 'A oder B?' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [ask, followUpTool()] });
+        expect(await agent.send('Richte das ein')).toBe('');
+        expect(mockProcess).toHaveBeenCalledTimes(2);
+        expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
+      });
+
+      it('still asks when the last tool batch asked the user but no response of the turn held text', async () => {
+        const ask = makeTool('ask_user', vi.fn().mockResolvedValue('Option B'));
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'ask_user', input: { question: 'A oder B?' } }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]))
+          .mockResolvedValueOnce(endTurnResponse('Dann richte ich B ein.'));
+
+        const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [ask, followUpTool()] });
+        expect(await agent.send('Richte das ein')).toBe('Dann richte ich B ein.');
+        expect(mockProcess).toHaveBeenCalledTimes(3);
+        expect(textsOf(agent).filter(t => t === MISSING_REPLY_PROMPT)).toHaveLength(1);
+      });
+
+      it('makes no extra call when the reply text came after the last tool result across a continuation', async () => {
+        // tool step → reply cut off at the output limit → continuation the engine sent → chips only.
+        // The reply text came after the last tool result; the continuation does not hide it.
         const working = makeTool('task_list');
         mockProcess
-          .mockResolvedValueOnce(toolUseWithTextResponse('Let me look.', [{ id: 'tu_1', name: 'task_list', input: {} }]))
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'task_list', input: {} }]))
+          .mockResolvedValueOnce(maxTokensResponse('Zwei Aufgaben sind offen: die erste'))
           .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_2', name: 'suggest_follow_ups', input: chips }]));
 
         const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', conversationRoot: true, tools: [working, followUpTool()] });
-        expect(await agent.send('what is open?')).toBe('');
-        expect(mockProcess).toHaveBeenCalledTimes(2);
+        await agent.send('was ist offen?');
+        expect(mockProcess).toHaveBeenCalledTimes(3);
+        expect(agent.getMessages().some(m => m.role === 'user' && m.content === MAX_TOKENS_CONTINUATION_PROMPT)).toBe(true);
         expect(textsOf(agent)).not.toContain(MISSING_REPLY_PROMPT);
       });
 

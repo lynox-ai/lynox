@@ -332,3 +332,67 @@ export function turnHasReplyText(
     .split('\n')
     .some((line) => line.trim().length > 0 && line.trim() !== THINKING_ONLY_PLACEHOLDER);
 }
+
+/**
+ * Whether the current turn holds reply text AFTER its last tool result: a text block in an
+ * assistant message that comes after the last tool-result carrier of the turn. Walks back from the
+ * end of the history; a continuation the engine sent itself (see {@link turnAssistantText}) does not
+ * end the walk, a tool-result carrier or a message the user typed does. The response that is being
+ * handled counts when it is already the last message, so text next to a terminal tool call is a
+ * reply. The placeholder the engine stores for a response that held only thinking is not a reply.
+ */
+export function turnHasReplyTextAfterLastToolResult(
+  messages: readonly BetaMessageParam[],
+  continuations: ReadonlySet<string> = new Set(),
+): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === 'user') {
+      if (typeof msg.content === 'string' && continuations.has(msg.content)) continue;
+      return false;
+    }
+    const text = typeof msg.content === 'string'
+      ? msg.content
+      : msg.content
+        .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+        .map((b) => b.text)
+        .join('\n');
+    if (text.split('\n').some((line) => line.trim().length > 0 && line.trim() !== THINKING_ONLY_PLACEHOLDER)) return true;
+  }
+  return false;
+}
+
+/**
+ * Tools that put a question to the user. When the last tool batch of a turn holds one, that
+ * question is what the user sees, so chips after it with no text are not a missing reply.
+ */
+export const ASKS_THE_USER: ReadonlySet<string> = new Set(['ask_user', 'ask_secret']);
+
+/**
+ * The names of the tools whose results are the last tool results of the current turn: the
+ * `tool_use` blocks of the assistant message right before the turn's last tool-result carrier.
+ * Empty when the turn has no tool result yet. The walk ends where
+ * {@link turnHasReplyTextAfterLastToolResult} ends it: a continuation the engine sent does not end
+ * it, a message the user typed does.
+ */
+export function lastToolBatchNames(
+  messages: readonly BetaMessageParam[],
+  continuations: ReadonlySet<string> = new Set(),
+): string[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg || msg.role !== 'user') continue;
+    if (typeof msg.content === 'string') {
+      if (continuations.has(msg.content)) continue;
+      return [];
+    }
+    if (!msg.content.some((b) => b.type === 'tool_result')) return [];
+    const batch = messages[i - 1];
+    if (!batch || batch.role !== 'assistant' || typeof batch.content === 'string') return [];
+    return batch.content
+      .filter((b): b is Extract<typeof b, { type: 'tool_use' }> => b.type === 'tool_use')
+      .map((b) => b.name);
+  }
+  return [];
+}

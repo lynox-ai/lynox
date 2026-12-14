@@ -143,6 +143,25 @@ describe('projectMessages', () => {
     expect(JSON.stringify(out)).not.toContain(MISSING_REPLY_PROMPT);
   });
 
+  it('suppresses the earlier wording of that request, which stored threads still carry', () => {
+    // Written out, not imported: the stored text is fixed, whatever the constant says today.
+    const stored = '[Your turn ended with the follow-up suggestions but without any reply text, so the user sees no answer. Write your reply to the user now, as text. The suggestions are already shown: do not call suggest_follow_ups again.]';
+    expect(stored).not.toBe(MISSING_REPLY_PROMPT);
+    const out = projectMessages([
+      rec(0, 'user', 'what is open?'),
+      rec(1, 'assistant', [{ type: 'tool_use', id: 'tu_1', name: 'suggest_follow_ups', input: { suggestions: [] } }]),
+      rec(2, 'user', [
+        { type: 'tool_result', tool_use_id: 'tu_1', content: 'Presented 0 follow-up suggestions.' },
+        { type: 'text', text: stored },
+      ]),
+      rec(3, 'assistant', [{ type: 'text', text: 'You have two open tasks.' }]),
+    ]);
+
+    expect(out.map(m => m.role)).toEqual(['user', 'assistant']);
+    expect(out[1]?.content).toBe('You have two open tasks.');
+    expect(JSON.stringify(out)).not.toContain('without any reply text');
+  });
+
   it('strips safety markers from tool-result text', () => {
     const assistant = [
       { type: 'tool_use', id: 'tu_1', name: 'web_search', input: {} },

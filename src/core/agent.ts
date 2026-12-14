@@ -65,6 +65,9 @@ import {
   normalizeFollowUpSuggestions,
   turnAssistantText,
   turnHasReplyText,
+  turnHasReplyTextAfterLastToolResult,
+  lastToolBatchNames,
+  ASKS_THE_USER,
   lastUserText,
 } from './follow-up-fallback.js';
 import type { MessageLanguage } from './message-language.js';
@@ -3581,18 +3584,29 @@ export class Agent implements IAgent {
         lastToolUseText = extractText(response.content);
         const endsTurn = toolUses.length > 0
           && toolUses.every(b => this.tools.find(t => t.definition.name === b.name)?.endsTurn === true);
-        // A turn that ends through a terminal tool with no text in ANY of its responses shows the
-        // user tool steps and chips but no answer (seen with models that put the reply in a
-        // response of its own and then skip it). Ask once for the reply instead of ending: the
-        // tool_result goes back with that request, and the next response ends the turn as usual.
-        // Once per run, so a model that answers with the chips alone again ends there. Only the
-        // conversation's own agent: a step or sub-agent has no user to answer and its chips are
-        // never shown. Not on the last allowed iteration, where the loop could not make the call
-        // and the turn would read as cut off at the cap instead of ending.
+        // A turn that ends through a terminal tool can leave the user without an answer in two
+        // ways, and in both the agent asks once for the reply instead of ending:
+        // (a) no response of the turn held any text: the user sees tool steps and chips only
+        //     (seen with models that put the reply in a response of its own and then skip it);
+        // (b) the turn held text, but none after its last tool results: the user sees remarks
+        //     made between tool calls ("the first search found nothing, so I am checking…") and
+        //     chips, but not the answer to those results. Chips are not an answer. Text in the
+        //     terminal response itself counts as the answer: the response is already the last
+        //     message here and its own tool_result is pushed below. Not when the last tool batch
+        //     asked the user something (ask_user, ask_secret): that question is what the user
+        //     sees. Case (a) holds for such a turn all the same.
+        // The tool_result goes back with that request, and the next response ends the turn as
+        // usual. Once per run, so a model that answers with the chips alone again ends there.
+        // Only the conversation's own agent: a step or sub-agent has no user to answer and its
+        // chips are never shown. Not on the last allowed iteration, where the loop could not make
+        // the call and the turn would read as cut off at the cap instead of ending.
+        const continuations = this._continuationPrompts();
         const askForReply = endsTurn && results.length > 0 && this.conversationRoot
           && !this._askedForMissingReply && !this.isInternalRun
           && (this.maxIterations === 0 || i + 1 < this.maxIterations)
-          && !turnHasReplyText(this.messages, this._continuationPrompts());
+          && (!turnHasReplyText(this.messages, continuations)
+            || (!turnHasReplyTextAfterLastToolResult(this.messages, continuations)
+              && !lastToolBatchNames(this.messages, continuations).some((n) => ASKS_THE_USER.has(n))));
         if (askForReply) this._askedForMissingReply = true;
         // The model did the job itself → the recovery stays silent (and free).
         if (toolUses.some(b => b.name === FOLLOW_UP_TOOL_NAME)) this._sawFollowUpCall = true;
