@@ -150,6 +150,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import PasskeyPrompt from './PasskeyPrompt.svelte';
 	import { isMistralPresetBase } from '../utils/mistral-endpoint.js';
+	import { keepEndInView } from '../utils/keep-end-in-view.js';
 
 	// Welcome screen state
 	let displayName = $state('');
@@ -2205,6 +2206,17 @@
 		if (pinFrame === null) pinFrame = requestAnimationFrame(pinToBottomStep);
 	}
 
+	// The review card opens below the message list once a run ends, and the list gives up that
+	// height: the end of the answer would slide under the card. Whenever the card appears or
+	// changes height (it is opened or folded), a reader who was following the end stays there.
+	let changesetEl = $state<HTMLElement | null>(null);
+	$effect(() => {
+		const panel = changesetEl;
+		const list = messagesEl;
+		if (!panel || !list) return;
+		return keepEndInView(list, panel, () => !userScrollLock && autoScroll);
+	});
+
 	$effect(() => {
 		const tid = currentSessionId;
 		if (!tid || tid === lastOpenedThread) return;
@@ -3572,7 +3584,7 @@
 
 	<!-- Changeset review: show after run completes with file changes -->
 	{#if !isStreaming && (pendingChangeset || changesetLoading)}
-		<div class="border-t border-border bg-bg-subtle px-4 py-3" data-changeset-review>
+		<div class="border-t border-border bg-bg-subtle px-4 py-3" data-changeset-review bind:this={changesetEl}>
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto">
 				{#if changesetLoading}
 					<div class="text-xs text-text-muted font-mono animate-pulse">{t('changeset.loading')}</div>

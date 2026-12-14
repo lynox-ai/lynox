@@ -70,8 +70,65 @@ describe('the review card title', () => {
 		component = undefined;
 		setLocale('en');
 		const en = (await render({})).querySelector('h3')?.textContent;
-		expect(de).toBe('Änderungen prüfen');
-		expect(en).toBe('Review changes');
+		expect(de).toBe('Geänderte Dateien prüfen');
+		expect(en).toBe('Review changed files');
+	});
+});
+
+// Under a planned bulk run "Accept all" read as approving the run. The card is about files in the
+// workspace only, and its buttons say so.
+describe('the review card buttons', () => {
+	it('keep or revert files, in German and in English', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		const labels = (root: HTMLElement): string[] => [...root.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
+		setLocale('de');
+		const de = labels(await render({}));
+		svelte.unmount(component!);
+		component = undefined;
+		setLocale('en');
+		const en = labels(await render({}));
+		expect(de).toEqual(expect.arrayContaining(['Einzeln prüfen', 'Dateien zurücksetzen', 'Dateien behalten']));
+		expect(en).toEqual(expect.arrayContaining(['Review each', 'Revert files', 'Keep files']));
+		expect([...de, ...en].join(' ')).not.toMatch(/akzeptieren|accept/i);
+	});
+});
+
+describe('the review card on a narrow screen', () => {
+	const realMatchMedia = window.matchMedia;
+	function screen(narrow: boolean): void {
+		window.matchMedia = ((query: string) => ({
+			matches: narrow && query.includes('max-width'),
+			media: query,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		})) as unknown as typeof window.matchMedia;
+	}
+	afterEach(() => { window.matchMedia = realMatchMedia; });
+
+	it('starts folded to its head line, and opens on the title', async () => {
+		screen(true);
+		const root = await render({ messagesWaiting: 1 });
+		const fold = root.querySelector<HTMLButtonElement>('[data-testid="changeset-fold"]');
+		expect(fold?.getAttribute('aria-expanded')).toBe('false');
+		expect(root.querySelector('[data-testid="changeset-body"]')).toBeNull();
+		expect(root.textContent, 'the file list is folded away').not.toContain('notes.md');
+		expect(root.querySelector('[data-testid="changeset-message-waiting"]'), 'what waits for the card stays in sight').not.toBeNull();
+		fold!.click();
+		svelte.flushSync();
+		expect(fold?.getAttribute('aria-expanded')).toBe('true');
+		const body = root.querySelector('[data-testid="changeset-body"]');
+		expect(body?.id).toBe(fold?.getAttribute('aria-controls'));
+		expect(body?.textContent).toContain('notes.md');
+		fold!.click();
+		svelte.flushSync();
+		expect(root.querySelector('[data-testid="changeset-body"]')).toBeNull();
+	});
+
+	it('is shown whole on a wide screen, with no fold', async () => {
+		screen(false);
+		const root = await render({});
+		expect(root.querySelector('[data-testid="changeset-fold"]')).toBeNull();
+		expect(root.querySelector('[data-testid="changeset-body"]')?.textContent).toContain('notes.md');
 	});
 });
 

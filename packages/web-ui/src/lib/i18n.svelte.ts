@@ -2374,11 +2374,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.collapse_all': { de: 'Alle zuklappen', en: 'Collapse all' },
 
 	// Changeset review
-	'changeset.title': { de: 'Änderungen prüfen', en: 'Review changes' },
+	'changeset.title': { de: 'Geänderte Dateien prüfen', en: 'Review changed files' },
 	'changeset.files_modified': { de: 'geändert', en: 'modified' },
 	'changeset.files_added': { de: 'hinzugefügt', en: 'added' },
-	'changeset.accept_all': { de: 'Alle akzeptieren', en: 'Accept all' },
-	'changeset.rollback_all': { de: 'Alle zurücksetzen', en: 'Rollback all' },
+	'changeset.accept_all': { de: 'Dateien behalten', en: 'Keep files' },
+	'changeset.rollback_all': { de: 'Dateien zurücksetzen', en: 'Revert files' },
 	'changeset.review_each': { de: 'Einzeln prüfen', en: 'Review each' },
 	'changeset.accept': { de: 'Akzeptieren', en: 'Accept' },
 	'changeset.rollback': { de: 'Zurücksetzen', en: 'Rollback' },

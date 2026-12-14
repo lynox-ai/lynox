@@ -61,6 +61,22 @@
 			: '',
 	);
 
+	// On a phone the card sits between the answer and the composer and takes most of the screen,
+	// so it starts folded to its head line there; the person opens it to decide. Wider screens
+	// always show it whole.
+	const NARROW = '(max-width: 639px)';
+	let narrow = $state(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches);
+	let folded = $state(true);
+	$effect(() => {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+		const mq = window.matchMedia(NARROW);
+		const sync = (): void => { narrow = mq.matches; };
+		mq.addEventListener('change', sync);
+		return () => mq.removeEventListener('change', sync);
+	});
+	const showBody = $derived(!narrow || !folded);
+	const bodyId = `changeset-body-${Math.random().toString(36).slice(2, 10)}`;
+
 	let expandedFile = $state<string | null>(null);
 	let inPartialMode = $state(false);
 	let fileDecisions = $state<Record<string, 'accept' | 'rollback'>>({});
@@ -108,9 +124,22 @@
 
 <div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/5 overflow-hidden">
 	<!-- Header -->
-	<div class="px-4 py-3 border-b border-warning/20">
+	<div class="px-4 py-3 {showBody ? 'border-b border-warning/20' : ''}">
 		<div class="flex items-center justify-between">
-			<h3 class="text-sm font-medium text-text">{t('changeset.title')}</h3>
+			{#if narrow}
+				<h3 class="text-sm font-medium text-text">
+					<button
+						type="button"
+						class="flex items-center gap-1.5 text-left"
+						aria-expanded={!folded}
+						aria-controls={bodyId}
+						onclick={() => { folded = !folded; }}
+						data-testid="changeset-fold"
+					><span aria-hidden="true" class="text-xs font-mono text-text-subtle transition-transform {folded ? '' : 'rotate-90'}">&#9654;</span>{t('changeset.title')}</button>
+				</h3>
+			{:else}
+				<h3 class="text-sm font-medium text-text">{t('changeset.title')}</h3>
+			{/if}
 			<div class="flex items-center gap-3 text-xs text-text-muted font-mono">
 				{#if modifiedCount > 0}
 					<span>{modifiedCount} {t('changeset.files_modified')}</span>
@@ -133,6 +162,8 @@
 		{/if}
 	</div>
 
+	{#if showBody}
+	<div id={bodyId} data-testid="changeset-body">
 	<!-- File list -->
 	<div class="divide-y divide-border/50">
 		{#each files as f (f.file)}
@@ -216,4 +247,6 @@
 			>{t('changeset.accept_all')}</button>
 		{/if}
 	</div>
+	</div>
+	{/if}
 </div>
