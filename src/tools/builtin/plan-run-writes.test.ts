@@ -229,6 +229,8 @@ describe('what the run of a plan writes records the chats of that plan', () => {
       history.insertPipelineRun({ id: 'r-closed-workflow', manifestName: 'Workflow from the closed chat', status: 'failed', manifestJson: '{}', error: 'step one threw', workflowId: 'wf-closed', originThreadId: 'c-open' });
       // Started from an open chat, of no workflow.
       history.insertPipelineRun({ id: 'r-open', manifestName: 'Run from the open chat', status: 'failed', manifestJson: '{}', error: 'step one threw', originThreadId: 'c-open' });
+      // Nested under the run of wf-closed, from an open chat, with no workflow of its own.
+      history.insertPipelineRun({ id: 'r-nested', manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'inner step threw', parentRunId: 'r-closed-workflow', originThreadId: 'c-open' });
       // Under a parent run that is not recorded: its workflows cannot be found.
       history.insertPipelineRun({ id: 'r-orphan', manifestName: 'Inner step', status: 'failed', manifestJson: '{}', error: 'step one threw', parentRunId: 'a-run-not-recorded' });
     });
@@ -258,6 +260,20 @@ describe('what the run of a plan writes records the chats of that plan', () => {
       expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
       expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain(`${id} ${NOTICE}`);
       expect(lineOf(await taskListTool.handler({}, agent(OWNER_PRINCIPAL)), id)).toContain('Written after the closed workflow');
+    });
+
+    it('notes the run a start of its id names, not the start: the plan written after hides from the reader', async () => {
+      const { read, id } = await diagnoseThenWrite('t-open', 'r-closed-wo', 'Written after the closed workflow, by a start of its id');
+      expect(read).toContain('step one threw');
+      expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+      expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain(`${id} ${NOTICE}`);
+    });
+
+    it('notes the chats of the workflow above a nested run, which has none of its own', async () => {
+      const { read, id } = await diagnoseThenWrite('t-open', 'r-nested', 'Written after the nested run');
+      expect(read).toContain('inner step threw');
+      expect([...history.getContentChats('trigger', id)].sort()).toEqual(['c-open', 'c-owner-closed', 'c-run']);
+      expect(lineOf(await taskListTool.handler({}, agent(IDA)), id)).toContain(`${id} ${NOTICE}`);
     });
 
     it('CONTROL: notes only the open chat of a run from one, so the plan written after stays readable', async () => {
