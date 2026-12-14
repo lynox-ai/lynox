@@ -707,6 +707,25 @@ export function overrideUnreadInPath(method: string, url: string): boolean {
 /** An operation that writes: `mutation` or `subscription` as a GraphQL name anywhere in the document. */
 const GRAPHQL_WRITE_OPERATION = /\b(?:mutation|subscription)\b/i;
 
+/**
+ * A field of Shopify's Admin API that writes or removes a translation: `translationsRegister`,
+ * `translationsRemove` and every field whose name starts with one of them (the market variants).
+ * Read as a GraphQL name: a name is the whole run of `[_0-9A-Za-z]`, so an alias in front of it
+ * (`a: translationsRegister`) does not hide it, and a longer name that only contains it does not
+ * count. Letter case is ignored, which only makes the check stricter.
+ */
+const SHOPIFY_TRANSLATION_WRITE_FIELD = /(?<![_0-9A-Za-z])translations(?:Register|Remove)[_0-9A-Za-z]*/i;
+
+/**
+ * Whether a GraphQL document names a Shopify field that writes a translation
+ * ({@link SHOPIFY_TRANSLATION_WRITE_FIELD}), searched in the whole text: every operation and every
+ * fragment, a fragment on the mutation type included. A hit in a string or a comment counts too;
+ * that only means the request is refused.
+ */
+export function namesShopifyTranslationWrite(query: string): boolean {
+  return SHOPIFY_TRANSLATION_WRITE_FIELD.test(query);
+}
+
 const GRAPHQL_BODY_KEYS = new Set(['query', 'operationName', 'variables', 'extensions']);
 
 const GRAPHQL_CONTENT_TYPE = /^\s*application\/json\s*(?:;\s*charset\s*=\s*(?:"utf-8"|utf-8)\s*)?$/i;
@@ -777,7 +796,7 @@ export function jsonObjectNotGraphql(body: unknown): boolean {
   }
 }
 
-export function graphqlWrite(headers: Readonly<Record<string, string>>, body: unknown): { refusal: string } | { mutates: boolean } {
+export function graphqlWrite(headers: Readonly<Record<string, string>>, body: unknown): { refusal: string } | { mutates: boolean; query: string } {
   const types = contentTypeValues(headers);
   if (types.length !== 1 || contentTypeAliased(headers) || !GRAPHQL_CONTENT_TYPE.test(types[0]!)) {
     return { refusal: 'a write to a GraphQL endpoint must send one Content-Type header, application/json' };
@@ -798,7 +817,7 @@ export function graphqlWrite(headers: Readonly<Record<string, string>>, body: un
     }
     const query = fields['query'];
     if (typeof query !== 'string') return { refusal: 'the body has no query string' };
-    return { mutates: GRAPHQL_WRITE_OPERATION.test(query) };
+    return { mutates: GRAPHQL_WRITE_OPERATION.test(query), query };
   } catch {
     return { refusal: 'the body is not JSON this check can read' };
   }

@@ -28,7 +28,7 @@ import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS } from './http.js';
+import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL } from './http.js';
 import { applyHttpRateLimits, createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
 import type { ToolCallCountProvider, ToolContext } from '../../core/tool-context.js';
 import type { LynoxUserConfig, SessionCounters } from '../../types/index.js';
@@ -10179,6 +10179,42 @@ describe('write approvals for the write the question showed (270)', () => {
     const GQL = 'https://h.example/graphql';
     const JSON_CT = { 'Content-Type': 'application/json' };
     const doc = (query: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ query, ...extra });
+
+    describe('a Shopify translation write is never sent from here', () => {
+      const STORE_GQL = 'https://acme.myshopify.com/admin/api/2026-10/graphql.json';
+      const REGISTER = 'translationsRegister(resourceId: "gid://shopify/Product/1", translations: [{ locale: "fr", key: "title", value: "Titre", translatableContentDigest: "d" }]) { userErrors { message } }';
+
+      it.each([
+        ['an alias in front of the field', doc(`mutation { a: ${REGISTER} }`)],
+        ['the remove field', doc('mutation { translationsRemove(resourceId: "gid://shopify/Product/1", translationKeys: ["title"], locales: ["fr"]) { userErrors { message } } }')],
+        ['a market variant', doc('mutation { translationsRegisterMarketLocalizations(resourceId: "x") { userErrors { message } } }')],
+        ['a fragment on the mutation type', doc(`mutation M { ...F } fragment F on Mutation { ${REGISTER} }`)],
+        ['a second operation picked by operationName', doc(`query A { shop { name } } mutation B { ${REGISTER} }`, { operationName: 'B' })],
+        ['the field name written with a JSON escape', `{"query":"mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }"}`],
+        ['the field name in other letter case', doc('mutation { TranslationsRemove(resourceId: "x") { userErrors { message } } }')],
+      ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_TRANSLATION_WRITE_REFUSAL}`);
+        expect(prompt).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('CONTROL: a product mutation to the store is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "T" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: the same document to a host that is not a Shopify store is asked, not refused', async () => {
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: GQL, method: 'POST', headers: JSON_CT, body: doc(`mutation { ${REGISTER} }`) }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(prompt).toHaveBeenCalledTimes(1);
+      });
+    });
 
     it('an approved read does not cover a mutation on the same host; the mutation is asked', async () => {
       const { agent, prompt } = agent270();
