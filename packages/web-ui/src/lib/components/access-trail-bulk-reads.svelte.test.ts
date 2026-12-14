@@ -266,7 +266,7 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	type: { de: /\bTyp\b/, en: /\btype\b/ },
 	'type.name': { de: /\bTyp\b/, en: /\btype\b/ },
 	resourceId: { de: /eines Produkts/, en: /of a product\b/ },
-	translatableContent: { de: /je Text/, en: /for each text/ },
+	translatableContent: { de: /je Originaltext/, en: /for each original text/ },
 	'translatableContent.key': { de: /Schlüssel/, en: /key/ },
 	'translatableContent.value': { de: /\bWert\b/, en: /\bvalue\b/ },
 	'translatableContent.digest': { de: /Prüfsumme/, en: /checksum/ },
