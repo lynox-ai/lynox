@@ -58,9 +58,11 @@ export function contractLines(contract: unknown): string[] | null {
  * The fixed files and calendars a stored contract names (`CapabilityContract.targets`), by ID, in
  * the order the grant dialog took them. Null when it names none, or when the field is not two lists
  * of IDs (the engine refuses such a contract at the save, and a run lifts nothing for it). Only IDs:
- * names and owners are read from Google in the dialog, and not stored.
+ * names and owners are read from Google in the dialog, and not stored. `withoutSheet` lists the
+ * spreadsheets the contract binds no sheet in (`targets.sheets`, an own entry that is a sheet ID, as
+ * the engine reads it): a run asks before writing to them.
  */
-export function contractTargets(contract: unknown): { documents: string[]; calendars: string[] } | null {
+export function contractTargets(contract: unknown): { documents: string[]; calendars: string[]; withoutSheet: string[] } | null {
 	if (contract === undefined || contract === null || typeof contract !== 'object' || Array.isArray(contract)) return null;
 	const raw = (contract as Record<string, unknown>)['targets'];
 	if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -69,5 +71,43 @@ export function contractTargets(contract: unknown): { documents: string[]; calen
 	const documents = t['documents'];
 	const calendars = t['calendars'];
 	if (!names(documents) || !names(calendars) || documents.length + calendars.length === 0) return null;
-	return { documents: [...documents], calendars: [...calendars] };
+	const sheets = t['sheets'];
+	const bound = (id: string): boolean => {
+		if (sheets === null || typeof sheets !== 'object' || Array.isArray(sheets) || !Object.hasOwn(sheets, id)) return false;
+		const v: unknown = (sheets as Record<string, unknown>)[id];
+		return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+	};
+	return { documents: [...documents], calendars: [...calendars], withoutSheet: documents.filter((id) => !bound(id)) };
+}
+
+/** One line of the grant dialog's spreadsheet list: the file ID, and the sheet ID when the line names one. */
+export interface SheetLine { id: string; sheetId: number | undefined }
+
+/**
+ * A Google Sheets link: the file ID after `/spreadsheets/d/`. The scheme may be left out, a domain
+ * segment `/a/<domain>/` may come before `/spreadsheets/` (an older Workspace link), and an account
+ * segment `/u/<n>/` before `d/`.
+ */
+const SHEET_LINK = /^(?:https:\/\/)?docs\.google\.com\/(?:a\/[A-Za-z0-9.-]+\/)?spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]+)(?:[/?#]|$)/;
+/** The sheet ID a link carries, as `#gid=`, `?gid=` or `&gid=`. */
+const GID_PARAM = /[?#&]gid=(\d+)(?=[&#]|$)/g;
+/** An ID followed by `#gid=` and the sheet ID. */
+const ID_WITH_GID = /^([A-Za-z0-9_-]+)#gid=(\d+)$/;
+
+/**
+ * A line of the grant dialog's spreadsheet list, as the dialog sends it: the link of a sheet's tab
+ * (`https://docs.google.com/spreadsheets/d/<ID>/edit#gid=<N>`, with or without the scheme, the
+ * sheet ID also as `?gid=` or `&gid=`; two different ones name none), or `<ID>#gid=<N>`, gives the
+ * file ID and the sheet ID. Anything else is sent as typed, without a sheet, and the engine refuses
+ * it as a file that names no sheet. Surrounding space is dropped.
+ */
+export function parseSheetLine(line: string): SheetLine {
+	const text = line.trim();
+	const withGid = ID_WITH_GID.exec(text);
+	if (withGid !== null) return { id: withGid[1]!, sheetId: Number(withGid[2]) };
+	const link = SHEET_LINK.exec(text);
+	if (link === null) return { id: text, sheetId: undefined };
+	// A link that carries two different sheet IDs names no one sheet.
+	const gids = new Set([...text.matchAll(GID_PARAM)].map((m) => Number(m[1])));
+	return { id: link[1]!, sheetId: gids.size === 1 ? [...gids][0] : undefined };
 }

@@ -13,7 +13,7 @@
 	import DialogStatusLine from './DialogStatusLine.svelte';
 	import { DIALOG_FOOT_CLASS, bringIntoReview, holdScrollPadding } from '../utils/dialog-sticky.js';
 	import { personName, shownValue, shownWhole } from '../utils/plan-takeover.js';
-	import { contractLines, contractTargets } from '../utils/stamp-contract.js';
+	import { contractLines, contractTargets, parseSheetLine } from '../utils/stamp-contract.js';
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -210,8 +210,9 @@
 	let grantAfterUntrusted = $state(false);
 	let grantDocs = $state('');
 	let grantCals = $state('');
-	/** A fixed target as the engine read it from Google for the preview; `owner` is empty for a calendar (the account's own). */
-	interface GrantTargetRow { kind: 'document' | 'calendar'; id: string; name: string; owner: string }
+	/** A fixed target as the engine read it from Google for the preview; `owner` is empty for a calendar (the account's own);
+	 *  `sheet` is the current title of the sheet a spreadsheet's grant binds. */
+	interface GrantTargetRow { kind: 'document' | 'calendar'; id: string; name: string; owner: string; sheet?: string }
 	interface GrantPreview { tuples: string[]; targets?: GrantTargetRow[]; boundParams: Record<string, unknown>; binding: 'keyed' | 'unkeyed'; checksum: string }
 	let grantPreview = $state<GrantPreview | null>(null);
 	let previewing = $state(false);
@@ -237,11 +238,16 @@
 	function grantParts(): Record<string, unknown> {
 		const paths = grantPathList();
 		const asksRequest = grantEnabled && (!targetsEnabled || grantHost.trim() !== '' || paths.length > 0);
-		const documents = targetsEnabled ? idList(grantDocs) : [];
+		// One line per spreadsheet: the link of the sheet's tab, or `<ID>#gid=<N>` (`parseSheetLine`).
+		// A line without a sheet goes without one, and the engine says what is missing.
+		const sheetLines = targetsEnabled ? idList(grantDocs).map(parseSheetLine) : [];
+		const documents = sheetLines.map((l) => l.id);
+		const sheets: Record<string, number> = {};
+		for (const l of sheetLines) if (l.sheetId !== undefined) sheets[l.id] = l.sheetId;
 		const calendars = targetsEnabled ? idList(grantCals) : [];
 		return {
 			...(asksRequest ? { method: grantMethod, host: grantHost, paths, afterUntrusted: grantAfterUntrusted } : {}),
-			...(documents.length + calendars.length > 0 ? { targets: { documents, calendars } } : {}),
+			...(documents.length + calendars.length > 0 ? { targets: { documents, calendars, sheets } } : {}),
 		};
 	}
 
@@ -1111,7 +1117,12 @@
 							<li class="break-all">{visible(line)}</li>
 						{/each}
 						{#each targetsShown?.documents ?? [] as id, i (i)}
-							<li data-contract-target="document" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}</li>
+							<li data-contract-target="document" class="break-all">{t('workflow_library.grant_target_document')}: {visible(id)}
+								<!-- A grant from before sheets were bound: a run asks before it writes here. -->
+								{#if targetsShown?.withoutSheet.includes(id)}
+									<span data-contract-target-no-sheet class="block font-sans break-normal">{t('workflow_library.grant_target_no_sheet')}</span>
+								{/if}
+							</li>
 						{/each}
 						{#each targetsShown?.calendars ?? [] as id, i (i)}
 							<li data-contract-target="calendar" class="break-all">{t('workflow_library.grant_target_calendar')}: {visible(id)}</li>
@@ -1246,6 +1257,9 @@
 											<li data-grant-target-row={row.kind}>
 												<span class="font-medium text-text">{row.kind === 'document' ? t('workflow_library.grant_target_document') : t('workflow_library.grant_target_calendar')}: <bdi>{row.name}</bdi></span>
 												· <bdi>{row.owner}</bdi>
+												{#if row.kind === 'document' && row.sheet !== undefined}
+													<span data-grant-target-sheet class="block">{t('workflow_library.grant_target_sheet')}: <bdi>{row.sheet}</bdi></span>
+												{/if}
 												<span class="block font-mono break-all">{row.id}</span>
 											</li>
 										{/each}

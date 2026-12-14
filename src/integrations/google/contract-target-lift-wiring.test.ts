@@ -50,6 +50,7 @@ const sent: string[] = [];
 function privateCheck(url: string): Response | undefined {
   if (url.includes('/drive/v3/files/') && url.includes('/revisions?')) return new Response(JSON.stringify({ revisions: [{ id: '1', published: false }] }), { status: 200 });
   if (url.includes('/drive/v3/files/') && url.includes('ownedByMe')) return new Response(JSON.stringify({ id: SHEET, name: 'Plan', mimeType: 'application/vnd.google-apps.spreadsheet', ownedByMe: true, shared: false }), { status: 200 });
+  if (url.startsWith('https://sheets.googleapis.com/') && url.includes('?fields=')) return new Response(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: 'Data' } }] }), { status: 200 });
   return undefined;
 }
 vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -64,7 +65,7 @@ afterEach(() => { vi.unstubAllEnvs(); });
 
 const contract = withGrantId({
   version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
-  targets: { documents: [SHEET], calendars: [] },
+  targets: { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } },
 } satisfies CapabilityContract, 'grant-1');
 
 function runAgent(): Agent {
@@ -79,7 +80,7 @@ function runAgent(): Agent {
 type Result = { content: unknown; is_error?: boolean };
 const call = (agent: Agent, input: Record<string, unknown>): Promise<Result> =>
   (agent as unknown as { _executeOneInner(tc: unknown): Promise<Result> })._executeOneInner({ type: 'tool_use', id: `t${Math.random()}`, name: 'google_sheets', input });
-const write = { action: 'write', spreadsheet_id: SHEET, range: 'A1:B1', values: [['a', 'b']] };
+const write = { action: 'write', spreadsheet_id: SHEET, range: 'Data!A1:B1', values: [['a', 'b']] };
 
 describe('a lifted call that trips another rule of the guard', () => {
   it('stays refused, and nothing is sent', async () => {

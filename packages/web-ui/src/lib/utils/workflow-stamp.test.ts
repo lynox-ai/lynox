@@ -113,7 +113,7 @@ describe('parseStampPreview — a field that decides what runs is read whole or 
   });
 
   it('refuses fixed targets or switch states it cannot read whole, so a fault never reads as granting nothing', () => {
-    for (const targets of ['unreadable', 'Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij']]) {
+    for (const targets of ['unreadable', 'Sheet_0123456789abcdefghij', { documents: 'Sheet_0123456789abcdefghij', calendars: [] }, { documents: [7], calendars: [] }, ['Sheet_0123456789abcdefghij'], { documents: ['Sheet_0123456789abcdefghij'], calendars: [], withoutSheet: 'Sheet_0123456789abcdefghij' }]) {
       expect(parseStampPreview(preview({ targets })), JSON.stringify(targets)).toBeNull();
     }
     for (const contractOn of [true, { requests: 'yes', targets: true }, { requests: true }]) {
@@ -121,9 +121,12 @@ describe('parseStampPreview — a field that decides what runs is read whole or 
     }
   });
 
-  it('reads fixed targets and the switch states, and two empty lists as no targets', () => {
+  it('reads fixed targets with the spreadsheets that lack a sheet, the switch states, and two empty lists as no targets', () => {
     const p = parseStampPreview(preview({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: true } }))!;
-    expect([p.targets, p.contractOn]).toEqual([{ documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, { requests: false, targets: true }]);
+    // An engine that does not send which spreadsheets lack a sheet reads as none lacking one.
+    expect([p.targets, p.contractOn]).toEqual([{ documents: ['Sheet_0123456789abcdefghij'], calendars: [], withoutSheet: [] }, { requests: false, targets: true }]);
+    const unbound = parseStampPreview(preview({ targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [], withoutSheet: ['Sheet_0123456789abcdefghij'] } }))!;
+    expect(unbound.targets).toEqual({ documents: ['Sheet_0123456789abcdefghij'], calendars: [], withoutSheet: ['Sheet_0123456789abcdefghij'] });
     expect(parseStampPreview(preview({ targets: { documents: [], calendars: [] } }))!.targets).toBeNull();
     const none = parseStampPreview(preview({}))!;
     expect([none.targets, none.contractOn]).toEqual([null, null]);

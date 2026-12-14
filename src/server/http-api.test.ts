@@ -88,9 +88,13 @@ const mockExtractSessionContext = vi.fn(() => ({}));
 const mockGetActiveTranscribeProvider = vi.fn((): { name: string } | null => ({ name: 'whisper-cpp' }));
 const mockGetAudioDurationSec = vi.fn(async (): Promise<number | null> => null);
 // The grant dialog's read of fixed targets from Google (`contract-targets.ts`): what Google says, per test.
-const mockResolveContractTargets = vi.fn(async (_auth: unknown, targets: { documents: string[]; calendars: string[] }): Promise<{ ok: true; rows: Array<{ kind: 'document' | 'calendar'; id: string; name: string; owner: string }> } | { ok: false; error: string }> => ({
+// A spreadsheet's bound sheet is named `Data` here, whatever its ID.
+const mockResolveContractTargets = vi.fn(async (_auth: unknown, targets: { documents: string[]; calendars: string[]; sheets?: Record<string, number> }): Promise<{ ok: true; rows: Array<{ kind: 'document' | 'calendar'; id: string; name: string; owner: string; sheet?: string }> } | { ok: false; error: string }> => ({
   ok: true,
-  rows: [...targets.documents.map((id) => ({ kind: 'document' as const, id, name: 'Monthly numbers', owner: 'owner@example.invalid' })), ...targets.calendars.map((id) => ({ kind: 'calendar' as const, id, name: 'Team plan', owner: '' }))],
+  rows: [
+    ...targets.documents.map((id) => ({ kind: 'document' as const, id, name: 'Monthly numbers', owner: 'owner@example.invalid', ...(targets.sheets?.[id] === undefined ? {} : { sheet: 'Data' }) })),
+    ...targets.calendars.map((id) => ({ kind: 'calendar' as const, id, name: 'Team plan', owner: '' })),
+  ],
 }));
 
 const mockSessionRun = vi.fn().mockResolvedValue('Agent response');
@@ -2866,7 +2870,7 @@ describe('LynoxHTTPApi', () => {
 
         describe('fixed targets', () => {
           const SHEET = 'NamedSheet_0123456789abc';
-          const TARGETS = { documents: [SHEET], calendars: [] };
+          const TARGETS = { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } };
           async function targetsChecksum(): Promise<string> {
             const { prepareWorkflowGrant } = await import('../core/workflow-grant.js');
             const wf = mockGetPipeline() as Parameters<typeof prepareWorkflowGrant>[0];
@@ -2904,7 +2908,7 @@ describe('LynoxHTTPApi', () => {
               const res = await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
               expect(res.status).toBe(200);
               expect(await res.json()).toEqual({
-                tuples: [], targets: [{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid' }],
+                tuples: [], targets: [{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid', sheet: 'Data' }],
                 boundParams: VALUES, afterUntrusted: false, binding: 'unkeyed', checksum: await targetsChecksum(),
               });
               expect(mockResolveContractTargets).toHaveBeenCalledWith(expect.anything(), TARGETS);
@@ -2942,7 +2946,37 @@ describe('LynoxHTTPApi', () => {
               const res = await ownerSessionFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: CRON, params: VALUES, grant: { targets: TARGETS, checksum: await targetsChecksum() } }) });
               expect(res.status).toBe(201);
               expect(mockResolveContractTargets).toHaveBeenCalledTimes(1);
-              expect(setGrant).toHaveBeenCalledWith(expect.objectContaining({ contractJson: expect.stringContaining(`"targets":{"documents":["${SHEET}"],"calendars":[]}`) }), expect.anything(), expect.any(String), expect.anything());
+              expect(setGrant).toHaveBeenCalledWith(expect.objectContaining({ contractJson: expect.stringContaining(`"targets":{"documents":["${SHEET}"],"calendars":[],"sheets":{"${SHEET}":7}}`) }), expect.anything(), expect.any(String), expect.anything());
+            });
+          });
+
+          it('refuses a spreadsheet named without its sheet at the preview and at the acceptance, reads nothing from Google, and writes nothing', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            await withGrantServices(async () => {
+              const noSheet = { documents: [SHEET], calendars: [] };
+              const preview = await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: noSheet, params: VALUES, scheduleCron: CRON }) });
+              expect(preview.status).toBe(400);
+              expect(((await preview.json()) as { error: string }).error).toMatch(/^File #1 names no sheet\./);
+              const accept = await ownerSessionFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: CRON, params: VALUES, grant: { targets: noSheet, checksum: await targetsChecksum() } }) });
+              expect(accept.status).toBe(400);
+              expect(mockResolveContractTargets).not.toHaveBeenCalled();
+              expect(setGrant).not.toHaveBeenCalled();
+            });
+          });
+
+          it('refuses the preview and the acceptance when Google has no sheet with the bound ID, and writes nothing', async () => {
+            vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS', '1');
+            const gone = { ok: false as const, error: 'File #1 has no sheet with the ID in its link. Copy the link again from the sheet\'s tab.' };
+            mockResolveContractTargets.mockResolvedValueOnce(gone).mockResolvedValueOnce(gone);
+            await withGrantServices(async () => {
+              const preview = await ownerSessionFetch('/api/workflows/wf-sched/grant-preview', { method: 'POST', body: JSON.stringify({ targets: TARGETS, params: VALUES, scheduleCron: CRON }) });
+              expect(preview.status).toBe(400);
+              expect(((await preview.json()) as { error: string }).error).toBe(gone.error);
+              const accept = await ownerSessionFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ pipelineId: 'wf-sched', scheduleCron: CRON, params: VALUES, grant: { targets: TARGETS, checksum: await targetsChecksum() } }) });
+              expect(accept.status).toBe(400);
+              expect(mockResolveContractTargets).toHaveBeenCalledWith(expect.anything(), TARGETS);
+              expect(setGrant).not.toHaveBeenCalled();
+              expect(mockTaskCreatePipeline).not.toHaveBeenCalled();
             });
           });
 
@@ -28538,12 +28572,18 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         });
 
         it('a contract that names fixed targets sends them beside its requests, so it is never shown as granting nothing', async () => {
-          const named = { documents: ['NamedSheet_0123456789abc'], calendars: ['team@group.calendar.google.com'] };
+          const named = { documents: ['NamedSheet_0123456789abc'], calendars: ['team@group.calendar.google.com'], sheets: { NamedSheet_0123456789abc: 7 } };
+          const shown = { documents: named.documents, calendars: named.calendars, withoutSheet: [] };
           const only = await previewOf(WITH({ ...GRANT, grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], targets: named }));
-          expect([only['contract'], only['targets']]).toEqual([[], named]);
+          expect([only['contract'], only['targets']]).toEqual([[], shown]);
           const both = await previewOf(WITH({ ...GRANT, targets: named }));
           expect(both['contract']).toHaveLength(2);
-          expect(both['targets']).toEqual(named);
+          expect(both['targets']).toEqual(shown);
+          // A grant from before sheets were bound: the spreadsheet is listed as one without a sheet,
+          // and so is one whose sheet entry is not a sheet ID.
+          const { sheets: _sheets, ...withoutSheets } = named;
+          expect((await previewOf(WITH({ ...GRANT, targets: withoutSheets })))['targets']).toEqual({ ...shown, withoutSheet: named.documents });
+          expect((await previewOf(WITH({ ...GRANT, targets: { ...named, sheets: { NamedSheet_0123456789abc: '7' } } })))['targets']).toEqual({ ...shown, withoutSheet: named.documents });
           // Two empty lists name nothing; targets of another shape are sent as unreadable, which the
           // view refuses to show; without a contract, nothing.
           expect((await previewOf(WITH({ ...GRANT, targets: { documents: [], calendars: [] } })))['targets']).toBeNull();

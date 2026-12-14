@@ -860,6 +860,15 @@ describe('what the contract allows, and a contract that grants nothing (U-451)',
 		expect(q('stamp-contract-none')).toBeNull();
 	});
 
+	it('a spreadsheet the contract binds no sheet in carries the note that the grant does not apply to it, runs ask before writing, and it needs scheduling again', async () => {
+		await openStamp({ ...withParams('d1', [], []), targets: { documents: ['Sheet_0123456789abcdefghij', 'Other_0123456789abcdefghij'], calendars: [], withoutSheet: ['Other_0123456789abcdefghij'] } });
+		const notes = [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-contract-target-no-sheet"]')];
+		expect(notes).toHaveLength(1);
+		expect(notes[0]!.closest('[data-testid="stamp-contract-target"]')?.textContent).toContain('Other_0123456789abcdefghij');
+		expect(notes[0]!.textContent!.trim()).toBe('Gilt für diese Tabelle nicht, weil kein Blatt genannt ist: Läufe fragen vor dem Schreiben in sie nach. Plane den Workflow neu und gib dabei den Link des Blatts an.');
+		expect(targetLines()[0]).toBe('Tabelle: Sheet_0123456789abcdefghij');
+	});
+
 	it('with every listed part switched off: still listed, one sentence for all, under the title of what is saved', async () => {
 		await openStamp({ ...withParams('d1', [], ['POST https://api.example.com/upload']), targets: { documents: ['Sheet_0123456789abcdefghij'], calendars: [] }, contractOn: { requests: false, targets: false } });
 		expect(target.textContent).toContain('POST https://api.example.com/upload');

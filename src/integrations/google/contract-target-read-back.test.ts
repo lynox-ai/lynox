@@ -63,6 +63,10 @@ vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Re
   if (url.startsWith('https://www.googleapis.com/drive/v3/files/') && url.includes('ownedByMe')) {
     return typeof drive.body === 'string' ? new Response(drive.body, { status: drive.status }) : json(drive.body, drive.status);
   }
+  // The sheets of the file, read before a lifted write: the bound sheet is `Data`.
+  if (url.startsWith('https://sheets.googleapis.com/') && url.includes('?fields=') && method === 'GET') {
+    return json({ sheets: [{ properties: { sheetId: 0, title: 'Sheet1' } }, { properties: { sheetId: 7, title: 'Data' } }] });
+  }
   if (url.startsWith('https://sheets.googleapis.com/') && url.includes('/values/') && method === 'GET') {
     return json({ range: 'A1:B2', values: [['month', 'total'], ['Nov', '12']] });
   }
@@ -89,7 +93,7 @@ function auth(): GoogleAuth {
 
 const contract = withGrantId({
   version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
-  targets: { documents: [SHEET], calendars: [] },
+  targets: { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } },
 } satisfies CapabilityContract, 'grant-1');
 
 /** A run nobody watches: autonomous, no prompt, the workflow's reviewed contract. */
@@ -119,13 +123,16 @@ async function afterRead(over: Record<string, unknown> = {}): Promise<Agent> {
   return agent;
 }
 
+/** A call the agent would lift, with the sheet the contract binds, as the agent hands it to the check. */
+const liftedCall = { input: { action: 'write', spreadsheet_id: SHEET, range: 'Data!A1', values: [['x']] }, sheetId: 7 };
+
 describe('the check before a lifted write, stopped while Google has not answered', () => {
   it('the stop aborts the request in flight: the check ends without an answer, and nothing more is read', async () => {
     driveHangs = true;
     const tool = createSheetsTool(() => auth()) as unknown as ToolEntry;
     const stop = new AbortController();
     const from = sent.length;
-    const answer = tool.targetPrivateNow!({ kind: 'document', value: SHEET }, stop.signal);
+    const answer = tool.targetPrivateNow!({ kind: 'document', value: SHEET }, stop.signal, liftedCall);
     await vi.waitFor(() => { expect(driveReadsSince(from)).toBe(1); });
     stop.abort();
     // The request ends with the stop itself, not with the 30-second timeout of each request: within
@@ -146,7 +153,7 @@ describe('the check before a lifted write, stopped while Google has not answered
     const a = auth();
     const tool = createSheetsTool(() => a) as unknown as ToolEntry;
     const from = sent.length;
-    await expect(tool.targetPrivateNow!({ kind: 'document', value: SHEET }, AbortSignal.abort())).rejects.toThrow('stopped');
+    await expect(tool.targetPrivateNow!({ kind: 'document', value: SHEET }, AbortSignal.abort(), liftedCall)).rejects.toThrow('stopped');
     expect(a.getAccessToken).not.toHaveBeenCalled();
     expect(sent.slice(from)).toEqual([]);
   });
@@ -154,8 +161,8 @@ describe('the check before a lifted write, stopped while Google has not answered
 
 describe('a reviewed workflow that reads its fixed spreadsheet and writes it back, nobody watching', () => {
   it.each([
-    ['write', { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] }],
-    ['append', { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] }],
+    ['write', { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] }],
+    ['append', { action: 'append', spreadsheet_id: SHEET, range: 'Data!A1', values: [['Dec', '15']] }],
   ])('a %s to it is written, Drive asked at the write whether it is still private', async (_action, input) => {
     const agent = await afterRead();
     const from = sent.length;
@@ -174,7 +181,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const agent = await afterRead();
     drive = { status: 200, body: { ...ownPrivate().body, shared: true } };
     const from = sent.length;
-    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
     expect(String(result.content)).toBe(NOT_LIFTED);
@@ -185,7 +192,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const agent = await afterRead();
     revisions = { status: 200, body: { revisions: [{ id: '1', published: false }, { id: '2', published: true }] } };
     const from = sent.length;
-    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'Data!A1', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(sent.slice(from).filter((r) => r.url.includes('/revisions?'))).toHaveLength(1);
     expect(String(result.content)).toBe(NOT_LIFTED);
@@ -196,7 +203,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const agent = await afterRead();
     revisions = { status: 403, body: {} };
     const from = sent.length;
-    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(String(result.content)).toBe(NOT_LIFTED);
     expect(writesSince(from)).toEqual([]);
@@ -206,7 +213,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const agent = await afterRead();
     drive = { status: 200, body: { ...ownPrivate().body, ownedByMe: false } };
     const from = sent.length;
-    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'Data!A1', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
     expect(String(result.content)).toBe(NOT_LIFTED);
@@ -221,7 +228,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const agent = await afterRead();
     drive = answer;
     const from = sent.length;
-    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
     expect(String(result.content)).toBe(NOT_LIFTED);
@@ -240,7 +247,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
   it('a write with a field the lifted form does not take is not lifted: the guard refuses it, and Drive is not asked', async () => {
     const agent = await afterRead();
     const from = sent.length;
-    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']], value_input_option: 'USER_ENTERED' });
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']], value_input_option: 'USER_ENTERED' });
     expect(result.is_error).toBe(true);
     // Refused by the guard as any write nobody can be asked about, not by the read-back check.
     expect(String(result.content)).toBe('Permission denied (non-interactive): google_sheets');
@@ -260,7 +267,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     it('CONTROL: still private, it is written, and Drive was asked at the write', async () => {
       const agent = taintedRun();
       const from = sent.length;
-      const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'A1', values: [['Dec', '15']] });
+      const result = await call(agent, { action: 'append', spreadsheet_id: SHEET, range: 'Data!A1', values: [['Dec', '15']] });
       expect(result.is_error, String(result.content)).not.toBe(true);
       expect(driveReadsSince(from)).toBe(1);
       expect(writesSince(from).length).toBe(1);
@@ -273,7 +280,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
       const agent = taintedRun();
       change();
       const from = sent.length;
-      const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+      const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] });
       expect(result.is_error).toBe(true);
       expect(driveReadsSince(from)).toBe(1);
       expect(String(result.content)).toBe(NOT_LIFTED);
@@ -286,7 +293,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     const agent = await afterRead({ promptUser: async (q: unknown, o?: string[]) => { const t = flattenPrompt(q as Parameters<typeof flattenPrompt>[0]); asked.push(t); return /lynox read the spreadsheet/.test(t) ? 'deny' : (o?.[0] ?? 'allow'); } });
     drive = { status: 200, body: { ...ownPrivate().body, shared: true } };
     const from = sent.length;
-    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] });
     expect(asked.filter((t) => /lynox read the spreadsheet/.test(t))).toHaveLength(1);
     expect(result.is_error).toBe(true);
     expect(driveReadsSince(from)).toBe(1);
@@ -297,7 +304,7 @@ describe('a reviewed workflow that reads its fixed spreadsheet and writes it bac
     process.env[ENV] = '0';
     const agent = await afterRead();
     const from = sent.length;
-    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'A3:B3', values: [['Dec', '15']] });
+    const result = await call(agent, { action: 'write', spreadsheet_id: SHEET, range: 'Data!A3:B3', values: [['Dec', '15']] });
     expect(result.is_error).toBe(true);
     expect(writesSince(from)).toEqual([]);
   });

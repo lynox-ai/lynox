@@ -51,7 +51,7 @@ async function openDialog(switches: { grantEnabled: boolean; targetsEnabled: boo
 			return new Response(JSON.stringify({
 				tuples: [], boundParams: {}, binding: 'keyed', checksum: 'c1',
 				targets: [
-					{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid' },
+					{ kind: 'document', id: SHEET, name: 'Monthly numbers', owner: 'owner@example.invalid', sheet: 'Data' },
 					{ kind: 'calendar', id: CAL, name: 'Team plan', owner: 'owner@example.invalid' },
 				],
 			}), { status: 200 });
@@ -109,15 +109,26 @@ describe('the fixed targets of a grant', () => {
 		await settle();
 		expect(target.querySelector('[data-grant-targets]')).not.toBeNull();
 		expect(target.textContent).not.toContain(t('workflow_library.grant_host'));
-		type(textareaLabelled('workflow_library.grant_documents'), `${SHEET}\n\n`);
+		type(textareaLabelled('workflow_library.grant_documents'), `${SHEET}#gid=7\n\n`);
 		type(textareaLabelled('workflow_library.grant_calendars'), ` ${CAL} `);
 		[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('workflow_library.grant_preview'))!.click();
 		await settle();
 		expect(previewBodies).toHaveLength(1);
-		expect(previewBodies[0]).toEqual({ targets: { documents: [SHEET], calendars: [CAL] }, scheduleCron: '0 9 * * *' });
+		expect(previewBodies[0]).toEqual({ targets: { documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: 7 } }, scheduleCron: '0 9 * * *' });
 	});
 
-	it('shows each target by name and owner, with its ID', async () => {
+	it('takes the link of a sheet\'s tab as the spreadsheet and its sheet, and sends a line without a sheet without one', async () => {
+		const OTHER = 'OtherSheet_0123456789abc';
+		await openDialog({ grantEnabled: false, targetsEnabled: true });
+		toggleGrant();
+		await settle();
+		type(textareaLabelled('workflow_library.grant_documents'), `https://docs.google.com/spreadsheets/d/${SHEET}/edit?usp=sharing#gid=4321\n${OTHER}`);
+		[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('workflow_library.grant_preview'))!.click();
+		await settle();
+		expect(previewBodies[0]).toEqual({ targets: { documents: [SHEET, OTHER], calendars: [], sheets: { [SHEET]: 4321 } }, scheduleCron: '0 9 * * *' });
+	});
+
+	it('shows each target by name and owner, a spreadsheet with its sheet, and the ID', async () => {
 		await openDialog({ grantEnabled: false, targetsEnabled: true });
 		toggleGrant();
 		await settle();
@@ -126,7 +137,7 @@ describe('the fixed targets of a grant', () => {
 		await settle();
 		const rows = [...target.querySelectorAll<HTMLElement>('[data-grant-target-row]')].map((r) => r.textContent?.replace(/\s+/g, ' ').trim());
 		expect(rows).toEqual([
-			`${t('workflow_library.grant_target_document')}: Monthly numbers · owner@example.invalid ${SHEET}`,
+			`${t('workflow_library.grant_target_document')}: Monthly numbers · owner@example.invalid ${t('workflow_library.grant_target_sheet')}: Data ${SHEET}`,
 			`${t('workflow_library.grant_target_calendar')}: Team plan · owner@example.invalid ${CAL}`,
 		]);
 		// No empty request list above the targets.
@@ -140,7 +151,7 @@ describe('the fixed targets of a grant', () => {
 		type(textareaLabelled('workflow_library.grant_documents'), SHEET);
 		[...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === t('workflow_library.grant_preview'))!.click();
 		await settle();
-		expect(previewBodies[0]).toEqual({ targets: { documents: [SHEET], calendars: [] }, scheduleCron: '0 9 * * *' });
+		expect(previewBodies[0]).toEqual({ targets: { documents: [SHEET], calendars: [], sheets: {} }, scheduleCron: '0 9 * * *' });
 	});
 
 	it('CONTROL: with only the grant switch on there is no targets part, and the request part is sent as before', async () => {
@@ -154,11 +165,21 @@ describe('the fixed targets of a grant', () => {
 	});
 
 	it('lists the targets of a stored contract that grants no request, instead of saying it grants nothing', async () => {
-		const contract = { version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: [SHEET], calendars: [CAL] } };
+		const contract = { version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: 7 } } };
 		await openDialog({ grantEnabled: false, targetsEnabled: false }, wf({ capabilityContract: contract }));
 		expect(target.querySelector('[data-testid="schedule-contract-none"]')).toBeNull();
 		const listed = [...target.querySelectorAll<HTMLElement>('[data-contract-target]')].map((l) => l.textContent?.trim());
 		expect(listed).toEqual([`${t('workflow_library.grant_target_document')}: ${SHEET}`, `${t('workflow_library.grant_target_calendar')}: ${CAL}`]);
+		expect(target.querySelector('[data-contract-target-no-sheet]')).toBeNull();
+	});
+
+	it('says of a stored spreadsheet without a sheet that the grant does not apply to it, runs ask before writing, and it needs scheduling again with the sheet\'s link', async () => {
+		const contract = { version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {}, targets: { documents: [SHEET], calendars: [CAL] } };
+		await openDialog({ grantEnabled: false, targetsEnabled: true }, wf({ capabilityContract: contract }));
+		const notes = [...target.querySelectorAll<HTMLElement>('[data-contract-target-no-sheet]')];
+		expect(notes).toHaveLength(1);
+		expect(notes[0]!.closest('[data-contract-target]')?.getAttribute('data-contract-target')).toBe('document');
+		expect(notes[0]!.textContent?.trim()).toBe('Gilt für diese Tabelle nicht, weil kein Blatt genannt ist: Läufe fragen vor dem Schreiben in sie nach. Plane den Workflow neu und gib dabei den Link des Blatts an.');
 	});
 
 	const stored = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['api.example.com'], pathPatterns: ['/v1/reports'], paramConstraints: {}, targets: { documents: [SHEET], calendars: [] } };
