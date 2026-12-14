@@ -1429,19 +1429,92 @@ interface WriteRequestReading {
   readonly toolCall: boolean;
 }
 
-/** A JSON-RPC request with the method `tools/call`, alone or as an element of a batch. */
-function callsMcpTool(json: unknown): boolean {
-  const one = (value: unknown): boolean => isObjectValue(value) && Object.hasOwn(value, 'jsonrpc')
-    && typeof value['method'] === 'string' && value['method'].trim().toLowerCase() === 'tools/call';
-  return Array.isArray(json) ? json.some(one) : one(json);
-}
 /**
- * Whether a body that was not parsed names `tools/call`, read with its JSON string escapes
- * resolved (`\uXXXX`, and a backslash before any other character), as a lenient server decodes it.
+ * The text of a body as a server that detects JSON's encoding reads it: UTF-32 or UTF-16 by a byte
+ * order mark or by the NUL bytes among its first bytes, otherwise UTF-8 (without a byte order
+ * mark). The body leaves as UTF-8, so text written with NUL between its characters arrives as
+ * UTF-16 or UTF-32.
+ */
+function decodedJsonText(text: string): string {
+  const bytes = Buffer.from(text, 'utf8');
+  const at = (i: number): number => bytes[i] ?? -1;
+  const utf32 = (from: number, bigEndian: boolean): string => {
+    let out = '';
+    for (let i = from; i + 3 < bytes.length; i += 4) {
+      const code = bigEndian ? bytes.readUInt32BE(i) : bytes.readUInt32LE(i);
+      out += code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    }
+    return out;
+  };
+  const utf16 = (from: number, bigEndian: boolean): string => {
+    const even = Buffer.from(bytes.subarray(from, from + ((bytes.length - from) & ~1)));
+    return (bigEndian ? even.swap16() : even).toString('utf16le');
+  };
+  if (at(0) === 0 && at(1) === 0 && at(2) === 0xfe && at(3) === 0xff) return utf32(4, true);
+  if (at(0) === 0xff && at(1) === 0xfe && at(2) === 0 && at(3) === 0) return utf32(4, false);
+  if (at(0) === 0xfe && at(1) === 0xff) return utf16(2, true);
+  if (at(0) === 0xff && at(1) === 0xfe) return utf16(2, false);
+  if (at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf) return text.slice(1);
+  if (bytes.length >= 4) {
+    if (at(0) === 0) return at(1) !== 0 ? utf16(0, true) : utf32(0, true);
+    if (at(1) === 0) return at(2) !== 0 || at(3) !== 0 ? utf16(0, false) : utf32(0, false);
+  } else if (bytes.length === 2) {
+    if (at(0) === 0) return utf16(0, true);
+    if (at(1) === 0) return utf16(0, false);
+  }
+  return text;
+}
+
+/** A JSON string token, whole: on text that parses as JSON, matched from the start, these align. */
+const JSON_STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
+
+/**
+ * Whether JSON that parses calls a tool: a key spelled `jsonrpc` in any case, and a key spelled
+ * `method` in any case whose value is `tools/call` in any case. Every key counts, a repeated one
+ * and one at any depth too, since a server may keep a repeated key's first value or match a key
+ * without regard to case; a batch is covered with it.
+ */
+function jsonCallsTool(json: string): boolean {
+  let rpc = false;
+  const methods: string[] = [];
+  const tokens = [...json.matchAll(JSON_STRING_TOKEN)];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const colonAt = /\s*:\s*/y;
+    colonAt.lastIndex = token.index + token[0].length;
+    const colon = colonAt.exec(json);
+    if (colon === null) continue;
+    const key = (JSON.parse(token[0]) as string).toLowerCase();
+    if (key === 'jsonrpc') rpc = true;
+    const next = tokens[i + 1];
+    if (key === 'method' && next !== undefined && next.index === token.index + token[0].length + colon[0].length) {
+      methods.push(JSON.parse(next[0]) as string);
+    }
+  }
+  return rpc && methods.some((method) => method.trim().toLowerCase() === 'tools/call');
+}
+
+/**
+ * Whether a body that does not parse names `tools/call`: its NUL bytes dropped and its JSON string
+ * escapes resolved (`\uXXXX`, and a backslash before any other character), as a lenient server
+ * decodes it. In doubt, a body that names it is held.
  */
 function namesToolCall(text: string): boolean {
-  const unescaped = text.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(.)/gs, '$1');
+  const unescaped = text.replace(/\0/g, '').replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(.)/gs, '$1');
   return /tools\/call/i.test(unescaped);
+}
+
+/**
+ * Whether a body calls a tool of an MCP server ({@link WriteRequestReading.toolCall}), read as sent
+ * and as decoded by its encoding: JSON that parses by its keys, other text by what it names.
+ */
+function bodyCallsTool(text: string): boolean {
+  for (const candidate of new Set([text, decodedJsonText(text)])) {
+    let parses = true;
+    try { JSON.parse(candidate); } catch { parses = false; }
+    if (parses ? jsonCallsTool(candidate) : namesToolCall(candidate)) return true;
+  }
+  return false;
 }
 
 /**
@@ -1554,12 +1627,12 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
     const large = text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES;
     let parses = false;
+    toolCall ||= bodyCallsTool(text);
     if (!large || jsonAlone) {
       try { jsonBodies.push(JSON.parse(text) as unknown); parses = true; } catch { /* not JSON: read as a form below */ }
     }
     // Declared as JSON alone and parsing as JSON: no server here reads it as a form.
     if (jsonAlone && parses) continue;
-    if (!parses) toolCall ||= namesToolCall(text);
     if (large) { everyField = true; routeUnread = true; partUnread ||= declaredMultipart; continue; }
     for (const params of queryReadings(text)) readNamed(params, phpReadsForm);
     const parts = mayBeMultipart ? multipartParts(text, declaredMultipart ? types : null) : { names: [], unread: false };
@@ -1575,7 +1648,6 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
   }
   for (const json of jsonBodies) for (const name of jsonFieldNames(json)) fields.add(name);
   for (const json of jsonBodies) metaValues.push(...jsonMetaValues(json));
-  for (const json of jsonBodies) toolCall ||= callsMcpTool(json);
   // Only a request that may reach WordPress is unclear for these reasons: elsewhere a `+` or `;`
   // in a path is plain data, and a write there keeps its grant.
   // A path that does not normalize cleanly is read every way a server may decode it: WordPress

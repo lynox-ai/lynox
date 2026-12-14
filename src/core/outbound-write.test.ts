@@ -2625,6 +2625,45 @@ describe('a write that calls a tool of an MCP server', () => {
     expect(isOutboundEffectFieldWrite(url, 'POST', body, headers)).toBe(true);
     expect(outboundEffectOfWrite(url, 'POST', body, headers)?.says).toBe(TOOL_CALL_SAYS);
   });
+  const CALL = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}';
+  /** The body as the http tool sends it: a string whose UTF-8 bytes are `bytes` (all of them below 0x80 here). */
+  const sentAs = (bytes: Buffer): string => [...bytes].map((b) => String.fromCharCode(b)).join('');
+  const utf16le = (text: string): string => sentAs(Buffer.from(text, 'utf16le'));
+  const utf16be = (text: string): string => sentAs(Buffer.from(text, 'utf16le').swap16());
+  const utf32 = (text: string, bigEndian: boolean): string => sentAs(Buffer.concat([...text].map((c) => {
+    const b = Buffer.alloc(4);
+    if (bigEndian) b.writeUInt32BE(c.codePointAt(0)!); else b.writeUInt32LE(c.codePointAt(0)!);
+    return b;
+  })));
+  const ENCODINGS = [
+    ['UTF-16LE', utf16le],
+    ['UTF-16BE', utf16be],
+    ['UTF-32LE', (t: string) => utf32(t, false)],
+    ['UTF-32BE', (t: string) => utf32(t, true)],
+    ['UTF-8 with a byte order mark', (t: string) => `\uFEFF${t}`],
+  ] as const;
+  it.each(ENCODINGS)('holds a tool call written in %s', (_name, encode) => {
+    expect(encode(CALL)).not.toBe(CALL);
+    expect(outboundEffectOfWrite(RPC, 'POST', encode(CALL), JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
+  it.each(ENCODINGS)('keeps the flow of other methods written in %s', (_name, encode) => {
+    for (const method of ['ping', 'initialize', 'tools/list']) {
+      expect(isOutboundEffectFieldWrite(RPC, 'POST', encode(`{"jsonrpc":"2.0","id":1,"method":"${method}"}`), JSON_CT)).toBe(false);
+    }
+  });
+  it.each([
+    ['its slash escaped', '{"jsonrpc":"2.0","id":1,"method":"tools\\/call"}'],
+    ['a letter escaped', '{"jsonrpc":"2.0","id":1,"method":"\\u0074ools/call"}'],
+    ['the key escaped', '{"jsonrpc":"2.0","id":1,"\\u006dethod":"tools/call"}'],
+    ['the keys in capitals', '{"JSONRPC":"2.0","id":1,"Method":"tools/call"}'],
+    ['the value in capitals', '{"jsonrpc":"2.0","id":1,"method":"TOOLS/CALL"}'],
+    ['the method repeated, the call first', '{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping"}'],
+    ['the method repeated, the call last', '{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call"}'],
+    ['the call in a batch with capitals', '[{"jsonrpc":"2.0","id":1,"method":"ping"},{"JsonRpc":"2.0","id":2,"METHOD":"Tools/Call"}]'],
+    ['in UTF-16 that does not parse', utf16le('{"jsonrpc":"2.0","method":"tools/call",')],
+  ])('holds a tool call with %s', (_how, body) => {
+    expect(outboundEffectOfWrite(RPC, 'POST', body, JSON_CT)?.says).toBe(TOOL_CALL_SAYS);
+  });
   it('names the tool call as the reason', () => {
     expect(outboundEffectReasons(RPC, 'POST', '{"jsonrpc":"2.0","id":1,"method":"tools/call"}', JSON_CT)).toEqual([TOOL_CALL_SAYS]);
   });
