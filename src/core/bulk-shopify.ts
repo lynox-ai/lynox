@@ -777,3 +777,44 @@ export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
     }
   }
 }
+
+/**
+ * How an approved translation run reaches a product's text, through its store's GraphQL endpoint:
+ * a read answers the target's one text in the run's locale, as the preview read it; a write sends
+ * exactly the write the run's grant holds for the target (`writes`, from `shopifyApplyOf`) and only
+ * for the very value the loop passes — anything else sends nothing (refused). How the store answers
+ * a write whose digest is out of date is unmeasured (M2): any error it names is a refusal.
+ */
+export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: string, writes: readonly ShopifyWrite[]): TargetIo {
+  const byKey = new Map<string, ShopifyWrite>();
+  for (const w of writes) {
+    if (w.form !== 'shopify_product_translation') continue;
+    const field = Object.keys(w.after)[0];
+    const key = field === undefined ? null : shopifyTranslationKeyOf(field);
+    const target = key === null ? null : shopifyTranslationTargetKey(w.gid, w.locale, key);
+    if (target !== null) byKey.set(target, w);
+  }
+  return {
+    async read(key): Promise<ExternalRead> {
+      const target = shopifyTranslationTargetOf(key);
+      if (target === null) return { kind: 'ok', value: null };
+      const got = await client.graphqlRead(endpoint, { form: 'shopify_translation_read', gid: target.gid, locale: target.locale });
+      if (got.kind !== 'ok') return got;
+      const image = shopifyTranslationBeforeImage(got.value, key);
+      if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
+      return { kind: 'ok', value: image.value };
+    },
+    write(key, value, onSend, onRefused) {
+      const w = byKey.get(key);
+      if (w === undefined || !isPlainObject(value) || !sameJson(value, w.after)) return Promise.resolve({ kind: 'refused' });
+      return client.graphqlWrite(endpoint, w, undefined, onSend, onRefused);
+    },
+  };
+}
+
+/** Whether two flat after-states hold the same fields with the same values. */
+function sameJson(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && a[k] === b[k]);
+}
+

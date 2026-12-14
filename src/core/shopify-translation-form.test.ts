@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { shopifyReadRequest, shopifyTranslationReadBodies, shopifyTranslationTargetKey, shopifyTranslationReadBody, shopifyTranslationRegisterBody, shopifyTranslationRemoveBody, shopifyShopLocalesReadBody, shopifyWriteRequest } from './shopify-graphql.js';
-import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, shopifyTranslationBeforeImage, shopifyTranslationListItems, translationWriteAccess } from './bulk-shopify.js';
+import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, shopifyTranslationBeforeImage, shopifyTranslationListItems, shopifyTranslationTargetIo, translationWriteAccess } from './bulk-shopify.js';
 import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
@@ -55,12 +55,47 @@ describe('the translation form, before it is wired', () => {
     expect(isMeasuredShopifyWrite('shopify_product_translation', { tr_title: 'Titre' })).toBe(false);
   });
 
-  it('is granted nothing on an apply: not its write, not a read standing in for its own', () => {
+  it('is granted no product read standing in for its own on an apply', () => {
     expect(() => withShopifyApply(base, HOST, { form: 'shopify_product_translation', reads: [P1], writes: [] })).toThrow(/can write/);
     expect(() => withShopifyApply(base, HOST, {
       form: 'shopify_product_translation', reads: [P1],
       writes: [{ form: 'shopify_product_translation', op: 'register', gid: P1, after: { tr_title: 'Titre' }, locale: 'fr', digests: { tr_title: D1 } }],
     })).toThrow(/can write/);
+  });
+});
+
+describe('the apply of a translation run', () => {
+  const T1 = `${P1}#fr/title`;
+  const register = { form: 'shopify_product_translation', op: 'register', gid: P1, after: { tr_title: 'Titre' }, locale: 'fr', digests: { tr_title: D1 } } as const;
+  const remove = { form: 'shopify_product_translation', op: 'remove', gid: P1, after: { tr_meta_title: null }, locale: 'fr' } as const;
+  const sends = (c: CapabilityContract, body: string | null): boolean =>
+    body !== null && contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, c);
+
+  it('is granted its reads and exactly its writes, each with its value, locale and digest', () => {
+    const c = withShopifyApply(base, HOST, { form: 'shopify_product_translation', reads: [T1, `${P1}#fr/meta_title`], writes: [register, remove] });
+    expect(sends(c, shopifyShopLocalesReadBody())).toBe(true);
+    expect(sends(c, shopifyTranslationReadBody(P1, 'fr'))).toBe(true);
+    expect(sends(c, shopifyTranslationRegisterBody(P1, { tr_title: 'Titre' }, 'fr', { tr_title: D1 }))).toBe(true);
+    expect(sends(c, shopifyTranslationRemoveBody(P1, { tr_meta_title: null }, 'fr'))).toBe(true);
+    expect(sends(c, shopifyTranslationRegisterBody(P1, { tr_title: 'Autre' }, 'fr', { tr_title: D1 }))).toBe(false);
+    expect(sends(c, shopifyTranslationRegisterBody(P1, { tr_title: 'Titre' }, 'it', { tr_title: D1 }))).toBe(false);
+    expect(sends(c, shopifyTranslationRegisterBody(P1, { tr_title: 'Titre' }, 'fr', { tr_title: 'f'.repeat(64) }))).toBe(false);
+    expect(sends(c, shopifyTranslationRemoveBody(P1, { tr_title: null }, 'fr'))).toBe(false);
+  });
+
+  it('writes only the write its grant holds for the target, and only its very value', async () => {
+    const graphqlWrite = vi.fn(() => Promise.resolve({ kind: 'ok' as const, value: {} }));
+    const graphqlRead = vi.fn(() => Promise.resolve({ kind: 'ok' as const, value: { translatableResource: { resourceId: P1, translatableContent: [{ key: 'title', digest: D1 }], translations: [] } } }));
+    const io = shopifyTranslationTargetIo({ graphqlWrite, graphqlRead } as unknown as ExternalClient, ENDPOINT, [register, remove]);
+    expect(await io.write(T1, { tr_title: 'Autre' })).toEqual({ kind: 'refused' });
+    expect(await io.write(T1, { tr_title: 'Titre', tr_meta_title: 'x' })).toEqual({ kind: 'refused' });
+    expect(await io.write(`${P1}#it/title`, { tr_title: 'Titre' })).toEqual({ kind: 'refused' });
+    expect(graphqlWrite).not.toHaveBeenCalled();
+    await io.write(T1, { tr_title: 'Titre' });
+    await io.write(`${P1}#fr/meta_title`, { tr_meta_title: null });
+    expect(graphqlWrite.mock.calls.map((c) => (c as unknown[])[1])).toEqual([register, remove]);
+    expect(await io.read(T1)).toEqual({ kind: 'ok', value: { tr_title: null } });
+    expect(graphqlRead).toHaveBeenCalledWith(ENDPOINT, { form: 'shopify_translation_read', gid: P1, locale: 'fr' });
   });
 });
 

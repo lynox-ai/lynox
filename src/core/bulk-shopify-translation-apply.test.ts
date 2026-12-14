@@ -57,6 +57,17 @@ describe('a translation run in the ledger', () => {
     expect(ledger.writesTranslations(id)).toBe(true);
   });
 
+  it('grants each target\'s read and its text registered against the digest its preview read', () => {
+    const id = approved();
+    const gid = (n: number): string => `gid://shopify/Product/${String(n)}`;
+    expect(ledger.shopifyApplyOf(id)).toEqual({
+      form: 'shopify_product_translation',
+      reads: [`${gid(1)}#fr/title`, `${gid(2)}#fr/title`],
+      writes: [1, 2].map((n) => ({ form: 'shopify_product_translation', op: 'register', gid: gid(n), after: { tr_title: 'Titre' }, locale: 'fr', digests: { tr_title: 'a'.repeat(64) } })),
+      markupRuleChanged: false,
+    });
+  });
+
   it('halts before a writer is built, with every scope granted and the current text confirmed', async () => {
     const id = approved();
     const writerFor = vi.fn(() => null);

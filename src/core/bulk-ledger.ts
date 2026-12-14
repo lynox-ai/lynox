@@ -31,7 +31,8 @@ import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput,
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
-import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -3724,6 +3725,39 @@ export class BulkLedger {
    * is an undo target whose source write was not read back: no digest guards a write there, and
    * it is listed as `unguarded`, which the apply counts as a conflict.
    */
+  /**
+   * What a translation run may send: each target's read, and for each target to change, its one
+   * text — registered against the digest its read found for the text translated, or removed where
+   * the after-state leaves no translation (an undo of a text that had none). A target whose key is
+   * no translation target grants nothing for the run; one whose text or digest does not fit is left
+   * out, so its write is refused before it is sent and the apply halts (`contract`).
+   */
+  private shopifyTranslationApplyOf(runId: string): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT target_key, change, before, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null }[];
+    const reads: string[] = [];
+    const writes: ShopifyWrite[] = [];
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      const target = shopifyTranslationTargetOf(key);
+      if (target === null) return null;
+      reads.push(key);
+      if (r.change !== 'update' || r.after_planned === null || r.before === null) continue;
+      const after = this.parsedObject(r.after_planned);
+      const before = JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const field = shopifyTranslationField(target.key);
+      if (after === undefined || before.absent || Object.keys(after).length !== 1 || !Object.hasOwn(after, field)) continue;
+      const value = after[field];
+      const digest = before.digests?.[field];
+      if (value === null) writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
+      else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
+        writes.push({ form: 'shopify_product_translation', op: 'register', gid: target.gid, after: { [field]: value }, locale: target.locale, digests: { [field]: digest } });
+      }
+    }
+    return { form: 'shopify_product_translation', reads, writes, markupRuleChanged: false };
+  }
+
   private shopifyMetafieldApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean; metafields: { fields: string[]; unguarded: string[] } } | null {
     const types = this.metafieldTypesOfRow(run);
     if (types === null) return null;
@@ -4800,8 +4834,8 @@ export class BulkLedger {
     switch (form) {
       case null: return null;
       case 'shopify_product_metafields': return this.shopifyMetafieldApplyOf(runId, run);
-      // Not wired yet: a translation run grants nothing, so its apply halts (`contract`) before anything is sent.
-      case 'shopify_product_translation': return null;
+      // Its writes are granted here; its apply still halts before them (`translationWriteAccess`, bulk-apply.ts).
+      case 'shopify_product_translation': return this.shopifyTranslationApplyOf(runId);
       case 'shopify_media_alt': gidNumber = mediaImageGidNumber; break;
       case 'shopify_product': gidNumber = productGidNumber; break;
     }
