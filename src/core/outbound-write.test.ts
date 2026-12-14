@@ -2787,6 +2787,8 @@ describe('the classic checkout', () => {
     ['the checkout\'s wc-ajax request named twice', `${SHOP}/?wc-ajax=update_order_review&wc-ajax=checkout`, 'payment_method=cod', FORM],
     ['a wc-ajax request whose action WordPress may clean into the checkout', `${SHOP}/?wc-ajax=check%2541out`, 'payment_method=cod', FORM],
     ['the checkout\'s wc-ajax request with an escaped name', `${SHOP}/?wc%2Dajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s wc-ajax request in a query a server reads in the path', `${SHOP}/%3Fwc%25u002dajax=checkout`, 'payment_method=cod', FORM],
+    ['the checkout\'s admin-ajax action in a query a server reads in the path', `${SHOP}/wp-admin/admin-ajax.php%3Faction=woocommerce%25u005fcheckout`, 'payment_method=cod', FORM],
     ['the checkout\'s admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_checkout&payment_method=cod', FORM],
     ['the checkout\'s admin-ajax action in the query', `${SHOP}/wp-admin/admin-ajax.php?action=woocommerce_checkout`, 'payment_method=cod', FORM],
     ['the pay form of an order awaiting payment', `${SHOP}/checkout/order-pay/12/?pay_for_order=true&key=wc_order_x`, 'woocommerce_pay=1&payment_method=bacs', FORM],
@@ -2809,6 +2811,8 @@ describe('the classic checkout', () => {
     ['another admin-ajax action', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce_update_order_review', FORM],
     ['the checkout page\'s shortcode in a page', 'https://api.example.com/pages/5', '{"content":"[woocommerce_checkout]"}', JSON_CT],
     ['a field kept under another field', `${SHOP}/checkout/`, 'x[woocommerce_pay]=1', FORM],
+    ['text that only mentions the checkout', 'https://api.example.com/posts/5', '{"content":"Our WooCommerce checkout and WooCommerce.checkout page"}', JSON_CT],
+    ['the checkout\'s admin-ajax action as PHP would rename a name', `${SHOP}/wp-admin/admin-ajax.php`, 'action=woocommerce.checkout', FORM],
     ['a name that only starts like the checkout\'s', 'https://api.example.com/options', '{"woocommerce_checkout_page_id":5,"woocommerce_payments_enabled":true}', JSON_CT],
   ] as const)('keeps the flow of %s', (_how, url, body, headers) => {
     expect(outboundEffectOfWrite(url, 'POST', body, headers)).toBeNull();
@@ -2819,6 +2823,9 @@ describe('the classic checkout', () => {
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=checkout`, 'POST', 'payment_method=cod', FORM)).toEqual([STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread]);
     // CONTROL: the same request without the checkout gives none.
     expect(outboundEffectReasons(`${SHOP}/?wc-ajax=update_order_review`, 'POST', 'payment_method=cod', FORM)).toEqual([]);
+  });
+  it('names a URL that is not read by its route, never by the checkout', () => {
+    expect(outboundEffectOfWrite('http://[x', 'POST', 'x=1', FORM)).toEqual({ field: null, effect: 'data_to_third_party', says: UNCLEAR_SAYS.route });
   });
   it('keeps the flow of a read', () => {
     expect(outboundEffectOfWrite(`${SHOP}/?wc-ajax=checkout`, 'GET', undefined, FORM)).toBeNull();

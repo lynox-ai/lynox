@@ -1603,7 +1603,7 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\
  */
 export function readWriteRequest(url: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>): WriteRequestReading {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: true }; }
+  try { parsed = new URL(url); } catch { return { host: '', routes: [], ambiguous: true, unclear: true, unclearWhy: 'route', fields: new Set(), everyField: true, metaValues: [], toolCall: false, classicCheckout: false }; }
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   let decoded: string;
   try { decoded = decodeURIComponent(parsed.pathname); } catch { decoded = parsed.pathname; }
@@ -1723,15 +1723,16 @@ const LEGACY_API_WORD = new RegExp(escapedWord('wc-api'), 'i');
 /**
  * A word as a pattern that reads each of its characters as written or escaped (`%2d`, `%252d`,
  * `%u002d`, `-`), a letter in either case; an `_` also as each character PHP turns into one
- * in a field name (`.`, a space, `+` for a space in a form, `[`), each as written or escaped.
+ * in a field name (`.`, a space, `+` for a space in a form, `[`), each as written or escaped,
+ * unless `renamed` is false: a value is not renamed.
  */
-function escapedWord(word: string): string {
+function escapedWord(word: string, renamed = true): string {
   const escaped = (chars: readonly string[]): string => {
     // A letter escaped in either case: `%41` is `A`.
     const hex = `(?:${[...new Set(chars.flatMap((c) => [c, c.toUpperCase()]))].map((l) => l.charCodeAt(0).toString(16).padStart(2, '0')).join('|')})`;
     return `%(?:25)*${hex}|%u00${hex}|\\\\u00${hex}`;
   };
-  return [...word].map((c) => (c === '_'
+  return [...word].map((c) => (c === '_' && renamed
     ? `(?:[_. +[]|${escaped(['_', '.', ' ', '+', '['])})`
     : `(?:${c.replace(/[-.]/g, '\\$&')}|${escaped([c])})`)).join('');
 }
@@ -1739,14 +1740,15 @@ function escapedWord(word: string): string {
 /**
  * The names of WooCommerce's classic checkout ({@link WriteRequestReading.classicCheckout}) in a
  * URL or a body: the checkout form's fields (`woocommerce_checkout_place_order`,
- * `woocommerce_checkout_update_totals`), the checkout's admin-ajax action (`woocommerce_checkout`)
- * and the pay form's field (`woocommerce_pay`), each as a whole name, and not where it is the key
+ * `woocommerce_checkout_update_totals`), the checkout's admin-ajax action (`woocommerce_checkout`,
+ * a value, so only with its `_`) and the pay form's field (`woocommerce_pay`), each as a whole
+ * name, and not where it is the key
  * inside a bracket (`x[woocommerce_pay]`), which PHP keeps under another field. Read as
  * {@link LEGACY_API_WORD} is: the request is not taken apart, so a value that only mentions one
  * counts too.
  */
 const CLASSIC_CHECKOUT_WORD = new RegExp(
-  `(?<!\\[)(?:${escapedWord('woocommerce_checkout')}(?:${escapedWord('_place_order')}|${escapedWord('_update_totals')})?|${escapedWord('woocommerce_pay')})(?![a-z0-9_])`,
+  `(?<!\\[)(?:${escapedWord('woocommerce_checkout', false)}|${escapedWord('woocommerce_checkout')}(?:${escapedWord('_place_order')}|${escapedWord('_update_totals')})|${escapedWord('woocommerce_pay')})(?![a-z0-9_])`,
   'i',
 );
 const WC_AJAX_WORD = new RegExp(escapedWord('wc-ajax'), 'i');
@@ -1755,15 +1757,18 @@ const PLAIN_WC_AJAX = /^[a-z0-9_-]+$/;
 
 /**
  * Whether a request may run WooCommerce's classic checkout, on any host and path: it names one of
- * {@link CLASSIC_CHECKOUT_WORD} anywhere in its URL or a body; or it names `wc-ajax` in its URL and
+ * {@link CLASSIC_CHECKOUT_WORD} anywhere in its URL, a query string a server may read in it, or a
+ * body; or it names `wc-ajax` in one of those parts of its URL and
  * a query a server reads gives that key a value that is the checkout, or one that is not plain,
  * which WordPress may clean into the checkout. A query not read counts as the checkout.
  */
 function namesClassicCheckout(url: string, parsed: URL, body: BodyReadings | undefined): boolean {
-  if (CLASSIC_CHECKOUT_WORD.test(url) || CLASSIC_CHECKOUT_WORD.test(parsed.href)) return true;
+  const searches = urlQueryStrings(url);
+  const urlTexts = [url, parsed.href, ...searches];
+  if (urlTexts.some((text) => CLASSIC_CHECKOUT_WORD.test(text))) return true;
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) if (CLASSIC_CHECKOUT_WORD.test(text)) return true;
-  if (!WC_AJAX_WORD.test(url) && !WC_AJAX_WORD.test(parsed.href)) return false;
-  for (const search of urlQueryStrings(url)) {
+  if (!urlTexts.some((text) => WC_AJAX_WORD.test(text))) return false;
+  for (const search of searches) {
     if (search === UNREAD_QUERY) return true;
     for (const params of queryReadings(search)) {
       for (const [key, value] of params) {
