@@ -1,27 +1,266 @@
 # Changelog
 
-## Unreleased
+## 2.22.0 — 2026-12-14
+
+This release lets bulk runs on a Shopify store write a product's own
+metafields, try a change on a few products by title, and adds Brave as a web
+search backend. Bulk runs move to their own Automation section and name
+products and fields as the shop does. After outside content has entered a
+conversation, shell commands and writes to a Google file it read are asked
+about first, and a schedule set up there reads without asking only from the
+sites its owner confirmed. More WooCommerce and WordPress writes that reach
+other people are held, and people with access see less of chats they may not
+read.
+
+### Added
+
+- Bulk runs on a Shopify store can write a product's own metafields, with the
+  same approval, history and undo as the other write forms. Each field's
+  definition is read first and its type is pinned into the approval; a run
+  halts and says so if a definition changes. A metafield run can carry a judge
+  that decides each product's text metafields from that product's own data,
+  and the owner approves the preview before anything is written. (#3205,
+  #3248)
+- A Shopify bulk run can be planned on one to five products named by their
+  whole title, to try a change on a few products before a whole group. (#3275)
+- Bulk runs have a retention sweep: a run family idle for 90 days has its
+  targets, values and rule emptied. It is behind
+  `LYNOX_FEATURE_BULK_RETENTION` and off by default. A run that may still
+  write no longer holds its family for good, and an act on a run emptied in
+  the meantime is refused under the lock. (#3033, #3233, #3242)
+- A store connection can no longer be removed in Settings: removing it has
+  to erase what lynox read from the store, so the request is refused and
+  nothing changes. On a hosted instance the note points to lynox support; on
+  a self-hosted one the data stays until a later version can erase it. That
+  erasure is built (bulk runs and their triggers stopped first, then chats,
+  run history, bulk runs, targets, host probes, audit rows, profile and
+  tokens) and stays switched off in this release. A connection is bound to
+  the shop its first connect signed for, and reconnecting it to another shop
+  is refused. (#3244, #3256, #3270, #3277)
+- The Brave Search API is available as a web search backend. Set
+  `BRAVE_SEARCH_API_KEY` (or enter the key in Settings); optional
+  `LYNOX_SEARCH_COUNTRY` and `LYNOX_SEARCH_LANG` narrow results. A key entered
+  in Settings takes effect after a restart. If Brave fails, search falls back
+  to a healthy SearXNG, or else to DuckDuckGo. Without a key nothing changes.
+  (#3227)
+- Web search is probed on a timer and its state is reported in the health body
+  for the uptime monitor. (#3225)
+- Claude Sonnet 5.5 can be set as `balanced_model`, and Opus 5.5 can be
+  chosen as a deep-tier model in the Anthropic catalog. No default and no
+  preset points at them; the balanced tier keeps running Sonnet 4.6 unless set
+  otherwise. (#3271, #3282, #3290)
+- With `LYNOX_FEATURE_WORKFLOW_REVIEWED_TARGETS` (off by default, set by the
+  operator), the scheduling dialog of a saved workflow can name fixed
+  spreadsheets and calendars of the connected account. That workflow's own
+  run may then write values as plain text to a named spreadsheet or add an
+  event without guests to a named calendar, also after reading outside
+  content. With `LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT` off, a stored grant
+  for requests no longer lifts a write either. (#3208, #3237)
+- The Triggers view says on a trigger's card why a background run never
+  started: a spending cap reached, too little left under a cap, other runs
+  holding the budget, no AI budget free, or a check before the start. (#3187)
+- A reminder now records whether its push was sent and why not, and shows its
+  delivery to the owner only; a reminder that reached no device no longer
+  reads as delivered. (#3154)
+- The owner's access log words what each step did ("Event created · Google
+  Calendar") and what each read returned, in German and English. A chat of a
+  person whose access ended locks its input. (#3274, #3281)
 
 ### Changed
 
 - After content from outside has entered a conversation, a write to a Google
   document or spreadsheet that the conversation read is asked about first,
-  even when the owner typed its ID or link. The question names the file by
-  its title and its ID. A helper's session and a run nobody watches refuse
-  the write; a trigger whose instruction names the file word for word may
-  still write to it. A Docs or Sheets read takes only a bare file ID, as a
-  Drive read does. (#3159)
+  even when the owner typed its ID or link. The question names the file by its
+  title and its ID. A helper's session and a run nobody watches refuse the
+  write; a trigger whose instruction names the file word for word may still
+  write to it. A Docs or Sheets read takes only a bare file ID, as a Drive
+  read does. (#3159)
+- Once a conversation has read outside content, a shell command is asked about
+  first, also after the chat is reloaded. A schedule set up in such a
+  conversation starts each run with that mark, so its shell commands wait for
+  the owner's answer. Its confirmation now lists the sites its title and
+  description name, and a plain read from those sites goes ahead without
+  asking; a read that sends its own headers or a body asks, as do other
+  reads, and a run nobody watches refuses them. A schedule set up
+  before this release has no confirmed sites; when its title or description
+  names a site, the trigger list shows "Check sites", and confirming it again
+  lets its runs read from them. (#3153, #3262)
+- On a managed plan the owner can set session, daily and monthly spending caps
+  below the plan's ceiling, as on the other tiers; an own value can only lower
+  a cap. (#3147)
+- A judged bulk run is held to a first run of at most 50 targets until its
+  verdicts were seen, and a later judged run waits until its page showed a
+  sample. A judge writes a field only as its source states it, and judge and
+  plan rule keep to facts the data holds; before, thin product data produced
+  claims such as "hochwertig" or "nachhaltig". Bulk writes are bounded by the
+  approval's expiry. (#3149, #3166, #3186, #3216, #3158)
+- Bulk runs on the Fireworks presets are judged by NVIDIA Nemotron 3 Ultra,
+  since the earlier judge model, GPT-OSS 120B, is no longer served there; it
+  is also gone from the Fireworks model picker. The judge's output budget has
+  a measured floor so the reasoning no longer cuts the verdict off. (#3223,
+  #3232)
+- Bulk runs moved from Activity & Cost to a fourth Automation section
+  (`/app/hub?section=bulk`). With bulk runs off, the tab and the chat say so
+  and point to Settings -> Tool permissions -> Bulk runs, and the chat no
+  longer offers follow-up chips that go around the switch. A bulk plan that
+  would push the unapproved runs over the cap is refused instead of silently
+  pruning an older one, and a spread line's hosts are sent a page at a time.
+  (#3229, #3269, #3273, #3197, #3181)
+- The chat steers an ordinary request to change many rows, or a few products
+  by title, to a bulk run instead of writing the rows itself, and no longer
+  promises a preview, approval or undo that no run stands behind. It also
+  tells the owner where an undo stops (a target changed since keeps its newer
+  value, an atomic undo changes nothing once one target moved). (#3258, #3260,
+  #3292)
+- A bulk run's page names things as the owner knows them: WooCommerce products
+  by title and fields as the shop's admin does ("Regulärer Preis"), data-store
+  rows by their first text column with the value a plan refused, and a data-
+  store run's table. Two products of one title are told apart, a run with
+  nothing to approve says so, and reads are worded with the product named.
+  (#3163, #3170, #3252, #3288, #3279, #3291, #3097, #2949, #3087, #3183)
+- The bulk preview prints markup names, attribute values, hidden characters
+  and box marks so that two values that differ cannot read alike (ampersands
+  as entities, hidden characters as code points, right-to-left names set
+  apart), and keeps product names whole in a column that fits a phone. (#3250,
+  #3265, #3276, #3280, #3240, #3245, #3251, #3268, #3284, #3287, #2958, #3086,
+  #3243, #2756)
+- Confirmation and approval screens read more clearly: the sender of a mail
+  shows as address and name in the language's quotation marks, an answered
+  confirmation shows its decided state, "read more" opens the box instead of
+  scrolling it and counts the same on both boxes, the inbox action is called
+  Hide, the changed-files card is titled "Review changed files" and no longer
+  covers the answer on a phone, and a trigger with an unreadable time says
+  "Datum unbekannt". (#3064, #3176, #3178, #3056, #3189, #3299, #3057, #3055,
+  #3188, #3129, #3182)
+- A workflow run keeps the first cause that ended it, runs a saved workflow
+  with the failure handling it was saved with, and starts no queued step of a
+  capped phase after a gate halt. `on_failure: notify` now runs as `continue`
+  and is no longer offered by `run_workflow`. A scheduled run executes only
+  the workflow version its stamp was checked against. (#3171, #3156, #3184,
+  #3193, #3249)
+- A 403 from a target system is reported as the host's refusal, with the
+  refused target marked, instead of as a refused credential that sends the
+  owner to reconnect. (#3235)
+- Notices of runs and reminders go to the owner's devices only, and a person
+  with access gets a fixed sentence of how a run ended, never its result. The
+  owner's test push no longer counts a helper's phone. (#3161, #3172)
+- Mistral tier slots and presets stay off while the Shopify store exchange is
+  on. Backups past the retention period are pruned by the backup taken when
+  the engine starts on a new version, keeping the newest two and those of the
+  previous version. (#3195, #3230)
+- Reminders, run states and a request for no memory are kept out of memory. A
+  thread the engine opens (a workflow's question, a failed run's report, a
+  watched page) no longer shows an invented opener in the owner's bubble.
+  (#3192, #3174)
 
 ### Fixed
 
 - A Google credential refused as revoked no longer deletes a newer token that
   a reconnect stored in the meantime, and records no revocation for a
-  connection that still lives. (#3043)
+  connection that still lives. The engine holds one Google credential for its
+  lifetime, so tools, mail and requests in flight see the same one. (#3043,
+  #3226)
 - A bulk run on an internal target whose read ended with no trigger left to
   continue it is now halted, so the owner can resume it; before, it stayed
   planned and could not be resumed. When halting a stopped bulk preview or
   judge fails, the owner still gets the fixed stop sentence, not the raw
   error. (#3185)
+- A turn that ended with only follow-up chips now gets one request for the
+  reply, also when the model wrote remarks between tool calls but no answer
+  after the last result. Chips recovered after a turn follow the language of
+  the user's message. (#3286, #3296, #3150)
+- Deleting a chat retries a cleanup step that failed after the commit; before,
+  the chat was gone, the delete answered 200 and the step never ran again. A
+  message the user stopped while it waited no longer resends when the
+  connection returns, the re-attach stream is bound to its own thread, and
+  chat stop and stream writes are placed by bubble. Deleting a chat also
+  deletes the question chats of its workflows and the debug captures of its
+  runs. (#3264, #3160, #3217, #3207, #3256)
+- "Confirm the probe and keep writing" says so when the probe is confirmed but
+  the resume meets the rate limit. A judged start that finds its run moved on
+  ends and links no run. A run that is gone says it is gone. (#3165, #3069,
+  #3046)
+- The system prompt describes web search by the current network settings, and
+  counts a plugin's tool as a way to the web; before, an agent whose only way
+  out was a plugin was told it could not open pages. (#3196, #3191)
+- A person with access no longer sees a Run now button on a plan they cannot
+  start, an ambiguous short plan id is refused on every plan edit, and a mark
+  on a plan resolves by one rule. (#3169, #3162, #3180)
+- A trigger list reads workflow origin chats once instead of per plan;
+  artifact links and a step sub-agent's answer links come from the run
+  history; an artifact's metadata is read through held handles. (#3222, #3155,
+  #3168)
+- The profile's token endpoint mark, a stored profile read, and a built-in
+  provider's profile base are kept to the provider's API. A built-in
+  provider's client secret is refused before its dialog opens instead of
+  ending in a 403. (#3164, #3175, #3088, #3204)
+- A provider's refusal of an OAuth grant starts the 14-day erasure it was
+  built for. (#3157)
+- Two log lines no longer carry run text. (#3209)
+
+### Security
+
+- An instance hosted by the lynox platform starts only on the vault key
+  delivered in the container environment. The start is stopped when
+  `LYNOX_VAULT_KEY` does not open the vault on disk, before anything is
+  written under that key; no vault opens without a key, and one key is pinned
+  when two first opens race. Operator backfill scripts check the key before a
+  store opens. (#2598, #2609, #2620, #2811)
+- More WooCommerce and WordPress writes whose effect reaches someone else are
+  held despite a grant or a remembered yes, and bulk runs cannot write them:
+  settings and payment gateways, stock fields, refunds, notes, paid orders and
+  fulfillment, store checkout and the batch route, PayPal, templates, XML-RPC,
+  blueprints, store launch, the store currency, WooCommerce.com, shop emails,
+  code installs and activations, the abilities run, MCP and mobile app sign-in
+  routes, however the request body is shaped. Held writes say why they are
+  held, to the owner and the model. A bulk run no longer writes a new
+  shortcode into a shop that runs them. (#3135, #3173, #3190, #3257, #3263,
+  #3267, #3272, #3278, #3285, #3289, #3294, #3298, #3297, #3283)
+- A person with access no longer reaches words of a chat they may not read:
+  plan words are judged by every chat that wrote the plan or its workflow,
+  runs record those chats on what they write, `save_workflow`,
+  `diagnose_workflow` and `run_workflow` judge the person first, unreadable
+  stored words are not scanned, and refused-step targets are named by kind and
+  count. A plan records who wrote its text. (#3062, #3148, #3066, #3213,
+  #3219, #3224, #3228, #3234, #3293, #3295)
+- An autonomous caller is refused every interactive workflow, and a workflow
+  written in a chat that had read outside content keeps that mark on every
+  start. (#3253, #3203)
+- `read_file` reads exactly the file the permission guard judged, and the diff
+  preview and artifact store open files from a held root without following
+  swapped links. (#3206, #3211, #3221)
+- Sheets and Docs IDs and ranges are checked before any question, a Google
+  sign-in token goes only to a Google endpoint, and a write to a Google target
+  the owner did not name shows only its mark. (#3236, #3218, #3215)
+- A judged record is framed with a nonce no value can know, run ids the
+  workflow lookup cannot carry fail closed, and write requests are read as
+  WordPress reads them. (#3238, #3246, #3254, #3259)
+- A manifest name is checked and nested pipeline lists are capped in the
+  runner. (#3151)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **85** to **97** and
+  `history.db` from **78** to **81**; `agent-memory.db` and `mail-state.db`
+  are unchanged. There is no down path. (#3033, #3062, #3066, #3148, #3149,
+  #3155, #3203, #3205, #3213, #3215, #3243, #3244, #3262, #3264, #3291)
+- An instance that goes back to 2.21.1 after 2.22.0 has run starts on the
+  upgraded files, but its data export is marked incomplete until 2.22.0 or
+  later runs again. While 2.21.1 runs, it does not read what 2.22.0 recorded
+  in new columns, such as a workflow's outside-content mark or the cap a bulk
+  run was first approved with.
+- A later 2.21.x patch, if one is released, changes no schema: a migration in
+  it would be skipped on an instance that already ran 2.22.0.
+- A schedule set up before this release in a conversation that had read
+  outside content has no confirmed sites. Its runs ask before a read from a
+  site its owner did not name, as before, and now also before every shell
+  command; a run nobody watches refuses such a read. When its title or
+  description names a site, confirm it again from the trigger list ("Check
+  sites") to let it read from those sites. (#3153, #3262)
+- `DELETE /api/api-profiles/:id` answers 409 `store_erasure_support` for a
+  store connection and keeps it. A short plan id that names more than one
+  plan is answered with 409 `ambiguous_id` on every edit and switch, for the
+  owner as for anyone with access. (#3162, #3244)
 
 ## 2.21.1 — 2026-12-09
 
