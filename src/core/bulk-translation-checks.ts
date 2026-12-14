@@ -128,7 +128,7 @@ export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
   '\u00b0': '\u00b0', grad: '\u00b0', 'degr\u00e9': '\u00b0', 'degr\u00e9s': '\u00b0', grado: '\u00b0', gradi: '\u00b0',
   t: 't', tonne: 't', tonnen: 't', tonnes: 't', tonnellata: 't', tonnellate: 't',
   in: 'in', inch: 'in', inches: 'in',
-  einheit: 'ie', einheiten: 'ie', 'unit\u00e9': 'ie', 'unit\u00e9s': 'ie', 'unit\u00e0': 'ie',
+  'unit\u00e9': 'ie', 'unit\u00e9s': 'ie', 'unit\u00e0': 'ie',
   '\u03bcl': '\u00b5l', mikroliter: '\u00b5l', microlitre: '\u00b5l', microlitres: '\u00b5l', microlitro: '\u00b5l', microlitri: '\u00b5l',
   prozent: '%', percent: '%', percento: '%', pourcent: '%',
   chilo: 'kg', chili: 'kg', hg: 'hg', etto: 'hg', etti: 'hg', lb: 'lb', lbs: 'lb', livre: 'lb', livres: 'lb', libbra: 'lb', libbre: 'lb',
@@ -158,6 +158,15 @@ export const CASED_UNITS: Readonly<Record<string, string>> = Object.freeze({
 /** A unit written before its number (`CHF 19.90`, `€ 5`), read as the unit after it would be. */
 const CURRENCY_BEFORE = new Set(['chf', 'fr', 'sfr', 'eur', 'euro', '\u20ac', 'usd', '$', 'gbp', '\u00a3']);
 
+/** The units that are a currency: one before its number is read as its unit, and a measure after
+ *  it (`CHF/kg`) is part of it. */
+const CURRENCY_UNITS = new Set(['chf', '\u20ac', '$', '\u00a3']);
+
+/** The units that scale their number: a measure of the table after one is part of the unit
+ *  (`5 mille litres`); any other word after it is what is counted (`5 Millionen Mal`). */
+const SCALE_UNITS = new Set(['e3', 'e6', 'e9']);
+const MEASURES: ReadonlySet<string> = new Set(Object.values(UNIT_WORDS));
+
 /** Signs that are a unit on their own after a number. */
 const UNIT_SIGNS = new Set(['%', '\u20ac', '$', '\u00a3', '"']);
 
@@ -167,8 +176,11 @@ const MARKS = new Set(['.', ',', '\'', '\u2019']);
 const GAPS = new Set([' ', '\u00a0', '\u202f', '\u2009']);
 /** Characters that may stand between a number and its unit, or a currency and its number. */
 const WINDOW = new Set([...GAPS, '-', '/', '(', '[']);
-/** Signs a value may carry. */
-const SIGNS = new Set(['-', '+', '\u00b1']);
+/** Signs a value may carry: the hyphen-minus, the plus, the plus-minus, the en dash French
+ *  typography writes for a minus, and the minus sign. */
+const SIGNS = new Set(['-', '+', '\u00b1', '\u2013', '\u2212']);
+/** Signs a word may stand right before: a hyphen after a word joins it (`USB-3`), these never do. */
+const DASH_SIGNS = new Set(['\u2013', '\u2212']);
 
 const isDigit = (ch: string | undefined): boolean => ch !== undefined && /^\p{Nd}$/u.test(ch);
 const isNumberChar = (ch: string | undefined): boolean => ch !== undefined && /^\p{N}$/u.test(ch);
@@ -253,10 +265,14 @@ interface NumberToken { key: string; start: number; end: number }
  * one number: a value (`1 000,50`), a value with its unit glued on (`500ml`, `500mcg`), a currency
  * and its value (`CHF19.90`), or else a word the number stands in, kept whole and compared as
  * written (`XR500`, `2x500`): never a bare number besides. The unit is the word or sign after it,
- * with at most three spaces, `-`, `/`, `(` or `[` between (`500-mg`, `60 (UI)`); a currency may
- * stand before it instead, as far away. A `-`, `+` or `±` right before a value is its sign, unless a
- * number stands before it (`10-20 cm` is two numbers); a `.` or `,` right before it is its decimal
- * mark (`,5 l` is half a litre).
+ * with any spaces and at most three of `-`, `/`, `(`, `[` between (`500-mg`, `60 (UI)`); a unit
+ * after a `/` is a measure per (`24.90/kg` is no `24.90 kg`). A currency before the number, as far
+ * away, is its unit and wins over one after it, and a measure per after a currency is part of it
+ * (`€ 12 / kg` is `12 €/kg`). A currency, or `in`, with a number right after it belongs to that
+ * number (`3 - CHF 12`, `2-in-1`). A scale word takes the measure after it along (`5 mille kilos`).
+ * A sign right before a value is part of it unless a number stands before it (`10-20 cm` is two
+ * numbers); a `-` or `+` also not when a word touches it (`USB-3`). A `.` or `,` right before a value
+ * with no word or number before it is its decimal mark (`,5 l` is half a litre).
  */
 function numberTokensOf(text: string): NumberToken[] {
   const out: NumberToken[] = [];
@@ -264,6 +280,82 @@ function numberTokensOf(text: string): NumberToken[] {
   const at = (i: number): string | undefined => chars[i];
   let previousWord = '';
   let previousEnd = -2;
+
+  /** Where the window after `from` ends: any spaces, and at most three of `-`, `/`, `(`, `[`. */
+  const windowEnd = (from: number): { end: number; per: boolean } => {
+    let k = from;
+    let marks = 0;
+    let per = false;
+    while (k < chars.length) {
+      const c = at(k)!;
+      if (GAPS.has(c)) { k += 1; continue; }
+      if (WINDOW.has(c) && marks < 3) {
+        if (c === '/') per = true;
+        marks += 1;
+        k += 1;
+        continue;
+      }
+      break;
+    }
+    return { end: k, per };
+  };
+
+  /** Whether a number starts right after `from`, across the window or a sign. */
+  const numberFollows = (from: number): boolean => {
+    let k = windowEnd(from).end;
+    if (SIGNS.has(at(k) ?? '')) k += 1;
+    return isDigit(at(k));
+  };
+
+  /** Whether the word read last is a currency standing right before `start`, across the window. */
+  const currencyBefore = (start: number): boolean => {
+    if (!CURRENCY_BEFORE.has(previousWord) || previousEnd < 0) return false;
+    let marks = 0;
+    for (let k = previousEnd; k < start; k += 1) {
+      const c = at(k)!;
+      if (GAPS.has(c)) continue;
+      if (!(WINDOW.has(c) || SIGNS.has(c)) || ++marks > 3) return false;
+    }
+    return true;
+  };
+
+  /** The unit after `from`, across the window: a sign, `°` and its letters, or a word (`pour cent`
+   *  and `per cento` as one), with whether a `/` stood before it. */
+  const unitAfter = (from: number): { unit: string; end: number; per: boolean } | null => {
+    const { end: k, per } = windowEnd(from);
+    const next = at(k);
+    let unit = '';
+    let end = k;
+    let joins = false;
+    if (next !== undefined && UNIT_SIGNS.has(next)) {
+      unit = UNIT_WORDS[next]!;
+      end = k + 1;
+    } else if (next === '\u00b0') {
+      end = k + 1;
+      while (/^\p{L}$/u.test(at(end) ?? '')) end += 1;
+      unit = unitOf(chars.slice(k, end).join(''));
+    } else if (/^\p{L}$/u.test(next ?? '')) {
+      while (isWordChar(at(end))) end += 1;
+      const word = chars.slice(k, end).join('').toLowerCase();
+      joins = word === 'in';
+      if (word === 'pour' || word === 'per') {
+        let e = end;
+        while (GAPS.has(at(e) ?? '')) e += 1;
+        const w = e;
+        while (isWordChar(at(e))) e += 1;
+        const second = chars.slice(w, e).join('').toLowerCase();
+        if (e > end && (second === 'cent' || second === 'cento')) {
+          unit = '%';
+          end = e;
+        }
+      }
+      if (unit === '') unit = unitOf(chars.slice(k, end).join(''));
+    }
+    if (unit === '') return null;
+    if ((CURRENCY_UNITS.has(unit) || joins) && numberFollows(end)) return null;
+    return { unit: per ? `/${unit}` : unit, end, per };
+  };
+
   let i = 0;
   while (i < chars.length) {
     const ch = at(i)!;
@@ -299,16 +391,18 @@ function numberTokensOf(text: string): NumberToken[] {
       previousEnd = j;
       continue;
     }
-    // A sign or a decimal mark right before the value, with no word before it and no number before
-    // it across gaps (a range).
+    // A sign or a decimal mark right before the value, with no number before it across gaps (a
+    // range), and no word touching it unless the sign is a dash that never joins words.
     const before = at(start - 1);
     let sign = '';
     let lead = false;
-    if (isDigit(at(start)) && before !== undefined && !isWordChar(at(start - 2))) {
+    if (isDigit(at(start)) && before !== undefined && (!isWordChar(at(start - 2)) || DASH_SIGNS.has(before))) {
       let p = start - 2;
       while (p >= 0 && GAPS.has(at(p)!)) p -= 1;
-      if (SIGNS.has(before) && !isNumberChar(at(p))) sign = before;
-      else if (before === '.' || before === ',') lead = true;
+      if (!isNumberChar(at(p))) {
+        if (SIGNS.has(before)) sign = DASH_SIGNS.has(before) ? '-' : before;
+        else if ((before === '.' || before === ',') && !isWordChar(at(start - 2))) lead = true;
+      }
     }
     const value = (t: string): string => {
       if (!lead) return sign + valueOf(t);
@@ -331,29 +425,21 @@ function numberTokensOf(text: string): NumberToken[] {
     } else {
       core = `#${word.toLowerCase()}`;
     }
+    if (unit === '' && currencyBefore(start)) unit = UNIT_WORDS[previousWord]!;
     if (unit === '') {
-      // The unit after it: a sign, `°` and its letters, or a word, at most three characters away.
-      let k = i;
-      while (k - i < 3 && WINDOW.has(at(k) ?? '')) k += 1;
-      const next = at(k);
-      if (next !== undefined && UNIT_SIGNS.has(next)) {
-        unit = UNIT_WORDS[next]!;
-        i = k + 1;
-      } else if (next === '\u00b0') {
-        let e = k + 1;
-        while (/^\p{L}$/u.test(at(e) ?? '')) e += 1;
-        unit = unitOf(chars.slice(k, e).join(''));
-        if (unit !== '') i = e;
-      } else if (/^\p{L}$/u.test(next ?? '')) {
-        let e = k;
-        while (isWordChar(at(e))) e += 1;
-        unit = unitOf(chars.slice(k, e).join(''));
-        if (unit !== '') i = e;
+      const after = unitAfter(i);
+      if (after !== null) {
+        unit = after.unit;
+        i = after.end;
       }
     }
-    if (unit === '' && CURRENCY_BEFORE.has(previousWord) && previousEnd >= 0 && start - previousEnd <= 3
-      && chars.slice(previousEnd, start).every((c) => WINDOW.has(c))) {
-      unit = UNIT_WORDS[previousWord]!;
+    if (CURRENCY_UNITS.has(unit) || SCALE_UNITS.has(unit)) {
+      const after = unitAfter(i);
+      if (after !== null && !CURRENCY_UNITS.has(after.unit)
+        && (SCALE_UNITS.has(unit) ? !after.per && MEASURES.has(after.unit) : after.per)) {
+        unit = SCALE_UNITS.has(unit) ? `${unit} ${after.unit}` : `${unit}${after.unit}`;
+        i = after.end;
+      }
     }
     out.push({ key: `${core}|${unit}`, start, end: i });
     previousWord = '';

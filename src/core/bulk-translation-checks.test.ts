@@ -174,7 +174,7 @@ describe('translationRefusal: unit words', () => {
     ['°', '°'], ['grad', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
     ['t', 't'], ['tonne', 't'], ['tonnen', 't'], ['tonnes', 't'], ['tonnellata', 't'], ['tonnellate', 't'],
     ['in', 'Zoll'], ['inch', 'Zoll'], ['inches', 'Zoll'],
-    ['einheit', 'IE'], ['einheiten', 'IE'], ['unité', 'IE'], ['unités', 'IE'], ['unità', 'IE'],
+    ['unité', 'IE'], ['unités', 'IE'], ['unità', 'IE'],
     ['µl', 'µl'], ['mikroliter', 'µl'], ['microlitre', 'µl'], ['microlitres', 'µl'], ['microlitro', 'µl'], ['microlitri', 'µl'],
     ['prozent', '%'], ['percent', '%'], ['percento', '%'], ['pourcent', '%'],
     ['chilo', 'kg'], ['chili', 'kg'], ['hg', 'hg'], ['etto', 'hg'], ['etti', 'hg'],
@@ -357,6 +357,59 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   it('keeps one comma before three digits as written', () => {
     expect(translationRefusal('title', 'Set 1 Stück', 'Lot de 1,000 pièces')).toBe('new_number');
     expect(translationRefusal('title', 'Gewicht 1,500 kg', 'Poids 1,500 kg')).toBeNull();
+  });
+
+  it('reads any spaces between a number and its unit, as a page shows them as one', () => {
+    expect(translationRefusal('title', 'Vitamin D 60 Stück', 'Vitamine D 60    UI')).toBe('new_number');
+    expect(translationRefusal('title', 'Magnesium 400 mg', 'Magnésium 400     mg')).toBeNull();
+  });
+
+  it('leaves a currency with a number right after it to that number', () => {
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 12 à CHF 3')).toBe('new_number');
+    expect(translationRefusal('title', 'Set 3 / € 12', 'Lot de 12 à 3 €')).toBe('new_number');
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - CHF 12')).toBeNull();
+  });
+
+  it('reads a price per measure as its own unit', () => {
+    expect(translationRefusal('title', 'Käse CHF 12/kg', 'Fromage CHF 12/g')).toBe('new_number');
+    expect(translationRefusal('title', 'Käse 24.90 CHF/kg', 'Fromage 24.90 CHF/g')).toBe('new_number');
+    expect(translationRefusal('title', 'Käse € 12 / kg', 'Fromage 12 €/kg')).toBeNull();
+    expect(translationRefusal('title', 'Preis € 12 / kg', 'Prix 12 kg')).toBe('new_number');
+    expect(translationRefusal('title', 'Käse 24.90/kg', 'Fromage 24.90 kg')).toBe('new_number');
+    expect(translationRefusal('title', 'Preis CHF 5 / Stk', 'Lot de 5 pièces')).toBe('new_number');
+  });
+
+  it('reads the dashes French typography writes for a minus as a sign', () => {
+    expect(translationRefusal('title', 'Gefrierfest bis 20 °C', `Résiste jusqu’à ${c(0x2013)}20 °C`)).toBe('new_number');
+    expect(translationRefusal('title', `Lagerung bis ${c(0x2212)}20 °C`, 'Stockage jusqu’à 20 °C')).toBe('new_number');
+    expect(translationRefusal('title', 'Gefrierfest bis 20 °C', `Résiste jusqu’à${c(0x2013)}20 °C`)).toBe('new_number');
+    expect(translationRefusal('title', 'Lagerung bis -20 °C', `Stockage jusqu’à ${c(0x2013)}20 °C`)).toBeNull();
+    expect(translationRefusal('title', 'Länge 10-20 cm', `Longueur 10${c(0x2013)}20 cm`)).toBeNull();
+    expect(translationRefusal('title', 'Kabel USB-3', 'Câble USB-3')).toBeNull();
+  });
+
+  it('reads a decimal mark after a number as no part of the next one', () => {
+    expect(translationRefusal('title', '1 Flasche 0,5 l', '1 ,5 l')).toBe('new_number');
+  });
+
+  it('reads a scale word together with the measure after it', () => {
+    expect(translationRefusal('title', 'Tank 5 Tausend Liter', 'Réservoir 5 mille kilos')).toBe('new_number');
+    expect(translationRefusal('title', 'Tank 5 Tausend Liter', 'Réservoir 5 mille litres')).toBeNull();
+  });
+
+  it('reads pour cent and per cento as the percent', () => {
+    expect(translationRefusal('title', 'Teller 20 Stück', 'Assiettes 20 pour cent')).toBe('new_number');
+    expect(translationRefusal('title', 'Rabatt 20 %', 'Remise 20 pour cent')).toBeNull();
+    expect(translationRefusal('title', 'Rabatt 20 %', 'Sconto 20 per cento')).toBeNull();
+  });
+
+  it('reads Einheiten as what is counted, never as international units', () => {
+    expect(translationRefusal('title', 'Vitamin D 60 Einheiten', 'Vitamine D 60 UI')).toBe('new_number');
+  });
+
+  it('reads in before a number as no inch, so 2-in-1 is two numbers', () => {
+    expect(translationRefusal('title', 'Shampoo 2-in-1', 'Shampooing 2 en 1')).toBeNull();
+    expect(translationRefusal('title', 'Kabel 3-in-1', 'Câble 3 in')).toBe('new_number');
   });
 
   it('reads a number after a separator, as \'500 g\'', () => {
