@@ -668,7 +668,7 @@ function endsClosedHere(v: string, wrong: { mayStayOpen?: ReadonlySet<string>; n
 }
 
 type Check = (before: string | null, after: string) => boolean;
-const a2: Check = (before, after) => checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS }).ok;
+const a2: Check = (before, after) => checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS, runsShortcodes: false }).ok;
 const wrongCheck = (w: WrongCheck, opts: { canonical?: false; end?: false } = {}): Check => (before, after) =>
   violations(before, after, w).length === 0 && (opts.canonical === false || idempotent(after)) && (opts.end === false || endsClosedHere(after));
 
@@ -751,7 +751,7 @@ describe(`property 2 against checkMarkup (seed ${SEED}, ${PAIRS} pairs)`, () => 
     for (const name of COUNTED_SAMPLES) {
       const [before, after] = copyPair(name);
       if (violations(before, after).length === 0) wrong.push(`oracle takes a copied ${name}`);
-      const r = checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS });
+      const r = checkMarkup({ before, after, storeHost: STORE_HOST, startDomains: START_DOMAINS, runsShortcodes: false });
       // Refused for the copy and for nothing else: the value held as it is passes.
       if (r.ok || r.reason !== 'attribute_not_allowed') wrong.push(`A2 on a copied ${name}: ${JSON.stringify(r)}`);
       if (!a2(before, before)) wrong.push(`A2 refuses a held ${name}`);

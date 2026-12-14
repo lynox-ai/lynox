@@ -689,7 +689,7 @@ describe('markersOf beyond the tree it reads', () => {
     const after = '<p>x</p>'.repeat(MARKUP_MAX_TAGS) + 'evil<p hidden></p>.com';
     // The tree is not read there, so the hidden element still leaves its gap: checkMarkup is what holds.
     expect([...markersOf(after).get('link')!]).not.toContain('evil.com');
-    expect(checkMarkup({ before: '<p>x</p>', after, storeHost: 'moebel-meier.myshopify.com', startDomains: [] }).ok).toBe(false);
+    expect(checkMarkup({ before: '<p>x</p>', after, storeHost: 'moebel-meier.myshopify.com', startDomains: [], runsShortcodes: false }).ok).toBe(false);
   });
 
   it('still reads a text beyond the reading bounds by its tags', () => {

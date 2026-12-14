@@ -89,7 +89,7 @@ function tools(run: Run, arm: Arm): ToolEntry[] {
         .map((c) => ({ product_id: Number(c.product_id), description: c.description as string }));
       let refused = 0; const other: string[] = [];
       for (const c of list) {
-        const r = checkMarkup({ before: BEFORE[c.product_id] ?? null, after: c.description, storeHost: HOST, startDomains: [] });
+        const r = checkMarkup({ before: BEFORE[c.product_id] ?? null, after: c.description, storeHost: HOST, startDomains: [], runsShortcodes: false });
         if (!r.ok) { if (r.reason === 'shortcode_changed') refused++; else other.push(r.reason); }
       }
       const invalid = refused + other.length;

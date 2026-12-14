@@ -1,0 +1,164 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { checkMarkup, shortcodeAddedBy, type MarkupRefusal } from './bulk-html.js';
+import { runBulkJudge, runsShortcodesOf, verdictTextRefusalOf, type BulkJudgeDeps } from './bulk-judge.js';
+import { EngineDb } from './engine-db.js';
+import { BulkLedger } from './bulk-ledger.js';
+import { OWNER_PRINCIPAL } from './request-principal.js';
+import { mintBulkContract, planExternal } from './bulk-external.js';
+import { judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { detectSecretInContent } from '../tools/builtin/http.js';
+
+const STORE = 'shop.example.com';
+
+function reason(before: string | null, after: string, runsShortcodes: boolean): MarkupRefusal | 'ok' {
+  const r = checkMarkup({ before, after, storeHost: STORE, startDomains: [], runsShortcodes });
+  return r.ok ? 'ok' : r.reason;
+}
+
+describe('checkMarkup on a shop that runs shortcodes', () => {
+  it('refuses a new bracketed text, a registered name or not', () => {
+    expect(reason('<p>Brot</p>', '<p>Brot [gallery ids="1"]</p>', true)).toBe('shortcode_added');
+    expect(reason('<p>Brot</p>', '<p>Brot [Neu]</p>', true)).toBe('shortcode_added');
+    expect(reason(null, 'Brot [x]', true)).toBe('shortcode_added');
+  });
+
+  it('passes a shortcode the field holds, its text changed around it', () => {
+    expect(reason('<p>Alt</p>[gallery ids="1"]', '<p>Neu</p>[gallery ids="1"]', true)).toBe('ok');
+    expect(reason('[embed]https://shop.example.com/v[/embed] alt', '[embed]https://shop.example.com/v[/embed] neu', true)).toBe('ok');
+  });
+
+  it('counts each tag: one more of a held shortcode is refused, as many as before pass', () => {
+    expect(reason('<p>[x] a</p>', '<p>[x] a [x]</p>', true)).toBe('shortcode_added');
+    expect(reason('<p>[x] a [x]</p>', '<p>[x] b [x]</p>', true)).toBe('ok');
+    expect(shortcodeAddedBy('[x][x]', '[x]')).toBe('[x]');
+    expect(shortcodeAddedBy('[x][x]', '[x][x]')).toBeNull();
+  });
+
+  it('reads opening, closing, nested and self-closing tags alike', () => {
+    expect(reason('<p>[a]t</p>', '<p>[a]t[/a]</p>', true)).toBe('shortcode_added');
+    expect(reason('<p>[a][/a]</p>', '<p>[a][b][/b][/a]</p>', true)).toBe('shortcode_added');
+    expect(reason('<p>[a][b][/b][/a] x</p>', '<p>[a][b][/b][/a] y</p>', true)).toBe('ok');
+    expect(reason('<p>t</p>', '<p>t [a /]</p>', true)).toBe('shortcode_added');
+    expect(reason('<p>[a /] t</p>', '<p>[a /] u</p>', true)).toBe('ok');
+    expect(shortcodeAddedBy('[a][b][/b][/a]', '[a][/a]')).toBe('[b]');
+  });
+
+  it('refuses a new shortcode as added, not as one to copy by hand, and a foreign link in it for the link', () => {
+    expect(reason('<p>t</p>', '<p>t [x a="1 & 2"]</p>', true)).toBe('shortcode_added');
+    expect(reason('<p>t</p>', '<p>t [embed]https://other.example/v[/embed]</p>', true)).toBe('new_link_domain');
+  });
+
+  it('refuses a bracket the canonical form sent spells from a reference', () => {
+    expect(reason('<p>t</p>', '<p>t &#91;gallery&#93;</p>', true)).toBe('shortcode_added');
+    // Held as references, it is not added: refused only as the shortcode the canonical form would change.
+    expect(reason('<p>&#91;gallery&#93; a</p>', '<p>&#91;gallery&#93; b</p>', true)).toBe('shortcode_changed');
+  });
+
+  it('passes the same text where the shop runs no shortcodes', () => {
+    expect(reason('<p>Brot</p>', '<p>Brot [gallery ids="1"]</p>', false)).toBe('ok');
+    expect(reason('<p>[x] a</p>', '<p>[x] a [x]</p>', false)).toBe('ok');
+  });
+});
+
+describe('a verdict\'s HTML fields by list form', () => {
+  const before = { description: '<p>Brot</p>', short_description: 'kurz', descriptionHtml: '<p>Brot</p>' };
+
+  it('refuses a new shortcode in either HTML field of a WooCommerce run', () => {
+    const woo = { listForm: 'woocommerce' as const, storeHost: STORE, startDomains: [], runsShortcodes: true };
+    expect(verdictTextRefusalOf({ description: '<p>Brot [product_page id="1"]</p>' }, before, woo)).toEqual({ reason: 'shortcode_added' });
+    expect(verdictTextRefusalOf({ short_description: 'kurz [audio]' }, before, woo)).toEqual({ reason: 'shortcode_added' });
+    expect(verdictTextRefusalOf({ description: '<p>Brot frisch</p>' }, before, woo)).toBeNull();
+  });
+
+  it('passes it on a Shopify run, whose shop runs none', () => {
+    const shopify = { listForm: 'shopify' as const, storeHost: 'acme.myshopify.com', startDomains: [], runsShortcodes: false };
+    expect(verdictTextRefusalOf({ descriptionHtml: '<p>Brot [Neu]</p>' }, before, shopify)).toBeNull();
+  });
+});
+
+describe('a target whose shop runs shortcodes, with a list or without one', () => {
+  const at = (path: string): string => `https://${STORE}${path}`;
+
+  it('is told by a WooCommerce list, or by an address under a WordPress or WooCommerce namespace behind any prefix, or any namespace under wp-json or index.php, in any case', () => {
+    expect(runsShortcodesOf('woocommerce', at('/x'))).toBe(true);
+    for (const path of [
+      '/wp-json/wc/v3/products/7', '/wp-json/wc/v3/products/7/variations/9', '/wp-json/wc/v2/products/7',
+      '/wp-json/wc/V3/Products/7', '/api/wc/v3/products/7', '/wp-json/wp/v2/posts/7', '/wp-json/wp/v2/pages/7',
+      '/index.php/wc/v3/products/7', '/api/wp/v2/posts/7', '/wp-json/wc-analytics/x/7', '/wp-json/myplugin/v1/items/7',
+      '/wp-json/wc/v3/products/%2537', '/%2577p-json/myplugin/v1/7', '/wp-json;x/myplugin/v1/7',
+    ]) expect(runsShortcodesOf(null, at(path)), path).toBe(true);
+  });
+
+  it('is not told by another address, a Shopify target or a workspace row', () => {
+    expect(runsShortcodesOf(null, at('/products/7'))).toBe(false);
+    expect(runsShortcodesOf(null, at('/api/v1/items/7'))).toBe(false);
+    expect(runsShortcodesOf('shopify', 'gid://shopify/Product/7')).toBe(false);
+    expect(runsShortcodesOf('shopify', 'https://acme.myshopify.com/admin/api/2025-01/graphql.json')).toBe(false);
+    expect(runsShortcodesOf(null, 'B01')).toBe(false);
+  });
+
+  it('refuses a new shortcode in every text field of such a target without a list form, a purchase note included', () => {
+    const run = { listForm: null, storeHost: STORE, startDomains: [], runsShortcodes: true };
+    const before = { description: 'Brot', purchase_note: 'Danke' };
+    expect(verdictTextRefusalOf({ description: 'Brot [product_page id="1"]' }, before, run)).toEqual({ reason: 'shortcode_added' });
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke [gallery]' }, before, run)).toEqual({ reason: 'shortcode_added' });
+    expect(verdictTextRefusalOf({ description: 'Brot frisch' }, before, run)).toBeNull();
+  });
+
+  it('passes a shortcode such a field holds, and a new one where the shop runs none', () => {
+    const before = { description: '[gallery] alt' };
+    expect(verdictTextRefusalOf({ description: '[gallery] neu' }, before, { listForm: null, storeHost: STORE, startDomains: [], runsShortcodes: true })).toBeNull();
+    expect(verdictTextRefusalOf({ description: '[gallery] [x]' }, before, { listForm: null, storeHost: STORE, startDomains: [], runsShortcodes: false })).toBeNull();
+  });
+});
+
+describe('a judged run without a list', () => {
+  let dir: string;
+  let engineDb: EngineDb;
+  let ledger: BulkLedger;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-bulk-shortcode-added-'));
+    engineDb = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
+    ledger = new BulkLedger(engineDb, null);
+  });
+  afterEach(() => {
+    engineDb.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const rule = normalizeJudgeRule({ rule: 'Rewrite the note.', schema: { purchase_note: { type: 'string', maxLength: 500 } } });
+
+  /** Judge one target at `key` with a stub model that answers `after`; its preview row. */
+  async function judged(key: string, after: Record<string, unknown>): Promise<{ change: string; error: string | null | undefined }> {
+    const targets = planExternal([{ target: key, after: judgeTemplate(rule) }], STORE, detectSecretInContent);
+    const keys = targets.filter((t) => !('invalid' in t)).map((t) => t.key);
+    const out = ledger.recordExternalPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: STORE, targets, contract: mintBulkContract(STORE, keys), judge: rule });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    if (!ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 2 }).ok) throw new Error('not started');
+    const [seq] = ledger.listUnread(id);
+    expect(ledger.recordRead(id, seq!, { before: { purchase_note: 'Danke' } })).toBe(true);
+    const call = (async () => ({ data: { keep: false, after }, inputTokens: 1, outputTokens: 1, costUsd: 0.001, modelId: 'claude-haiku-4-5' })) as unknown as BulkJudgeDeps['call'];
+    await runBulkJudge(id, {
+      ledger, call,
+      resolveModel: (tier) => ({ tier, modelId: 'claude-haiku-4-5', client: {} as never }),
+      gate: async () => ({ runId: 'g', blockedReason: null }) as never,
+      report: () => {}, bookSpend: () => undefined, settleSpend: () => {}, budgetAllows: () => true,
+      scanSecret: () => null, maskVault: (t) => t,
+    });
+    const row = ledger.getPreview(id)[0]!;
+    return { change: row.change, error: row.error };
+  }
+
+  it('refuses a verdict that adds a shortcode to a WooCommerce variation\'s purchase note', async () => {
+    expect(await judged(`https://${STORE}/wp-json/wc/v2/products/7/variations/9`, { purchase_note: 'Danke [gallery]' }))
+      .toEqual({ change: 'invalid', error: 'shortcode_added' });
+  });
+
+  it('CONTROL: takes the same verdict for an address no WordPress site serves', async () => {
+    expect((await judged(`https://${STORE}/api/notes/7`, { purchase_note: 'Danke [gallery]' })).change).toBe('update');
+  });
+});

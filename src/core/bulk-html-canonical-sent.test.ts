@@ -77,7 +77,7 @@ describe('the ledger stores an HTML field in its canonical bytes (1130)', () => 
     expect(ledger.recordRead(id, seq, { before: { description: before } })).toBe(true);
     const verdict = '<p>neu<br/>Text</p><body class="z">';
     // The check holds the stretch the before-image carries, because what is sent is canonical.
-    expect(checkMarkup({ before, after: verdict, storeHost: HOST, startDomains: [] }).ok).toBe(true);
+    expect(checkMarkup({ before, after: verdict, storeHost: HOST, startDomains: [], runsShortcodes: false }).ok).toBe(true);
     expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
     expect(ledger.recordJudgement(id, seq, 'tok', { after: { description: verdict } })).toBe(true);
     const stored = storedAfter(id)['description'] as string;
@@ -120,7 +120,7 @@ describe('the ledger stores an HTML field in its canonical bytes (1130)', () => 
 });
 
 describe('a shortcode the canonical form would change is refused, not rewritten (1130, U-103)', () => {
-  const check = (after: string, before: string | null = null) => checkMarkup({ before, after, storeHost: HOST, startDomains: [] });
+  const check = (after: string, before: string | null = null) => checkMarkup({ before, after, storeHost: HOST, startDomains: [], runsShortcodes: false });
   it('refuses &, < and > in a shortcode\'s attributes and in what it encloses, naming the shortcode', () => {
     expect(check('<p>[button url="/a?x=1&y=2"]Kaufen[/button]</p>')).toEqual({ ok: false, reason: 'shortcode_changed', detail: 'Writing would change the shortcode text: [button url="/a?x=1&y=2"]' });
     expect(check('[x a="b>c"]')).toMatchObject({ ok: false, reason: 'shortcode_changed' });
@@ -178,7 +178,8 @@ describe('a shortcode the canonical form would change is refused, not rewritten 
     const after = { description: '[button url="/a?x=1&y=2"]Neu[/button]' };
     const { form } = parseListSource(HOST, { path: '/wp-json/wc/v3/products', after }, 'PUT', () => null);
     // The preview's rule for a planner's after-state (bulk-preview.ts `planMarkupRefusal`).
-    const reason = verdictTextRefusal(after, { description: '<p>x</p>' }, { listForm: form, storeHost: HOST, startDomains: [] });
+    // A shortcode the field holds: a new one is refused as added on a WooCommerce run.
+    const reason = verdictTextRefusal(after, { description: '[button url="/a?x=1&y=2"]Alt[/button]' }, { listForm: form, storeHost: HOST, startDomains: [], runsShortcodes: true });
     expect(reason).toBe('shortcode_changed');
     const { id, seq } = listed(after);
     expect(ledger.recordRead(id, seq, { invalid: reason! })).toBe(true);
@@ -234,7 +235,8 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   } }, { idField: 'id' });
   // A shortcode the description already holds, a reference and all: the owner's own, not refused.
   const own = '[button url="/a?x=1&amp;y=2"]Kaufen[/button]';
-  const before = { description: `<p>alt</p>${own}`, short_description: '<p>kurz</p>' };
+  // The short description holds its shortcode too: a WooCommerce run refuses a new one as added.
+  const before = { description: `<p>alt</p>${own}`, short_description: '<p>kurz</p>[pbutton url="/b?x=1&y=2"]Alt[/pbutton]' };
   const verdict = { description: `<p>neu</p>${own}`, short_description: '[pbutton url="/b?x=1&y=2"]Los[/pbutton]' };
 
   /** Judge the run's one target with a stub model that answers `after`; `over` replaces deps. */
@@ -254,7 +256,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   }
 
   it('shows only the field the check refuses, not the one whose shortcode the field already holds', async () => {
-    expect(verdictTextRefusal(verdict, before, { listForm: 'woocommerce', storeHost: HOST, startDomains: [] })).toBe('shortcode_changed');
+    expect(verdictTextRefusal(verdict, before, { listForm: 'woocommerce', storeHost: HOST, startDomains: [], runsShortcodes: true })).toBe('shortcode_changed');
     const { id, seq } = await judge(verdict);
     const shown = ledger.getPreview(id).find((p) => p.seq === seq)!;
     expect([shown.change, shown.error]).toEqual(['invalid', 'shortcode_changed']);
@@ -263,7 +265,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
 
   it('shows no field the verdict leaves as it is, though its own shortcode would be refused', async () => {
     // The description holds a raw-& shortcode the canonical form would change; the verdict leaves it.
-    const raw = { description: '<p>alt</p>[x a="1&2"]', short_description: '<p>kurz</p>' };
+    const raw = { description: '<p>alt</p>[x a="1&2"]', short_description: before.short_description };
     expect(shortcodeRefusalOf(raw.description, raw.description)).not.toBeNull();
     const kept = { description: raw.description, short_description: verdict.short_description };
     const { id, seq } = await judge(kept, {}, raw);
@@ -289,20 +291,22 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
 
   it('shows each field the check refuses when both are', async () => {
     const twice = { description: '[box a="1&2"]x[/box]', short_description: verdict.short_description };
-    const { id, seq } = await judge(twice);
+    const { id, seq } = await judge(twice, {}, { ...before, description: '[box a="1&2"]alt[/box]' });
     expect(ledger.getPreview(id).find((p) => p.seq === seq)!.refusedValues).toEqual([
       { field: 'description', value: twice.description }, { field: 'short_description', value: twice.short_description },
     ]);
   });
 
   it('records a credential among the values as that, with nothing to show', async () => {
-    const secret = await judge({ ...verdict, short_description: '[pbutton url="/b?k=sk-live-1&y=2"]Los[/pbutton]' });
+    // Inside the shortcode the field holds, so the credential is the one reason left.
+    const secret = await judge({ ...verdict, short_description: '[pbutton url="/b?x=1&y=2"]Los sk-live-1[/pbutton]' });
     const s = ledger.getPreview(secret.id).find((p) => p.seq === secret.seq)!;
     expect([s.error, s.refusedValues]).toEqual(['secret_in_after', undefined]);
   });
 
   it('records a vault value among the values as a credential, with nothing to show', async () => {
-    const vaulted = await judge(verdict, { maskVault: (t) => t.replace('/b?x=1', '***') });
+    // A value only the verdict holds: the before-image now holds the shortcode itself.
+    const vaulted = await judge(verdict, { maskVault: (t) => t.replace('Los', '***') });
     const v = ledger.getPreview(vaulted.id).find((p) => p.seq === vaulted.seq)!;
     expect([v.error, v.refusedValues]).toEqual(['secret_in_after', undefined]);
   });
@@ -466,7 +470,7 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
   it('refuses a value for its link, script or hidden character before its shortcode, so none is offered to paste', () => {
     const sc = '[box a="1&2"]x[/box]';
     const at = (after: string): string => {
-      const r = checkMarkup({ before: '<p>kurz</p>', after, storeHost: HOST, startDomains: [] });
+      const r = checkMarkup({ before: '<p>kurz</p>', after, storeHost: HOST, startDomains: [], runsShortcodes: false });
       return r.ok ? 'ok' : r.reason;
     };
     expect(at(sc)).toBe('shortcode_changed');
@@ -474,9 +478,13 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
     expect(at(`${sc}<script>x()</script>`)).toBe('element_not_allowed');
     expect(at(`<p>a\u202Eb</p>${sc}`)).toBe('hidden_char');
     // Across fields: the other field's reason wins, whichever field comes first.
-    const run = { listForm: 'woocommerce' as const, storeHost: HOST, startDomains: [] as string[] };
-    expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, before, run)).toBe('new_link_domain');
-    expect(verdictTextRefusal({ description: sc, short_description: '<p>neu</p>' }, before, run)).toBe('shortcode_changed');
+    const run = { listForm: 'woocommerce' as const, storeHost: HOST, startDomains: [] as string[], runsShortcodes: true };
+    // The description holds the shortcode: a new one would be refused as added before any other field.
+    const held = { ...before, description: `${sc}<p>alt</p>` };
+    expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, held, run)).toBe('new_link_domain');
+    expect(verdictTextRefusal({ description: sc, short_description: '<p>neu</p>' }, held, run)).toBe('shortcode_changed');
+    // Not held, the new shortcode is refused as added, before the other field's link.
+    expect(verdictTextRefusal({ description: sc, short_description: '<p><a href="https://evil.example/x">x</a></p>' }, before, run)).toBe('shortcode_added');
   });
 });
 
@@ -656,7 +664,7 @@ describe('a value the engine sends ends closed', () => {
 
   it('refuses the one input it cannot send in the markup check too', () => {
     const sent = canonicalHtml('<plaintext>x');
-    expect(checkMarkup({ before: null, after: sent, storeHost: HOST, startDomains: [] }).ok).toBe(false);
+    expect(checkMarkup({ before: null, after: sent, storeHost: HOST, startDomains: [], runsShortcodes: false }).ok).toBe(false);
   });
 });
 
@@ -665,7 +673,7 @@ describe('a value the engine sends ends closed', () => {
 describe('a link inside a shortcode is held to the run\'s domains', () => {
   // The host as written (`hostWritten`) has its own tests; these hold the domain a link is read as.
   const check = (after: string, before: string | null = null, startDomains: string[] = []) => {
-    const result = checkMarkup({ before, after, storeHost: HOST, startDomains });
+    const result = checkMarkup({ before, after, storeHost: HOST, startDomains, runsShortcodes: false });
     if (!('hostWritten' in result)) return result;
     const { hostWritten: _written, ...rest } = result;
     return rest;

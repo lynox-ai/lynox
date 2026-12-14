@@ -28,8 +28,8 @@ import {
 } from './llm-helper.js';
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
-import { outboundEffectField } from './outbound-write.js';
-import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf } from './bulk-html.js';
+import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
+import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
@@ -687,6 +687,19 @@ export interface VerdictTextRun {
   listForm: BulkListSourceForm | null;
   storeHost: string | null;
   startDomains: readonly string[];
+  /** Whether the target's shop runs shortcodes ({@link runsShortcodesOf}). */
+  runsShortcodes: boolean;
+}
+
+/**
+ * Whether a target's shop runs shortcodes in what it shows: a target of a WooCommerce list, or one
+ * whose address a WordPress site may serve, as a run without a list writes it — a product, its
+ * variation, under any WooCommerce namespace or REST prefix, and WordPress's own posts and pages.
+ * WordPress runs shortcodes in more fields than those that hold HTML (an order's purchase note
+ * too), so every text field of such a target may add none.
+ */
+export function runsShortcodesOf(listForm: BulkListSourceForm | null, key: string): boolean {
+  return listForm === 'woocommerce' || isWordPressShapedKey(key);
 }
 
 /**
@@ -780,7 +793,9 @@ export function verdictTextRefusalOf(
     if (html.includes(field)) {
       // A list run always has its host; without one, links cannot be resolved: refused.
       if (run.storeHost === null) return { reason: 'not_canonical' };
-      const checked = checkMarkup({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
+      const checked = checkMarkup({
+        before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains, runsShortcodes: run.runsShortcodes,
+      });
       if (!checked.ok && checked.reason === 'shortcode_changed') shortcode = { reason: checked.reason };
       else if (!checked.ok) {
         return checked.reason === 'new_link_domain'
@@ -790,6 +805,8 @@ export function verdictTextRefusalOf(
       continue;
     }
     if ((run.listForm !== null || run.storeHost !== null) && !plainTextMarkupOf(was, value).ok) return { reason: 'markup_in_text' };
+    // Sent as it is: the raw value is what the shop runs.
+    if (run.runsShortcodes && shortcodeAddedBy(value, was ?? '') !== null) return { reason: 'shortcode_added' };
     const held = hiddenCounts(was ?? '');
     for (const [cp, n] of hiddenCounts(value)) {
       if (n > (held.get(cp) ?? 0)) return { reason: 'hidden_char' };
@@ -836,7 +853,8 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const callSchema = judgeCallSchema(view.rule);
   const maxOutputTokens = judgeOutputBudget(model.modelId, callSchema);
   const external = externalHostOf(run.targetSystem) !== null;
-  const textRun: VerdictTextRun = { listForm: run.listForm, storeHost: externalHostOf(run.targetSystem), startDomains: run.startDomains };
+  // Whether a target's shop runs shortcodes is asked per target, where its address is known.
+  const textRun: Omit<VerdictTextRun, 'runsShortcodes'> = { listForm: run.listForm, storeHost: externalHostOf(run.targetSystem), startDomains: run.startDomains };
   const cols = external ? null : deps.columns?.(run.targetCollection ?? '') ?? null;
   if (!external && cols === null) return halt(BULK_HALT_REASONS.unavailable);
 
@@ -1052,7 +1070,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         record({ invalid: 'verdict_without_after' });
         return;
       }
-      const refusal = verdictTextRefusalOf(verdict, beforeRow, textRun);
+      const refusal = verdictTextRefusalOf(verdict, beforeRow, { ...textRun, runsShortcodes: runsShortcodesOf(textRun.listForm, target.key) });
       if (refusal !== null) {
         const textRefused = refusal.reason;
         if (textRefused !== 'shortcode_changed') {

@@ -289,6 +289,33 @@ describe('a WooCommerce bulk target read by the preview', () => {
     }
   });
 
+  it('refuses a new shortcode on a WooCommerce product of a run without a list, in any text field, and offers none to copy', async () => {
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/21', { id: 21, name: 'Brot', description: 'Alt' }],
+      ['/wp-json/wc/v3/products/22', { id: 22, name: 'Zopf', purchase_note: 'Danke' }],
+      ['/wp-json/wc/v3/products/23', { id: 23, name: 'Tasse', description: '[gallery] alt' }],
+      ['/products/24', { id: 24, name: 'Kein Woo-Produkt', description: 'Alt' }],
+    ]);
+    const restore = serve(items);
+    try {
+      const keys = [WOO(21), WOO(22), WOO(23), OTHER(24)];
+      const afters = [
+        { description: 'Neu [product_page id="1"]' }, { purchase_note: 'Danke [gallery]' },
+        { description: '[gallery] neu' }, { description: 'Neu [gallery]' },
+      ];
+      const runId = planRun(keys.map((target, i) => ({ target, after: afters[i] })));
+      expect((await runBulkPreview(runId, deps(client(keys)))).status).toBe('done');
+      expect(ledger.getPreview(runId).map((t) => [t.change, t.error, t.refusedValues])).toEqual([
+        ['invalid', 'shortcode_added', undefined],
+        ['invalid', 'shortcode_added', undefined],
+        ['update', null, undefined],
+        ['update', null, undefined],
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
   it('takes the name from the store, never from the plan', async () => {
     const items = new Map<string, Record<string, unknown>>([
       ['/wp-json/wc/v3/products/31', { id: 31, name: 'Aus dem Shop', regular_price: '1.00' }],
