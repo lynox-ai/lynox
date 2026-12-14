@@ -39,7 +39,7 @@ export function reportableShop(profile: ApiProfile | undefined): string | null {
 
 async function send(
   cp: ExactControlPlane,
-  body: { shop: string; connectionId: string; removed?: true },
+  report: { shop: string; connectionId: string; removed?: true },
   deps: ShopReportDeps,
 ): Promise<boolean> {
   try {
@@ -48,7 +48,7 @@ async function send(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-instance-secret': cp.secret },
-        body: JSON.stringify(body),
+        body: JSON.stringify(report),
         signal: AbortSignal.timeout(SHOP_REPORT_TIMEOUT_MS),
         // A followed hop would carry the instance secret to wherever it points; a redirect is
         // a failed report instead.
@@ -57,10 +57,10 @@ async function send(
     );
     if (res.ok) return true;
     // A refusal names no shop here: the control plane alarms on its side.
-    process.stderr.write(`[lynox:shopify] the control plane did not take a shop report for connection "${body.connectionId}" (HTTP ${String(res.status)})\n`);
+    process.stderr.write(`[lynox:shopify] the control plane did not take a shop report for connection "${report.connectionId}" (HTTP ${String(res.status)})\n`);
     return false;
   } catch {
-    process.stderr.write(`[lynox:shopify] a shop report for connection "${body.connectionId}" did not reach the control plane\n`);
+    process.stderr.write(`[lynox:shopify] a shop report for connection "${report.connectionId}" did not reach the control plane\n`);
     return false;
   }
 }
