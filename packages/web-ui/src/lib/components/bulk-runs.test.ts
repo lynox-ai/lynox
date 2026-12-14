@@ -2724,6 +2724,14 @@ describe('the sentences the page words by the list\'s form, the judge and the re
 		}
 	});
 
+	it('words a WooCommerce field lynox cannot read as stored, with or without a list, never as a code', () => {
+		for (const listForm of ['woocommerce', null]) {
+			const site = ctx({ listForm, host: 'shop.example.com' });
+			expect(bulkInvalidText('shown_form_only', false, true, DE, site)).toBe('WooCommerce gibt dieses Feld nur so heraus, wie es auf der Seite erscheint, nicht so, wie es gespeichert ist. lynox könnte die Änderung darum nicht genau zurücknehmen und schreibt das Feld in einem Bulk-Lauf nicht. Ändere es selbst in WooCommerce.');
+			expect(bulkInvalidText('shown_form_only', false, true, EN, site)).toBe('WooCommerce only returns this field as the page shows it, not as it is stored. lynox could therefore not take the change back exactly, so a bulk run does not write the field. Change it yourself in WooCommerce.');
+		}
+	});
+
 	it('words the HTML check\'s refusals on a WooCommerce run as on Shopify, without the code (U-539)', () => {
 		const woo = ctx({ listForm: 'woocommerce', host: 'shop.example.com' });
 		const sentences: Record<string, { de: string; en: string }> = {

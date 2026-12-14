@@ -175,6 +175,9 @@ export type BulkInvalidReason =
   /** The after-state sets a field whose value sets off an effect at the provider
    *  (`OUTBOUND_EFFECT_FIELDS`); a bulk run never writes one. */
   | 'effect_field'
+  /** The after-state sets a WooCommerce field whose stored value no read returns
+   *  (`shownOnlyFieldOf`): an undo could not restore it. */
+  | 'shown_form_only'
   // Elements of a list source (`bulk-list.ts`):
   /** the list element is not a JSON object */
   | 'list_item_not_object'

@@ -129,6 +129,11 @@ export function formatStatus(s: BulkRunStatus): string {
       'an email to a customer, a payment, or a change of someone\'s access or data. A bulk run never writes ' +
       'such a field: leave it out, or make that change in the provider\'s own interface.');
   }
+  if ((s.invalidReasons.shown_form_only ?? 0) > 0) {
+    lines.push('shown_form_only: WooCommerce returns this field only as the page shows it (a variation\'s description, ' +
+      'or a product addressed under wc/v1), never as stored, so an undo could not restore it. A bulk run never writes ' +
+      'it: leave the field out, address a product under wc/v3, or change it in WooCommerce itself.');
+  }
   if ((s.invalidReasons.shortcode_changed ?? 0) > 0) lines.push(SHORTCODE_CHANGED_NOTE);
   if (s.judge !== null) {
     lines.push(`A model decides each target's new values with the run's rule: ` +
