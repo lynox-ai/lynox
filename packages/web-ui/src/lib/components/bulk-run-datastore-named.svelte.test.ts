@@ -279,6 +279,13 @@ describe('a data-store run names its rows and what it could not write on them', 
 		expect(keys()).toEqual(['B01', 'B02', 'B03']);
 	});
 
+	it('rows of one name are told apart by the key below each, with no handle or number beside the name', async () => {
+		await detail(valid, KEYS.map(price).map((t) => ({ ...t, title: 'Apéro-Brot', titleShared: true as const })));
+		expect(titles()).toEqual(['Apéro-Brot', 'Apéro-Brot', 'Apéro-Brot']);
+		expect(keys()).toEqual(['B01', 'B02', 'B03']);
+		expect(target.querySelector('[data-testid="bulk-target-second"]')).toBeNull();
+	});
+
 	it('a row without a name keeps its key alone, as before', async () => {
 		await detail(valid, KEYS.map(price));
 		expect(titles()).toEqual([]);

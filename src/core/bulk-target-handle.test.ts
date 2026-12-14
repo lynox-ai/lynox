@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { BulkLedger, bulkSharedTitleForm } from './bulk-ledger.js';
+import { OWNER_PRINCIPAL } from './request-principal.js';
 
 /**
  * A target's handle (a WooCommerce product's slug) is kept beside its title from the same read, and
@@ -63,6 +64,23 @@ describe('the targets route tells targets of one title apart', () => {
       { seq: 1, title: 'Gift Card', titleShared: true, handle: 'gift-card-2' },
       { seq: 2, title: undefined, titleShared: undefined, handle: undefined },
       { seq: 3, title: undefined, titleShared: undefined, handle: undefined },
+    ]);
+  });
+
+  it('marks data-store rows of one name as shared, without a handle, and keeps a refused row\'s value beside it', () => {
+    const row = (sku: string, artikel: string) => ({ sku, artikel, preis: 4.5 });
+    const id = ledger.recordDryRun({
+      createdBy: 't', principal: OWNER_PRINCIPAL, targetSystem: 'data_store', scope: 'data_store:sortiment', targetCollection: 'sortiment',
+      targets: [
+        { key: 'B01', before: { absent: false, value: row('B01', 'Apéro-Brot') }, after: { ...row('B01', 'Apéro-Brot'), preis: 4.8 }, title: 'Apéro-Brot' },
+        { key: 'B02', invalid: 'bad_value', before: { absent: false, value: row('B02', 'apéro-brot ') }, rejected: { field: 'preis', value: 'plus 0.30' }, title: 'apéro-brot ' },
+        { key: 'Z01', before: { absent: false, value: row('Z01', 'Zopf') }, after: { ...row('Z01', 'Zopf'), preis: 6 }, title: 'Zopf' },
+      ],
+    }).id;
+    expect(ledger.getPreview(id).map((t) => ({ key: t.key, title: t.title, titleShared: t.titleShared, handle: t.handle, rejected: t.rejected }))).toEqual([
+      { key: 'B01', title: 'Apéro-Brot', titleShared: true, handle: undefined, rejected: undefined },
+      { key: 'B02', title: 'apéro-brot ', titleShared: true, handle: undefined, rejected: { field: 'preis', value: 'plus 0.30' } },
+      { key: 'Z01', title: 'Zopf', titleShared: undefined, handle: undefined, rejected: undefined },
     ]);
   });
 
