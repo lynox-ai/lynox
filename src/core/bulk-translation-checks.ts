@@ -6,12 +6,13 @@
  * arguments, never throws, and answers per key whether the target is refused:
  * - every link, e-mail address, phone number and script marker of the target stands in the
  *   source of the same key, hidden ones included (`markersOf`);
- * - every number of the target stands in the source, counted: a number written twice needs two
- *   in the source, a measure needs the same unit, a number without one a number without one or a
- *   count (`6 Stück` as `lot de 6 assiettes`).
- *   Thousands separators, the decimal comma, trailing decimal zeros and the French, Italian and
- *   German spellings of a unit are read alike on both sides. Every run of digits counts too,
- *   wherever it stands (`CHF19.90`, `2x500`, `m²`), so a number glued to a word is no hidden one;
+ * - every number of the target stands in the source, counted, as one reading of both texts gives
+ *   it: a value or a word a number stands in (`XR500`, `2x500`), with its unit. A number written
+ *   twice needs two in the source, a measure the same unit (`m²` is no `m`, `µg` no `mg`), a
+ *   number without a unit one without or a count (`6 Stück` as `lot de 6 assiettes`). Thousands
+ *   separators, the decimal comma, trailing decimal zeros, character references and the German,
+ *   French and Italian words for a unit are read alike on both sides. Every run of digits counts
+ *   too, after NFKC, as a check behind the reading;
  * - a character reference (`&#x37;`, `&#xbd`, `&amp;`), with or without its `;`, stands in the
  *   target only as the source writes it, character for character: a page may show it as the
  *   character it names;
@@ -28,7 +29,6 @@
  */
 
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
-import { numbersIn, type TokenAt } from './bulk-unsourced.js';
 import { checkSeoText } from './seo-text.js';
 
 /** The product fields a translation run writes. */
@@ -92,67 +92,215 @@ function allowedChar(ch: string): boolean {
  *  direction marks and overrides among them), line and paragraph separators. */
 const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-/** What a page may read as a character reference: `&#`, `&#x` or `&` and a name, with or without
- *  the `;` a browser does not need. Compared as written, never decoded. */
-const CHARACTER_REFERENCE = /&(?:#x?[\da-z]*|[a-z][a-z\d]*);?/giu;
-
-/** Characters between digits that group thousands, after NFKC (which reads every no-break and
- *  thin space as a space): a space, an apostrophe (straight or curly). */
-const GROUP_GAP = /(?<=\p{Nd})[ '\u2019](?=\p{Nd}{3}(?!\p{Nd}))/gu;
-
-/** A number grouped by `.` in threes, then nothing of a number or a decimal comma: `1.000`,
- *  `12.500.000` and the `1.290` of `1.290,00` are thousands; `1.5`, `1.50` and `1.000.5` are not. */
-const DOT_GROUPED = /(?<![\p{Nd}.,])\p{Nd}{1,3}(?:\.\p{Nd}{3})+(?=,\p{Nd}|(?![\p{Nd}]|[.,]\p{Nd}))/gu;
-
-/** A decimal number standing alone, comma or point: compared without its trailing zeros, so `1,50`
- *  and `1,5` are one value and `1,0` is `1`. A number with a second separator (`1.000.5`) is no
- *  decimal and keeps its digits. */
-const DECIMAL = /(?<![\p{Nd}.,])(\p{Nd}+)[.,](\p{Nd}+)(?![\p{Nd}]|[.,]\p{Nd})/gu;
-
-/** Where a number touches a word: after a letter, or after a letter and a dot (`2x500`, `CHF19.90`,
- *  `réf.4711`). A gap there lets a number glued to a word be read with its unit. */
-const GLUED = /(?<=\p{L}\.?)(?=\p{Nd})/gu;
-
 /**
- * The spellings of a unit that `numbersIn` does not read, in French, Italian and German, each
- * with the unit it is read as. A closed list: a unit it does not hold leaves its number bare, and
- * a bare number is carried only by a bare one.
+ * The words a unit is written as, in German, French and Italian, each with the unit it is read as.
+ * A closed list. A word after a number that it does not hold is a unit of its own, as written, when
+ * it is short or holds a sign (`µ`, `°`, `%`, a digit); a longer word (`assiettes`, `Gläser`)
+ * names what is counted, not a measure. Keys are lower case, after NFKC (`m²` is `m2`).
  */
-export const UNIT_SPELLINGS: Readonly<Record<string, string>> = Object.freeze({
-  litre: 'l', litres: 'l', litro: 'l', litri: 'l',
-  millilitre: 'ml', millilitres: 'ml', millilitro: 'ml', millilitri: 'ml', milliliter: 'ml',
-  centilitre: 'cl', centilitres: 'cl', centilitro: 'cl', centilitri: 'cl', zentiliter: 'cl',
-  'décilitre': 'dl', 'décilitres': 'dl', decilitro: 'dl', decilitri: 'dl', deziliter: 'dl',
-  gramme: 'g', grammes: 'g', grammo: 'g', grammi: 'g', gramm: 'g',
-  kilogramme: 'kg', kilogrammes: 'kg', chilogrammo: 'kg', chilogrammi: 'kg', kilogramm: 'kg',
-  milligramme: 'mg', milligrammes: 'mg', milligrammo: 'mg', milligrammi: 'mg', milligramm: 'mg',
-  'mètre': 'm', 'mètres': 'm', metro: 'm', metri: 'm', meter: 'm',
-  'centimètre': 'cm', 'centimètres': 'cm', centimetro: 'cm', centimetri: 'cm', zentimeter: 'cm',
-  'millimètre': 'mm', 'millimètres': 'mm', millimetro: 'mm', millimetri: 'mm', millimeter: 'mm',
-  'kilomètre': 'km', 'kilomètres': 'km', chilometro: 'km', chilometri: 'km', kilometer: 'km',
-  'pièce': 'stk', 'pièces': 'stk', pezzo: 'stk', pezzi: 'stk',
-  gr: 'g', lt: 'l', pz: 'stk', kilo: 'kg', kilos: 'kg',
+export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  l: 'l', lt: 'l', liter: 'l', litre: 'l', litres: 'l', litro: 'l', litri: 'l',
+  ml: 'ml', milliliter: 'ml', millilitre: 'ml', millilitres: 'ml', millilitro: 'ml', millilitri: 'ml',
+  cl: 'cl', zentiliter: 'cl', centilitre: 'cl', centilitres: 'cl', centilitro: 'cl', centilitri: 'cl',
+  dl: 'dl', deziliter: 'dl', 'd\u00e9cilitre': 'dl', 'd\u00e9cilitres': 'dl', decilitro: 'dl', decilitri: 'dl',
+  g: 'g', gr: 'g', gramm: 'g', gramme: 'g', grammes: 'g', grammo: 'g', grammi: 'g',
+  kg: 'kg', kilo: 'kg', kilos: 'kg', kilogramm: 'kg', kilogramme: 'kg', kilogrammes: 'kg', chilogrammo: 'kg', chilogrammi: 'kg',
+  mg: 'mg', milligramm: 'mg', milligramme: 'mg', milligrammes: 'mg', milligrammo: 'mg', milligrammi: 'mg',
+  '\u03bcg': '\u00b5g', mcg: '\u00b5g', mikrogramm: '\u00b5g', microgramme: '\u00b5g', microgrammes: '\u00b5g', microgrammo: '\u00b5g', microgrammi: '\u00b5g',
+  m: 'm', meter: 'm', 'm\u00e8tre': 'm', 'm\u00e8tres': 'm', metro: 'm', metri: 'm',
+  cm: 'cm', zentimeter: 'cm', 'centim\u00e8tre': 'cm', 'centim\u00e8tres': 'cm', centimetro: 'cm', centimetri: 'cm',
+  mm: 'mm', millimeter: 'mm', 'millim\u00e8tre': 'mm', 'millim\u00e8tres': 'mm', millimetro: 'mm', millimetri: 'mm',
+  km: 'km', kilometer: 'km', 'kilom\u00e8tre': 'km', 'kilom\u00e8tres': 'km', chilometro: 'km', chilometri: 'km',
+  m2: 'm2', qm: 'm2', mq: 'm2', m3: 'm3', cm2: 'cm2', cm3: 'cm3', mm2: 'mm2', mm3: 'mm3', km2: 'km2',
+  stk: 'stk', 'st\u00fcck': 'stk', pcs: 'stk', pce: 'stk', 'pi\u00e8ce': 'stk', 'pi\u00e8ces': 'stk', pezzo: 'stk', pezzi: 'stk', pz: 'stk',
+  zoll: 'in', pouce: 'in', pouces: 'in', pollice: 'in', pollici: 'in', '"': 'in',
+  oz: 'oz', unze: 'oz', unzen: 'oz', once: 'oz', onces: 'oz', oncia: 'oz',
+  ie: 'ie', ui: 'ie', iu: 'ie',
+  '\u00b0c': '\u00b0c', '%': '%', mah: 'mah', kwh: 'kwh', kw: 'kw', w: 'w', v: 'v',
+  chf: 'chf', fr: 'chf', sfr: 'chf', eur: '\u20ac', euro: '\u20ac', euros: '\u20ac', '\u20ac': '\u20ac', usd: '$', '$': '$', gbp: '\u00a3', '\u00a3': '\u00a3',
 });
 
-/** A number and a spelling of {@link UNIT_SPELLINGS} after it, longest spelling first. */
-const SPELLED_UNIT = new RegExp(
-  String.raw`(\p{Nd}\s?)(${Object.keys(UNIT_SPELLINGS).sort((a, b) => b.length - a.length).join('|')})(?![\p{L}\p{Nd}])`,
-  'giu',
-);
+/**
+ * Short words that follow a number without naming its unit ("2 et 3", "6 de", "5 und"): articles,
+ * conjunctions and prepositions of German, French and Italian. A closed list; a short word it does
+ * not hold is read as a unit, the strict direction.
+ */
+export const NUMBER_STOPWORDS: ReadonlySet<string> = new Set([
+  '\u00e0', 'au', 'aux', 'de', 'du', 'des', 'en', 'et', 'la', 'le', 'les', 'ou', 'un', 'une', 'par', 'sur',
+  'a', 'ad', 'al', 'da', 'di', 'del', 'e', 'ed', 'il', 'in', 'lo', 'gli', 'i', 'o', 'per', 'su', 'una', 'con',
+  'am', 'an', 'auf', 'aus', 'bei', 'das', 'dem', 'den', 'der', 'die', 'ein', 'im', 'je', 'mit', 'und', 'von', 'zu', 'zum', 'zur', 'f\u00fcr',
+]);
 
-/** A text as its numbers are compared: NFKC (`²` is `2`, `½` is `1⁄2`), a gap where a number
- *  touches a word, thousands separators dropped, decimals without trailing zeros, a spelled unit
- *  as the unit `numbersIn` reads. */
-function numberText(text: string): string {
-  return text.normalize('NFKC')
-    .replace(GLUED, ' ')
-    .replace(GROUP_GAP, '')
-    .replace(DOT_GROUPED, (m) => m.replace(/\./g, ''))
-    .replace(DECIMAL, (_m, whole: string, part: string) => {
-      const kept = part.replace(/0+$/u, '');
-      return kept === '' ? whole : `${whole}.${kept}`;
-    })
-    .replace(SPELLED_UNIT, (_m, number: string, spelled: string) => `${number}${UNIT_SPELLINGS[spelled.toLowerCase()] ?? spelled}`);
+/** A unit written before its number (`CHF 19.90`, `€ 5`), read as the unit after it would be. */
+const CURRENCY_BEFORE = new Set(['chf', 'fr', 'sfr', 'eur', 'euro', '\u20ac', 'usd', '$', 'gbp', '\u00a3']);
+
+/** Signs that are a unit on their own after a number. */
+const UNIT_SIGNS = new Set(['%', '\u20ac', '$', '\u00a3', '"']);
+
+/** Characters that may stand inside a number between digits: the decimal and grouping marks. */
+const MARKS = new Set(['.', ',', '\'', '\u2019']);
+/** Characters that group thousands between a digit and three more: spaces of every width. */
+const GAPS = new Set([' ', '\u00a0', '\u202f', '\u2009']);
+
+const isDigit = (ch: string | undefined): boolean => ch !== undefined && /^\p{Nd}$/u.test(ch);
+const isNumberChar = (ch: string | undefined): boolean => ch !== undefined && /^\p{N}$/u.test(ch);
+const isWordChar = (ch: string | undefined): boolean => ch !== undefined && /^[\p{L}\p{N}]$/u.test(ch);
+
+/** What a page may read as a character reference: `&#`, `&#x` or `&` and a name, with or without
+ *  the `;` a browser does not need. Compared as written, never decoded for that comparison. */
+const CHARACTER_REFERENCE = /&(?:#x?[\da-z]*|[a-z][a-z\d]*);?/giu;
+
+/** The named references a number may be written with, decoded for reading numbers only. */
+const NAMED: Readonly<Record<string, string>> = {
+  amp: '&', nbsp: '\u00a0', frac12: '\u00bd', half: '\u00bd', frac14: '\u00bc', frac34: '\u00be',
+  sup1: '\u00b9', sup2: '\u00b2', sup3: '\u00b3', micro: '\u00b5', deg: '\u00b0', euro: '\u20ac', times: '\u00d7',
+};
+
+/** A text with its character references decoded, for reading its numbers. A reference that names
+ *  nothing this knows stays as written. */
+function decoded(text: string): string {
+  return text.replace(CHARACTER_REFERENCE, (ref) => {
+    const body = ref.replace(/^&|;$/gu, '');
+    let point: number | null = null;
+    if (/^#x[\da-f]+$/iu.test(body)) point = Number.parseInt(body.slice(2), 16);
+    else if (/^#\d+$/u.test(body)) point = Number.parseInt(body.slice(1), 10);
+    else return NAMED[body] ?? ref;
+    return point !== null && point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : ref;
+  });
+}
+
+/** The unit a word after a number names, `''` for none. */
+function unitOf(word: string): string {
+  const w = word.normalize('NFKC').toLowerCase();
+  const known = UNIT_WORDS[w];
+  if (known !== undefined) return known;
+  if (NUMBER_STOPWORDS.has(w)) return '';
+  if (w.length <= 3 || /[\u00b5\u03bc\u00b0%\p{N}]/u.test(w)) return w;
+  return '';
+}
+
+/**
+ * A number's value as it is compared: grouping marks dropped, the decimal mark a point, trailing
+ * decimal zeros dropped. With both `.` and `,` the last is the decimal mark; one `.` before three
+ * digits groups (`1.500` is fifteen hundred), one `,` is a decimal mark (`1,500` is one and a half).
+ * Marks in any other pattern (`1.000.5`) are kept as written.
+ */
+function valueOf(core: string): string {
+  let s = core.replace(/[ '\u00a0\u202f\u2009\u2019]/gu, '');
+  const dots = s.split('.').length - 1;
+  const commas = s.split(',').length - 1;
+  const grouped = (mark: string): boolean => s.split(mark).slice(1).every((part) => part.length === 3);
+  if (dots > 0 && commas > 0) {
+    const decimal = s.lastIndexOf('.') > s.lastIndexOf(',') ? '.' : ',';
+    const group = decimal === '.' ? ',' : '.';
+    const head = s.slice(0, s.lastIndexOf(decimal));
+    if (head.split(decimal).length > 1) return s;
+    s = `${head.split(group).join('')}.${s.slice(s.lastIndexOf(decimal) + 1)}`;
+  } else if (dots > 0) {
+    if (dots > 1 || s.split('.')[1]!.length === 3) {
+      if (!grouped('.')) return s;
+      s = s.split('.').join('');
+    }
+  } else if (commas > 0) {
+    if (commas > 1) return grouped(',') ? s.split(',').join('') : s;
+    s = s.replace(',', '.');
+  }
+  if (!s.includes('.')) return s;
+  const [whole, part] = s.split('.') as [string, string];
+  const kept = part.replace(/0+$/u, '');
+  return kept === '' ? whole : `${whole}.${kept}`;
+}
+
+/** One number a text states: its value, or a word it stands in as written (`xr500`, `2x500`),
+ *  with the unit after it (`''` for none), and where it stands. */
+interface NumberToken { key: string; start: number; end: number }
+
+/**
+ * The numbers a text states, in one pass over the text as written. A word that holds a digit is
+ * one number: a value (`1 000,50`), a value with its unit glued on (`500ml`, `500mcg`), a currency
+ * and its value (`CHF19.90`), or else a word the number stands in, kept whole and compared as
+ * written (`XR500`, `2x500`): never a bare number besides. The unit is the word or sign right after
+ * it, at most one space away; a currency may stand before it instead.
+ */
+function numberTokensOf(text: string): NumberToken[] {
+  const out: NumberToken[] = [];
+  const chars = Array.from(text);
+  const at = (i: number): string | undefined => chars[i];
+  let previousWord = '';
+  let previousEnd = -2;
+  let i = 0;
+  while (i < chars.length) {
+    const ch = at(i)!;
+    if (!isWordChar(ch)) {
+      if (UNIT_SIGNS.has(ch)) {
+        previousWord = ch;
+        previousEnd = i + 1;
+      }
+      i += 1;
+      continue;
+    }
+    // A word: letters and digits, with a mark between two digits, or a gap before three digits that
+    // end a number.
+    let j = i;
+    while (j < chars.length) {
+      const c = at(j);
+      if (isWordChar(c)) { j += 1; continue; }
+      if (c !== undefined && MARKS.has(c) && isNumberChar(at(j - 1)) && isNumberChar(at(j + 1))) { j += 2; continue; }
+      if (c !== undefined && GAPS.has(c) && isDigit(at(j - 1)) && isDigit(at(j + 1)) && isDigit(at(j + 2)) && isDigit(at(j + 3))
+        && !isWordChar(at(j + 4)) && chars.slice(i, j).every((x) => isNumberChar(x) || MARKS.has(x) || GAPS.has(x))) { j += 4; continue; }
+      break;
+    }
+    const word = chars.slice(i, j).join('');
+    const start = i;
+    i = j;
+    if (!/\p{N}/u.test(word)) {
+      previousWord = word.normalize('NFKC').toLowerCase();
+      previousEnd = j;
+      continue;
+    }
+    let core: string;
+    let unit = '';
+    const glued = /^(\p{N}[\p{N}.,'\u2019 \u00a0\u202f\u2009]*?)(\p{L}+)$/u.exec(word);
+    const currency = /^(chf|sfr|fr|eur|usd|gbp)(\p{Nd}[\p{Nd}.,'\u2019]*)$/iu.exec(word);
+    if (/^[\p{N}.,'\u2019 \u00a0\u202f\u2009]+$/u.test(word)) {
+      core = valueOf(word);
+    } else if (glued !== null && unitOf(glued[2]!) !== '') {
+      core = valueOf(glued[1]!);
+      unit = unitOf(glued[2]!);
+    } else if (currency !== null) {
+      core = valueOf(currency[2]!);
+      unit = UNIT_WORDS[currency[1]!.toLowerCase()]!;
+    } else {
+      core = `#${word.toLowerCase()}`;
+    }
+    if (unit === '') {
+      // The unit after it: a sign, `°` and its letters, or a word, at most one space away.
+      let k = i;
+      if (GAPS.has(at(k) ?? '')) k += 1;
+      const next = at(k);
+      if (next !== undefined && UNIT_SIGNS.has(next)) {
+        unit = UNIT_WORDS[next]!;
+        i = k + 1;
+      } else if (next === '\u00b0') {
+        let e = k + 1;
+        while (/^\p{L}$/u.test(at(e) ?? '')) e += 1;
+        unit = unitOf(chars.slice(k, e).join(''));
+        if (unit !== '') i = e;
+      } else if (/^\p{L}$/u.test(next ?? '')) {
+        let e = k;
+        while (isWordChar(at(e))) e += 1;
+        unit = unitOf(chars.slice(k, e).join(''));
+        if (unit !== '') i = e;
+      }
+    }
+    if (unit === '' && start - previousEnd <= 1 && CURRENCY_BEFORE.has(previousWord)) {
+      unit = UNIT_WORDS[previousWord]!;
+    }
+    out.push({ key: `${core}|${unit}`, start, end: i });
+    previousWord = '';
+    previousEnd = -2;
+  }
+  return out;
 }
 
 /** Every key of `wanted` stands in `held` as often. A key `fallback` names may take, once the
@@ -175,29 +323,33 @@ function contained(held: readonly string[], wanted: readonly string[], fallback:
   return true;
 }
 
-/** The count a bare number may stand for: "6 Stück" rendered "lot de 6 assiettes" drops the count
- *  word, not the number. A measure never stands for a bare number. */
+/** The count a number without a unit may stand for: "6 Stück" rendered "lot de 6 assiettes" drops
+ *  the count word, not the number. A measure never stands for a number without a unit. */
 function countOf(key: string): string | null {
   return key.endsWith('|') ? `${key}stk` : null;
 }
 
-function tokensOf(text: string): string[] {
-  return numbersIn(text).map((t: TokenAt) => `${t.value}|${t.unit}`);
-}
-
-function digitRunsOf(text: string): string[] {
-  return text.match(/\p{Nd}+/gu) ?? [];
+/** Every run of digits a text holds after NFKC (`½` is `1⁄2`, `²` is `2`), the numbers it states
+ *  read as their values: a check behind the tokens that a digit the reading missed is still counted. */
+function digitRunsOf(text: string, tokens: readonly NumberToken[]): string[] {
+  const chars = Array.from(text);
+  for (const t of tokens) for (let i = t.start; i < t.end; i += 1) chars[i] = ' ';
+  const rest = `${chars.join('')} ${tokens.map((t) => t.key).join(' ')}`;
+  return rest.normalize('NFKC').match(/\p{Nd}+/gu) ?? [];
 }
 
 /**
- * Whether every number of `target` stands in `source`, counted: each number and measure as
- * `numbersIn` reads it, value and unit alike (a number without a unit only by one without), and
- * each run of digits wherever it stands.
+ * Whether every number of `target` stands in `source`, counted: each as its value or word and its
+ * unit (a number without a unit only by one without, or by a count), and each run of digits.
+ * Character references are read as what a page shows.
  */
 function numbersCarried(source: string, target: string): boolean {
-  const from = numberText(source);
-  const to = numberText(target);
-  return contained(tokensOf(from), tokensOf(to), countOf) && contained(digitRunsOf(from), digitRunsOf(to));
+  const from = decoded(source);
+  const to = decoded(target);
+  const held = numberTokensOf(from);
+  const wanted = numberTokensOf(to);
+  return contained(held.map((t) => t.key), wanted.map((t) => t.key), countOf)
+    && contained(digitRunsOf(from, held), digitRunsOf(to, wanted));
 }
 
 function length(text: string): number {
@@ -224,10 +376,8 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
     }
   }
   // After the markers, so a link a reference hides is refused as the link it is.
-  const references = new Set(Array.from(source.matchAll(CHARACTER_REFERENCE), (m) => m[0]));
-  for (const m of target.matchAll(CHARACTER_REFERENCE)) {
-    if (!references.has(m[0])) return 'character_reference';
-  }
+  const references = Array.from(source.matchAll(CHARACTER_REFERENCE), (m) => m[0]);
+  if (!contained(references, Array.from(target.matchAll(CHARACTER_REFERENCE), (m) => m[0]))) return 'character_reference';
   if (!numbersCarried(source, target)) return 'new_number';
   const seo = checkSeoText('shopify', SEO_FIELD_OF[key], target, source, []);
   if (!seo.ok) return SEO_REFUSAL[seo.kind];

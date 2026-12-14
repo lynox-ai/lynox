@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LENGTH_RATIO_MAX, LENGTH_RATIO_MIN, LENGTH_SLACK, META_DESCRIPTION_MAX, META_TITLE_MAX,
-  UNIT_SPELLINGS, translationNewNames, translationRefusal,
+  NUMBER_STOPWORDS, UNIT_WORDS, translationNewNames, translationRefusal,
 } from './bulk-translation-checks.js';
 
 /** A character by its code point, so this file holds no invisible one as written. */
@@ -88,8 +88,8 @@ describe('translationRefusal: numbers', () => {
 
   it('reads a measure glued to a word with its unit', () => {
     expect(translationRefusal('title', 'Olivenöl 2x500 ml', 'Huile d’olive 2x500 l')).toBe('new_number');
-    expect(translationRefusal('title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 g')).toBe('new_number');
-    expect(translationRefusal('title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 ml')).toBeNull();
+    expect(translationRefusal('title', 'Olivenöl 2x500 ml', 'Huile 2x500 g')).toBe('new_number');
+    expect(translationRefusal('title', 'Olivenöl 2x500 ml', 'Huile 2x500 ml')).toBeNull();
   });
 
   it('reads a dot-grouped number with a decimal comma as a whole', () => {
@@ -144,37 +144,128 @@ describe('translationRefusal: numbers', () => {
   });
 });
 
-describe('translationRefusal: spelled units', () => {
-  // Each spelling, written out: a spelling dropped from the list leaves its number bare, and a bare
-  // number is not carried by a measure.
-  const SPELLED: ReadonlyArray<readonly [string, string]> = [
-    ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
-    ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'], ['milliliter', 'ml'],
-    ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'], ['zentiliter', 'cl'],
-    ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'], ['deziliter', 'dl'],
-    ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'], ['gramm', 'g'],
-    ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'], ['kilogramm', 'kg'],
-    ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'], ['milligramm', 'mg'],
-    ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'], ['meter', 'm'],
-    ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'], ['zentimeter', 'cm'],
-    ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'], ['millimeter', 'mm'],
-    ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'], ['kilometer', 'km'],
-    ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'],
-    ['gr', 'g'], ['lt', 'l'], ['pz', 'Stück'], ['kilo', 'kg'], ['kilos', 'kg'],
+describe('translationRefusal: unit words', () => {
+  // Each word, written out, with how the source writes its unit: a word dropped from the list is
+  // read as a unit of its own or as none, and no longer matches the source's.
+  const UNITS: ReadonlyArray<readonly [string, string]> = [
+    ['l', 'l'], ['lt', 'l'], ['liter', 'l'], ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
+    ['ml', 'ml'], ['milliliter', 'ml'], ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'],
+    ['cl', 'cl'], ['zentiliter', 'cl'], ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'],
+    ['dl', 'dl'], ['deziliter', 'dl'], ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'],
+    ['g', 'g'], ['gr', 'g'], ['gramm', 'g'], ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'],
+    ['kg', 'kg'], ['kilo', 'kg'], ['kilos', 'kg'], ['kilogramm', 'kg'], ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'],
+    ['mg', 'mg'], ['milligramm', 'mg'], ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'],
+    ['µg', 'µg'], ['mcg', 'µg'], ['mikrogramm', 'µg'], ['microgramme', 'µg'], ['microgrammes', 'µg'], ['microgrammo', 'µg'], ['microgrammi', 'µg'],
+    ['m', 'm'], ['meter', 'm'], ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'],
+    ['cm', 'cm'], ['zentimeter', 'cm'], ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'],
+    ['mm', 'mm'], ['millimeter', 'mm'], ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'],
+    ['km', 'km'], ['kilometer', 'km'], ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'],
+    ['m2', 'm²'], ['qm', 'm²'], ['mq', 'm²'], ['m3', 'm³'], ['cm2', 'cm²'], ['cm3', 'cm³'], ['mm2', 'mm²'], ['mm3', 'mm³'], ['km2', 'km²'],
+    ['stk', 'Stück'], ['stück', 'Stück'], ['pcs', 'Stück'], ['pce', 'Stück'], ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'], ['pz', 'Stück'],
+    ['zoll', 'Zoll'], ['pouce', 'Zoll'], ['pouces', 'Zoll'], ['pollice', 'Zoll'], ['pollici', 'Zoll'], ['"', 'Zoll'],
+    ['oz', 'oz'], ['unze', 'oz'], ['unzen', 'oz'], ['once', 'oz'], ['onces', 'oz'], ['oncia', 'oz'],
+    ['ie', 'IE'], ['ui', 'IE'], ['iu', 'IE'],
+    ['°c', '°C'], ['%', '%'], ['mah', 'mAh'], ['kwh', 'kWh'], ['kw', 'kW'], ['w', 'W'], ['v', 'V'],
+    ['chf', 'CHF'], ['fr', 'CHF'], ['sfr', 'CHF'], ['eur', '€'], ['euro', '€'], ['euros', '€'], ['€', '€'], ['usd', '$'], ['$', '$'], ['gbp', '£'], ['£', '£'],
   ];
 
-  it.each(SPELLED)('reads "5 %s" as 5 %s', (spelled, unit) => {
-    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${spelled}`)).toBeNull();
+  it.each(UNITS)('reads "5 %s" as 5 %s', (word, unit) => {
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${word}`)).toBeNull();
   });
 
-  it('holds exactly the spellings written out above', () => {
-    expect(Object.keys(UNIT_SPELLINGS).sort()).toEqual(SPELLED.map(([w]) => w).sort());
+  it('holds exactly the words written out above, the micro sign read as the Greek mu NFKC makes it', () => {
+    const listed = UNITS.map(([w]) => (w === 'µg' ? 'μg' : w));
+    expect(Object.keys(UNIT_WORDS).sort()).toEqual([...listed].sort());
   });
 
-  it('reads a spelling in any case and refuses it under another value', () => {
+  it('reads a unit word in any case and refuses it under another value or unit', () => {
     expect(translationRefusal('title', 'Inhalt 5 l', 'Contenu 5 Litres')).toBeNull();
     expect(translationRefusal('title', 'Inhalt 5 l', 'Contenu 6 litres')).toBe('new_number');
     expect(translationRefusal('title', 'Inhalt 5 kg', 'Contenu 5 litres')).toBe('new_number');
+  });
+
+  // Each stopword, written out: dropped from the list, it reads as a unit and refuses the number.
+  const STOPWORDS: readonly string[] = [
+    'à', 'au', 'aux', 'de', 'du', 'des', 'en', 'et', 'la', 'le', 'les', 'ou', 'un', 'une', 'par', 'sur',
+    'a', 'ad', 'al', 'da', 'di', 'del', 'e', 'ed', 'il', 'in', 'lo', 'gli', 'i', 'o', 'per', 'su', 'una', 'con',
+    'am', 'an', 'auf', 'aus', 'bei', 'das', 'dem', 'den', 'der', 'die', 'ein', 'im', 'je', 'mit', 'und', 'von', 'zu', 'zum', 'zur', 'für',
+  ];
+
+  it.each(STOPWORDS)('reads "2 %s" as a number without a unit', (word) => {
+    expect(translationRefusal('title', 'Set 2 Teile', `Lot 2 ${word} pièces`)).toBeNull();
+  });
+
+  it('holds exactly the stopwords written out above', () => {
+    expect([...NUMBER_STOPWORDS].sort()).toEqual([...STOPWORDS].sort());
+  });
+
+  it('reads filler words after a number as no unit', () => {
+    expect(translationRefusal('title', 'Gläser 2 und 3', 'Verres 2 et 3')).toBeNull();
+    expect(translationRefusal('title', 'Bicchieri 3 und 4', 'Bicchieri 3 e 4')).toBeNull();
+    expect(translationRefusal('title', 'Set aus 6 der besten', 'Lot de 6 de nos meilleurs')).toBeNull();
+    expect(translationRefusal('title', 'Gläser 5 und mehr', 'Verres 5 und mehr')).toBeNull();
+  });
+
+  it('reads a short word it does not know as a unit of its own', () => {
+    expect(translationRefusal('title', 'Vitamin C 500 mg', 'Vitamine C 500mcg')).toBe('new_number');
+    expect(translationRefusal('title', 'Kapseln 60 Stück', 'Gélules 60 UI')).toBe('new_number');
+    expect(translationRefusal('title', 'Ofen bis 200 °C', 'Four jusqu’à 200 °F')).toBe('new_number');
+    expect(translationRefusal('title', 'Grösse 42 XL', 'Taille 42 XL')).toBeNull();
+  });
+});
+
+describe('translationRefusal: the number reading, case by case from the reviews', () => {
+  const REFUSED: ReadonlyArray<readonly [string, string]> = [
+    ['Kapseln 60 Stück', 'Gélules 60 µg'],
+    ['Kapseln 60 Stück', 'Gélules 60 mcg'],
+    ['Kapseln 60 Stück', 'Gélules 60 UI'],
+    ['Kapseln 60 Stück', 'Gélules 60 CHF'],
+    ['Teller 6 Stück', 'Assiette 6 pouces'],
+    ['Teppich 6 m²', 'Tapis 6 m'],
+    ['Teppich 10 m, 2 Farben', 'Tapis 10 m2'],
+    ['Fläche 10 m², Volumen 2 m³', 'Surface 10 m³, volume 2 m²'],
+    ['Vitamin C 500 mg', 'Vitamine C 500mcg'],
+    ['Vitamin C 500 mg', 'Vitamine C 500µg'],
+    ['Vitamin C 500 mg', 'Vitamine C 500UI'],
+    ['Vitamin C 500 mg', 'Vitamine C \'500 g\''],
+    ['Kopfhörer XR500', 'Lot de 500 casques'],
+    ['Olivenöl 2x500 ml', 'Huile 2x500 l'],
+    ['Olivenöl 2x500 ml', 'Huile 2x600 ml'],
+    ['Kopfhörer XR500', 'Casque XR5OO'],
+    ['Mehl 1&#xbd; kg, 2 Eier', 'Farine 1 œuf, 2&#xbd; kg'],
+    ['Kaffeemaschine 2.000,95 CHF', 'Machine à café 2,95 CHF'],
+  ];
+
+  it.each(REFUSED)('refuses %s → %s as a new number', (de, target) => {
+    expect(translationRefusal('title', de, target)).toBe('new_number');
+  });
+
+  it('reads a number after a separator, as \'500 g\'', () => {
+    expect(translationRefusal('title', 'Mehl 500 g', 'Farine \'500 g\'')).toBeNull();
+  });
+
+  it('reads a currency before its number as the one after it', () => {
+    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix 19.90 CHF')).toBeNull();
+    expect(translationRefusal('title', 'Olivenöl CHF 19.90', 'Huile CHF19.90')).toBeNull();
+    expect(translationRefusal('title', 'Preis € 5', 'Prix 5 €')).toBeNull();
+  });
+
+  it('keeps a word a number stands in whole, and never counts it as a bare number besides', () => {
+    expect(translationRefusal('title', 'Kopfhörer XR500', 'Casque XR500')).toBeNull();
+    expect(translationRefusal('title', 'Kopfhörer XR500, 500 Stück', 'Casque XR500, lot de 500')).toBeNull();
+    expect(translationRefusal('title', 'Kopfhörer XR500', 'Casque XR500 XR500')).toBe('new_number');
+  });
+
+  it('reads 2x500 and 2 x 500 as two writings: the strict direction', () => {
+    expect(translationRefusal('title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 ml')).toBe('new_number');
+  });
+
+  it('refuses a digit outside ASCII the source does not hold, and passes it as the source writes it', () => {
+    const fullwidth = `${c(0xff15)}${c(0xff10)}${c(0xff10)}`;
+    expect(translationRefusal('title', 'Olivenöl 500 ml', `Huile ${fullwidth} ml`)).toBe('foreign_character');
+    expect(translationRefusal('title', 'Olivenöl 1 Flasche', `Huile ${c(0x2460)} bouteille`)).toBe('foreign_character');
+    expect(translationRefusal('title', 'Olivenöl 5 ml', `Huile ${c(0x665)} ml`)).toBe('foreign_character');
+    expect(translationRefusal('title', `Olivenöl ${fullwidth} ml`, `Huile ${fullwidth} ml`)).toBeNull();
   });
 });
 
