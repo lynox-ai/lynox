@@ -260,8 +260,16 @@ export class Containment {
     if (sourceThreadId === '' || threadId === '') throw new Error('a container needs an id');
     const db = this.engine();
     const connections = threadStoreConnections(db, this.mirror, sourceThreadId);
+    // The reader's connections as they stand: one it holds without a host row, or in history.db's
+    // copy alone, reads as the unknown host. A real host copied beside it would end that reading,
+    // so the unknown host is written for it first, as `contain` does.
+    const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
+      .filter((c) => c.host === STORE_HOST_UNKNOWN).map(connectionKey));
     db.transaction(() => {
-      for (const c of connections) insertContained(db, 'thread', threadId, c, c.host);
+      for (const c of connections) {
+        insertContained(db, 'thread', threadId, c, c.host);
+        if (unknownBefore.has(connectionKey(c))) insertHost(db, 'thread', threadId, c, STORE_HOST_UNKNOWN);
+      }
     })();
     const once = new Map<string, ContainedConnection>();
     for (const c of connections) once.set(connectionKey(c), c);

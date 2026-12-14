@@ -206,6 +206,24 @@ describe('the unknown host stays, on each way a chat comes to it', () => {
     expect(hosts('thread', 'reader')).toEqual([STORE_HOST_UNKNOWN]);
   });
 
+  it.each([
+    ['a row without a host, as a rollback to before the host record leaves it', (): void => { db().prepare("INSERT INTO contained VALUES ('thread', 'reader', 'api', 'shop-x', datetime('now'))").run(); }],
+    ['history.db\'s copy alone, as a boot restore that failed leaves it', (): void => { mirror.write('reader', X); }],
+  ])('a reader that holds the connection by %s keeps the unknown host when it reads a chat at a real host, and plans no run', (_how, setUp) => {
+    setUp();
+    chats.contain({ kind: 'thread', id: 'src' }, X, ACME);
+    containThreadFrom({ containment: chats, threadStore: threads }, 'src', 'reader');
+    expect(hosts('thread', 'reader')).toEqual([STORE_HOST_UNKNOWN, ACME]);
+    expect(() => externalRun(ACME, 'reader')).toThrow(expect.objectContaining({ targetCause: 'connections' }) as Error);
+  });
+
+  it('control: a reader that held nothing gets the source\'s host alone, and plans to it', () => {
+    chats.contain({ kind: 'thread', id: 'src' }, X, ACME);
+    containThreadFrom({ containment: chats, threadStore: threads }, 'src', 'reader');
+    expect(hosts('thread', 'reader')).toEqual([ACME]);
+    expect(() => externalRun(ACME, 'reader')).not.toThrow();
+  });
+
   it('3: the boot writes a chat the copy holds and engine.db lost back at the unknown host, once; it then reads on and plans no run', () => {
     mirror.write('lost', X);
     expect(restoreUnknownHosts(mirror, db())).toBe(1);
