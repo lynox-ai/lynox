@@ -285,8 +285,8 @@ describe('a field WooCommerce answers only as shown', () => {
       expect(ledger.getStatus(runId)).toMatchObject({ haltReason: BULK_HALT_REASONS.shownFormOnly, applied: 0 });
       expect(ledger.getStatus(runId)!.haltReason).not.toBe(BULK_HALT_REASONS.contract);
       // The reason the agent reads names the way for a write run and for an undo, which has no field to leave out.
-      expect(BULK_HALT_REASONS.shownFormOnly).toContain('a write run is planned again without that field');
-      expect(BULK_HALT_REASONS.shownFormOnly).toContain('an undo cannot restore that target: the owner resets its values in WooCommerce');
+      expect(BULK_HALT_REASONS.shownFormOnly).toContain('For a write run, plan it again without that field.');
+      expect(BULK_HALT_REASONS.shownFormOnly).toContain('An undo stops at this target and undoes nothing more: the owner resets the values not yet undone in WordPress under Products');
       expect(s.requests.filter((r) => r.method !== 'GET')).toEqual([]);
       expect(s.stored.get(VARIATION)).toMatchObject({ description: STORED_SHORT, regular_price: '9.00' });
     } finally {
