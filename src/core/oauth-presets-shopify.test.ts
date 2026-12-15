@@ -277,8 +277,9 @@ describe('the Shopify customer text', () => {
 
   // A consent to the wider text opens what one to the product text opens (`shopifyConsentBlock`),
   // so the wider text must say every sentence the product text says: its first sentence is the
-  // product one with translations added, and the translation passage is added. Held sentence by sentence, so that a change to
-  // the product text fails here until the wider text, and its version, change with it.
+  // product one with translations named, and the translation passage comes on top. Held sentence
+  // by sentence, so that a change to the product text fails here until the wider text, and its
+  // version, change with it.
   it('says every sentence of the product text, the first one with translations added', () => {
     const base = shopify.consentNotice!;
     const wide = shopify.wideConsentNotices![0]!;
