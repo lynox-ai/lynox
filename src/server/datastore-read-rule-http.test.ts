@@ -164,4 +164,27 @@ describe('stamped tables on the HTTP routes', () => {
       db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('contacts');
     }
   });
+
+  it.each([
+    ['a stamp row', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }])],
+    ['an unreadable stamp row', '{not json'],
+  ])('a user table under a CRM name with %s, which the CRM does not walk, exports empty and marked unread', async (_label, stampJson) => {
+    const ds = dataStoreOf();
+    const db = (ds as unknown as { db: Database.Database }).db;
+    ds.createCollection({ name: 'people', scope: { type: 'global', id: '' }, columns: COLS, uniqueKey: ['sku'] }, OWNER);
+    ds.insertRecords({ collection: 'people', records: [{ sku: 'people-1' }], stamp: ROW }, OWNER);
+    db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', stampJson);
+    try {
+      const dump = (await (await get('/api/export')).json()) as {
+        datastore?: Record<string, unknown[]>; datastore_may_be_incomplete?: boolean; datastore_left_out?: { tables: number };
+      };
+      expect(dump.datastore).toHaveProperty('people', []);
+      expect(dump.datastore_may_be_incomplete).toBe(true);
+      expect(dump.datastore_left_out?.tables).toBe(1);
+      expect(JSON.stringify(dump)).not.toMatch(/people-1/);
+    } finally {
+      db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('people');
+      ds.dropCollection('people', OWNER);
+    }
+  });
 });
