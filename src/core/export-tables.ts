@@ -234,10 +234,12 @@ export const DATASTORE_EXPORT = {
   registry: 'ds_collections',
   tablePrefix: 'ds_',
   name: {
-    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; those tables are not carried either, each is named below',
+    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; those tables are not carried either, and are counted below without their names',
   },
   /** Why a table holding data read through a store connection is not carried (`stamp-read-rule.ts`). */
   stamped: 'holds data read through a store connection: it is deleted together with that connection, and a copy in the export would outlast that deletion',
+  /** The same reason for the one entry that counts more than one such table. */
+  stampedMany: 'hold data read through a store connection: they are deleted together with that connection, and a copy in the export would outlast that deletion',
   /** Why one of lynox's own CRM tables carrying a stamp row (`classifyStamp`) is not carried. */
   corrupt: 'one of lynox\'s own tables whose records look damaged: the export leaves it out. It can still be opened in lynox, and lynox support can help check it',
 } as const;

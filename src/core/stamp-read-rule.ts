@@ -84,7 +84,7 @@ export function hiddenOverHttp(s: StampedWriteSubject): string {
  * stamp row (`corrupt`): openly, since every reader sees the table listed.
  */
 export function corruptOverHttp(s: StampedWriteSubject): string {
-  return `This ${s} is one of lynox's own, and its records look damaged, so only the owner can open it. The owner can check it or ask lynox support.`;
+  return `This ${s} is one of lynox's own, and its records look damaged, so only the owner can open it. Ask the owner to check it.`;
 }
 
 /**

@@ -318,11 +318,13 @@ async function exportStore(
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
         const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
         if (why !== undefined) return { why };
-        if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) {
+        if (name.startsWith(DATASTORE_EXPORT.tablePrefix)) {
+          // Before the registry: a stamped table without its registry row (a damaged datastore)
+          // is counted too, never listed as undecided by name.
           const kind = stamped.get(name.slice(DATASTORE_EXPORT.tablePrefix.length));
-          if (kind === undefined) return { decision: null };
           // A stamped table's name can come from what its chat read, so it is counted, not named.
-          return kind === 'corrupt' ? { why: DATASTORE_EXPORT.corrupt } : { count: true };
+          if (kind !== undefined) return kind === 'corrupt' ? { why: DATASTORE_EXPORT.corrupt } : { count: true };
+          if (registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
         }
         return null;
       };
@@ -361,7 +363,7 @@ async function exportStore(
       await moveIntoTar(tar, file, partPath, mtime, dir);
       tables.push({ table: name, file, rows, ...counts });
     }
-    if (counted > 0) notIncluded.push({ table: `${DATASTORE_EXPORT.tablePrefix}* (${counted} ${counted === 1 ? 'table' : 'tables'})`, why: DATASTORE_EXPORT.stamped });
+    if (counted > 0) notIncluded.push({ table: `${DATASTORE_EXPORT.tablePrefix}* (${counted} ${counted === 1 ? 'table' : 'tables'})`, why: counted === 1 ? DATASTORE_EXPORT.stamped : DATASTORE_EXPORT.stampedMany });
   } finally {
     db.close();
     rmSync(snap, { force: true });
@@ -510,7 +512,7 @@ export function renderReadme(isolation: ShellIsolation, provisioned = false): st
   lines.push('YOUR DATA FROM LYNOX');
   lines.push('');
   lines.push('This archive is a copy of the data this lynox installation holds for you. A few parts are left out;');
-  lines.push('manifest.json lists each one under "not_included", with the reason.');
+  lines.push('manifest.json lists them under "not_included", with the reason.');
   lines.push('The quick JSON export in your account is a smaller summary; this archive holds much more.');
   lines.push('');
   lines.push('How to read it:');
