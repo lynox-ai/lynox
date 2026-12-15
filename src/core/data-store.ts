@@ -21,7 +21,7 @@ import { deriveTurnUntrusted, type UntrustedSignals } from './untrusted-signals.
 import type { IAgent } from '../types/agent.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
 import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate, type StampedWriteOp } from './stamp-write-rule.js';
-import { admitRead, listShows, StampedReadRefused, type StampReader } from './stamp-read-rule.js';
+import { admitRead, listShows, StampedReadRefused, type ReadStamp, type StampReader } from './stamp-read-rule.js';
 
 // === Constants ===
 
@@ -380,7 +380,18 @@ export class DataStore {
    * anything of it is read: a chat is contained for its stamp here. Throws `StampedReadRefused`.
    */
   private _admitRead(name: string, reader: StampReader): void {
-    admitRead(this._stampGate, 'table', this.stampOf(name), reader);
+    admitRead(this._stampGate, 'table', this.readStampOf(name), reader);
+  }
+
+  /**
+   * The stamp as the read rule sees it: {@link stampOf}, except that a CRM table carrying any stamp
+   * row is `corrupt`. The write rule gives no contained chat a CRM table name, so such a row comes
+   * only from a damaged or restored datastore, and every path of the house (the CRM's start and
+   * reads, the export, the origin lookup) reads that one answer the same way (`stamp-read-rule.ts`).
+   */
+  readStampOf(name: string): ReadStamp {
+    const stamp = this.stampOf(name);
+    return stamp !== null && CRM_OVERLAP_NAMES.has(name) ? 'corrupt' : stamp;
   }
 
   /**
@@ -388,16 +399,18 @@ export class DataStore {
    * for a stamped table (`hidden`), so it cannot tell the two apart; anyone else the plain one.
    */
   private _notFound(name: string, reader: StampReader): never {
-    if (reader.kind === 'headless' && reader.inHouse !== true) throw new StampedReadRefused('hidden', 'table');
+    if (reader.kind === 'headless') throw new StampedReadRefused('hidden', 'table');
     throw new Error(`Collection "${name}" not found.`);
   }
 
   /**
    * Whether `name` is stamped data a reader without a chat is answered about as if it were not
-   * there. A reader in the house is refused instead (`StampReader`).
+   * there. A CRM table with a stamp row is not: its name is lynox's own, so it is refused openly.
    */
   private _hiddenFrom(name: string, reader: StampReader): boolean {
-    return reader.kind === 'headless' && reader.inHouse !== true && this.stampOf(name) !== null;
+    if (reader.kind !== 'headless') return false;
+    const stamp = this.readStampOf(name);
+    return stamp !== null && stamp !== 'corrupt';
   }
 
   /**
@@ -1277,7 +1290,7 @@ export class DataStore {
       const collections = (this.db
         .prepare('SELECT name, schema_json FROM ds_collections')
         .all() as Array<{ name: string; schema_json: string }>)
-        .filter((c) => listShows(this._stampGate, this.stampOf(c.name), opts.reader));
+        .filter((c) => listShows(this._stampGate, this.readStampOf(c.name), opts.reader));
 
       const out: SubjectRecordOccurrence[] = [];
       let perCollectionCapped = false;
@@ -1429,7 +1442,7 @@ export class DataStore {
         updated_at: string;
       }>;
 
-      return rows.filter((r) => listShows(this._stampGate, this.stampOf(r.name), reader)).map(r => ({
+      return rows.filter((r) => listShows(this._stampGate, this.readStampOf(r.name), reader)).map(r => ({
         name: r.name,
         scopeType: r.scope_type,
         scopeId: r.scope_id,
@@ -1447,7 +1460,8 @@ export class DataStore {
     return this.db.transaction(() => {
       const meta = this._getCollectionMeta(name);
       if (!meta || this._hiddenFrom(name, reader)) return null;
-      this._admitRead(name, reader);
+      // A `corrupt` CRM table is described to everyone, like it is listed: its shape is lynox's own.
+      if (this.readStampOf(name) !== 'corrupt') this._admitRead(name, reader);
 
       return {
         name: meta.name,

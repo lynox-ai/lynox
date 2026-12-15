@@ -18,6 +18,7 @@ import { DataStore, type RowStamp } from './data-store.js';
 import { StampedReadRefused, type StampedReadRefusal } from './stamp-read-rule.js';
 import { dataStoreWriter } from './bulk-apply.js';
 import { CRM } from './crm.js';
+import { OwnerKnownTargets } from './owner-known-targets.js';
 
 const ACME = 'acme.myshopify.com';
 const OTHER = 'other.myshopify.com';
@@ -298,16 +299,49 @@ describe('the read rule\'s own steps', () => {
     expect(rowReads.every(Boolean)).toBe(true);
   });
 
-  it('refuses the CRM\'s own origin lookup on a contacts table it may not read, so the lookup is seen to fail', () => {
-    const crm = new CRM(ds);
-    crm.upsertContact({ name: 'Ida', email: 'ida@example.invalid' }, ROW);
-    expect(crm.contactOrigin('ida@example.invalid')).not.toBeNull();
-    for (const stampJson of [JSON.stringify([{ ...X, host: ACME }]), '{not json']) {
-      raw().prepare('INSERT OR REPLACE INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('contacts', stampJson);
-      expect(() => crm.contactOrigin('ida@example.invalid')).toThrow(StampedReadRefused);
-    }
-    // A reader outside the house is still answered as for a table that is not there.
-    expect(ds.sourceOfRow('contacts', 'email', 'ida@example.invalid', HEADLESS)).toBeNull();
+  // One answer for a CRM table carrying a stamp row (`corrupt`), read the same way on every path
+  // of the house. Such a row comes only from a damaged or restored datastore.
+  describe.each([
+    ['no stamp row', null],
+    ['a stamp row', JSON.stringify([{ ...X, host: ACME }])],
+    ['an unreadable stamp row', '{not json'],
+  ] as const)('a CRM contacts table with %s', (_label, stampJson) => {
+    const corrupt = stampJson !== null;
+    beforeEach(() => {
+      new CRM(ds).upsertContact({ name: 'Ida', email: 'ida@example.invalid' }, ROW);
+      if (stampJson !== null) raw().prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('contacts', stampJson);
+    });
+
+    it('is classified once', () => {
+      expect(ds.readStampOf('contacts')).toBe(corrupt ? 'corrupt' : null);
+    });
+
+    it('lets a CRM start on it, and lists it as there to every reader', () => {
+      expect(() => new CRM(ds).ensureSchema()).not.toThrow();
+      for (const reader of [OWNER, HEADLESS, chat('clean-chat')]) expect(ds.listCollections(reader).map((c) => c.name)).toContain('contacts');
+      for (const reader of [OWNER, HEADLESS, chat('clean-chat')]) expect(ds.getCollectionInfo('contacts', reader)?.name).toBe('contacts');
+    });
+
+    it('refuses the CRM\'s reads openly, never as a missing table', () => {
+      const crm = new CRM(ds);
+      if (!corrupt) { expect(crm.findContact({ email: 'ida@example.invalid' })).not.toBeNull(); return; }
+      for (const read of [() => crm.findContact({ email: 'ida@example.invalid' }), () => crm.contactOrigin('ida@example.invalid'), () => crm.listForExport('contacts', { limit: 10 })]) {
+        expect(refusal(read)).toBe('corrupt_stamp');
+      }
+      expect(refusal(() => ds.sourceOfRow('contacts', 'email', 'ida@example.invalid', HEADLESS))).toBe('corrupt_stamp');
+      expect(refusal(() => ds.queryRecords({ collection: 'contacts', reader: chat('clean-chat') }))).toBe('corrupt_stamp');
+      expect(containment.isContained({ threadId: 'clean-chat' })).toBe(false);
+    });
+
+    it('makes the origin lookup fail visibly, not find nothing', () => {
+      const crm = new CRM(ds);
+      const targets = OwnerKnownTargets.of({ contactOrigin: (e: string) => crm.contactOrigin(e) });
+      expect(targets.known({ kind: 'mail', value: 'ida@example.invalid' })).toBe(corrupt ? 'unreadable' : 'foreign');
+    });
+
+    it('is read by the owner', () => {
+      expect(refusal(() => ds.queryRecords({ collection: 'contacts', reader: OWNER }))).toBe('none');
+    });
   });
 
   it('gives a bulk run no writer for a stamped table, so the run halts as for a table that is gone', () => {
@@ -361,7 +395,7 @@ describe('the DataStore source', () => {
       if (admit === undefined) continue;
       // Before the rule admits a read by name, only the checks of the name may run: nothing that
       // reads a row (the enclosing transaction aside, which holds the rule itself).
-      const BEFORE_ADMIT = new Set(['this.db.transaction', 'this._getCollectionMeta', 'this._notFound', 'this._hiddenFrom',
+      const BEFORE_ADMIT = new Set(['this.db.transaction', 'this._getCollectionMeta', 'this._notFound', 'this._hiddenFrom', 'this.readStampOf',
         'COLLECTION_NAME_RE.test', 'VALID_COLUMN_NAME_RE.test', 'RESERVED_NAMES.has', 'Math.min', 'Math.max']);
       for (const c of calls) {
         if (c.getStart(file) >= admit.getStart(file) || (c.getStart(file) < admit.getStart(file) && c.getEnd() > admit.getEnd())) continue;

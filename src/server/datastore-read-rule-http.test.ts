@@ -140,16 +140,26 @@ describe('stamped tables on the HTTP routes', () => {
     }
   });
 
-  it('a CRM table the read rule refuses exports empty and marked, and the rest of the export still goes out', async () => {
+  it.each([
+    ['a stamp row', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }])],
+    ['an unreadable stamp row', '{not json'],
+  ])('a CRM table with %s exports empty and marked unread, not as stamped, and the rest still goes out', async (_label, stampJson) => {
     const db = (dataStoreOf() as unknown as { db: Database.Database }).db;
-    db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('contacts', '{not json');
+    db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('contacts', stampJson);
     try {
       const res = await get('/api/export');
       expect(res.status).toBe(200);
-      const dump = (await res.json()) as { contacts?: unknown[]; contacts_may_be_incomplete?: boolean; datastore?: Record<string, unknown[]> };
+      const dump = (await res.json()) as {
+        contacts?: unknown[]; contacts_may_be_incomplete?: boolean; datastore?: Record<string, unknown[]>;
+        datastore_may_be_incomplete?: boolean; datastore_left_out?: { tables: number };
+      };
       expect(dump.contacts).toEqual([]);
       expect(dump.contacts_may_be_incomplete).toBe(true);
       expect(Object.keys(dump.datastore ?? {})).toContain('clean_list');
+      // Left out are the stamped tables (shop_report) only; the CRM table counts as unread.
+      expect(dump.datastore_left_out?.tables).toBe(1);
+      expect(dump.datastore?.['contacts'] ?? []).toEqual([]);
+      expect(dump.datastore_may_be_incomplete).toBe(true);
     } finally {
       db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('contacts');
     }

@@ -24798,7 +24798,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'broken') throw new Error('disk I/O error');
           return (p as { afterId?: number }).afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null, readStampOf: () => null };
       };
       const huge = await exportWith<DsBody>({ getDataStore: () => dsOf(['small', 'huge']) });
       expect(huge.datastore_may_be_incomplete, 'a collection cut at the budget').toBe(true);
@@ -24826,7 +24826,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'contacts' || p.collection === 'deals') return again(p);
           return p.afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null, readStampOf: () => null };
       };
       const full = await exportWith<Body>({ getCRM: () => crmOf(BUDGET - 1, 0), getDataStore: dsWith() });
       expect(full.datastore['user_rows'], 'the user collection still fits').toHaveLength(1);

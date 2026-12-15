@@ -19,7 +19,6 @@ import { reducedErrorText } from './error-egress.js';
 import { RelationshipStore } from './relationship-store.js';
 import { CRM_CONTACTS, CRM_DEALS, CRM_INTERACTIONS, createParamsOf } from './crm-schema.js';
 import type { StampAccess } from './containment.js';
-import type { StampReader } from './stamp-read-rule.js';
 
 /**
  * How the CRM writes its tables, for the DataStore's rule on stamped tables: as a writer without
@@ -28,11 +27,6 @@ import type { StampReader } from './stamp-read-rule.js';
  * not reach the CRM's tools (they are not among the tools such a chat may call).
  */
 const CRM_WRITER: StampAccess = { kind: 'headless' };
-/**
- * The CRM's own lookup of where a contact came from: refused, not answered "no such table", for a
- * contacts table it may not read, so a caller sees the lookup failed (`StampReader` inHouse).
- */
-const CRM_LOOKUP: StampReader = { kind: 'headless', inHouse: true };
 
 // ── Types ──
 
@@ -248,7 +242,7 @@ export class CRM {
     const found: RowSource[] = [];
     for (const spelling of spellings) {
       if (spelling.length === 0) continue;
-      const source = this.ds.sourceOfRow('contacts', 'email', spelling, CRM_LOOKUP);
+      const source = this.ds.sourceOfRow('contacts', 'email', spelling, CRM_WRITER);
       if (source !== null) found.push(source);
     }
     if (found.length === 0) return null;

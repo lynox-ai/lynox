@@ -19,6 +19,11 @@
  * - Nothing stamped by a connection that is being erased is read by a chat.
  * - A stamp that cannot be read refuses every read but the owner's, and leaves the data out of
  *   every list but the owner's.
+ * - A CRM table with a stamp row (`corrupt`: only a damaged or restored datastore has one) is
+ *   listed and described (`getCollectionInfo`) to everyone, since its name and shape are lynox's
+ *   own, and its rows are read by the owner alone; every
+ *   other reader is refused openly, so the CRM starts, its reads fail visibly, and a lookup through
+ *   it is seen to fail rather than to find nothing.
  * - On an instance whose shell is not isolated (`StampGate.isolated`) no stamped data is kept, and
  *   what is there anyway (a restored backup, a sidecar switched off) is read by the owner alone,
  *   so no chat takes it further.
@@ -30,15 +35,14 @@ import {
 } from './containment.js';
 import type { StampGate, StampedWriteSubject } from './stamp-write-rule.js';
 
+/** Who reads: a chat, the owner, or a reader without a chat, as for the write rule. */
+export type StampReader = StampAccess;
+
 /**
- * Who reads: a chat, the owner, or a reader without a chat, as for the write rule. `inHouse` marks
- * a reader without a chat whose answer stays inside lynox (the CRM's own lookups): it is refused
- * like any other, but a refusal is not dressed as a missing table, since a lookup that treats
- * "missing" as an answer would then answer wrongly.
+ * A stamp as the read rule sees it: none, a stamp, one that cannot be read, or `corrupt` — a stamp
+ * row on one of lynox's own CRM tables, which no write gives them (`DataStore.readStampOf`).
  */
-export type StampReader =
-  | Exclude<StampAccess, { readonly kind: 'headless' }>
-  | { readonly kind: 'headless'; readonly inHouse?: true };
+export type ReadStamp = Stamp | null | 'unreadable' | 'corrupt';
 
 /** Why a read was refused by the rule for stamped data. */
 export type StampedReadRefusal =
@@ -54,13 +58,16 @@ export type StampedReadRefusal =
   /** A connection of the stamp is being erased. */
   | 'erasing'
   /** The instance's shell is not isolated, so stamped data is the owner's alone. */
-  | 'no_isolation';
+  | 'no_isolation'
+  /** One of lynox's own CRM tables carries a stamp row, which no write gives it. */
+  | 'corrupt_stamp';
 
 const TEXT: Readonly<Record<StampedReadRefusal, (s: StampedWriteSubject) => string>> = {
   unreadable: (s) => `This ${s} cannot be read: lynox cannot read where its data came from. Nothing was shown. Do not try to read it another way. Tell the user that lynox could not check where this ${s}'s data came from and so did not open it.`,
   hidden: (s) => `No ${s} with this name can be read here: it does not exist, or it holds data read through a store connection and can only be read in a chat. Nothing was shown. Tell the user to check the name, or to work with this ${s} in a chat.`,
   not_stampable: (s) => `This ${s} holds data read through a store connection, and this chat could not be marked as reading it. Nothing was shown. Do not try to read it another way. Tell the user that lynox could not open this ${s} in this chat.`,
   erasing: (s) => `A store connection whose data this ${s} holds is being removed, so it cannot be read any more. Nothing was shown. Tell the user that this ${s} goes with that connection.`,
+  corrupt_stamp: (s) => `This ${s} is one of lynox's own and carries a mark of store data it should never carry, so lynox does not read it. Nothing was shown. Tell the user that lynox does not open this ${s} because its records look damaged, and that the owner should check it or ask lynox support.`,
   no_isolation: (s) => `This ${s} holds data read through a store connection, and on this instance such data can only be opened outside a chat, by the owner. Nothing was shown. Tell the user that the owner can open it on its page in lynox, not in a chat.`,
 };
 
@@ -91,8 +98,8 @@ export class StampedReadRefused extends Error {
  * the owner and to a chat that holds the stamp already (none of whose connections is being
  * erased); data whose stamp cannot be read to the owner alone. Contains nobody.
  */
-export function listShows(gate: StampGate | null, stamp: Stamp | null | 'unreadable', reader: StampReader): boolean {
-  if (reader.kind === 'owner' || stamp === null) return true;
+export function listShows(gate: StampGate | null, stamp: ReadStamp, reader: StampReader): boolean {
+  if (reader.kind === 'owner' || stamp === null || stamp === 'corrupt') return true;
   if (stamp === 'unreadable' || reader.kind === 'headless' || gate?.isolated() !== true) return false;
   const containment = gate?.containment() ?? null;
   if (containment === null || stamp.some((c) => containment.erasing(c))) return false;
@@ -107,11 +114,12 @@ export function listShows(gate: StampGate | null, stamp: Stamp | null | 'unreada
 export function admitRead(
   gate: StampGate | null,
   subject: StampedWriteSubject,
-  stamp: Stamp | null | 'unreadable',
+  stamp: ReadStamp,
   reader: StampReader,
 ): void {
   const refuse = (r: StampedReadRefusal): never => { throw new StampedReadRefused(r, subject); };
   if (reader.kind === 'owner' || stamp === null) return;
+  if (stamp === 'corrupt') return refuse('corrupt_stamp');
   if (reader.kind === 'headless') return refuse('hidden');
   if (stamp === 'unreadable') return refuse('unreadable');
   if (gate?.isolated() !== true) return refuse('no_isolation');

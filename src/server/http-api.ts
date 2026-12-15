@@ -17154,7 +17154,10 @@ export class LynoxHTTPApi {
         // A table holding data read through a store connection is left out (it goes with that
         // connection), and the dump says how many were and why; one whose stamp cannot be read too.
         const listed = ds.listCollections({ kind: 'owner' });
-        const collections = listed.filter((c) => ds.stampOf(c.name) === null);
+        // `corrupt` (a CRM table with a stamp row) is not stamped data: it stays in the block and is
+        // marked unread below, as the CRM block above marks it.
+        const stamped = (name: string): boolean => { const st = ds.readStampOf(name); return st !== null && st !== 'corrupt'; };
+        const collections = listed.filter((c) => !stamped(c.name));
         let leftOut = listed.length - collections.length;
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
@@ -17163,10 +17166,11 @@ export class LynoxHTTPApi {
         const incomplete: string[] = [];
         for (const col of collections) {
           try {
+            if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
             // The walk reads in pages: a stamp that landed while it ran leaves the table out too.
-            if (ds.stampOf(col.name) !== null) { leftOut++; continue; }
+            if (stamped(col.name)) { leftOut++; continue; }
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
