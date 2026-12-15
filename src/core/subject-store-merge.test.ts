@@ -481,8 +481,8 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
 
     const rec = ds.repointSubjectId('old-id', 'new-id');
     expect(rec.every(r => r.collection === 'invoices')).toBe(true);   // notes untouched (no subject column)
-    expect(ds.queryRecords({ collection: 'notes' }).rows[0]!['body']).toBe('old-id');
-    const rows = () => ds.queryRecords({ collection: 'invoices' }).rows;
+    expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'notes' }).rows[0]!['body']).toBe('old-id');
+    const rows = () => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows;
     expect(rows().filter(r => r['client'] === 'new-id' || r['vendor'] === 'new-id')).toHaveLength(2);
     expect(rows().some(r => r['client'] === 'old-id' || r['vendor'] === 'old-id')).toBe(false);
 
@@ -510,7 +510,7 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
       { collection: 'invoices', column: 'client', ids: [1] },
       { collection: 'invoices', column: 'note', ids: [1] },
     ])).toThrow(/not a subject column/);
-    const row = ds.queryRecords({ collection: 'invoices' }).rows[0]!;
+    const row = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!;
     expect(row['client']).toBe('new-id');
     expect(row['note']).toBe('new-id');
   });
@@ -526,7 +526,7 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
       { collection: 'invoices', column: 'vendor', ids: [1] },    // column no longer in the schema
       { collection: 'invoices', column: 'client', ids: [1] },
     ]);
-    expect(ds.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe('old-id');
+    expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe('old-id');
   });
 });
 

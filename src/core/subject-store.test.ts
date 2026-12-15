@@ -388,7 +388,7 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
       const { store, engine, ds } = makeWired();
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({ collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
       const id = rows[0]!['patient'] as string;
       // Resolved to a real subject row of the declared kind.
       expect(store.getSubject(id)?.kind).toBe('person');
@@ -404,7 +404,7 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
       const { engine, ds } = makeWired();
       seedAppointments(ds);
 
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'anna meier' }, // lower-case surface form
         subjectsByName: true,
@@ -421,7 +421,7 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
       const { store, engine, ds } = makeWired();
       seedAppointments(ds);
 
-      const { total } = ds.queryRecords({
+      const { total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'Nobody Here' },
         subjectsByName: true,

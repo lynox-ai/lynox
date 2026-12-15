@@ -105,17 +105,17 @@ describe('DataStore: who wrote a row', () => {
     it('reads the stamp of the row, not its user columns', () => {
       keyed();
       ds.insertRecords({ collection: 'leads', records: [{ email: 'a@x', source: 'agent' }], stamp: stamp('trigger:t-1') }, { kind: 'owner' });
-      expect(ds.sourceOfRow('leads', 'email', 'a@x')).toEqual({ writtenBy: 'trigger:t-1', untrusted: false, grants: ['unknown'] });
-      expect(ds.sourceOfRow('leads', 'email', 'nobody@x')).toBeNull();
-      expect(ds.sourceOfRow('leads', 'no_such_column', 'a@x')).toBeNull();
-      expect(ds.sourceOfRow('no_such_collection', 'email', 'a@x')).toBeNull();
+      expect(ds.sourceOfRow('leads', 'email', 'a@x', { kind: 'owner' })).toEqual({ writtenBy: 'trigger:t-1', untrusted: false, grants: ['unknown'] });
+      expect(ds.sourceOfRow('leads', 'email', 'nobody@x', { kind: 'owner' })).toBeNull();
+      expect(ds.sourceOfRow('leads', 'no_such_column', 'a@x', { kind: 'owner' })).toBeNull();
+      expect(ds.sourceOfRow('no_such_collection', 'email', 'a@x', { kind: 'owner' })).toBeNull();
     });
 
     it('takes the least trusting answer when several rows match', () => {
       ds.createCollection({ name: 'plain', scope: SCOPE, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
       ds.insertRecords({ collection: 'plain', records: [{ email: 'a@x' }], stamp: { grants: ['g-a'], runId: null, writtenBy: 'owner', untrusted: false } }, { kind: 'owner' });
       ds.insertRecords({ collection: 'plain', records: [{ email: 'a@x' }], stamp: { grants: null, runId: null, writtenBy: 'mandate:h@x', untrusted: true } }, { kind: 'owner' });
-      expect(ds.sourceOfRow('plain', 'email', 'a@x')).toEqual({ writtenBy: null, untrusted: true, grants: ['g-a', 'unknown'] });
+      expect(ds.sourceOfRow('plain', 'email', 'a@x', { kind: 'owner' })).toEqual({ writtenBy: null, untrusted: true, grants: ['g-a', 'unknown'] });
     });
 
     it('contactOrigin finds the contact by its normalized address', () => {
@@ -162,9 +162,9 @@ describe('DataStore: who wrote a row', () => {
     it('putRowVerbatim stamps its write, too', () => {
       keyed();
       ds.putRowVerbatim('leads', { email: 'a@x' }, stamp('owner'), { kind: 'owner' });
-      expect(ds.sourceOfRow('leads', 'email', 'a@x')?.writtenBy).toBe('owner');
+      expect(ds.sourceOfRow('leads', 'email', 'a@x', { kind: 'owner' })?.writtenBy).toBe('owner');
       db().prepare('UPDATE ds_leads SET _updated_at = ? WHERE email = ?').run('2099-01-01T00:00:00.000Z', 'a@x');
-      expect(ds.sourceOfRow('leads', 'email', 'a@x')?.writtenBy).toBeNull();
+      expect(ds.sourceOfRow('leads', 'email', 'a@x', { kind: 'owner' })?.writtenBy).toBeNull();
     });
 
     // The upsert form of an older binary's write: the conflict branch sets a user column and
@@ -174,14 +174,14 @@ describe('DataStore: who wrote a row', () => {
       ds.putRowVerbatim('leads', { email: 'a@x', source: 'one' }, { grants: ['gA'], runId: null, writtenBy: 'owner', untrusted: false }, { kind: 'owner' });
       const writtenAt = (): string | null => (db().prepare('SELECT _written_at AS wa FROM ds_leads WHERE email = ?').get('a@x') as { wa: string | null }).wa;
       expect(writtenAt()).not.toBeNull();
-      expect(ds.sourceOfRow('leads', 'email', 'a@x')?.writtenBy).toBe('owner');
+      expect(ds.sourceOfRow('leads', 'email', 'a@x', { kind: 'owner' })?.writtenBy).toBe('owner');
       db().prepare(
         'INSERT INTO ds_leads (email, source, _created_at, _updated_at) VALUES (?, ?, ?, ?) '
         + 'ON CONFLICT(email) DO UPDATE SET source = excluded.source, _updated_at = excluded._updated_at',
       ).run('a@x', 'two', '2099-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z');
       expect((db().prepare('SELECT source FROM ds_leads WHERE email = ?').get('a@x') as { source: string }).source).toBe('two');
       expect(writtenAt()).toBeNull();
-      expect(ds.sourceOfRow('leads', 'email', 'a@x')?.writtenBy).toBeNull();
+      expect(ds.sourceOfRow('leads', 'email', 'a@x', { kind: 'owner' })?.writtenBy).toBeNull();
     });
 
     // Every UPDATE path, whatever it changes: the database clears the stamp of any UPDATE that does
@@ -211,11 +211,11 @@ describe('DataStore: who wrote a row', () => {
       ds.createCollection({ name: 'deals', scope: SCOPE, columns: [{ name: 'email', type: 'string' }, { name: 'who', type: 'subject' }], uniqueKey: ['email'] }, { kind: 'owner' });
       ds.insertRecords({ collection: 'deals', records: [{ email: 'a@x', who: 'old-id' }, { email: 'b@x', who: 'other' }], stamp: stamp('owner') }, { kind: 'owner' });
       const moved = ds.repointSubjectId('old-id', 'new-id');
-      expect(ds.sourceOfRow('deals', 'email', 'a@x')?.writtenBy).toBeNull();
-      expect(ds.sourceOfRow('deals', 'email', 'b@x')?.writtenBy).toBe('owner');
+      expect(ds.sourceOfRow('deals', 'email', 'a@x', { kind: 'owner' })?.writtenBy).toBeNull();
+      expect(ds.sourceOfRow('deals', 'email', 'b@x', { kind: 'owner' })?.writtenBy).toBe('owner');
       ds.insertRecords({ collection: 'deals', records: [{ email: 'a@x', who: 'new-id' }], stamp: stamp('owner') }, { kind: 'owner' });
       ds.rollbackRepoint('old-id', 'new-id', moved);
-      expect(ds.sourceOfRow('deals', 'email', 'a@x')?.writtenBy).toBeNull();
+      expect(ds.sourceOfRow('deals', 'email', 'a@x', { kind: 'owner' })?.writtenBy).toBeNull();
     });
 
     it('a table without the trigger counts as not migrated, and the boot step adds it', () => {

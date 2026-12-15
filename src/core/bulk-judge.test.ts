@@ -134,7 +134,7 @@ function harness(answer: (user: string, n: number) => Promise<{ data: Record<str
     budgetAllows: () => true,
     scanSecret: (t) => (t.includes('sk-live-') ? 'api_key' : null),
     maskVault: (t) => t,
-    columns: (c) => dataStoreColumns(store, c),
+    columns: (c) => dataStoreColumns(store, c, { kind: 'owner' }),
     captureError: (e) => { h.captured.push(e); },
     call,
     ...over,
@@ -290,7 +290,7 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
 
     const id = await plan(['B']);
     expect(start(id, 1, control).ok).toBe(true);
-    const cols = store.getCollectionInfo('products')!;
+    const cols = store.getCollectionInfo('products', { kind: 'owner' })!;
     expect(store.dropCollection('products', { kind: 'owner' })).toBe(true);
     store.createCollection({ name: 'products', scope, uniqueKey: ['sku'], columns: cols.columns }, { kind: 'owner' });
     const h = harness(() => { throw new Error('the model is not called'); }, { columns });

@@ -96,7 +96,7 @@ async function planned(price = 2): Promise<string> {
 const apply = (runId: string, writerFor: (run: Parameters<typeof bulkWriterFor>[0]) => TargetWriter | null = (run) => bulkWriterFor(run, store)) =>
   runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor });
 const haltOf = (runId: string): string | null => ledger.getRunForApply(runId)!.haltReason;
-const prices = (): unknown[] => store.queryRecords({ collection: 'products', limit: 10 }).rows.map((r) => r['price']).sort();
+const prices = (): unknown[] => store.queryRecords({ collection: 'products', limit: 10, reader: { kind: 'owner' } }).rows.map((r) => r['price']).sort();
 
 describe('a data-store run halts on a table it may not write to', () => {
   it('the plan keeps the table\'s id, and an undo keeps its source\'s', async () => {
@@ -292,9 +292,16 @@ describe('a data-store run halts on a table it may not write to', () => {
   });
 
   it('a table that already held a store chat\'s data when the run was planned halts it under the same id, and the reason names that cause too; control: the owner\'s table writes', async () => {
-    seed(SHOP_CHAT);
+    // A clean chat can no longer plan on such a table (the read rule contains it, the lock refuses
+    // the plan): this is a run planned before that rule, on a table that already held the stamp.
+    seed();
     const id = store.collectionIdOf('products')!;
     const runId = await planned(4);
+    store.createCollection({ name: 'shop_copy', scope: SCOPE, columns: [{ name: 'sku', type: 'string' }], uniqueKey: ['sku'] }, SHOP_CHAT);
+    const raw = (store as unknown as { db: Database.Database }).db;
+    const stampJson = (raw.prepare('SELECT stamp_json FROM collection_stamps WHERE collection = ?').get('shop_copy') as { stamp_json: string }).stamp_json;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('products', stampJson);
+    expect(store.stampOf('products')).toEqual(store.stampOf('shop_copy'));
     expect(ledger.getRunForApply(runId)!.targetCollectionId).toBe(id);
     expect((await apply(runId)).status).toBe('refused');
     expect(store.collectionIdOf('products')).toBe(id);
@@ -305,6 +312,21 @@ describe('a data-store run halts on a table it may not write to', () => {
     const control = await planned(5);
     expect((await apply(control)).status).toBe('done');
     expect(prices()).toEqual([5, 5, 5]);
+  });
+
+  it('the judge finds a stamped table under its planned id as changed although the read rule hides it from the run; control: another error in its column read on a clean table is unavailable, not changed', () => {
+    seed(SHOP_CHAT);
+    const id = store.collectionIdOf('products')!;
+    // The run reads without a chat: the read rule answers it about a stamped table as if it were not there.
+    expect(store.getCollectionInfo('products', { kind: 'headless' })).toBeNull();
+    expect(dataStoreJudgeColumns(store, 'products', id)).toBe('changed');
+    recreate(OWNER);
+    const clean = store.collectionIdOf('products')!;
+    const info = vi.spyOn(store, 'getCollectionInfo').mockImplementationOnce(() => { throw new Error('disk I/O error'); });
+    expect(dataStoreJudgeColumns(store, 'products', clean)).toBeNull();
+    expect(info).toHaveBeenCalledTimes(1);
+    info.mockRestore();
+    expect(dataStoreJudgeColumns(store, 'products', clean)).toMatchObject({ keyCol: 'sku' });
   });
 
   it('a run planned before the id was kept takes the id its table holds when the pass starts: a store chat\'s table halts it; control: its own table writes', async () => {

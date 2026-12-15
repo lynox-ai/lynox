@@ -61,7 +61,9 @@ export type StampedWriteRefusal =
   /** A report that would be stamped, of a type other than markdown or mermaid. */
   | 'type'
   /** The write would leave stamped data on an instance whose shell is not isolated. */
-  | 'no_isolation';
+  | 'no_isolation'
+  /** One of lynox's own CRM tables carries a stamp row, which no write gives it (`DataStore.readStampOf`). */
+  | 'corrupt_stamp';
 
 /** What is written: a DataStore table or a report (an artifact). */
 export type StampedWriteSubject = 'table' | 'report';
@@ -83,6 +85,7 @@ const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => str
   shared_name: () => 'This chat read data through a store connection, so it cannot use a contacts, companies, people, deals or interactions table. Choose another name.',
   subject_column: () => 'This chat read data through a store connection, so its tables cannot have a subject column. Use a string column.',
   type: () => 'A report with data read through a store connection is saved as markdown or mermaid only.',
+  corrupt_stamp: (s) => `This ${s} is one of lynox's own and carries a mark of store data it should never carry, so lynox does not change it. Nothing was written. Tell the user that lynox does not change this ${s} because its records look damaged, and that the owner should check it or ask lynox support.`,
   no_isolation: (s) => `This ${s} would hold data read through a store connection, and this instance does not keep such data, because its shell does not run apart from lynox. Nothing was written. Tell the user that on this instance a chat that read store data cannot save tables or reports, and give them the result here in the chat instead.`,
 };
 

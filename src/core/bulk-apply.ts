@@ -1053,7 +1053,7 @@ export function anchoredWorkspaceWriter(): TargetWriter {
  * during a pass halts the run before a row of it is read or written.
  */
 export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean, collectionId: string): TargetWriter | null {
-  const info = store.getCollectionInfo(collection);
+  const info = store.getCollectionInfo(collection, BULK_APPLY_WRITER);
   if (!info || !info.uniqueKey || info.uniqueKey.length !== 1) return null;
   const keyCol = info.uniqueKey[0]!;
   const keyDef = info.columns.find((c) => c.name === keyCol);
@@ -1067,7 +1067,15 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
   const readRow = (key: string): BeforeImage => {
     sameCollection();
     const stored = coercePlainColumnValue(key, keyDef);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2 });
+    let rows: Record<string, unknown>[];
+    try {
+      ({ rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2, reader: BULK_APPLY_WRITER }));
+    } catch (err: unknown) {
+      // The read rule refuses a stamped table to the run, also one a store chat created again since
+      // the check: such a refusal is named by what the table is now, not as the target's own failure.
+      sameCollection();
+      throw err;
+    }
     // Again after the read: another process on the same file may have created the collection again
     // between the check and the query. What was read then is dropped, never used.
     sameCollection();
@@ -1162,7 +1170,8 @@ export function bulkWriterFor(
 export function dataStoreTargetState(
   store: DataStore, collection: string, plannedId: string | null,
 ): { kind: 'ok'; id: string } | { kind: 'gone' } | { kind: 'changed' } {
-  if (!store.getCollectionInfo(collection)) return { kind: 'gone' };
+  // By id, not by `getCollectionInfo`: that answers a reader without a chat about a stamped table as
+  // if it were not there (the read rule), and this check has to find that table to name it.
   const now = collectionIdNow(store, collection);
   if (now === undefined) return { kind: 'gone' };
   if ((plannedId !== null && now !== plannedId) || stampOfTarget(store, collection) !== null) return { kind: 'changed' };
@@ -1189,7 +1198,9 @@ export function dataStoreJudgeColumns(
   }
   let cols: ReturnType<typeof dataStoreColumns> | undefined;
   try {
-    cols = dataStoreColumns(store, collection);
+    // The run reads without a chat: a stamped target is refused by the read rule here, and the check
+    // after the read finds its stamp.
+    cols = dataStoreColumns(store, collection, BULK_APPLY_WRITER);
   } catch {
     // A read that fails is judged by the table it met: one created again in the meantime (without the
     // key the plan read, say) is a changed table, not an unavailable one.
