@@ -40,7 +40,12 @@ export const UNWATCHED_LEFT_OUT = leftOutRefusal('mail_triage');
  * still in the folder, and an answer about "the inbox" must not leave it out without saying so.
  */
 export const UNREAD_ONLY_NOTE =
-  'Only UNREAD messages were considered: read messages in this folder are not listed above. If the user asked about the whole inbox, call mail_triage again with unseen_only: false, or say in the answer that only unread messages were looked at.';
+  'Only UNREAD messages were considered: read messages in this folder are not part of this result. If the user asked about the whole inbox, call mail_triage again with unseen_only: false, or say in the answer that only unread messages were looked at.';
+
+/** What a result says when an account's list reached the per-call limit: older messages were not read. */
+export function limitNote(accounts: readonly string[], limit: number): string {
+  return `The limit of ${String(limit)} message(s) per account was reached for ${accounts.join(', ')}: older messages there were not considered. Narrow with since, or say in the answer that only the most recent messages were looked at.`;
+}
 
 const BUCKETS = new Set(['requires_user', 'draft_ready', 'auto_handled']);
 const USER_ACTIONS = new Set(['archived', 'replied', 'snoozed', 'unhandled']);
@@ -250,8 +255,12 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           lines.push(INBOX_LABEL_LEGEND);
           lines.push('');
         }
-        if (providers.length === 1) {
-          const r = reports[0]!;
+        const r0 = reports[0];
+        if (providers.length === 1 && r0 === undefined) {
+          // The one account's list failed: the error below says why.
+          lines.push(`Triage summary (${providers[0]!.accountId}): not read.`);
+        } else if (providers.length === 1 && r0 !== undefined) {
+          const r = r0;
           lines.push(`Triage summary (${r.accountId}):`);
           lines.push(`  Considered: ${String(r.considered)}`);
           lines.push(`  Noise filtered: ${String(r.noise)}`);
@@ -281,7 +290,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
             if (r.survivors.length > 0) {
               lines.push(rendered.get(r.accountId)!);
             } else {
-              lines.push('(nothing new)');
+              lines.push(unreadOnly ? '(nothing new)' : '(nothing)');
             }
             lines.push('');
           }
@@ -292,7 +301,9 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           for (const e of perAccountErrors) lines.push(`  - ${e}`);
         }
 
-        return lines.join('\n').trimEnd() + scopeNote + leftOutNote;
+        const capped = reports.filter((r) => r.considered >= perAccountLimit).map((r) => r.accountId);
+        const cappedNote = capped.length > 0 ? `\n${limitNote(capped, perAccountLimit)}` : '';
+        return lines.join('\n').trimEnd() + scopeNote + cappedNote + leftOutNote;
       } catch (err: unknown) {
         if (err instanceof MailError) return `mail_triage error (${err.code}): ${err.message}`;
         return `mail_triage error: ${getErrorMessage(err)}`;
