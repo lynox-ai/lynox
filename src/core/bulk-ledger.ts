@@ -611,9 +611,10 @@ export const BULK_HALT_REASONS = {
   containedTarget: 'this run holds data a store chat read, and such a run writes only to the store that data came from, through one connection. This run\'s target or connections do not allow that, so lynox sends nothing more for it',
   // A data-store run whose table is not the one it was planned on (`bulkWriterFor`, bulk-apply.ts):
   // removed and created again (another collection id), or a table a store chat's data is in (its
-  // stamp; a clean table is never stamped later, so only a table created again can be). Reading
-  // it would put rows a store chat read into the run's ledger, so it reads and writes nothing more.
-  targetCollectionChanged: 'the table this run writes to was removed and created again since the run was planned, so lynox reads and writes nothing more for this run',
+  // stamp: a table created again by a store chat, or one that held such data when the run was
+  // planned). Reading it would put rows a store chat read into the run's ledger, so it reads and
+  // writes nothing more.
+  targetCollectionChanged: 'the table this run writes to is not the one it was planned on: it was removed and created again, or it holds data a store chat read, so lynox reads and writes nothing more for this run',
   // Fixed like every reason: the fields are named in the outcome's summary, not here.
   consentOutdated: 'the Shopify connection does not yet let lynox change a field this run writes; nothing was written in this call',
   // Asked is what the person confirmed when connecting (`shopifyProductWriteAccess`).

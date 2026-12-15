@@ -1154,7 +1154,8 @@ export function bulkWriterFor(
  * pass before anything of the collection is read (the writer, the judge's columns). `gone`: no
  * collection under the name, or its id cannot be read now. `changed`: another id under the name is
  * a collection removed and created again; a stamp (or one that cannot be read) is a store chat's
- * data, which a clean table never takes later, so it too is a collection created again. A run planned
+ * data: a table a store chat created again, or one that held such data when the run was planned.
+ * Either way it is not the clean table the run may read. A run planned
  * before the id was kept (`plannedId` null) takes the id the collection holds now: the stamp covers
  * what was created again before this pass, the id what is created again during it.
  */

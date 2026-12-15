@@ -291,6 +291,22 @@ describe('a data-store run halts on a table that is not the one it was planned o
     expect(dataStoreJudgeColumns(store, 'products', store.collectionIdOf('products')!)).toBeNull();
   });
 
+  it('a table that already held a store chat\'s data when the run was planned halts it under the same id, and the reason names that cause too; control: the owner\'s table writes', async () => {
+    seed(SHOP_CHAT);
+    const id = store.collectionIdOf('products')!;
+    const runId = await planned(4);
+    expect(ledger.getRunForApply(runId)!.targetCollectionId).toBe(id);
+    expect((await apply(runId)).status).toBe('refused');
+    expect(store.collectionIdOf('products')).toBe(id);
+    expect(haltOf(runId)).toBe(BULK_HALT_REASONS.targetCollectionChanged);
+    expect(BULK_HALT_REASONS.targetCollectionChanged).toContain('removed and created again, or it holds data a store chat read');
+    expect(prices()).toEqual([1, 1, 1]);
+    recreate(OWNER);
+    const control = await planned(5);
+    expect((await apply(control)).status).toBe('done');
+    expect(prices()).toEqual([5, 5, 5]);
+  });
+
   it('a run planned before the id was kept takes the id its table holds when the pass starts: a store chat\'s table halts it; control: its own table writes', async () => {
     seed();
     const legacy = async (price: number): Promise<string> => {
