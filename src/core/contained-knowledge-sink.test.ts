@@ -402,6 +402,24 @@ describe('the subjects an erasure kept, in its record', () => {
     expect(subjects.getSubject(minted.subjectId!)).not.toBeNull();
   });
 
+  it('rolls the reap back when the kept subjects cannot be recorded', async () => {
+    containedChat('t-a');
+    const minted = say('t-a', 'Kornfeld Sattlerei repairs saddles', 'Kornfeld Sattlerei');
+    expect(mints(), 'fixture: the chat created the subject').toBe(1);
+
+    const result = await eraseThreads(registry(), { history: history.getDb(), engine: engine.getDb() }, {
+      kind: 'api', connectionId: X, containerIds: { threads: ['t-a'], bulkRuns: [], runs: [], pipelines: [], workflows: [] },
+      recordKept: () => { throw new Error('the record could not be written'); },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(threads.getThread('t-a'), 'the chat is gone, so nothing holds the subject').toBeUndefined();
+    expect(ks.getEntry(minted.id)).toBeNull();
+    expect(result.sinks.find((o) => o.name === 'contained-subjects')?.state).toBe('failed');
+    expect(subjects.getSubject(minted.subjectId!), 'the reap was rolled back').not.toBeNull();
+    expect(mints(), 'the record of who created it stays for the retry').toBe(1);
+  });
+
   it('joins what two attempts kept, sorted', async () => {
     containedChat('t-a');
     freeChat('t-c');
