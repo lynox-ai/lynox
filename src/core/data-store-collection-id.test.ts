@@ -110,7 +110,7 @@ describe('DataStore collection id', () => {
       expect(ds.hasCollectionIdColumn()).toBe(false);
       expect(ds.collectionIdOf('old')).toBeUndefined();
       ds.createCollection({ name: 'fresh', scope: SCOPE, columns: COLS }, { kind: 'owner' });
-      expect(ds.listCollections().map(c => c.name)).toContain('fresh');
+      expect(ds.listCollections({ kind: 'owner' }).map(c => c.name)).toContain('fresh');
       expect(ds.hasCollectionIdColumn()).toBe(false);
     });
 
@@ -118,7 +118,7 @@ describe('DataStore collection id', () => {
       legacyFile(path, []);
       ds = new DataStore(path);
       expect(() => ds!.createCollection({ name: 'leads', scope: SCOPE, columns: COLS, collectionId: 'dsc_00000000000000aa' }, { kind: 'owner' })).toThrow(/collection_id/);
-      expect(ds.listCollections().map(c => c.name)).not.toContain('leads');
+      expect(ds.listCollections({ kind: 'owner' }).map(c => c.name)).not.toContain('leads');
       expect(db(ds).prepare("SELECT name FROM sqlite_master WHERE name = 'ds_leads'").get()).toBeUndefined();
     });
 
@@ -210,7 +210,7 @@ describe('DataStore collection id', () => {
       vi.spyOn(ds, 'hasCollectionIdColumn').mockImplementation(() => { throw new Error('disk I/O error'); });
       expect(() => ds!.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' })).not.toThrow();
       vi.restoreAllMocks();
-      expect(ds.listCollections().map(c => c.name)).toContain('leads');
+      expect(ds.listCollections({ kind: 'owner' }).map(c => c.name)).toContain('leads');
       expect(ds.collectionIdOf('leads')).toBeUndefined();
     });
   });

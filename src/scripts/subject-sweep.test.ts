@@ -241,7 +241,7 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     const r = doMerge(engine, dir, dup, canon);
     expect(r.ok && r.dataStoreRows).toBe(1);
     const ds2 = new DataStore(join(dir, 'datastore.db'));
-    expect(ds2.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(canon);
+    expect(ds2.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(canon);
     ds2.close();
 
     if (!r.ok) return;
@@ -249,7 +249,7 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     expect(file.dataStore).toHaveLength(1);
     rollbackMergeFile(engine, dir, file);
     const ds3 = new DataStore(join(dir, 'datastore.db'));
-    expect(ds3.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(dup);   // reversed
+    expect(ds3.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(dup);   // reversed
     ds3.close();
   });
 });
