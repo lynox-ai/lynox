@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkBindAfter, bulkNameWords, bulkProbeNameRoom, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
+import { bulkBindAfter, bulkNameWords, bulkProbeNameAfter, bulkProbeNameRoom, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
 
 // The probe sentence names its target as U-550 says: the name the store's read answered in the value
 // box, a WooCommerce product's id after it; without a name „Produkt <Zahl>“ for a Shopify product, else
@@ -103,18 +103,26 @@ describe('bulkProbeTarget', () => {
 		}
 	});
 
-	it('names a WooCommerce variation by its label alone in the box, with lynox\'s word before it and no id after it', () => {
-		expect(bulkProbeTarget(`http:${HOST}`, { key: VAR, title: LABEL }, { t, tf })).toEqual({ kind: 'name', name: LABEL, id: null, lead: 'Variante: ' });
-		expect(bulkProbeTarget(`http:${HOST}`, { key: `${VAR}/`, title: LABEL }, { t, tf })).toEqual({ kind: 'name', name: LABEL, id: null, lead: 'Variante: ' });
+	it('names a WooCommerce variation by its label alone in the box, with its ids to follow it', () => {
+		const ids = { product: '239', variation: '240' };
+		expect(bulkProbeTarget(`http:${HOST}`, { key: VAR, title: LABEL }, i18nStub)).toEqual({ kind: 'name', name: LABEL, id: null, variation: ids });
+		expect(bulkProbeTarget(`http:${HOST}`, { key: `${VAR}/`, title: LABEL }, i18nStub)).toEqual({ kind: 'name', name: LABEL, id: null, variation: ids });
 		// Without a label, its address, as any target without a title.
-		expect(bulkProbeTarget(`http:${HOST}`, { key: VAR }, { t, tf })).toEqual({ kind: 'key', key: VAR });
+		expect(bulkProbeTarget(`http:${HOST}`, { key: VAR }, i18nStub)).toEqual({ kind: 'key', key: VAR });
 	});
 
-	it('takes the word before a variation\'s label from the template, in each language, the template ending with the label', () => {
-		expect(t('bulk.target.woo_variation_label')).toBe('Variante: {label}');
-		setLocale('en');
-		expect(t('bulk.target.woo_variation_label')).toBe('Variant: {label}');
-		expect(bulkProbeTarget(`http:${HOST}`, { key: VAR, title: LABEL }, { t, tf })).toEqual({ kind: 'name', name: LABEL, id: null, lead: 'Variant: ' });
+	it('puts after the box a product\'s id, a variation\'s ids, or nothing', () => {
+		expect(bulkProbeNameAfter({ id: '11' }, { tf })).toBe('(ID 11)');
+		expect(bulkProbeNameAfter({ id: null, variation: { product: '239', variation: '240' } }, { tf })).toBe('(Variante 240 von Produkt 239)');
+		expect(bulkProbeNameAfter({ id: null }, { tf })).toBeNull();
+	});
+
+	it('reads no key of a workspace or data-store run as a WooCommerce address: no id, no variation', () => {
+		for (const system of ['workspace', 'data_store']) {
+			expect(bulkProbeTarget(system, { key: KEY, title: 'Kanne' }, i18nStub), system).toEqual({ kind: 'name', name: 'Kanne', id: null });
+			expect(bulkProbeTarget(system, { key: VAR, title: LABEL }, i18nStub), system).toEqual({ kind: 'name', name: LABEL, id: null });
+			expect(bulkProbeTarget(system, { key: VAR }, i18nStub), system).toEqual({ kind: 'key', key: VAR });
+		}
 	});
 
 	it('falls back to „Produkt <Zahl>“ for a Shopify product and to the address otherwise, a blank title as none', () => {
@@ -151,11 +159,14 @@ describe('bulkProbeTarget', () => {
 		expect(bulkProbeTarget(`http:${HOST}`, { key: `https://${HOST}/wp-json/wc/v3/products/0`, title: 'Kanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Kanne', id: '0' });
 	});
 
-	it('leaves room on the name box\'s last line for an id of any length and a bound mark', () => {
+	it('leaves room on the name box\'s last line for an id of any length, a variation\'s ids and a bound mark', () => {
 		expect(bulkProbeNameRoom(null, false)).toBeNull();
 		expect(bulkProbeNameRoom(null, true)).toBe('calc(100% - 1ch)');
-		expect(bulkProbeNameRoom('11', false)).toBe('calc(100% - 9ch)');
-		expect(bulkProbeNameRoom('48213', true)).toBe('calc(100% - 13ch)');
+		expect(bulkProbeNameRoom('(ID 11)', false)).toBe('calc(100% - 9ch)');
+		expect(bulkProbeNameRoom('(ID 48213)', true)).toBe('calc(100% - 13ch)');
+		// The longer text after a variation's label takes its own length the same way.
+		expect(bulkProbeNameRoom('(Variante 240 von Produkt 239)', false)).toBe('calc(100% - 32ch)');
+		expect(bulkProbeNameRoom('(variant 240 of product 239)', true)).toBe('calc(100% - 31ch)');
 	});
 });
 
@@ -261,16 +272,66 @@ describe('the probe sentence (U-550)', () => {
 		expect(sentence()?.querySelector('b')).toBeNull();
 	});
 
-	it('names a WooCommerce variation by its label in the value box, after „Variante: “ outside it', async () => {
+	// Every probe sentence that names its target: with fields or the whole target, sent once or found
+	// on a second look. The box holds the label alone, the ids follow it outside, and lynox's word for
+	// a variation stands nowhere before it.
+	const PROBE_SENTENCES = [
+		{ key: 'bulk.probe.explain', fields: ['regular_price'], found: false },
+		{ key: 'bulk.probe.explain_whole', fields: [], found: false },
+		{ key: 'bulk.probe.explain_found', fields: ['regular_price'], found: true },
+		{ key: 'bulk.probe.explain_found_whole', fields: [], found: true },
+	] as const;
+
+	it('finds the target in every probe sentence it names', () => {
+		for (const { key } of PROBE_SENTENCES) {
+			expect(t(key), key).toContain('{target}');
+			setLocale('en');
+			expect(t(key), key).toContain('{target}');
+			setLocale('de');
+		}
+	});
+
+	for (const probe of PROBE_SENTENCES) {
+		it(`names a WooCommerce variation in „${probe.key}“ by its label in the value box, its ids after it`, async () => {
+			run = makeRun({ probe: { key: VAR, fields: [...probe.fields], found: probe.found } });
+			targets = [wooTarget(LABEL, VAR)];
+			await render();
+			const text = sentence()?.textContent ?? '';
+			expect(text).toBe(tf(probe.key, { target: `${LABEL}\u00A0(Variante 240 von Produkt 239)`, provider: HOST, host: HOST, field: t('bulk.field.woocommerce.regular_price') }));
+			const box = sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]');
+			expect(box?.textContent).toBe(LABEL);
+			expect(box?.tagName).toBe('BDI');
+			expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(Variante 240 von Produkt 239)');
+			// The ids stand outside the box, after it, and the box leaves room for them on its last line.
+			expect(box?.contains(sentence()?.querySelector('[data-testid="bulk-probe-id"]') ?? null)).toBe(false);
+			// A full stop right after the target is bound to the box's line as well.
+			expect(box?.style.maxWidth).toBe(`calc(100% - ${t(probe.key).includes('{target}.') ? '33' : '32'}ch)`);
+			expect(text).not.toContain('Variante:');
+			expect(text).not.toContain('::');
+			expect(text).not.toContain('/wp-json/');
+		});
+	}
+
+	it('says a variation in the probe sentence in English the same way', async () => {
+		setLocale('en');
 		run = makeRun({ probe: { key: VAR, fields: ['regular_price'] } });
 		targets = [wooTarget(LABEL, VAR)];
 		await render();
-		expect(sentence()?.textContent).toBe(expected(`Variante: ${LABEL}`));
-		const box = sentence()?.querySelector('[data-testid="bulk-probe-name"]');
-		expect(box?.textContent).toBe(LABEL);
-		expect(box?.tagName).toBe('BDI');
+		const text = sentence()?.textContent ?? '';
+		expect(text).toBe(expected(`${LABEL}\u00A0(variant 240 of product 239)`));
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')?.textContent).toBe(LABEL);
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(variant 240 of product 239)');
+		expect(text).not.toContain('Variant:');
+		expect(text).not.toContain('::');
+	});
+
+	it('puts a variation\'s address in the value box when the read answered no label', async () => {
+		run = makeRun({ probe: { key: VAR, fields: ['regular_price'] } });
+		targets = [wooTarget(undefined, VAR)];
+		await render();
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-key"]')?.textContent).toBe(VAR);
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-name"]')).toBeNull();
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')).toBeNull();
-		expect(sentence()?.textContent).not.toContain('/wp-json/');
 	});
 
 	it('takes the name of the probe\'s own target, not of another loaded target', async () => {
@@ -427,5 +488,46 @@ describe('the targets table', () => {
 		expect(row(1)?.querySelector('[data-testid="bulk-target-title"]')?.textContent).toBe('Kanne Gusseisen');
 		expect(row(1)?.querySelector('[data-testid="bulk-target-admin"]')).not.toBeNull();
 		expect(row(1)?.querySelector('[data-testid="bulk-target-woo-id"]')).toBeNull();
+	});
+	// A workspace or data-store run keys its targets by whatever string its plan chose: one shaped like a
+	// shop's product or variation address is still just a key there, with no WooCommerce name or field label.
+	for (const system of ['workspace', 'data_store'] as const) {
+		it(`keeps the plain key of a ${system} run whose keys look like a WooCommerce product and variation`, async () => {
+			run = makeRun({ targetSystem: system, probe: { key: VAR, fields: ['regular_price'] } });
+			targets = [wooTarget('Kanne', KEY, 1), wooTarget(LABEL, VAR, 2)];
+			await render();
+			expect(rows().map((r) => r.querySelector('[data-testid="bulk-target-key"]')?.textContent)).toEqual([KEY, VAR]);
+			expect(target.querySelector('table [data-testid="bulk-target-woo-id"]')).toBeNull();
+			expect(target.querySelector('table [data-testid="bulk-target-woo-variation"]')).toBeNull();
+			expect(target.textContent).not.toContain('Variante');
+			expect(target.textContent).not.toContain('(ID ');
+			// The changed field keeps its own name, not the shop's word for it.
+			for (const r of rows()) {
+				expect(r.querySelector('[data-testid="bulk-field-name"]')?.textContent).not.toContain(t('bulk.field.woocommerce.regular_price'));
+				expect(r.querySelector('[data-testid="bulk-field-name"]')?.textContent).toContain('regular_price');
+			}
+			// The probe sentence names the variation-shaped key's target by its title, with no ids after it.
+			expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')).toBeNull();
+			expect(sentence()?.textContent).not.toContain('Variante');
+			expect(sentence()?.textContent).not.toContain(t('bulk.field.woocommerce.regular_price'));
+		});
+
+		it(`shows the probe of a ${system} run by its key where the read answered no title`, async () => {
+			run = makeRun({ targetSystem: system, probe: { key: KEY, fields: ['regular_price'] } });
+			targets = [wooTarget(undefined, KEY, 1)];
+			await render();
+			expect(sentence()?.querySelector('[data-testid="bulk-probe-key"]')?.textContent).toBe(KEY);
+			expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')).toBeNull();
+		});
+	}
+
+	it('control: the same keys on an external run get the WooCommerce display', async () => {
+		run = makeRun({ probe: { key: VAR, fields: ['regular_price'] } });
+		targets = [wooTarget('Kanne', KEY, 1), wooTarget(LABEL, VAR, 2)];
+		await render();
+		expect(row(1)?.querySelector('[data-testid="bulk-target-woo-id"]')?.textContent).toBe('(ID 11)');
+		expect(row(2)?.querySelector('[data-testid="bulk-target-woo-variation"]')?.textContent).toBe('(Variante 240 von Produkt 239)');
+		expect(row(2)?.querySelector('[data-testid="bulk-field-name"]')?.textContent?.trim()).toBe(`${t('bulk.field.woocommerce.regular_price')}:`);
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(Variante 240 von Produkt 239)');
 	});
 });
