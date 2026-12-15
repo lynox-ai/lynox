@@ -6,6 +6,8 @@ import { channels } from './observability.js';
 import { getLynoxDir } from './config.js';
 import { BASH_OBSERVE_EVENT } from '../tools/bash-allowlist.js';
 import { SQLITE_BUSY_TIMEOUT_MS, zeroDeletedContent } from './sqlite-constants.js';
+import { isErrorTextReducedForProcess } from './error-egress.js';
+import { EXFIL_DETAIL_REDUCED } from './output-guard.js';
 
 export interface SecurityEvent {
   event_type: string;
@@ -85,6 +87,34 @@ export class SecurityAudit {
       this.db.exec(`ALTER TABLE security_events ADD COLUMN contract_version TEXT`);
     }
 
+    // On an instance that holds an exact connection, rows written before this rule (or before the
+    // instance held one) are brought to the form it writes now: no preview, no path in the two
+    // anomaly events, and the injection event's label cut to its kind (`sourceKind`). Most of them
+    // carry no run id, so no erasure would. Only the old forms match (a quoted path, a label with
+    // `:`), so rows in the new form are left as they are on every later boot.
+    if (isErrorTextReducedForProcess()) {
+      this.db.transaction(() => {
+        this.db.prepare('UPDATE security_events SET input_preview = NULL WHERE input_preview IS NOT NULL').run();
+        this.db.prepare(`UPDATE security_events SET detail = '${EXFIL_DETAIL_REDUCED}'
+          WHERE event_type = 'anomaly_read_then_exfil' AND instr(detail, '"') > 0`).run();
+        this.db.prepare(`UPDATE security_events SET detail = substr(detail, 1, instr(detail, ' followed by read_file on "') - 1) || ' followed by read_file on a sensitive path'
+          WHERE event_type = 'anomaly_google_then_sensitive_read' AND instr(detail, ' followed by read_file on "') > 0`).run();
+        this.db.prepare(`UPDATE security_events SET detail = NULL
+          WHERE event_type = 'anomaly_google_then_sensitive_read' AND instr(detail, '"') > 0`).run();
+        // kind = the part before the first ':', or 'data' outside [a-z_]{1,32}, as sourceKind.
+        this.db.prepare(`UPDATE security_events
+          SET source = k.kind,
+              detail = CASE WHEN substr(detail, 1, length('Injection patterns in ' || source || ':')) = 'Injection patterns in ' || source || ':'
+                THEN 'Injection patterns in ' || k.kind || substr(detail, length('Injection patterns in ' || source) + 1) ELSE NULL END
+          FROM (SELECT id AS kid, CASE
+                  WHEN length(substr(source, 1, instr(source, ':') - 1)) BETWEEN 1 AND 32
+                   AND substr(source, 1, instr(source, ':') - 1) NOT GLOB '*[^a-z_]*'
+                  THEN substr(source, 1, instr(source, ':') - 1) ELSE 'data' END AS kind
+                FROM security_events WHERE event_type = 'injection_detected' AND instr(source, ':') > 0) AS k
+          WHERE security_events.id = k.kid`).run();
+      })();
+    }
+
     this.insertStmt = this.db.prepare(`
       INSERT INTO security_events (event_type, tool_name, input_preview, decision, autonomy_level, agent_name, run_id, source, detail, contract_version)
       VALUES (@event_type, @tool_name, @input_preview, @decision, @autonomy_level, @agent_name, @run_id, @source, @detail, @contract_version)
@@ -130,12 +160,18 @@ export class SecurityAudit {
     if (this.db.open) this.db.close();
   }
 
+  /**
+   * The preview is what a person typed or a tool was handed: on an instance that holds an exact
+   * connection it can quote what a run read from a store. Some events are recorded before their run
+   * has a row (the input guard runs before `insertRun`) or without a run at all, so no erasure keyed
+   * by run could reach them later. There the event is kept and its preview is not written at all.
+   */
   record(event: SecurityEvent): void {
     try {
       this.insertStmt.run({
         event_type: event.event_type,
         tool_name: event.tool_name ?? null,
-        input_preview: event.input_preview ? maskSecrets(event.input_preview.slice(0, 500)) : null,
+        input_preview: event.input_preview && !isErrorTextReducedForProcess() ? maskSecrets(event.input_preview.slice(0, 500)) : null,
         decision: event.decision,
         autonomy_level: event.autonomy_level ?? null,
         agent_name: event.agent_name ?? null,
