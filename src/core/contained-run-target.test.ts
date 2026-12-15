@@ -196,9 +196,15 @@ describe('a container gets the host the funnel checked, or the unknown host', ()
 describe('the unknown host stays, on each way a chat comes to it', () => {
   const threads = { getThread: () => ({ skip_extraction: 1 }), updateThread: () => undefined } as never;
 
+  const atUnknownAlone = (id: string): void => {
+    db().prepare("INSERT INTO contained VALUES ('thread', ?, 'api', 'shop-x', datetime('now'))").run(id);
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', ?, 'api', 'shop-x', '?', datetime('now'))").run(id);
+    mirror.write(id, X);
+  };
+
   it('1: a chat at the unknown host that reads a chat at a real host holds both, and plans no run', () => {
-    new Containment(db(), null).contain({ kind: 'thread', id: 'old' }, X, ACME);
-    mirror.write('old', X);
+    atUnknownAlone('old');
+    expect(hosts('thread', 'old')).toEqual([STORE_HOST_UNKNOWN]);
     chats.contain({ kind: 'thread', id: 'src' }, X, ACME);
     containThreadFrom({ containment: chats, threadStore: threads }, 'src', 'old');
     expect(hosts('thread', 'old')).toEqual([STORE_HOST_UNKNOWN, ACME]);
@@ -207,7 +213,7 @@ describe('the unknown host stays, on each way a chat comes to it', () => {
 
   it('2: a chat at a real host that reads a chat at the unknown host holds both, and plans no run', () => {
     chats.contain({ kind: 'thread', id: 'new' }, X, ACME);
-    new Containment(db(), null).contain({ kind: 'thread', id: 'old' }, X, ACME);
+    atUnknownAlone('old');
     containThreadFrom({ containment: chats, threadStore: threads }, 'old', 'new');
     expect(hosts('thread', 'new')).toEqual([STORE_HOST_UNKNOWN, ACME]);
     expect(() => externalRun(ACME, 'new')).toThrow(expect.objectContaining({ targetCause: 'connections' }) as Error);

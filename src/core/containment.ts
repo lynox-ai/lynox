@@ -300,7 +300,8 @@ export class Containment {
    * Whether the connection, at `host`, may not be attached for the container, read before anything
    * is written, by {@link connectionStateOf} alone: `erased` and `conflict` refuse at every host;
    * `bound` refuses every host but its own, the unknown host beside it included; `unknown` refuses
-   * a run, while a chat reads on (one of before hosts were recorded); `none` refuses nothing. A
+   * a run, while a chat may attach anywhere once (one of before hosts were recorded), and
+   * {@link contain} then binds it to that host; `none` refuses nothing. A
    * bulk run is refused a second connection too. Null when it may. Throws when the record cannot
    * be read.
    */
@@ -381,8 +382,9 @@ export class Containment {
    * Whether the pair is recorded in every place {@link contain} writes it, at `host`: the funnel
    * reads this back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as
    * well. Decided by {@link connectionStateOf} alone: `bound` holds at its own host (a run only
-   * without the unknown host beside it); `unknown` holds a chat at every host, so a chat of before
-   * hosts were recorded reads on, and never a run; `erased`, `conflict` and `none` hold nothing.
+   * without the unknown host beside it); `unknown` holds a chat at every host, a chat of before
+   * hosts were recorded that has not attached since ({@link contain} binds it), and never a run;
+   * `erased`, `conflict` and `none` hold nothing.
    */
   holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): boolean {
     const db = this.engine();
