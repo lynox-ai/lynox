@@ -22,6 +22,7 @@ import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-name
 import { scanToolResult } from '../../core/output-guard.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
+import { CONTAINED_TARGET_PLAN_REFUSAL, ContainedRunTargetError } from '../../core/containment.js';
 
 /**
  * The model-facing half of a bulk run's dry run (PRD bulk-changes-reversible §3.2,
@@ -895,6 +896,12 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;
       if (err instanceof BulkSourceError) throw new BulkPlanRefusal(`Error: ${err.message}${shopifyHostHint(input, agent)}`);
+      // The target lock refused the run inside the transaction that would have recorded it: nothing
+      // stands. Its cause is logged; the answer names none.
+      if (err instanceof ContainedRunTargetError) {
+        process.stderr.write(`[lynox] bulk_plan: a plan was refused by the contained-run target lock (cause: ${err.targetCause})\n`);
+        throw new BulkPlanRefusal(`Error: ${CONTAINED_TARGET_PLAN_REFUSAL}`);
+      }
       // The cap refuses a planner who is not the owner, or a planning the owner does not watch; its
       // text is fixed and names no run.
       if (err instanceof BulkPreviewCapError) throw new BulkPlanRefusal(`Error: ${err.message}`);

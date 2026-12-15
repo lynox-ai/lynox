@@ -79,7 +79,7 @@ describe('what the run of a plan writes records the chats of that plan', () => {
     threads.createThread('c-owner-closed', { title: 'a', created_by: 'owner' });
     threads.createThread('c-open', { title: 'b', created_by: 'owner' });
     threads.createThread('c-run', { title: 'c', created_by: 'owner' });
-    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
     plan('t-closed', 'c-owner-closed');
     plan('t-open', 'c-open');
   });

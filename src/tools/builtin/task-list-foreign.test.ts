@@ -148,7 +148,7 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
     containment = new Containment(engine.getDb(), null);
     threads.createThread('c-owner-closed', { title: 'a', created_by: 'owner' });
     threads.createThread('c-open', { title: 'b', created_by: 'owner' });
-    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
     plan('t-closed', 'c-owner-closed', { pipelineParams: '{"region":"closed-value"}' });
     plan('t-watch', 'c-owner-closed', { watchConfig: JSON.stringify({ url: 'https://watched.example.invalid/private-page', selector: '#private-price', interval_minutes: 60 }) });
     plan('t-open', 'c-open');
@@ -309,7 +309,7 @@ describe('task_list and task_update keep the words of a plan from a chat the rea
 
   it('lists and reports to a person with access, whole, a plan from their own contained chat and a plan from no chat', async () => {
     threads.createThread('c-ida-closed', { title: 'c', created_by: 'mandate:ida@example.invalid' });
-    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
     plan('t-own', 'c-ida-closed', { pipelineParams: '{"region":"own-value"}' });
     history.insertTrigger({
       id: 't-none', title: 'Words of t-none', description: 'instruction of t-none', source: 'cron', effect: 'run_agent',

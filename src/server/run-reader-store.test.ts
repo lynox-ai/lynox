@@ -70,7 +70,7 @@ describe('workflow runs and their records, read by a person with access (real st
     baseUrl = `http://127.0.0.1:${addr.port}`;
     api.setPrincipalResolverForTesting(() => who);
     engine()['getMandateEnds'] = () => ({ record: (): void => {}, isLive: (): boolean => true });
-    engine().getToolContext().containment!.contain({ kind: 'thread', id: 't-shop' }, { kind: 'api', connectionId: 'shop-acme' });
+    engine().getToolContext().containment!.contain({ kind: 'thread', id: 't-shop' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
 
     const history = engine().getRunHistory()!;
     history.insertPlannedPipeline({ id: 'flow-shop', name: 'Offer for Jane', goal: '', steps: [{ id: 'write', task: 't' }], reasoning: '', estimatedCost: 0, createdAt: '2026-12-01T00:00:00.000Z' }, null);

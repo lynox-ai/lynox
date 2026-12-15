@@ -65,7 +65,7 @@ describe('the hosts an owner\'s stamp of an agent plan carries (real engine)', (
     // A plan written in the owner's contained chat: a person with access may not read its words.
     const threads = engine.getThreadStore()!;
     threads.createThread('c-owner-closed', { title: 'a', created_by: 'owner' });
-    engine.getToolContext().containment!.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    engine.getToolContext().containment!.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
     const history = engine.getRunHistory()!;
     for (const id of ['hidden-stamped', 'hidden-unstamped']) {
       history.insertTrigger({

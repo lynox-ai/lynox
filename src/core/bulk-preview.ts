@@ -258,6 +258,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // Such a run is no longer this pass's own, and the worker is told so (`gone`).
   const storedHalt = (reason: BulkHaltReason): string => ledger.getStatus(runId)?.haltReason ?? reason;
   const goneIf = (held: string, reason: BulkHaltReason): { gone?: true } => (held === reason ? {} : { gone: true });
+  // A contained run writes only to the store of its one connection (`runTargetLock`, containment.ts),
+  // and reads nowhere else either: asked before any client is built, the list's included, so a run
+  // the lock refuses sends nothing. After `storedHalt` and `goneIf`, which `halt` reads.
+  if (ledger.targetLock(runId, run.targetSystem).kind === 'refused') return halt(BULK_HALT_REASONS.containedTarget);
   if (list !== null && !isOfferedListSource(list.source)) {
     // A filtered Shopify list fails on its filters (a key or value the rule no longer takes), not on a
     // path; so does any other list whose form and path are still offered.

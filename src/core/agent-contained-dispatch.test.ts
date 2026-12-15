@@ -71,7 +71,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'lynox-contained-dispatch-'));
   engineDb = new EngineDb(join(dir, 'engine.db'), '');
   containment = new Containment(engineDb.getDb(), null);
-  containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+  containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
 });
 afterEach(() => {
   engineDb.close();

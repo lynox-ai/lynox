@@ -350,7 +350,7 @@ describe('fix round 1 (refute-code-r1)', { timeout: 60_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'lynox-fail-step-contained-'));
     const db = new EngineDb(join(dir, 'engine.db'), '');
     const containment = new Containment(db.getDb(), null);
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     const tc = createToolContext({});
     tc.containment = containment;
     return { tc, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };

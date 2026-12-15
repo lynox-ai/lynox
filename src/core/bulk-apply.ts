@@ -32,6 +32,7 @@ import { canonicalHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
 import { shopifyConsentBlock, shopifyProductWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
+import { normalizeHostForMatch } from './shopify-host.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
 import { statEntry, unlinkAt, WorkspaceAccessError, writeFileAt } from './workspace-fd.js';
 
@@ -367,6 +368,16 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.shopifyWriteOff, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
   }
+  // A contained run writes only to the store of its one connection, at the host recorded when it
+  // was contained (`runTargetLock`, containment.ts): asked once per pass, before its writer is
+  // built, so a run the lock refuses sends nothing, neither a read nor a write. Here too, not only
+  // when the run was planned: a run planned before the lock, and an undo, never met that check.
+  const lock = ledger.targetLock(runId, run.targetSystem);
+  if (lock.kind === 'refused') {
+    if (ledger.halt(runId, BULK_HALT_REASONS.containedTarget, lease) === 'lease') return displaced();
+    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
+  }
+  const lockedHost = lock.kind === 'held' ? lock.host : null;
   // A run on a store host that is not a Shopify run by its rows (`shopifyApplyOf` null) writes
   // nothing: neither the consent below nor the markup check before sending would read it.
   const host = externalHostOf(run.targetSystem);
@@ -703,6 +714,8 @@ async function applyRunEffect(
     held: { since: number; lost: boolean; displaced: boolean },
   ): Promise<{ kind: 'applied'; result: string; actual: ActualImage | null; hostAddedMarkup?: true; hostRewrote?: true } | { kind: BulkTargetError } | { kind: 'halt'; reason: BulkHaltReason } | { kind: 'stopped' } | { kind: 'lost' }> {
     let localSent = false;
+    // Belt to the pass's lock: a key that names a host names the locked one, compared in memory.
+    if (lockedHost !== null && keyLeavesHost(t.key, lockedHost)) return { kind: 'halt', reason: BULK_HALT_REASONS.containedTarget };
     try {
       const cur = await w.read(t.key, fieldsOf(t));
       if (cur === 'path_changed') return { kind: 'path_changed' };
@@ -1068,6 +1081,25 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
       return store.putRowVerbatim(collection, row as Record<string, unknown>, { grants: grants ?? null, runId: null, writtenBy: null, untrusted: marked });
     },
   };
+}
+
+/**
+ * Whether a target's key names a host other than `host`: a key the web parser reads as an http or
+ * https address, by its hostname, as the external writer reads it (`new URL`) and the funnel
+ * matches a request's host. So a spelling it reads to another host (a backslash, one slash, a
+ * leading space) leaves too. Any other key (a Shopify id such as `gid://shopify/Product/1`, a path)
+ * names no host and goes to the run's own. A key that starts like a web address and does not parse
+ * leaves.
+ */
+export function keyLeavesHost(key: string, host: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(key);
+  } catch {
+    return /^\s*https?:/i.test(key);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  return normalizeHostForMatch(url.hostname) !== normalizeHostForMatch(host);
 }
 
 /** The writer for a run's target system, or null when it cannot be reached. An external

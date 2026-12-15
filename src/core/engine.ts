@@ -33,7 +33,7 @@ import { ApprovalStore, approvalQueueEnabled } from './approval-store.js';
 import { ApprovalExecutor, type TickResult } from './approval-executor.js';
 import { createApprovalNotifier } from './approval-notice.js';
 import { ExactClearance, controlPlaneFromEnv } from './exact-clearance.js';
-import { Containment } from './containment.js';
+import { Containment, restoreUnknownHosts } from './containment.js';
 import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
@@ -1546,7 +1546,10 @@ export class Engine {
       const marker = exactMarkerOf(db, exactMirror);
       this._toolContext.exactClearance = new ExactClearance(controlPlane, marker, { onMarkerSet: () => { refuseDebug(); } });
       this._toolContext.storeBindingDigest = (id, origin, value) => db.storeBindingDigest(id, origin, value);
-      // And which threads and bulk runs a store connection was attached for (v40).
+      // And which threads and bulk runs a store connection was attached for (v40). A chat the copy
+      // holds and engine.db lost comes back first, at the unknown store host (v98), before the copy
+      // is brought up to date from engine.db.
+      restoreUnknownHosts(containmentMirror, db.getDb());
       syncContainmentMirror(containmentMirror, db.getDb());
       const containment = new Containment(db.getDb(), containmentMirror);
       this._toolContext.containment = containment;

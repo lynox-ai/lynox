@@ -6,6 +6,7 @@ import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
+import { errorText, errorTextReduced } from './error-egress.js';
 import { effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, urlQueryStrings, writeMethodsNamed, type BodyReadings } from './outbound-write.js';
 
 /**
@@ -39,6 +40,43 @@ export type StoreContainer =
 export interface ContainedConnection {
   readonly kind: string;
   readonly connectionId: string;
+}
+
+/**
+ * The host of a container's store connection that this engine does not know: the container was
+ * contained before hosts were recorded, it was read from history.db's copy alone, or the copy could
+ * not tell whether it was. No real host is spelled so: every recorded host is a URL's hostname or a
+ * canonical host, and `?` ends the host in a URL.
+ *
+ * A container with this host for any connection writes to no store and feeds no bulk run; a chat
+ * with it still reads its store ({@link Containment.holds}).
+ */
+export const STORE_HOST_UNKNOWN = '?';
+
+/**
+ * A connection with the store host the credential funnel checked (`presetStoreHost`) when it
+ * contained the container: one store connection, in the sense of the rule that a contained bulk run
+ * writes only to the store of its one connection. Two hosts for the same connection id are two
+ * connections.
+ */
+export interface StoreConnection extends ContainedConnection {
+  readonly host: string;
+}
+
+/** Why a store connection is not attached for a container (see {@link Containment.attachRefusal}). */
+export type StoreAttachHostRefusal =
+  /** The container holds the connection at another store host: the profile was connected to another store since. */
+  | 'other_host'
+  /** A bulk run already holds another connection; a run holds one at most. */
+  | 'second_connection';
+
+/** Thrown by {@link Containment.contain} for a pair {@link Containment.attachRefusal} refuses. */
+export class StoreAttachHostError extends Error {
+  constructor(readonly refusal: StoreAttachHostRefusal) {
+    super(refusal === 'other_host'
+      ? 'the container holds this connection at another store host'
+      : 'the bulk run already holds another store connection');
+  }
 }
 
 /**
@@ -133,26 +171,83 @@ export class Containment {
   }
 
   /**
-   * Record the container as contained for the connection. A second call for the same pair
-   * keeps the first row and its `first_at`. Throws when a row cannot be written: the caller
-   * then refuses the request it was about to send.
+   * Whether the connection, at `host`, may not be attached for the container, read before anything
+   * is written: the container holds the connection at another host (a chat that holds it at
+   * {@link STORE_HOST_UNKNOWN} excepted, which reads on), or a bulk run would get a second
+   * connection. Null when it may. Throws when the record cannot be read.
    */
-  contain(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection): void {
+  attachRefusal(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): StoreAttachHostRefusal | null {
+    const db = this.engine();
+    const hosts = hostsOf(db, container.kind, container.id, connection);
+    if (hosts.size > 0 && !hosts.has(host) && !(container.kind === 'thread' && hosts.has(STORE_HOST_UNKNOWN))) return 'other_host';
+    if (container.kind === 'bulk_run') {
+      const other = db.prepare(
+        "SELECT 1 FROM contained WHERE container_kind = 'bulk_run' AND container_id = ? AND NOT (kind = ? AND connection_id = ?) LIMIT 1",
+      ).get(container.id, connection.kind, connection.connectionId);
+      if (other !== undefined) return 'second_connection';
+    }
+    return null;
+  }
+
+  /**
+   * Record the container as contained for the connection at the store host the funnel checked,
+   * in one engine.db transaction with the host's row. A second call for the same pair keeps the
+   * first rows and their `first_at`. Throws when a row cannot be written, and for a pair
+   * {@link attachRefusal} refuses: the caller then refuses the request it was about to send.
+   *
+   * A chat gets `host` only when this call is the first record of the pair anywhere: its row is
+   * new in engine.db, and history.db's copy can be read and does not hold the pair. Otherwise the
+   * chat read the store before, at a host not recorded, and gets {@link STORE_HOST_UNKNOWN}: a row
+   * left without a host (an engine of before hosts were recorded), an engine.db set aside and
+   * started again, a copy that cannot be read. A run's host is always the one checked: a run is
+   * recorded in engine.db only, and one whose row is there without a host keeps none, so it is
+   * not held.
+   */
+  contain(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): void {
     if (container.id === '') throw new Error('a container needs an id');
-    insertContained(this.engine(), container.kind, container.id, connection);
+    if (host === '') throw new Error('a store connection needs a host');
+    const db = this.engine();
+    let copyKnew: boolean | null = null;
+    if (container.kind === 'thread' && this.mirror !== null) {
+      try {
+        copyKnew = this.mirror.connections(container.id).some((c) => sameConnection(c, connection));
+      } catch {
+        copyKnew = null;
+      }
+    }
+    db.transaction(() => {
+      const refusal = this.attachRefusal(container, connection, host);
+      if (refusal !== null) throw new StoreAttachHostError(refusal);
+      const had = hostsOf(db, container.kind, container.id, connection).size > 0;
+      const created = insertContained(db, container.kind, container.id, connection, null);
+      if (had) return;
+      if (container.kind === 'bulk_run') {
+        if (created) insertHost(db, container.kind, container.id, connection, host);
+        return;
+      }
+      insertHost(db, container.kind, container.id, connection, created && copyKnew === false ? host : STORE_HOST_UNKNOWN);
+    })();
     if (container.kind === 'thread') this.mirror?.write(container.id, connection);
   }
 
   /**
-   * Whether the pair is recorded in every place {@link contain} writes it: the funnel reads this
-   * back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as well.
+   * Whether the pair is recorded in every place {@link contain} writes it, at `host`: the funnel
+   * reads this back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as
+   * well. A chat holds it at {@link STORE_HOST_UNKNOWN} too, so a chat of before hosts were
+   * recorded reads on; a run never does, and holds nothing while it has that host or none.
    */
-  holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection): boolean {
-    const inEngine = this.engine().prepare(
+  holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): boolean {
+    const db = this.engine();
+    const inEngine = db.prepare(
       'SELECT 1 FROM contained WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ?',
     ).get(container.kind, container.id, connection.kind, connection.connectionId) !== undefined;
-    if (!inEngine || container.kind !== 'thread' || this.mirror === null) return inEngine;
-    return this.mirror.connections(container.id).some((c) => c.kind === connection.kind && c.connectionId === connection.connectionId);
+    if (!inEngine) return false;
+    const hosts = hostsOf(db, container.kind, container.id, connection);
+    const atHost = container.kind === 'thread'
+      ? hosts.has(host) || hosts.has(STORE_HOST_UNKNOWN)
+      : hosts.has(host) && !hosts.has(STORE_HOST_UNKNOWN);
+    if (!atHost || container.kind !== 'thread' || this.mirror === null) return atHost;
+    return this.mirror.connections(container.id).some((c) => sameConnection(c, connection));
   }
 
   /**
@@ -164,12 +259,22 @@ export class Containment {
   containFromThread(sourceThreadId: string, threadId: string): number {
     if (sourceThreadId === '' || threadId === '') throw new Error('a container needs an id');
     const db = this.engine();
-    const connections = threadConnections(db, this.mirror, sourceThreadId);
-    for (const c of connections) {
-      insertContained(db, 'thread', threadId, c);
-      this.mirror?.write(threadId, c);
-    }
-    return connections.length;
+    const connections = threadStoreConnections(db, this.mirror, sourceThreadId);
+    // The reader's connections as they stand: one it holds without a host row, or in history.db's
+    // copy alone, reads as the unknown host. A real host copied beside it would end that reading,
+    // so the unknown host is written for it first, as `contain` does.
+    const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
+      .filter((c) => c.host === STORE_HOST_UNKNOWN).map(connectionKey));
+    db.transaction(() => {
+      for (const c of connections) {
+        insertContained(db, 'thread', threadId, c, c.host);
+        if (unknownBefore.has(connectionKey(c))) insertHost(db, 'thread', threadId, c, STORE_HOST_UNKNOWN);
+      }
+    })();
+    const once = new Map<string, ContainedConnection>();
+    for (const c of connections) once.set(connectionKey(c), c);
+    for (const c of once.values()) this.mirror?.write(threadId, c);
+    return once.size;
   }
 
   /**
@@ -219,45 +324,189 @@ export class Containment {
   }
 }
 
-/** The connections a thread is contained for, from both records, each once. Throws when either cannot be read. */
-function threadConnections(db: Database.Database, mirror: ContainmentMirror | null, threadId: string): ContainedConnection[] {
-  const rows = db.prepare(
-    "SELECT kind, connection_id FROM contained WHERE container_kind = 'thread' AND container_id = ?",
-  ).all(threadId) as { kind: string; connection_id: string }[];
-  const byKey = new Map<string, ContainedConnection>();
-  for (const r of rows) byKey.set(`${r.kind}\0${r.connection_id}`, { kind: r.kind, connectionId: r.connection_id });
-  for (const c of mirror?.connections(threadId) ?? []) byKey.set(`${c.kind}\0${c.connectionId}`, c);
-  return [...byKey.values()];
+function connectionKey(c: ContainedConnection): string {
+  return `${c.kind}\0${c.connectionId}`;
 }
 
-function insertContained(db: Database.Database, kind: 'thread' | 'bulk_run', id: string, c: ContainedConnection): void {
-  db.prepare(
-    `INSERT OR IGNORE INTO contained (container_kind, container_id, kind, connection_id, first_at)
-     VALUES (?, ?, ?, ?, datetime('now'))`,
-  ).run(kind, id, c.kind, c.connectionId);
+function sameConnection(a: ContainedConnection, b: ContainedConnection): boolean {
+  return a.kind === b.kind && a.connectionId === b.connectionId;
+}
+
+/** The hosts engine.db records for the container and the connection. Throws when it cannot read. */
+function hostsOf(db: Database.Database, kind: 'thread' | 'bulk_run', id: string, c: ContainedConnection): Set<string> {
+  const rows = db.prepare(
+    'SELECT host FROM contained_store_host WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ?',
+  ).all(kind, id, c.kind, c.connectionId) as { host: string }[];
+  return new Set(rows.map((r) => r.host));
 }
 
 /**
- * Contain a new bulk run for every connection its planning thread is contained for. Called
- * inside the transaction that inserts the run, before the insert, so the two land together or
- * not at all. A read that throws aborts that transaction: no run is planned whose containment
- * could not be established.
+ * The connections a container is contained for, each with every host engine.db records for it
+ * (one entry per host). A connection without a host row, and for a thread one held by history.db's
+ * copy alone, comes with {@link STORE_HOST_UNKNOWN}. Throws when either record cannot be read.
+ */
+function storeConnectionsOf(db: Database.Database, mirror: ContainmentMirror | null, kind: 'thread' | 'bulk_run', id: string): StoreConnection[] {
+  const rows = db.prepare(
+    `SELECT c.kind AS kind, c.connection_id AS connection_id, h.host AS host
+       FROM contained c
+       LEFT JOIN contained_store_host h
+         ON h.container_kind = c.container_kind AND h.container_id = c.container_id
+        AND h.kind = c.kind AND h.connection_id = c.connection_id
+      WHERE c.container_kind = ? AND c.container_id = ?`,
+  ).all(kind, id) as { kind: string; connection_id: string; host: string | null }[];
+  const out: StoreConnection[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    out.push({ kind: r.kind, connectionId: r.connection_id, host: r.host ?? STORE_HOST_UNKNOWN });
+    seen.add(`${r.kind}\0${r.connection_id}`);
+  }
+  if (kind === 'thread') {
+    for (const c of mirror?.connections(id) ?? []) {
+      if (!seen.has(connectionKey(c))) out.push({ ...c, host: STORE_HOST_UNKNOWN });
+    }
+  }
+  return out;
+}
+
+/** {@link storeConnectionsOf} for a thread, from both records. */
+function threadStoreConnections(db: Database.Database, mirror: ContainmentMirror | null, threadId: string): StoreConnection[] {
+  return storeConnectionsOf(db, mirror, 'thread', threadId);
+}
+
+/** Answers whether the `contained` row is new. Writes the host's row too when `host` is given. */
+function insertContained(db: Database.Database, kind: 'thread' | 'bulk_run', id: string, c: ContainedConnection, host: string | null): boolean {
+  const created = db.prepare(
+    `INSERT OR IGNORE INTO contained (container_kind, container_id, kind, connection_id, first_at)
+     VALUES (?, ?, ?, ?, datetime('now'))`,
+  ).run(kind, id, c.kind, c.connectionId).changes === 1;
+  if (host !== null) insertHost(db, kind, id, c, host);
+  return created;
+}
+
+function insertHost(db: Database.Database, kind: 'thread' | 'bulk_run', id: string, c: ContainedConnection, host: string): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
+     VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+  ).run(kind, id, c.kind, c.connectionId, host);
+}
+
+/**
+ * Contain a new bulk run for every connection its planning thread is contained for, with the
+ * thread's hosts. Called inside the transaction that inserts the run, before the insert, so the
+ * two land together or not at all. A read that throws aborts that transaction: no run is planned
+ * whose containment could not be established.
  */
 export function containRunFromThread(db: Database.Database, mirror: ContainmentMirror | null, threadId: string | undefined, runId: string): void {
   if (threadId === undefined || threadId === '') return;
-  // Both records: a thread whose engine.db row was lost is contained by history.db's copy alone.
-  for (const c of threadConnections(db, mirror, threadId)) insertContained(db, 'bulk_run', runId, c);
+  // Both records: a thread whose engine.db row was lost is contained by history.db's copy alone,
+  // and its connection comes with the unknown host then.
+  for (const c of threadStoreConnections(db, mirror, threadId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
 /**
- * Contain an undo run for every connection its source run is contained for. Same transaction
- * rule as {@link containRunFromThread}. Runs are recorded in engine.db only.
+ * Contain an undo run for every connection its source run is contained for, with the source's
+ * hosts: an undo has exactly the hosts of the run it undoes. Same transaction rule as
+ * {@link containRunFromThread}. Runs are recorded in engine.db only.
  */
 export function containRunFromRun(db: Database.Database, sourceRunId: string, runId: string): void {
-  const rows = db.prepare(
-    "SELECT kind, connection_id FROM contained WHERE container_kind = 'bulk_run' AND container_id = ?",
-  ).all(sourceRunId) as { kind: string; connection_id: string }[];
-  for (const r of rows) insertContained(db, 'bulk_run', runId, { kind: r.kind, connectionId: r.connection_id });
+  for (const c of storeConnectionsOf(db, null, 'bulk_run', sourceRunId)) insertContained(db, 'bulk_run', runId, c, c.host);
+}
+
+/** Why a contained bulk run may not write: see {@link runTargetLock}. */
+export type ContainedTargetCause =
+  /** Contained for more than one connection (two connections, or one at two hosts). */
+  | 'connections'
+  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}). */
+  | 'unknown_host'
+  /** Its target is not `http:` at its one connection's host. */
+  | 'target'
+  /** Its record could not be read. */
+  | 'unreadable';
+
+/**
+ * What a bulk run may write to, by its containment: `clean` (not contained, no lock), `held` (it
+ * writes only to `host`, the host of its one connection, which its target names), or `refused`.
+ * A contained run writes only to the store of its one connection: never to the workspace, a data
+ * store, another host or any target system added later. Fail-closed: a read that throws is
+ * `refused`.
+ */
+export type RunTargetLock =
+  | { readonly kind: 'clean' }
+  | { readonly kind: 'held'; readonly host: string }
+  | { readonly kind: 'refused'; readonly cause: ContainedTargetCause };
+
+export function runTargetLock(db: Database.Database, runId: string, targetSystem: string): RunTargetLock {
+  let connections: StoreConnection[];
+  try {
+    connections = storeConnectionsOf(db, null, 'bulk_run', runId);
+  } catch {
+    return { kind: 'refused', cause: 'unreadable' };
+  }
+  if (connections.length === 0) return { kind: 'clean' };
+  if (connections.length > 1) return { kind: 'refused', cause: 'connections' };
+  const host = connections[0]!.host;
+  if (host === STORE_HOST_UNKNOWN) return { kind: 'refused', cause: 'unknown_host' };
+  const target = targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
+  if (target === null || normalizeHostForMatch(target) !== normalizeHostForMatch(host)) return { kind: 'refused', cause: 'target' };
+  return { kind: 'held', host };
+}
+
+/**
+ * What `bulk_plan` answers for a plan the target lock refuses ({@link assertRunTarget}): nothing was
+ * recorded. Model text; it names no cause, which goes to the log.
+ */
+export const CONTAINED_TARGET_PLAN_REFUSAL =
+  'Not planned: this plan holds data a store chat read, and such a run writes only to the store that data came from, through one store connection. '
+  + 'Its target or its connections do not allow that, so nothing was recorded. '
+  + 'Tell the user in one sentence that a run from this data can only write to that one store, and that data read from two stores, or in a store chat from before this rule, feeds no run.';
+
+/** Thrown inside the transaction that records a bulk run whose containment {@link runTargetLock} refuses. */
+export class ContainedRunTargetError extends Error {
+  constructor(readonly targetCause: ContainedTargetCause) {
+    super(`a contained bulk run writes only to the store of its one connection (${targetCause})`);
+  }
+}
+
+/**
+ * The planning's half of the target lock: called in the transaction that records a run, after its
+ * containment rows and before its own row, so a run the lock refuses leaves nothing behind. Covers
+ * every planned form, and a planning chat contained by a request that ran while the plan was made.
+ */
+export function assertRunTarget(db: Database.Database, runId: string, targetSystem: string): void {
+  const lock = runTargetLock(db, runId, targetSystem);
+  if (lock.kind === 'refused') throw new ContainedRunTargetError(lock.cause);
+}
+
+/**
+ * The boot's step before history.db's copy is brought up to date: every thread pair the copy holds
+ * and engine.db does not (engine.db was set aside and started again, or came back older) is written
+ * back to engine.db with {@link STORE_HOST_UNKNOWN}, so a host recorded later never stands alone for
+ * a chat that read the store before. Idempotent. Never throws: a copy that cannot be read or a pair
+ * that cannot be written is logged; such a pair still reads as unknown (`storeConnectionsOf`), and
+ * {@link Containment.contain} records it unknown.
+ */
+export function restoreUnknownHosts(mirror: ContainmentMirror | null, engineDb: Database.Database | null): number {
+  if (mirror === null || engineDb === null) return 0;
+  let written = 0;
+  try {
+    const missing = engineDb.prepare(
+      "SELECT 1 FROM contained WHERE container_kind = 'thread' AND container_id = ? AND kind = ? AND connection_id = ?",
+    );
+    for (const row of mirror.allRows()) {
+      if (missing.get(row.threadId, row.kind, row.connectionId) !== undefined) continue;
+      try {
+        engineDb.transaction(() => {
+          insertContained(engineDb, 'thread', row.threadId, row, STORE_HOST_UNKNOWN);
+        })();
+        written += 1;
+      } catch (err) {
+        process.stderr.write(`[lynox] containment: a chat held only by history.db's copy could not be restored (${errorText(err, errorTextReduced(null, {}))})\n`);
+      }
+    }
+  } catch (err) {
+    process.stderr.write(`[lynox] containment: history.db's copy could not be read at boot (${errorText(err, errorTextReduced(null, {}))})\n`);
+  }
+  return written;
 }
 
 /**

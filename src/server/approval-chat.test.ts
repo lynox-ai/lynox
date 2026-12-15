@@ -186,7 +186,7 @@ describe('moving an approval entry to the chat (real engine)', () => {
     threads.createThread('th-mandate', { title: 'm', created_by: 'mandate:anna@example.com' });
     threads.createThread('th-contained', { title: 'c', created_by: 'owner' });
     (engine() as unknown as { getToolContext: () => ToolContext }).getToolContext().containment!
-      .contain({ kind: 'thread', id: 'th-contained' }, { kind: 'api', connectionId: 'shop-acme' });
+      .contain({ kind: 'thread', id: 'th-contained' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     const inContained = file({ threadId: 'th-contained' });
     const own = file({ threadId: 'th-owner' });
     const inMandateThread = file({ threadId: 'th-mandate' });

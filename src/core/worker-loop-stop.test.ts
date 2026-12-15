@@ -752,6 +752,8 @@ function makeClassHarness(opts: {
       haltPreview: (_id: string, reason: string) => { halts.push(reason); },
       // The owner's stop of a write run, recorded in the ledger (`BulkLedger.requestStop`).
       requestStop: () => true,
+      // A run no store chat's data reached: the target lock lets it write anywhere.
+      targetLock: () => ({ kind: 'clean' }),
     }
     : null);
   const engine = {
