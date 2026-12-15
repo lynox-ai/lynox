@@ -43,7 +43,15 @@ let sanitizerEats: RegExp = /(?!)/;
 
 vi.mock('dompurify', () => ({
 	default: {
-		sanitize: (html: string): string => html.replace(sanitizerEats, ''),
+		// Besides eating what `sanitizerEats` names, it applies the tag allowlist the way DOMPurify does
+		// in the browser: a tag outside `ALLOWED_TAGS` goes, its text stays. Without that a box that
+		// layer 2 strips in the browser stayed in the result here, and its tests passed.
+		sanitize: (html: string, config?: { ALLOWED_TAGS?: string[] }): string => {
+			const eaten = html.replace(sanitizerEats, '');
+			const allowed = config?.ALLOWED_TAGS;
+			if (allowed === undefined) return eaten;
+			return eaten.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g, (tag, name: string) => (allowed.includes(name.toLowerCase()) ? tag : ''));
+		},
 	},
 }));
 
@@ -164,6 +172,14 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// The frame stays outside the box on both sides.
 		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Send to ');
 		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
+	});
+
+	it('leaves a value that is the whole question as prose, without a box', () => {
+		// As on the segments path: with no frame there is nothing to set the value apart from.
+		const out = renderPromptSegments([value('Which of the two drafts should go out first?')]);
+		expect(out).toContain('<pre>');
+		expect(out).not.toContain('<bdi');
+		expect(out).toContain('Which of the two drafts should go out first?');
 	});
 
 	it('degrades to escaped text rather than letting a value become markup', () => {

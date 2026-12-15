@@ -487,11 +487,14 @@ function escapeValueText(value: string, lone: boolean): string {
  * api.stripe.com` — so the forged label reads MORE like a label than the real
  * one. And because this path fires for every prompt at once when a parser eats
  * the slot, that would disable the release's anti-spoofing property fleet-wide
- * rather than in one prompt. So each value goes in the same box the segments
- * path draws (`VALUE_BOX_OPEN`, `boxedPieces`): still text nodes, still
- * incapable of opening a construct, and marked exactly as on the regular path.
- * A bare `<code>` was not enough: the question box has no rule for `code`, and
- * `pre` and `code` share one monospace font, so the value looked like frame.
+ * rather than in one prompt. So each value next to a frame goes in the box the
+ * segments path draws (`VALUE_BOX_OPEN`, `boxedPieces`): still text nodes, still
+ * incapable of opening a construct, and visibly not frame. A bare `<code>` was
+ * not enough: the question box has no rule for `code`, and `pre` and `code`
+ * share one monospace font, so the value looked like frame. What the fallback
+ * does not take over from the segments path: a quoted value shows its escapes
+ * (`quoted` is false, so no escape can read as a closing mark), the frame's
+ * marks stay outside the box, and no closing punctuation joins it.
  *
  * The slot is stripped here too. `plainTextPrompt` receives the ORIGINAL
  * segments, not the cleaned values from the caller, so without this a value
@@ -499,11 +502,18 @@ function escapeValueText(value: string, lone: boolean): string {
  * private-use code point into the DOM.
  */
 function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
+	// A value that IS the whole question is its prose, as on the segments path: no frame to set it
+	// apart from, so no box.
+	const lone = segments.length === 1 && segments[0]?.kind === 'value';
 	const body = segments
 		.map((s) => {
 			const text = s.text.split(VALUE_SLOT).join('');
-			return s.kind === 'value' ? VALUE_BOX_OPEN + boxedPieces(text, false) + VALUE_BOX_CLOSE : escapeHtml(text);
+			// Layer 2 runs on the text only, as on the segments path, where the boxes go in AFTER it: its
+			// allowlist carries neither `bdi` nor `span` nor `class`, so a box passed through it would be
+			// stripped in the browser and the value would stand bare in the `<pre>`. The box is built from
+			// our own literals around escaped text (`boxedPieces`), so it needs no sanitizer of its own.
+			return s.kind === 'value' && !lone ? VALUE_BOX_OPEN + boxedPieces(text, false) + VALUE_BOX_CLOSE : sanitizePromptHtml(escapeHtml(text));
 		})
 		.join('');
-	return sanitizePromptHtml(`<pre>${body}</pre>`);
+	return `<pre>${body}</pre>`;
 }
