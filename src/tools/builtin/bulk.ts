@@ -22,7 +22,7 @@ import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-name
 import { scanToolResult } from '../../core/output-guard.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
-import { CONTAINED_TARGET_PLAN_REFUSAL, ContainedRunTargetError } from '../../core/containment.js';
+import { CONTAINED_TARGET_PLAN_REFUSAL, ContainedRunTargetError, normalizeStamp, type Stamp, type StoreConnection } from '../../core/containment.js';
 
 /**
  * The model-facing half of a bulk run's dry run (PRD bulk-changes-reversible §3.2,
@@ -278,16 +278,62 @@ const SHOPIFY_FORM_RULES: Record<string, string> = {
   shopify_metafields: `Form shopify_metafields plans metafields of the products of target_host (<store>.myshopify.com), every product: no path, filters, id_field or write_method; source_list.after sets 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, each named metafield:custom.<key> (the key as the store's metafield definition names it: lower-case letters, digits and _) and set to text that is not empty. Only a metafield the store has a definition for, of a plain type (text, number, true/false, date, dimension, weight or volume), can be written: lynox reads its type from the store when the run is started, and a field without one stops the run before anything is written. A judge (then without after) decides 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} such metafields per product, each of type "string", from the product's own data: judge.context names what it reads (${SHOPIFY_CONTEXT_FIELDS.join(', ')}), judge.literal names every metafield it decides, and a value is written only where it stands word for word in that context. A judged run writes only text metafields (single or multi line): a field of another type stops it before anything is judged.`,
 };
 
+/** Why {@link runSourceStamp} plans no run: a stamp it must read cannot be read. */
+export const RUN_SOURCE_STAMP_UNREADABLE = 'lynox cannot read whether data this run reads came from a store chat, so no run was planned and nothing was written. Do not try to plan it another way. Tell the user that lynox could not check where the data of this run came from and so planned no run.';
+
+/** Why {@link runSourceStamp} plans no run: a store connection its data came from is being removed. */
+export const RUN_SOURCE_ERASING = 'a store connection the data of this run came from is being removed, so no run was planned and nothing was written. Data read through that connection feeds no run once it is removed. Tell the user this, and that a run needs the data read again through a store that is connected.';
+
+/** A refusal about where a run's data came from: it is answered alone, never with a form's rules or
+ *  a host hint, which would send the model to plan again in another form. */
+class RunSourceRefusal extends BulkSourceError {}
+
+/**
+ * The stamps on what a run reads, as one set: its source collection's, its target collection's
+ * and the rule artifact's. Read after the rows and the rule (and, for a data-store target, after
+ * its before-states), so the set covers at least the connections the rows read came from: a stamp
+ * only grows until the erasure takes it. `undefined` when everything read is clean. Throws, so no
+ * run is planned, when a stamp cannot be read, when the data store or artifact store a named read
+ * needs is gone, and when a connection of the set is being erased or the containment record that
+ * tells is missing.
+ */
+export function runSourceStamp(
+  agent: IAgent,
+  reads: { sourceCollection?: string | undefined; targetCollection?: string | null | undefined; ruleArtifact?: string | undefined },
+): Stamp | undefined {
+  const elements: StoreConnection[] = [];
+  const take = (stamp: Stamp | null | 'unreadable'): void => {
+    if (stamp === 'unreadable') throw new RunSourceRefusal(RUN_SOURCE_STAMP_UNREADABLE);
+    if (stamp !== null) elements.push(...stamp);
+  };
+  for (const name of [reads.sourceCollection, reads.targetCollection]) {
+    if (name === undefined || name === null) continue;
+    const store = agent.toolContext.dataStore;
+    take(store === null ? 'unreadable' : store.stampOf(name));
+  }
+  if (reads.ruleArtifact !== undefined) {
+    const store = agent.toolContext.artifactStore;
+    take(store === null ? 'unreadable' : store.stampOf(reads.ruleArtifact));
+  }
+  if (elements.length === 0) return undefined;
+  const stamp = normalizeStamp(elements);
+  const containment = agent.toolContext.containment ?? null;
+  if (containment === null) throw new RunSourceRefusal(RUN_SOURCE_STAMP_UNREADABLE);
+  if (stamp.some((c) => containment.erasing(c))) throw new RunSourceRefusal(RUN_SOURCE_ERASING);
+  return stamp;
+}
+
 /** Record a run whose targets come from a list on the host (PRD bulk-loop §3.2): nothing
  *  is read here — the list is read once the user starts the run. A refused plan in a Shopify form
- *  gets that form's rules (`SHOPIFY_FORM_RULES`), unless the refusal is that the read is off. */
+ *  gets that form's rules (`SHOPIFY_FORM_RULES`), unless the refusal is that the read is off, that
+ *  the store connection may not run the form, or about where the run's data came from. */
 function planList(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judgeInput: unknown, ruleSource: JudgeRuleSource | undefined): string {
   try {
     return planListChecked(input, agent, ledger, judgeInput, ruleSource);
   } catch (err) {
     const list = input.source_list;
     const form = typeof list === 'object' && list !== null ? (list as Record<string, unknown>)['form'] : undefined;
-    if (!(err instanceof BulkSourceError) || !isPlannerShopifyForm(form) || err.message === SHOPIFY_READ_OFF) throw err;
+    if (!(err instanceof BulkSourceError) || err instanceof RunSourceRefusal || !isPlannerShopifyForm(form) || err.message === SHOPIFY_READ_OFF) throw err;
     if (err instanceof ShopifyAccessRefusal) throw err;
     // The image form is named only where the store connection may run it; elsewhere the product
     // rules say why a bulk run cannot change alt texts and what to offer instead.
@@ -523,8 +569,11 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     listInput = { ...raw, after: judgeTemplate(judge) };
   }
   const source = parseListSource(host, listInput, input.write_method ?? 'PATCH', detectSecretInContent, { judged: judge !== undefined });
+  // After the rule is read (q1 order): the rule artifact's stamp. A list is read from the store
+  // itself when the run starts, so it carries no stamp here.
+  const sourceStamp = runSourceStamp(agent, { ruleArtifact: ruleSource?.artifact });
   const out = ledger.recordExternalListPlan({
-    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, source, readContract: listReadContract(host, source), judge,
+    createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, source, readContract: listReadContract(host, source), judge, sourceStamp,
   });
   if (!out.ok) {
     throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -838,8 +887,10 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const keys = external.filter((t) => !('invalid' in t)).map((t) => t.key);
         const method = input.write_method ?? 'PATCH';
         if (!(BULK_WRITE_METHODS as readonly string[]).includes(method)) throw new BulkSourceError('write_method must be PATCH, PUT or POST.');
+        // After the rows and the rule: the stamps on what the run read.
+        const sourceStamp = runSourceStamp(agent, { sourceCollection: input.source_collection, ruleArtifact: ruleSource?.artifact });
         const out = ledger.recordExternalPlan({
-          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, targets: external, contract: mintBulkContract(host, keys, method), judge,
+          createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, host, targets: external, contract: mintBulkContract(host, keys, method), judge, sourceStamp,
         });
         if (!out.ok) {
           throw new BulkPlanRefusal('Error: another external dry run is still reading its targets. Wait until bulk_status shows it previewed, then plan again.');
@@ -861,8 +912,14 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         throw new BulkSourceError('target_system must be "workspace", "data_store" or "http".');
       }
 
+      // After the rows, the rule and the target's before-states: the stamps on what the run read.
+      const sourceStamp = runSourceStamp(agent, {
+        sourceCollection: input.source_collection,
+        targetCollection: input.target_system === 'data_store' ? input.target_collection : undefined,
+        ruleArtifact: ruleSource?.artifact,
+      });
       const status = ledger.recordDryRun({
-        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets,
+        createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets, sourceStamp,
         targetCollection: input.target_system === 'data_store' ? input.target_collection ?? null : null,
         atomic: input.atomic === true,
         judge,
@@ -895,6 +952,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       ].join('\n');
     } catch (err: unknown) {
       if (err instanceof BulkPlanRefusal) throw err;
+      if (err instanceof RunSourceRefusal) throw new BulkPlanRefusal(`Error: ${err.message}`);
       if (err instanceof BulkSourceError) throw new BulkPlanRefusal(`Error: ${err.message}${shopifyHostHint(input, agent)}`);
       // The target lock refused the run inside the transaction that would have recorded it: nothing
       // stands. Its cause is logged; the answer names none.

@@ -735,6 +735,18 @@ export function containRunFromRun(db: Database.Database, sourceRunId: string, ru
   for (const c of storeConnectionsOf(db, null, 'bulk_run', sourceRunId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
+/**
+ * Contain a new bulk run for every connection of the stamps on what it reads: its source
+ * collection, its target collection and the artifact its rule comes from, each with the host its
+ * stamp holds. The caller reads those stamps after the rows and the rule, and refuses the plan when
+ * one cannot be read; an empty set (all clean) contains nothing. Same transaction rule as
+ * {@link containRunFromThread}: the run is contained by its planning thread and by its sources
+ * together, and the target lock judges the whole set.
+ */
+export function containRunFromSource(db: Database.Database, runId: string, stamp: Stamp): void {
+  for (const c of stamp) insertContained(db, 'bulk_run', runId, c, c.host);
+}
+
 /** Why a contained bulk run may not write: see {@link runTargetLock}. */
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
