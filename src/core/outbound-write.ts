@@ -1070,6 +1070,12 @@ interface OutboundEffectField {
    * Read only after every entry's fields, so a field of the body names its own effect.
    */
   readonly meta?: 'reserved' | 'any';
+  /**
+   * The entry counts only for a deletion: a request whose strongest method, its overrides
+   * included, is DELETE, or whose override cannot be read (`effectiveWriteMethod`). A deletion
+   * carries no body, so no field of it can be read.
+   */
+  readonly deleteOnly?: true;
   readonly effect: OutboundEffectClass;
   /**
    * What it does, as a fixed text, never the caller's words. The http tool shows it in the
@@ -1209,6 +1215,9 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: /\/wp\/v2\/settings$/, fields: ['url'], effect: 'credential', says: 'WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on' },
   { path: WOO('(?:wc_stripe|payments|wc_paypal|wc_square)(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
+  // Deleting a user ends their sign-in and hands their content to another user, with or
+  // without `reassign`, and the request carries no body the entry above could read.
+  { path: WP_USERS, fields: 'any', deleteOnly: true, effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
   // Code that runs on the shop. WordPress's plugins route installs a plugin from the plugin
   // directory, activates it and deactivates or deletes one; WooCommerce's admin routes install and
@@ -1323,7 +1332,8 @@ export type OutboundEffectHit = { field: string | null; effect: OutboundEffectCl
  * apart.
  */
 export function outboundEffectField(url: string, body: unknown): OutboundEffectHit | null {
-  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS));
+  // A planned after-state is written, never deleted.
+  return effectOfReading(readWriteRequest(url, body === undefined ? undefined : JSON.stringify(body), BULK_SENT_HEADERS), false);
 }
 
 /** The headers a bulk run sends a write's body with (`bulk-external.ts`). */
@@ -1346,7 +1356,13 @@ export function outboundEffectOfWrite(
   url: string, method: string, body: BodyReadings | undefined, headers?: Readonly<Record<string, string>>,
 ): OutboundEffectHit | null {
   if (isReadMethod(method.toUpperCase())) return null;
-  return effectOfReading(readWriteRequest(url, body, headers));
+  return effectOfReading(readWriteRequest(url, body, headers), deletes(method, headers, url, body));
+}
+
+/** Whether a write deletes, as {@link OutboundEffectField.deleteOnly} reads it. */
+function deletes(method: string, headers: Readonly<Record<string, string>> | undefined, url: string, body: BodyReadings | undefined): boolean {
+  const effective = effectiveWriteMethod(method, { ...headers }, url, body);
+  return effective === null || effective === 'DELETE';
 }
 
 /** More distinct reasons than this, and the question says the general note instead of a list. */
@@ -1387,13 +1403,14 @@ export function outboundEffectReasons(
 ): readonly string[] {
   if (isReadMethod(method.toUpperCase())) return [];
   const reading = readWriteRequest(url, body, headers);
-  if (effectOfReading(reading) === null) return [];
+  const deleting = deletes(method, headers, url, body);
+  if (effectOfReading(reading, deleting) === null) return [];
   if (mayReachTwoRoutes(reading) || reading.unclearWhy === 'route') return [UNCLEAR_SAYS.route];
   if (reading.unclearWhy === 'legacy_api') return [UNCLEAR_SAYS.legacy_api];
   // What a part not read sets is not known; the classic checkout, read by name, still is.
   if (reading.everyField) return reading.classicCheckout ? [STORE_CHECKOUT_SAYS, UNCLEAR_SAYS.part_unread] : [UNCLEAR_SAYS.part_unread];
   const reasons: string[] = [];
-  for (const entry of entriesOnPath(reading)) {
+  for (const entry of entriesOnPath(reading, deleting)) {
     const { fields, meta } = entry;
     const hit = fields === 'any' || fields.some((f) => reading.fields.has(f))
       || (meta !== undefined && reading.metaValues.some((v) => metaDataField(v, fields, meta) !== null));
@@ -1862,14 +1879,15 @@ export const TOOL_CALL_SAYS = 'A tool call to an MCP server runs a tool the serv
  * does not normalize cleanly counts for the entries bound to its host, as in
  * `isOutboundEffectWrite`; the host-less WooCommerce entries are caught by `unclear`.
  */
-function entriesOnPath(reading: WriteRequestReading): readonly OutboundEffectField[] {
-  return OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.host === undefined || entry.host === reading.host)
+function entriesOnPath(reading: WriteRequestReading, deleting: boolean): readonly OutboundEffectField[] {
+  return OUTBOUND_EFFECT_FIELDS.filter((entry) => (entry.deleteOnly !== true || deleting)
+    && (entry.host === undefined || entry.host === reading.host)
     && (reading.routes.some((route) => entry.path.test(route)) || (reading.ambiguous && entry.host !== undefined)));
 }
 
 /** The first entry of {@link OUTBOUND_EFFECT_FIELDS} a reading meets, or null. */
-function effectOfReading(reading: WriteRequestReading): OutboundEffectHit | null {
-  const onPath = entriesOnPath(reading);
+function effectOfReading(reading: WriteRequestReading, deleting: boolean): OutboundEffectHit | null {
+  const onPath = entriesOnPath(reading, deleting);
   for (const entry of onPath) {
     const fields = entry.fields;
     if (fields === 'any') return { field: null, effect: entry.effect, says: entry.says };
