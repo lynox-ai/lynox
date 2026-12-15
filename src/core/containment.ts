@@ -68,11 +68,29 @@ function notAStoreHost(host: string): boolean {
   return host === STORE_HOST_UNKNOWN || host === STORE_HOST_ERASED;
 }
 
-/** How many of a container's hosts for one connection are a store's address. */
-function realHosts(hosts: ReadonlySet<string>): number {
-  let n = 0;
-  for (const h of hosts) if (!notAStoreHost(h)) n += 1;
-  return n;
+/**
+ * What a container's host rows for one connection say, as the only input of {@link
+ * Containment.attachRefusal} and {@link Containment.holds}:
+ * - `erased`: the erasure closed it ({@link STORE_HOST_ERASED}), whatever else is there;
+ * - `conflict`: two real hosts, which a copy across a moved connection leaves (two hosts for one id
+ *   are two connections, so it holds neither);
+ * - `bound`: exactly one real host; `unknown` says whether {@link STORE_HOST_UNKNOWN} stands beside it;
+ * - `unknown`: only {@link STORE_HOST_UNKNOWN};
+ * - `none`: no host row.
+ */
+export type ConnectionState =
+  | { readonly kind: 'erased' }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'bound'; readonly host: string; readonly unknown: boolean }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'none' };
+
+export function connectionStateOf(hosts: ReadonlySet<string>): ConnectionState {
+  if (hosts.has(STORE_HOST_ERASED)) return { kind: 'erased' };
+  const real = [...hosts].filter((h) => !notAStoreHost(h));
+  if (real.length > 1) return { kind: 'conflict' };
+  if (real.length === 1) return { kind: 'bound', host: real[0]!, unknown: hosts.has(STORE_HOST_UNKNOWN) };
+  return hosts.has(STORE_HOST_UNKNOWN) ? { kind: 'unknown' } : { kind: 'none' };
 }
 
 /**
@@ -278,18 +296,28 @@ export class Containment {
 
   /**
    * Whether the connection, at `host`, may not be attached for the container, read before anything
-   * is written: the container holds the connection at another host (a chat that holds it at
-   * {@link STORE_HOST_UNKNOWN} excepted, which reads on), the erasure closed it there
-   * ({@link STORE_HOST_ERASED}, whatever other host it holds), it holds the connection at two real
-   * hosts (a copy from a reader of each side of a moved connection: two hosts for one id are two
-   * connections, so it holds neither), or a bulk run would get a second connection. Null when it
-   * may. Throws when the record cannot be read.
+   * is written, by {@link connectionStateOf} alone: `erased` and `conflict` refuse at every host;
+   * `bound` refuses every host but its own, the unknown host beside it included; `unknown` refuses
+   * a run, while a chat reads on (one of before hosts were recorded); `none` refuses nothing. A
+   * bulk run is refused a second connection too. Null when it may. Throws when the record cannot
+   * be read.
    */
   attachRefusal(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): StoreAttachHostRefusal | null {
     const db = this.engine();
-    const hosts = hostsOf(db, container.kind, container.id, connection);
-    if (hosts.has(STORE_HOST_ERASED) || realHosts(hosts) > 1) return 'other_host';
-    if (hosts.size > 0 && !hosts.has(host) && !(container.kind === 'thread' && hosts.has(STORE_HOST_UNKNOWN))) return 'other_host';
+    const state = connectionStateOf(hostsOf(db, container.kind, container.id, connection));
+    switch (state.kind) {
+      case 'erased':
+      case 'conflict':
+        return 'other_host';
+      case 'bound':
+        if (state.host !== host) return 'other_host';
+        break;
+      case 'unknown':
+        if (container.kind !== 'thread') return 'other_host';
+        break;
+      case 'none':
+        break;
+    }
     if (container.kind === 'bulk_run') {
       const other = db.prepare(
         "SELECT 1 FROM contained WHERE container_kind = 'bulk_run' AND container_id = ? AND NOT (kind = ? AND connection_id = ?) LIMIT 1",
@@ -343,10 +371,9 @@ export class Containment {
   /**
    * Whether the pair is recorded in every place {@link contain} writes it, at `host`: the funnel
    * reads this back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as
-   * well. A chat holds it at {@link STORE_HOST_UNKNOWN} too, so a chat of before hosts were
-   * recorded reads on; a run never does, and holds nothing while it has that host or none. Nobody
-   * holds it once the erasure closed it there ({@link STORE_HOST_ERASED}), nor while it holds the
-   * connection at two real hosts.
+   * well. Decided by {@link connectionStateOf} alone: `bound` holds at its own host (a run only
+   * without the unknown host beside it); `unknown` holds a chat at every host, so a chat of before
+   * hosts were recorded reads on, and never a run; `erased`, `conflict` and `none` hold nothing.
    */
   holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): boolean {
     const db = this.engine();
@@ -354,11 +381,21 @@ export class Containment {
       'SELECT 1 FROM contained WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ?',
     ).get(container.kind, container.id, connection.kind, connection.connectionId) !== undefined;
     if (!inEngine) return false;
-    const hosts = hostsOf(db, container.kind, container.id, connection);
-    if (hosts.has(STORE_HOST_ERASED) || realHosts(hosts) > 1) return false;
-    const atHost = container.kind === 'thread'
-      ? hosts.has(host) || hosts.has(STORE_HOST_UNKNOWN)
-      : hosts.has(host) && !hosts.has(STORE_HOST_UNKNOWN);
+    const state = connectionStateOf(hostsOf(db, container.kind, container.id, connection));
+    let atHost: boolean;
+    switch (state.kind) {
+      case 'bound':
+        atHost = state.host === host && (container.kind === 'thread' || !state.unknown);
+        break;
+      case 'unknown':
+        atHost = container.kind === 'thread';
+        break;
+      case 'erased':
+      case 'conflict':
+      case 'none':
+        atHost = false;
+        break;
+    }
     if (!atHost || container.kind !== 'thread' || this.mirror === null) return atHost;
     return this.mirror.connections(container.id).some((c) => sameConnection(c, connection));
   }
