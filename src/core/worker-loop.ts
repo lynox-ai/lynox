@@ -1034,7 +1034,7 @@ export class WorkerLoop {
     result: string,
     status: RunEndStatus,
     run?: RunStarterSlot | null,
-    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string },
+    opts?: { readonly keepSchedule?: true; readonly noRetry?: true; readonly cause?: RunCause; readonly retryAt?: string; readonly runId?: string | undefined },
   ): RunBooked {
     // A request of this run that would have carried someone else's own login was refused: what
     // ends as a success halts (`withMemberNotes`), and its lines are recorded apart from the
@@ -1085,6 +1085,9 @@ export class WorkerLoop {
       ...(memberNotes.length > 0 ? { memberNotes } : {}),
       ...(bulk ? { leaseHolder: this.leaseHolder, onLeaseLost: () => { displaced = true; } } : {}),
       ...(opts?.retryAt !== undefined ? { retryAt: opts.retryAt } : {}),
+      // A workflow run's `pipeline_runs` id, the one `diagnose_workflow_run` reads; every other end
+      // records none, which clears the trigger's last one (`last_run_id`).
+      ...(opts?.runId !== undefined ? { runId: opts.runId } : {}),
     };
     const retry = tm?.recordTaskRun(id, result, status, ...(Object.keys(record).length > 0 ? [record] : [])) ?? false;
     return { retry, displaced };
@@ -4575,7 +4578,7 @@ export class WorkerLoop {
       if (stopped?.accessEnded !== true) endEvent(stopped, { state: 'failed', reason: EVENT_STOPPED, runId: result.runId });
       else if (!planPauseOn()) endEvent(stopped, { state: 'failed', reason: ACCESS_ENDED_RESULT, runId: result.runId });
       this.#recordRun(this.engine.getTaskManager(), task.id,
-        `Workflow stopped on your instruction (run ${result.runId ?? 'unknown'}).`, 'stopped');
+        `Workflow stopped on your instruction (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });
       return;
     }
 
@@ -4595,7 +4598,7 @@ export class WorkerLoop {
       const stopped = this.#runSlotOf(task.id);
       if (!planPauseOn()) endEvent(stopped, { state: 'failed', reason: ACCESS_ENDED_RESULT, runId: result.runId });
       this.#recordRun(this.engine.getTaskManager(), task.id,
-        `${ACCESS_ENDED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped');
+        `${ACCESS_ENDED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });
       return;
     }
 
@@ -4606,7 +4609,7 @@ export class WorkerLoop {
     // step whose error happens to read the same is still a failure.
     if (result.ok && result.error === WORKFLOW_QUESTION_THREAD_DELETED_ERROR && questions?.channel.unansweredBecause === 'thread_deleted') {
       this.#recordRun(this.engine.getTaskManager(), task.id,
-        `${THREAD_DELETED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped');
+        `${THREAD_DELETED_RESULT} (run ${result.runId ?? 'unknown'}).`, 'stopped', undefined, { runId: result.runId });
       return;
     }
 
@@ -4619,7 +4622,7 @@ export class WorkerLoop {
         ? this.#notices().workflowStepIdReserved(result.reservedIdStep)
         : this.#notices().workflowRefUnresolved(result.unresolvedRefStep!);
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: told, runId: result.runId });
-      this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true });
+      this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true, runId: result.runId });
       return;
     }
 
@@ -4633,11 +4636,11 @@ export class WorkerLoop {
     if (!result.ok && result.error === STAMPED_WORKFLOW_MOVED) {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: STAMPED_WORKFLOW_MOVED, runId: result.runId });
       if (task.schedule_cron || task.watch_config) {
-        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainScheduled, { toldOnLastAttempt: true });
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainScheduled, { toldOnLastAttempt: true, runId: result.runId });
       } else if (task.source === 'webhook') {
-        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainEvent, { toldOnLastAttempt: true });
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainEvent, { toldOnLastAttempt: true, runId: result.runId });
       } else {
-        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainOnce, { toldOnLastAttempt: true });
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainOnce, { toldOnLastAttempt: true, runId: result.runId });
       }
       return;
     }
@@ -4682,6 +4685,7 @@ export class WorkerLoop {
         // Every grant reads the refused sends as it reads the plan: by its name with the target where
         // it may read the plan's chats, with neither where it may not (`hidden`).
         refusedForGrants: (hidden) => this.#originRefusedNotice(task, result.originRefusals ?? [], hidden ? null : task.title),
+        runId: result.runId,
       });
       return;
     }
@@ -4690,7 +4694,7 @@ export class WorkerLoop {
     // NOT just push. Record the failure, then open (or bump) an unread chat
     // thread loaded with the run's context — the user opens it + fixes in chat
     // (Slice C adds the retry/diagnose tools that act on the reply).
-    this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${result.status ?? 'unknown'}${grantReport}`, 'failed');
+    this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${result.status ?? 'unknown'}${grantReport}`, 'failed', undefined, { runId: result.runId });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next
     // turn as the assistant's own.
@@ -4888,7 +4892,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true; readonly runId?: string | undefined }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -4901,7 +4905,7 @@ export class WorkerLoop {
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
       // end or to tell: nothing was booked here, and nothing is told from here either.
-      const recorded = this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true ? { noRetry: true } : undefined);
+      const recorded = this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true || opts?.runId !== undefined ? { ...(opts?.noRetry === true ? { noRetry: true } : {}), ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) } : undefined);
       if (recorded.displaced) {
         logDisplaced(task);
         return;
