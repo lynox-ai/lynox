@@ -946,6 +946,15 @@ export class ArtifactStore {
     return a === null ? null : { ...a, stamp: readStamp((a as IndexEntry).stamp) };
   }
 
+  /**
+   * A stamped report's title as its index entry holds it, or undefined. Reads the entry only: it
+   * opens no file and does not reconcile, so a refusal can name the report without writing.
+   */
+  stampedTitleOf(id: string): string | undefined {
+    if (this.whereIs(id) !== 'stamped') return undefined;
+    return this.contained?.entry(id)?.title;
+  }
+
   /** Every stamped report, with its stamp read back. For a reader the caller has checked. */
   listStamped(): StampedArtifactMeta[] {
     if (this.contained === null) return [];
