@@ -525,7 +525,9 @@ describe('prepareArchive', () => {
     expect(store.undecided).toEqual([]);
     expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps', 'stamp_scrub_owed']);
     expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
-    expect(spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout).not.toContain('collection_stamps');
+    const listing = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
+    expect(listing).not.toContain('collection_stamps');
+    expect(listing).not.toContain('stamp_scrub_owed');
   });
 
   it('the HTTP boot sweep removes a staged archive unless the export command holds the slot', () => {

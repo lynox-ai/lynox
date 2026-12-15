@@ -1542,6 +1542,9 @@ export class DataStore {
     this.db.transaction(() => {
       if (!sameStamp(this.stampOf(name), stampBefore)) throw new StampedWriteRefused('changed', 'table');
       this._dropTable(name);
+      // Its freed pages still hold stamped rows: the next erasure scrubs them, and while the store
+      // is not open, an erasure does not count as done before that.
+      if (stampBefore !== null) this.db.prepare('INSERT OR IGNORE INTO stamp_scrub_owed (id) VALUES (1)').run();
     })();
     this._sourceReady.delete(name);
     return true;

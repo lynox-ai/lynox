@@ -397,6 +397,8 @@ describe('the erasure of a store connection', () => {
     const reader = new Database(path, { readonly: true });
     reader.prepare('BEGIN').run();
     reader.prepare('SELECT count(*) FROM ds_collections').get();
+    // Fail at once rather than wait out the store's busy timeout.
+    raw().pragma('busy_timeout = 0');
     expect(() => ds.dropStampedFor(X)).toThrow();
     reader.prepare('COMMIT').run();
     reader.close();
@@ -415,6 +417,24 @@ describe('the erasure of a store connection', () => {
     ds.dropCollection('clean_kpis', OWNER);
     create('clean_kpis', OWNER);
     insert('clean_kpis', OWNER);
+    ds.close();
+    expect((await eraseClosed(path)).sinks[0]).toMatchObject({ name: 'datastore-stamped', state: 'done', count: 0 });
+    ds = new DataStore(path);
+  });
+
+  it('fails after a chat dropped its own stamped table while the data store is not open, until a scrub went through', async () => {
+    const path = join(dir, 'datastore.db');
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    expect(ds.dropCollection('shop_report', chat('shop-chat'))).toBe(true);
+    // No stamp record is left, but the dropped rows may still sit in freed pages.
+    expect(raw().prepare('SELECT count(*) AS n FROM collection_stamps').get()).toEqual({ n: 0 });
+    ds.close();
+    expect((await eraseClosed(path)).ok).toBe(false);
+    ds = new DataStore(path);
+    const r = new ContainedSinkRegistry();
+    r.register(datastoreStampedSink(() => ds, () => path));
+    expect((await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS })).ok).toBe(true);
     ds.close();
     expect((await eraseClosed(path)).sinks[0]).toMatchObject({ name: 'datastore-stamped', state: 'done', count: 0 });
     ds = new DataStore(path);
