@@ -98,7 +98,7 @@ const apply = (runId: string, writerFor: (run: Parameters<typeof bulkWriterFor>[
 const haltOf = (runId: string): string | null => ledger.getRunForApply(runId)!.haltReason;
 const prices = (): unknown[] => store.queryRecords({ collection: 'products', limit: 10 }).rows.map((r) => r['price']).sort();
 
-describe('a data-store run halts on a table that is not the one it was planned on', () => {
+describe('a data-store run halts on a table it may not write to', () => {
   it('the plan keeps the table\'s id, and an undo keeps its source\'s', async () => {
     seed();
     const runId = await planned();
@@ -299,7 +299,7 @@ describe('a data-store run halts on a table that is not the one it was planned o
     expect((await apply(runId)).status).toBe('refused');
     expect(store.collectionIdOf('products')).toBe(id);
     expect(haltOf(runId)).toBe(BULK_HALT_REASONS.targetCollectionChanged);
-    expect(BULK_HALT_REASONS.targetCollectionChanged).toContain('removed and created again, or it holds data a store chat read');
+    expect(BULK_HALT_REASONS.targetCollectionChanged).toContain('removed and created again since the run was planned, or it holds data a store chat read');
     expect(prices()).toEqual([1, 1, 1]);
     recreate(OWNER);
     const control = await planned(5);
