@@ -60,7 +60,8 @@ function fill(): void {
     content: { title: { value: 'Huile d’olive', digest: digest('a') }, meta_title: { value: 'Olivenöl', digest: digest('b') } },
     translations: { fr: { title: { value: 'Ancien titre', outdated: true } } },
   });
-  s.products.set(20, { content: { title: { value: 'Seife', digest: digest('c') } }, translations: {} });
+  // A German text the planned translations stand to in length (`translationRefusal` checks each against it).
+  s.products.set(20, { content: { title: { value: 'Olivenseife', digest: digest('c') } }, translations: {} });
   s.locales = [{ locale: 'de', primary: true, published: true }, { locale: 'fr', primary: false, published: true }, { locale: 'it', primary: false, published: false }];
 }
 
@@ -197,10 +198,21 @@ describe('a translation run\'s preview', () => {
     expect(status).toBe('done');
     // A text without a translation is a field at null: writing one changes it (`update`).
     expect(decoded(id)).toEqual([
-      { key: `${product(10)}#fr/meta_title`, change: 'update', error: null, before: { absent: false, value: { tr_meta_title: null }, digests: { tr_meta_title: digest('b') }, outdated: { tr_meta_title: false } } },
-      { key: `${product(10)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: 'Ancien titre' }, digests: { tr_title: digest('a') }, outdated: { tr_title: true } } },
+      { key: `${product(10)}#fr/meta_title`, change: 'update', error: null, before: { absent: false, value: { tr_meta_title: null }, digests: { tr_meta_title: digest('b') }, outdated: { tr_meta_title: false }, sources: { tr_meta_title: 'Olivenöl' } } },
+      { key: `${product(10)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: 'Ancien titre' }, digests: { tr_title: digest('a') }, outdated: { tr_title: true }, sources: { tr_title: 'Huile d’olive' } } },
       { key: `${product(20)}#fr/meta_title`, change: 'invalid', error: 'field_missing', before: null },
-      { key: `${product(20)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: null }, digests: { tr_title: digest('c') }, outdated: { tr_title: false } } },
+      { key: `${product(20)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: null }, digests: { tr_title: digest('c') }, outdated: { tr_title: false }, sources: { tr_title: 'Olivenseife' } } },
+    ]);
+  });
+
+  it('leaves out a translation that states what the German text it read does not, and only that one', async () => {
+    fill();
+    s.products.get(20)!.content['title'] = { value: 'Olivenseife 500 g', digest: digest('c') };
+    const { id } = await previewed({ tr_title: 'Savon 500 g' });
+    const rows = decoded(id).filter((r) => r.key.endsWith('/title'));
+    expect(rows.map((r) => [r.key, r.change, r.error])).toEqual([
+      [`${product(10)}#fr/title`, 'invalid', 'translation_new_number'],
+      [`${product(20)}#fr/title`, 'update', null],
     ]);
   });
 

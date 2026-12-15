@@ -46,7 +46,7 @@ describe('a translation run in the ledger', () => {
     expect(ledger.recordListPage(id, { page: 1, items, bytes: 10 })).toMatchObject({ ok: true });
     expect(ledger.finishList(id, () => listReadContract(HOST, SOURCE))).toBe('listed');
     expect(ledger.resumePreview(id).ok).toBe(true);
-    for (const seq of ledger.listUnread(id)) expect(ledger.recordRead(id, seq, { before: { tr_title: null }, digests: { tr_title: 'a'.repeat(64) } })).toBe(true);
+    for (const seq of ledger.listUnread(id)) expect(ledger.recordRead(id, seq, { before: { tr_title: null }, digests: { tr_title: 'a'.repeat(64) }, sources: { tr_title: 'Titel' } })).toBe(true);
     expect(ledger.finishPreview(id)).toBe(true);
     expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
     return id;
@@ -77,6 +77,26 @@ describe('a translation run in the ledger', () => {
     const seqs = (engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { seq: number }[]).map((r) => r.seq);
     set(seqs[0]!, {});
     set(seqs[1]!, { tr_title: 'A'.repeat(64) });
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
+  });
+
+  it('grants no write for a text its stored source does not vouch for, or without one', () => {
+    const id = approved();
+    const set = (seq: number, sources: unknown): void => {
+      const image = { absent: false, value: { tr_title: null }, digests: { tr_title: 'a'.repeat(64) }, ...(sources === undefined ? {} : { sources }) };
+      engineDb.getDb().prepare('UPDATE bulk_targets SET before = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc(JSON.stringify(image)), id, seq);
+    };
+    const seqs = (engineDb.getDb().prepare('SELECT seq FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { seq: number }[]).map((r) => r.seq);
+    const gid = (n: number): string => `gid://shopify/Product/${String(n)}`;
+    // Both translate to `Titre 500`: the first German text states the number, the second does not.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ?').run(engineDb.enc(JSON.stringify({ tr_title: 'Titre 500' })), id);
+    set(seqs[0]!, { tr_title: 'Titel 500' });
+    set(seqs[1]!, { tr_title: 'Titel' });
+    const granted = ledger.shopifyApplyOf(id);
+    expect(granted?.writes.map((w) => w.gid)).toEqual([gid(1)]);
+    // Without a stored source, or with none the store answered, nothing is granted.
+    set(seqs[0]!, undefined);
+    set(seqs[1]!, { tr_title: null });
     expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
   });
 

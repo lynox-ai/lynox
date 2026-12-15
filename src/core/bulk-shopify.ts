@@ -758,12 +758,13 @@ export function shopifyTranslationListItems(items: readonly ListPageItem[], afte
 
 /**
  * The before-image of a translation target from its product's read: its one text in the run's
- * locale (`null` where it has no translation), the digest of the text it translates, and whether
- * Shopify marks the translation as outdated. The text translated is not in it: a run's after-state
- * and before-image hold only the translation.
+ * locale (`null` where it has no translation), the digest of the text it translates, whether
+ * Shopify marks the translation as outdated, and the text it translates (`sources`). That text is
+ * beside the value, never in it: a run's after-state and value hold only the translation, and the
+ * checks of a translation against its source take the source from here, as this read answered it.
  */
 export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
-  { value: Record<string, string | null>; digests: Record<string, string>; outdated: boolean } | { invalid: BulkInvalidReason } {
+  { value: Record<string, string | null>; digests: Record<string, string>; sources: Record<string, string | null>; outdated: boolean } | { invalid: BulkInvalidReason } {
   const target = shopifyTranslationTargetOf(targetKey);
   if (target === null) return { invalid: 'bad_key' };
   const answer = shopifyTranslationReadAnswer(data, target.gid, target.key, target.locale);
@@ -773,7 +774,7 @@ export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
     case 'no_source': return { invalid: 'field_missing' };
     case 'ok': {
       const field = shopifyTranslationField(target.key);
-      return { value: { [field]: answer.translation }, digests: { [field]: answer.digest }, outdated: answer.outdated };
+      return { value: { [field]: answer.translation }, digests: { [field]: answer.digest }, sources: { [field]: answer.source }, outdated: answer.outdated };
     }
   }
 }

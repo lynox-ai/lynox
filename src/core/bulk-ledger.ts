@@ -33,6 +33,7 @@ import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
+import { isTranslationKey, translationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -79,8 +80,12 @@ export type BulkRunKind = 'apply' | 'undo';
  * the checksum covers it; never part of the value, so no comparison, diff or view sees it.
  * `outdated`: on a Shopify translation target, whether the store marked the translation as older
  * than the text it translates — stored beside the value the same way, for the preview to show.
+ * `sources`: on a Shopify translation target, the text it translates as the same read answered it
+ * (`null` where the store answered none). Stored beside the value, so the checksum covers it and
+ * the digest pins it; the checks of a translation against its source take it from here and from
+ * nowhere else — never from the plan or a model.
  */
-export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>> };
+export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> };
 
 /** A before-image as a view shows it: the digests left out. */
 function shownBefore(before: BeforeImage | null): BeforeImage | null {
@@ -225,6 +230,24 @@ export type BulkInvalidReason =
   | 'markup_in_text'
   /** a title or SEO value holds a link, an address or `<` (PRD shopify-preset §23, `seo-text.ts`) */
   | 'seo_text_refused'
+  // A translation against the German text it translates, as the read stored it (`sources` on the
+  // before-image; `translationRefusal`, bulk-translation-checks.ts). Never against the plan or a model.
+  /** a translation states a link, an e-mail address, a phone number or a character reference its source does not */
+  | 'translation_new_mark'
+  /** a translation states a number its source does not, as often and with the same unit */
+  | 'translation_new_number'
+  /** a translation holds a letter of another script, a script marker, or a control or format character */
+  | 'translation_foreign_char'
+  /** a translated title or SEO text holds `<` */
+  | 'translation_markup'
+  /** a translated meta title or meta description is longer than search results show */
+  | 'translation_too_long'
+  /** a translation is far shorter or far longer than its source */
+  | 'translation_length'
+  /** a translation is empty */
+  | 'translation_empty'
+  /** the store answered no text to translate, or an empty one */
+  | 'translation_no_source'
   /** a value adds a hidden character its field did not hold as often (M5) */
   | 'hidden_char'
   /** an HTML value adds an element outside the allowlist */
@@ -3769,11 +3792,23 @@ export class BulkLedger {
       const digest = before.digests?.[field];
       if (value === null) {
         if (run.kind === 'undo') writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
-      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
+      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)
+        && (run.kind === 'undo' || this.translationPassesSource(target.key, before.sources?.[field], value))) {
         writes.push({ form: 'shopify_product_translation', op: 'register', gid: target.gid, after: { [field]: value }, locale: target.locale, digests: { [field]: digest } });
       }
     }
     return { form: 'shopify_product_translation', reads, writes, markupRuleChanged: false };
+  }
+
+  /**
+   * Whether a translation a run that is not an undo registers passes the checks against the German
+   * text it translates (`translationRefusal`), as the target's read stored it beside the before-image
+   * — checked again here, when the write is minted, as the preview and the judge checked it. A target
+   * without a stored source, or of a key the checks do not know, fails. An undo puts back the text
+   * that was there and is not checked: it states what the store held, not what a model wrote.
+   */
+  private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
+    return isTranslationKey(key) && typeof source === 'string' && translationRefusal(key, source, value) === null;
   }
 
   /**
@@ -5116,7 +5151,7 @@ export class BulkLedger {
   recordRead(
     runId: string, seq: number,
     /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
-    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
+    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
     /** The after-state the read completed (a Shopify target's seo pair): stored with the image, in one transaction, and classified against. */
@@ -5162,6 +5197,7 @@ export class BulkLedger {
       absent: false, value: read.before,
       ...(read.digests === undefined ? {} : { digests: read.digests }),
       ...(read.outdated === undefined ? {} : { outdated: read.outdated }),
+      ...(read.sources === undefined ? {} : { sources: read.sources }),
     };
     // A before-image an earlier write left marked is the store's addition, not the
     // owner's state. Refused with the image kept, so the preview can name that write.

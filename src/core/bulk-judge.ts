@@ -30,7 +30,9 @@ import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
 import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
-import { isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
+import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
+import { isTranslationKey, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
+import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
 import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
@@ -689,6 +691,10 @@ export interface VerdictTextRun {
   startDomains: readonly string[];
   /** Whether the target's shop runs shortcodes ({@link runsShortcodesOf}). */
   runsShortcodes: boolean;
+  /** On a translation run, the texts the target's fields translate, as its read stored them beside
+   *  the before-image (`BeforeImage.sources`). The only source a translation is checked against:
+   *  a field of a translation run without one is refused. */
+  sources?: Readonly<Record<string, string | null>> | undefined;
 }
 
 /**
@@ -721,6 +727,41 @@ export function verdictTextRefusal(
 ): BulkInvalidReason | null {
   return verdictTextRefusalOf(after, before, run)?.reason ?? null;
 }
+
+/**
+ * What a translation run's text may not state over the German text it translates, or null
+ * (`translationRefusal`): checked for every field whose value differs from its before-image, against
+ * that field's source as the target's read stored it. A field of no key the checks know, or without
+ * a source, is refused: no check of it is skipped for want of what to check it against.
+ */
+function translationTextRefusalOf(
+  after: Readonly<Record<string, unknown>>, before: Readonly<Record<string, unknown>>,
+  sources: Readonly<Record<string, string | null>> | undefined,
+): BulkInvalidReason | null {
+  for (const [field, value] of Object.entries(after)) {
+    if (typeof value !== 'string') continue;
+    if (Object.hasOwn(before, field) && before[field] === value) continue;
+    const key = shopifyTranslationKeyOf(field);
+    const source = sources !== undefined && Object.hasOwn(sources, field) ? sources[field] : null;
+    if (key === null || !isTranslationKey(key) || typeof source !== 'string') return 'translation_no_source';
+    const refusal = translationRefusal(key, source, value);
+    if (refusal !== null) return TRANSLATION_REASON[refusal];
+  }
+  return null;
+}
+
+/** The reason a target is left out for, per refusal of `translationRefusal`. */
+const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>> = Object.freeze({
+  new_link: 'translation_new_mark', new_email: 'translation_new_mark', new_phone: 'translation_new_mark',
+  character_reference: 'translation_new_mark', seo_link: 'translation_new_mark', seo_address: 'translation_new_mark',
+  new_script: 'translation_foreign_char', foreign_character: 'translation_foreign_char',
+  new_number: 'translation_new_number',
+  seo_markup: 'translation_markup',
+  too_long: 'translation_too_long',
+  length_out_of_band: 'translation_length',
+  empty: 'translation_empty',
+  empty_source: 'translation_no_source',
+});
 
 /** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` the domain the
  *  new link points to, so the owner is told which one (1010). The domain is the link's host as the
@@ -778,6 +819,10 @@ export function emptiesDescription(
 export function verdictTextRefusalOf(
   after: Readonly<Record<string, unknown>>, before: Readonly<Record<string, unknown>>, run: VerdictTextRun,
 ): VerdictTextRefusal | null {
+  if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM) {
+    const translation = translationTextRefusalOf(after, before, run.sources);
+    if (translation !== null) return { reason: translation };
+  }
   const own = run.storeHost === null ? run.startDomains : [run.storeHost, ...run.startDomains];
   const seo = checkSeoAfter(run.listForm, after, before, own);
   if (!seo.ok) return { reason: seo.reason };
@@ -1070,7 +1115,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         record({ invalid: 'verdict_without_after' });
         return;
       }
-      const refusal = verdictTextRefusalOf(verdict, beforeRow, { ...textRun, runsShortcodes: runsShortcodesOf(textRun.listForm, target.key) });
+      const refusal = verdictTextRefusalOf(verdict, beforeRow, { ...textRun, runsShortcodes: runsShortcodesOf(textRun.listForm, target.key), sources: target.before.absent ? undefined : target.before.sources });
       if (refusal !== null) {
         const textRefused = refusal.reason;
         if (textRefused !== 'shortcode_changed') {
