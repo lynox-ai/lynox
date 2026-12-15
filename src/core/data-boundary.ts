@@ -3,6 +3,7 @@ import { ALL_PROVENANCE_KINDS, DEFAULT_PROVENANCE_KIND, type ProvenanceKind } fr
 import { singleLine } from './prompt-value.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { noteOwnWrapped } from './call-connection.js';
+import { isErrorTextReducedForProcess } from './error-egress.js';
 
 interface InjectionResult {
   detected: boolean;
@@ -699,11 +700,15 @@ export function wrapUntrustedData(
     const publishedElsewhere = opts?.publishEvent === false
       && own.patterns.every(p => givenPatterns.includes(p));
     if (!publishedElsewhere && channels.securityInjection.hasSubscribers) {
+      // The event carries no run id, so no erasure keyed by run reaches it. A label can name what
+      // a run chose (`file:<name>`, `sub_agent:<name>`); on an instance that holds an exact
+      // connection that name can quote a store, so the event names the label's kind only.
+      const eventSource = isErrorTextReducedForProcess() ? sourceKind(lineSource) : lineSource;
       channels.securityInjection.publish({
         event_type: 'injection_detected',
-        detail: `Injection patterns in ${lineSource}: ${injection.patterns.join(', ')}`,
+        detail: `Injection patterns in ${eventSource}: ${injection.patterns.join(', ')}`,
         decision: 'flagged',
-        source: lineSource,
+        source: eventSource,
       });
     }
     return ownBlock(`<untrusted_data source="${safeSource}">
@@ -973,4 +978,17 @@ export function wrapChannelMessage(opts: {
   // the labelled render is not detected, the unlabelled join of the same two
   // values is, and the pattern does fire when both halves sit in ONE field.
   return wrapUntrustedData(lines.join('\n'), opts.source, { injection: opts.injection });
+}
+
+/**
+ * The kind of a wrapper's source label. A label with `:` carries a run-chosen part after it
+ * (`file:<name>`), so only the part before the first `:` is kept, and `data` when that part is not a
+ * plain word ([a-z_]{1,32}). A label without `:` is a fixed word at every caller and stays as it is.
+ * `SecurityAudit` brings older rows to the same form.
+ */
+export function sourceKind(label: string): string {
+  const at = label.indexOf(':');
+  if (at < 0) return label;
+  const kind = label.slice(0, at);
+  return /^[a-z_]{1,32}$/.test(kind) ? kind : 'data';
 }

@@ -24377,6 +24377,87 @@ describe('metered audio routes: managed credit gate + debit', () => {
       expect(onAfterRun.mock.calls[0]?.[0]).toBe(onBeforeRun.mock.calls[0]?.[0]);
     });
   });
+
+  // A voice run has no chat, or only the one the client names: an erasure keyed by chat does not
+  // reach the first. On an instance that holds an exact connection its text is not kept.
+  describe('the cost line of a voice run on an instance that holds an exact connection', () => {
+    const recorded = async (send: () => Promise<Response>): Promise<Array<Record<string, unknown>>> => {
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = ref['getRunHistory'];
+      const rows: Array<Record<string, unknown>> = [];
+      ref['getRunHistory'] = () => ({
+        insertRun: (row: Record<string, unknown>) => { rows.push(row); return `voice-${rows.length}`; },
+        updateRun: () => undefined,
+      });
+      try {
+        const res = await send();
+        expect(res.status).toBe(200);
+        await readSse(res);
+        return rows;
+      } finally {
+        ref['getRunHistory'] = saved;
+      }
+    };
+    const speak = (): Promise<Response> => jsonFetch('/api/speak', { method: 'POST', body: JSON.stringify({ text: 'Bestellung von Musterladen' }) });
+    const transcribe = (sessionId?: string): Promise<Response> => jsonFetch('/api/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audio: Buffer.from('x').toString('base64'), ...(sessionId !== undefined ? { sessionId } : {}) }),
+    });
+
+    beforeEach(() => {
+      // Snapshot taken here, before the test's requests, and given back when it ends.
+      repayRateWindow();
+      mockEngineHooks = [];
+      mockSpeakStream.mockResolvedValue({ characters: 29, model: 'voxtral-tts', voice: 'default', latencyMs: 1, ttfbMs: 1 });
+      mockGetActiveTranscribeProvider.mockReturnValue({ name: 'mistral-voxtral' });
+      mockGetAudioDurationSec.mockResolvedValue(3);
+    });
+    afterEach(() => { _resetErrorEgress(); });
+
+    /** `transcribe` with a chat store that knows exactly the chat `thread-7`. */
+    const inChats = async <T>(run: () => Promise<T>): Promise<T> => {
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = ref['getThreadStore'];
+      ref['getThreadStore'] = () => ({ getThread: (id: string) => (id === 'thread-7' ? { id } : undefined) });
+      try { return await run(); } finally { ref['getThreadStore'] = saved; }
+    };
+
+    it('keeps the characters of a read-aloud, not its text', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await recorded(speak);
+      expect(row?.['kind']).toBe('voice_tts');
+      expect(row?.['taskText']).toBe('');
+      expect(row?.['units']).toBe(29);
+    });
+
+    it('keeps no transcript of a dictation without a chat', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await recorded(() => transcribe());
+      expect(row?.['kind']).toBe('voice_stt');
+      expect(row?.['taskText']).toBe('');
+    });
+
+    it('keeps the transcript of a dictation in a chat that exists, under that chat', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await inChats(() => recorded(() => transcribe('thread-7')));
+      expect(row?.['sessionId']).toBe('thread-7');
+      expect(row?.['taskText']).toBe('transcribed text');
+    });
+
+    it('keeps no transcript under a session id that names no chat', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await inChats(() => recorded(() => transcribe('voice')));
+      expect(row?.['sessionId']).toBe('voice');
+      expect(row?.['taskText']).toBe('');
+    });
+
+    it('keeps both texts where the instance holds no exact connection (control)', async () => {
+      const [spoken] = await recorded(speak);
+      expect(spoken?.['taskText']).toBe('Bestellung von Musterladen');
+      const [heard] = await recorded(() => transcribe());
+      expect(heard?.['taskText']).toBe('transcribed text');
+    });
+  });
 });
 
 describe('managed instance: data-lifecycle admin routes are system-controlled', () => {
