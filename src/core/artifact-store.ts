@@ -865,8 +865,9 @@ export class ArtifactStore {
   private whereIs(id: string): 'clean' | 'stamped' | 'new' | 'unreadable' {
     const inClean = this.clean.has(id);
     if (this.contained === null) return inClean ? 'clean' : 'new';
-    // An unreadable stamped index leaves a clean report clean when no file of the stamped
-    // directory carries its id: only an id the two roots cannot tell apart is unknown.
+    // An unreadable stamped index leaves a clean report clean when the stamped directory holds no
+    // report file under its id (its versions are not looked at): only an id the two roots cannot
+    // tell apart is unknown.
     if (this.contained.indexUnreadable) return inClean && !this.contained.has(id) ? 'clean' : 'unreadable';
     const inStamped = this.contained.has(id);
     if (inClean && inStamped) return 'unreadable';

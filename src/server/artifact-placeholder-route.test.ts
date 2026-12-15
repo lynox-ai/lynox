@@ -102,20 +102,34 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
     expect(readFileSync(target, 'utf-8')).toBe('kept');
   }, 60_000);
 
-  it('answers a refusal of the rule for stamped data with 409 and a code, not a server error', async () => {
+  // The owner keeps a stamp, so the rule refuses their save for two reasons only: each gets its own
+  // code and text. Any other reason is not translated into a cause that would not be the case.
+  it.each([
+    ['unreadable', 'artifact_stamp_unreadable', 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.'],
+    ['type', 'artifact_stamp_type', 'This artifact holds data read through a store connection, so it can only be saved as markdown or mermaid. Nothing was saved.'],
+  ] as const)('answers a refusal of the rule for stamped data (%s) with 409, its code and its text', async (refusal, code, error) => {
     const doc = store().save({ title: 'Kept apart', content: '<h1>v1</h1>' }, { kind: 'owner' });
-    const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused('unreadable', 'report'); });
+    const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused(refusal, 'report'); });
     try {
       const refused = await post({ id: doc.id, title: 'Kept apart', content: '<h1>v2</h1>' });
       expect(refused.status).toBe(409);
-      expect(JSON.parse(refused.text)).toMatchObject({
-        code: 'artifact_stamp_unreadable',
-        error: 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.',
-      });
+      expect(JSON.parse(refused.text)).toEqual(expect.objectContaining({ code, error }));
     } finally {
       spy.mockRestore();
     }
     expect(store().get(doc.id)?.content).toBe('<h1>v1</h1>');
+  }, 60_000);
+
+  it('gives no other refusal of the rule a 409 and a cause', async () => {
+    const doc = store().save({ title: 'Kept apart', content: '<h1>v1</h1>' }, { kind: 'owner' });
+    const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused('erasing', 'report'); });
+    try {
+      const res = await post({ id: doc.id, title: 'Kept apart', content: '<h1>v2</h1>' });
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('artifact_stamp');
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 
   it('control: real content is saved', async () => {
