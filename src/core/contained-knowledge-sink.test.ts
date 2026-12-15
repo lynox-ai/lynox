@@ -7,7 +7,7 @@
  * deleted. A user's delete of one chat only marks. Real engine.db and history.db.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ExtractionResult } from './entity-extractor.js';
@@ -374,6 +374,79 @@ describe('the subjects the contained chats\' writes created', () => {
     expect(existsSync(unrelated)).toBe(true);
     expect(existsSync(notes)).toBe(true);
     expect(subjects.getSubject(minted.subjectId!)).toBeNull();
+  });
+});
+
+describe('the subjects an erasure kept, in its record', () => {
+  it('keeps naming the kept subjects when the process dies after the reap and before the record', async () => {
+    containedChat('t-a');
+    freeChat('t-c');
+    const minted = say('t-a', 'Vireo Logistik stores the pallets', 'Vireo Logistik');
+    expect(say('t-c', 'Vireo Logistik is closed on Fridays', 'Vireo Logistik').subjectId).toBe(minted.subjectId);
+    const e = erasure();
+    e.seams = { afterSinks: () => { throw new Error('the process ended'); } };
+
+    const id = await erase(e);
+
+    expect(state(id)).toBe('running');
+    expect(mints(), 'the reap committed: the record of who created it is gone').toBe(0);
+    expect(e.view(id)!.subjectsKept).toEqual([minted.subjectId]);
+
+    e.seams = {};
+    await e.runOnce(id);
+
+    expect(state(id)).toBe('done');
+    const view = e.view(id)!;
+    expect(view.subjectsKept).toEqual([minted.subjectId]);
+    expect(view.handStep).toBe(true);
+    expect(subjects.getSubject(minted.subjectId!)).not.toBeNull();
+  });
+
+  it('joins what two attempts kept, sorted', async () => {
+    containedChat('t-a');
+    freeChat('t-c');
+    const first = say('t-a', 'Vireo Logistik stores the pallets', 'Vireo Logistik');
+    say('t-c', 'Vireo Logistik is closed on Fridays', 'Vireo Logistik');
+    const e = erasure();
+    e.seams = { afterSinks: () => { throw new Error('the process ended'); } };
+    const id = await erase(e);
+    expect(state(id)).toBe('running');
+    expect(e.view(id)!.subjectsKept).toEqual([first.subjectId]);
+    // A second subject recorded as the contained chat's, held by the free chat.
+    const second = say('t-c', 'Amsel Druck prints the labels', 'Amsel Druck');
+    engine.getDb().prepare("INSERT OR REPLACE INTO subject_mints (subject_id, thread_id) VALUES (?, 't-a')").run(second.subjectId);
+
+    e.seams = {};
+    await e.runOnce(id);
+
+    expect(state(id)).toBe('done');
+    expect(mints()).toBe(0);
+    expect(e.view(id)!.subjectsKept).toEqual([first.subjectId!, second.subjectId!].sort());
+    expect(e.view(id)!.handStep).toBe(true);
+  });
+});
+
+describe('merge records behind a folder that is a link', () => {
+  it('are not read: the subjects step fails, stays owed, and leaves the record, the subject and its creation record', async () => {
+    containedChat('t-a');
+    const minted = say('t-a', 'Kornfeld Sattlerei repairs saddles', 'Kornfeld Sattlerei');
+    const real = join(dir, 'real-sweeps');
+    mkdirSync(real);
+    const path = join(real, 'merge-2026-12-15T08-00-00-000Z-eee555.json');
+    writeFileSync(path, JSON.stringify({ version: 1, phase: 'merge', createdAt: '2026-12-15T08:00:00.000Z', entry: { dupId: 'some-dup', canonicalId: minted.subjectId }, dataStore: [], applied: true }));
+    symlinkSync(real, sweeps());
+
+    const e = erasure();
+    const id = await erase(e);
+
+    expect(state(id)).toBe('running');
+    const view = e.view(id)!;
+    expect(view.steps['contained-subjects']).toEqual({ state: 'pending', count: 0 });
+    expect(view.subjectsKept).toEqual([]);
+    expect(view.handStep).toBe(false);
+    expect(existsSync(path)).toBe(true);
+    expect(subjects.getSubject(minted.subjectId!)).not.toBeNull();
+    expect(mints()).toBe(1);
   });
 });
 

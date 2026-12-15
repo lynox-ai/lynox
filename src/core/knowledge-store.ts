@@ -1505,9 +1505,11 @@ export class KnowledgeStore {
    * `kept` names what stays of them: a subject they created that something else holds, or that
    * absorbed by a merge a subject they did not create, and the subject one they created was
    * merged into. Each still carries what the conversations wrote into it (its name, the names
-   * merged into it), and nothing records that any more once this returns.
+   * merged into it), and nothing records that any more once this returns. `onKept` is handed
+   * them inside the transaction, before their record goes: a caller that writes them on this
+   * connection writes them in the same transaction.
    */
-  reapThreadMints(threadIds: readonly string[], refs: SubjectExternalRefs): { reaped: string[]; kept: string[] } {
+  reapThreadMints(threadIds: readonly string[], refs: SubjectExternalRefs, onKept?: (kept: readonly string[]) => void): { reaped: string[]; kept: string[] } {
     if (threadIds.length === 0) return { reaped: [], kept: [] };
     return this.db.transaction(() => {
       const all = this.threadMintIds(threadIds);
@@ -1520,6 +1522,7 @@ export class KnowledgeStore {
       const kept = [...new Set([...all, ...into])]
         .filter(id => !reaped.has(id) && this.subjects.getSubject(id) !== null)
         .sort();
+      onKept?.(kept);
       this.db.prepare('DELETE FROM subject_mints WHERE thread_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(threadIds));
       return { reaped: [...reaped].sort(), kept };
     })();

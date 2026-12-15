@@ -351,6 +351,8 @@ export interface ContainmentErasureSeams {
   onPhase?: ((id: string, phase: ContainmentErasurePhase) => void) | undefined;
   /** After a stage of the deletion recorded its sinks (a crash between stages throws here). */
   afterStage?: ((id: string, stage: 'own' | 'history' | 'engine') => void) | undefined;
+  /** After every sink ran, before their outcomes are recorded (a crash in between throws here). */
+  afterSinks?: ((id: string) => void) | undefined;
 }
 
 /** One sink's state in `sinks_json`. Only `done` counts as erased. */
@@ -877,6 +879,17 @@ export class ContainmentErasure {
     if (kept > 0 || this.readSinks(id)[PLANS_KEPT] !== undefined) this.writeSink(id, PLANS_KEPT, { state: 'done', count: kept });
   }
 
+  /**
+   * Names in the record what sink `name` left for the owner (`kept`), joined with what it named
+   * before; its state and count stay. Called by the sink inside its own transaction on this
+   * connection, so the names are recorded with the change that leaves them.
+   */
+  private recordKept(id: string, name: string, ids: readonly string[]): void {
+    const before = this.readSinks(id)[name];
+    const kept = [...new Set([...(before?.kept ?? []), ...ids])].sort();
+    this.writeSink(id, name, { ...(before ?? { state: 'pending', count: 0 }), kept });
+  }
+
   private writeSink(id: string, name: string, state: ErasureSinkState): void {
     const now = this.readSinks(id);
     now[name] = state;
@@ -935,6 +948,7 @@ export class ContainmentErasure {
     const phaseOf = { own: 'own_done', engine: 'engine_done', history: 'history_done' } as const;
     const result = await eraseThreads(registry, { history: historyDb, engine: this.deps.db }, {
       kind: row.kind, connectionId: row.connectionId, containerIds: derive,
+      recordKept: (sink, ids) => this.recordKept(id, sink, ids),
     }, {
       covered,
       onStage: (stage, outcomes) => {
@@ -943,6 +957,7 @@ export class ContainmentErasure {
         this.seams.afterStage?.(id, stage);
       },
     });
+    this.seams.afterSinks?.(id);
     record(result.sinks);
     if (!result.ok) {
       process.stderr.write(`[lynox] containment erasure ${id}: the ${result.stage} step stopped; the mark stays and the next attempt resumes it\n`);

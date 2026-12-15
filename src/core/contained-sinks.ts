@@ -42,6 +42,14 @@ export interface ContainedSinkCtx {
    */
   readonly connectionId: string | null;
   readonly containerIds: ContainedSinkIds;
+  /**
+   * Names, in the erasure's own record, what the sink of that name left for the owner to check,
+   * joined with what it named before. Written on the connection the sink's transaction runs on, so
+   * a sink calls it inside that transaction: the names are recorded with the change that leaves
+   * them, and a process that ends before the erasure records the sink's outcome still has them.
+   * Absent where nothing records them (the user's delete of one chat).
+   */
+  readonly recordKept?: ((sink: string, ids: readonly string[]) => void) | undefined;
 }
 
 interface SinkBase {

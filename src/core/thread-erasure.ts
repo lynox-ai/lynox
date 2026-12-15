@@ -273,6 +273,8 @@ export interface ThreadErasureInput {
   readonly kind: string;
   readonly connectionId: string | null;
   readonly containerIds: ContainedSinkIds | (() => ContainedSinkIds);
+  /** Handed to the sinks as {@link ContainedSinkCtx.recordKept}. */
+  readonly recordKept?: ContainedSinkCtx['recordKept'];
 }
 
 export interface ThreadErasureOptions {
@@ -341,7 +343,10 @@ export async function eraseThreads(
     (s.connectionOnly !== true || input.connectionId !== null) && !covers(s, options.covered?.[s.name], ids);
   let ctx: ContainedSinkCtx;
   try {
-    ctx = { kind: input.kind, connectionId: input.connectionId, containerIds: read() };
+    ctx = {
+      kind: input.kind, connectionId: input.connectionId, containerIds: read(),
+      ...(input.recordKept !== undefined ? { recordKept: input.recordKept } : {}),
+    };
     for (const s of all) await s.prepare?.();
   } catch (err: unknown) {
     return { ok: false, stage: 'reach', sinks: outcomes, failed: [], error: err, ids: NO_CONTAINED_IDS };

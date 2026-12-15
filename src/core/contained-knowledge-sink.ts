@@ -138,7 +138,10 @@ function containedKnowledgeSinks(stores: ContainedKnowledgeStores): ContainedSin
         const minted = durable.threadMintIds(threads);
         if (minted.length === 0) return { count: 0, kept: [] };
         removeMergeLedgers(stores.sweepsDir(), minted, needLoaded().isLedgerName);
-        const { reaped, kept } = durable.reapThreadMints(threads, refs);
+        // The names go into the erasure's record in the reap's own transaction, so a process that
+        // ends after the reap still has them when the erasure runs again and finds no record left.
+        const recordKept = ctx.recordKept;
+        const { reaped, kept } = durable.reapThreadMints(threads, refs, recordKept === undefined ? undefined : (ids) => recordKept(CONTAINED_SUBJECTS_SINK, ids));
         return { count: reaped.length, kept };
       },
     },
@@ -153,10 +156,15 @@ function containedKnowledgeSinks(stores: ContainedKnowledgeStores): ContainedSin
 function removeMergeLedgers(dir: string, subjectIds: readonly string[], isLedgerName: (name: string) => boolean): void {
   let names: string[];
   try {
-    // A directory that is a link is not read, as the debug capture's files are not.
-    if (!lstatSync(dir).isDirectory()) return;
+    // A directory that is a link is not read, as the debug capture's files are not. The merge
+    // writes through one all the same, so its records may be behind it: the step stays owed.
+    // Anything else that is not a directory holds no records.
+    const at = lstatSync(dir);
+    if (at.isSymbolicLink()) throw new ContainedSinkError(['merge records: the folder is a link, not read']);
+    if (!at.isDirectory()) return;
     names = readdirSync(dir);
   } catch (err: unknown) {
+    if (err instanceof ContainedSinkError) throw err;
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw new ContainedSinkError([`merge records: ${processErrorText(err)}`]);
   }
