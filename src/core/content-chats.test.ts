@@ -266,8 +266,8 @@ describe('the chats that wrote a plan or a workflow', () => {
         // Either inline, or a `takenIn` the same file takes from `instructionTakenIn` of that agent
         // (update_workflow_steps reads it before the call marks the chat, see there).
         // A copy adds the chats that hide its source (save_workflow's `sourceHides`) to that chat's.
-        // And the chat it is made in (`madeInChatOf` of the same agent), which marks a new row.
-        const m = /, (?:\[\.\.\.)?sourceChatsOf\(([A-Za-z_$][\w$]*)\)(?:, \.\.\.[A-Za-z_$][\w$]*\])?, (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn)), madeInChatOf\(\1\)\)$/.exec(call);
+        // And the chat it is made in (`madeFromChatOf` of the same agent), which marks a new row.
+        const m = /, (?:\[\.\.\.)?sourceChatsOf\(([A-Za-z_$][\w$]*)\)(?:, \.\.\.[A-Za-z_$][\w$]*\])?, (?:instructionTakenIn\(\1(?:, [A-Za-z_$][\w$]*)?\)|(takenIn)), madeFromChatOf\(\1\)\)$/.exec(call);
         expect(m, `${file}: ${call}`).not.toBeNull();
         if (m?.[2] !== undefined) takenInCalls.set(file, { agent: m[1] ?? '', calls: (takenInCalls.get(file)?.calls ?? 0) + 1 });
       }

@@ -14,16 +14,23 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
 }
 
 /**
- * The chat a plan or workflow an agent creates is made in: its own chat ({@link chatThreadOf}),
- * and none within the run of a plan. Such a run writes for the plan, whoever made it, and carries
- * the plan's chats only along ({@link sourceChatsOf}): a row it creates is the plan's, not a
- * chat's. Marks the row as made from a chat (`created_from_chat`), which a store connection's
- * erasure reads (`contained-gap-sinks.ts`).
+ * Whether a chat makes the plan or workflow an agent creates: the agent has a chat of its own
+ * ({@link chatThreadOf}), or within the run of a plan, the plan itself was made from a chat.
+ * Such a run writes for its plan and carries the plan's chats only along ({@link sourceChatsOf}):
+ * a row it creates has the plan's maker, so the owner's plan a chat only edited makes the owner's
+ * rows, and a plan a chat made makes the chat's. Marks the row as made from a chat
+ * (`created_from_chat`), which a store connection's erasure reads (`contained-gap-sinks.ts`).
+ * Throws when the running plan cannot be read, as {@link sourceChatsOf} does.
  */
-export function madeInChatOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId'>): string | undefined {
-  if (currentRunOfPlan() !== undefined) return undefined;
-  const own = chatThreadOf(agent);
-  return own !== undefined && own !== '' ? own : undefined;
+export function madeFromChatOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): boolean {
+  const running = currentRunOfPlan();
+  if (running === undefined) {
+    const own = chatThreadOf(agent);
+    return own !== undefined && own !== '';
+  }
+  const made = agent.toolContext.runHistory?.triggerMadeFromChat(running);
+  if (made === undefined) throw new Error('the plan this run belongs to cannot be read, so what it creates cannot be judged');
+  return made;
 }
 
 /**

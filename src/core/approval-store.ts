@@ -838,13 +838,17 @@ export class ApprovalStore {
   }
 
   /** The executor's claim, `approved → executing`, before any side effect. Exactly one caller
-   *  wins it. An entry at or past its expiry, or one this engine cannot execute, is not claimed. */
+   *  wins it. An entry at or past its expiry, one this engine cannot execute, or one whose plan an
+   *  erasure recorded (`erased-plans.ts`) is not claimed. */
   claim(id: string, now: number = Date.now(), cap?: ClaimCap): ClaimResult {
     return this.db.transaction((): ClaimResult => {
       const r = this.db.prepare('SELECT * FROM approval_entries WHERE id = ?').get(id) as ApprovalDbRow | undefined;
       if (!r || r.status !== 'approved') return { ok: false, reason: 'not_claimable' };
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
-      if (!this.toEntry(r).executable) return { ok: false, reason: 'not_executable' };
+      const entry = this.toEntry(r);
+      // Approved before an erasure recorded its plan: not sent now. The erasure removes it.
+      if (planIsErased(this.db, entry.origin?.triggerId)) return { ok: false, reason: 'not_claimable' };
+      if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (cap !== undefined) {
         const since = (ms: number): number => (this.db.prepare(
           `SELECT COUNT(*) AS n FROM approval_entries WHERE kind = ? AND status IN ('executing', 'done', 'unknown') AND claimed_at > ?`,

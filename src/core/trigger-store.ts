@@ -707,9 +707,9 @@ export class TriggerStore {
     /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
      *  transaction; absent for a create no chat makes. */
     contentChat?: WritingChats;
-    /** The chat the trigger is made in (`madeInChatOf`): marks it as made from a chat
-     *  (`created_from_chat`). Absent for the owner's page, the engine and a plan's run. */
-    madeInChat?: string | undefined;
+    /** Whether a chat makes the trigger (`madeFromChatOf`): marks it as made from a chat
+     *  (`created_from_chat`). Absent for the owner's page and the engine. */
+    madeFromChat?: boolean | undefined;
     /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
      *  Absent when nothing wrote them (a workflow plan named by its workflow). */
     textBy?: string | undefined;
@@ -720,7 +720,7 @@ export class TriggerStore {
       const existed = this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined;
       this._insertRow(params);
       recordContentChat(this.db, 'trigger', params.id, params.contentChat);
-      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.madeInChat);
+      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.madeFromChat);
     })();
   }
 
@@ -771,6 +771,13 @@ export class TriggerStore {
    * effect: {@link insert} takes its effect from `deriveSourceEffect`, which never
    * yields one, and {@link updateFields} cannot change `effect` or `run_id`.
    */
+  /** Whether a chat made the trigger with exactly this id (`created_from_chat`, engine.db v100);
+   *  undefined when there is no such row. */
+  madeFromChat(id: string): boolean | undefined {
+    const row = this.db.prepare('SELECT created_from_chat AS c FROM triggers WHERE id = ?').get(id) as { c: number | null } | undefined;
+    return row === undefined ? undefined : row.c === 1;
+  }
+
   armBulkEffect(params: { runId: string; effect: BulkTriggerEffect; title: string; nextRunAt: string }): string {
     // The read phase — a preview or a judge, never both in one run at once — runs under its own
     // id: `bulk-<runId>` is the id of the run's later write, which must not be overwritten.

@@ -4732,6 +4732,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'approvals.error.checksum': { de: 'Diese Mail hat sich geändert, seit du sie gesehen hast. Die Liste ist neu geladen: prüfe sie und entscheide erneut.', en: 'This email changed since you saw it. The list has been reloaded: check it and decide again.' },
 	'approvals.error.not_executable': { de: 'Diese Version von lynox kann diese Mail nicht senden.', en: 'This version of lynox cannot send this email.' },
 	'approvals.error.mandate_ended': { de: 'Der Zugang, über den diese Mail entstand, ist beendet. Sie wurde verworfen und nicht gesendet.', en: 'The access this email was created under has ended. It was discarded and not sent.' },
+	'approvals.error.plan_erased': { de: 'Diese Mail wird nicht gesendet. Der Plan, aus dem sie stammt, wurde mit der Shop-Verbindung entfernt.', en: 'This email will not be sent. The plan it comes from was removed together with the store connection.' },
 	'approvals.error.not_unknown': { de: 'Bei dieser Mail ist der Ausgang nicht mehr offen.', en: 'The outcome of this email is no longer open.' },
 	'approvals.close': { de: 'Abschliessen', en: 'Close' },
 	'approvals.close_question': { de: 'Diese Mail hier abschliessen? lynox sendet sie dabei nicht erneut. Ob sie rausging, zeigt der Gesendet-Ordner nicht sicher; frag im Zweifel beim Empfänger nach.', en: 'Close this email here? lynox does not send it again. The Sent folder does not reliably show whether it went out; if in doubt, ask the recipient.' },
