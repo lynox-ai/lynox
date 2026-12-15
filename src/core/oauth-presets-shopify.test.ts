@@ -276,15 +276,15 @@ describe('the Shopify customer text', () => {
   });
 
   // A consent to the wider text opens what one to the product text opens (`shopifyConsentBlock`),
-  // so the wider text must say every sentence the product text says: only the first sentence is
-  // its own, and the translation passage is added. Held sentence by sentence, so that a change to
+  // so the wider text must say every sentence the product text says: its first sentence is the
+  // product one with translations added, and the translation passage is added. Held sentence by sentence, so that a change to
   // the product text fails here until the wider text, and its version, change with it.
-  it('says every sentence of the product text, only the first one widened', () => {
+  it('says every sentence of the product text, the first one with translations added', () => {
     const base = shopify.consentNotice!;
     const wide = shopify.wideConsentNotices![0]!;
     const sentences = (text: string): string[] => text.split(/(?<=[.:;])\s+/);
     const [first, ...rest] = sentences(base.paragraphs[0]!);
-    expect(wide.paragraphs[0]).not.toContain(first!);
+    expect(sentences(wide.paragraphs[0]!)[0]).toBe(first!.replace('Produkte ändern', 'Produkte und Übersetzungen ändern'));
     expect(sentences(wide.paragraphs[0]!).slice(1)).toEqual(rest);
     expect(wide.paragraphs.slice(1)).toEqual(base.paragraphs.slice(1));
     const wideNote = sentences(wide.frame!.scopesNote);

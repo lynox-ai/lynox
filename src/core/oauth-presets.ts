@@ -501,8 +501,9 @@ const REGISTER_ENTRIES: readonly OAuthPreset[] = Object.freeze<OAuthPreset[]>([
     ],
     // Customer text. A change to a word needs a new approval; the test that holds this text byte
     // for byte is the reminder. Shown before every link that asks for a write scope this text names
-    // and none beyond it (those get the wider text below), a new connection's or a reconnect's. The second paragraph names no fields: a bulk run changes
-    // what its approved list holds, in any of its forms. The third says that the app, not the
+    // and none beyond it (those get the wider text below), a new connection's or a reconnect's.
+    // The second paragraph names no fields: a bulk run changes what its approved list holds, in
+    // any of its forms. The third says that the app, not the
     // request, decides what the token holds (Shopify grants the app's configured scopes).
     // The breadth of `write_files` under the list from shopify.dev, read 2026-11-10: the `File`
     // interface and the objects that implement it (`GenericFile`, `MediaImage`, `Video`,

@@ -105,6 +105,7 @@ describe('the preset register is frozen, and the freeze is the boundary', () => 
       // `codeExchangeExtraParams` reads a preset's ask for an expiring token and what a profile holds; it adds no preset.
       // `RETIRED_PRESET_IDS` is a frozen list of ids no provider answers to; `retiredPresetIdOf` and `isRetiredPresetClientSecretName` read it.
       // `SHOPIFY_TRANSLATION_CONSENT_VERSIONS` is a frozen list of customer-text versions that cover writing translations; it adds no preset.
+      // `presetConsentNotice` and `presetHasConsentText` read a preset's customer texts; they add no preset.
       ['OAUTH_PRESETS', 'PRESET_ID_PATTERN', 'RETIRED_PRESET_IDS', 'SHOPIFY_CONSENT_VERSION', 'SHOPIFY_TRANSLATION_CONSENT_VERSIONS', 'askedScopes', 'builtInPresetOf', 'codeExchangeExtraParams', 'connectCallText', 'consentFrameProblems', 'consentNoticeVersion', 'derivePresetEndpoints', 'isPresetClientSecretName', 'isRetiredPresetClientSecretName', 'normalizedPresetParams', 'presetBaseOffApi', 'presetClientKeys', 'presetClientSecretGuidance', 'presetClientSecretGuidanceWith', 'presetConsentNotice', 'presetHasConsentText', 'presetIds', 'presetNotFollowed', 'presetParamsForModel', 'presetRegisterOf', 'presetScopeNeedUnmet', 'presetScopeParam', 'presetScopeRequest', 'presetStoreHost', 'presetTokenBodyFormat', 'presetTokenHeaderName', 'retiredPresetIdOf', 'scopesBeyondAsked', 'scopesOfAnswer'].sort(),
     );
   });
