@@ -1,9 +1,10 @@
 /**
  * The control plane's admin reads stamped data as the owner on one route only, the owner's export
  * (`GET /api/export`). Every route it reaches is called here with its bearer, on a managed instance
- * holding a stamped table and a stamped report: none but the export answers with either.
+ * holding a stamped table and a stamped report, down its success path: none but the export answers
+ * with either. A route without a success path below, or one that stops early, fails the test.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -29,11 +30,23 @@ describe('the control plane\'s admin and stamped data', () => {
 
   const engineOf = (): { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null } =>
     (api as unknown as { engine: { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null } }).engine;
-  const call = (token: string, method: string, path: string): Promise<Response> => fetch(`${baseUrl}${path}`, {
+  const call = (token: string, method: string, path: string, body: unknown = {}): Promise<Response> => fetch(`${baseUrl}${path}`, {
     method,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'x-lynox-cp-request': randomBytes(16).toString('hex') },
-    ...(method === 'GET' ? {} : { body: '{}' }),
+    ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
   });
+  /**
+   * Each route the control plane reaches, with the request that takes it down its success path
+   * and what that path answers: the status, and a part of the body only that path writes.
+   */
+  const SUCCESS: Readonly<Record<string, { body?: unknown; status: number; marker: string }>> = {
+    'GET /api/export': { status: 200, marker: '"datastore_from_store_connections"' },
+    'GET /api/admin/workspace/status': { status: 200, marker: '"workspace_root_mode"' },
+    'GET /api/admin/google/status': { status: 200, marker: '"available":true' },
+    'POST /api/admin/google/revoke': { body: { delete_drive_backups: false }, status: 200, marker: '"ok":true' },
+    'POST /api/admin/mandates/revoke': { body: { revoked_mandate_ids: [] }, status: 200, marker: '"newly_revoked":0' },
+    'POST /api/admin/owner-sessions/end': { body: {}, status: 200, marker: '"ended":true' },
+  };
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-cp-stamped-'));
@@ -91,19 +104,38 @@ describe('the control plane\'s admin and stamped data', () => {
     expect(await (await call(ADMIN, 'GET', '/api/artifacts')).text()).toContain('The control plane reaches only the routes registered for it');
   });
 
-  it('answers the control plane with neither on any route it reaches, but the export', async () => {
-    const reached = api.routeStancesForTesting().filter((r) => r.cpAdmin);
-    expect(reached.map((r) => `${r.method} ${r.path}`)).toContain('GET /api/export');
-    expect(reached.length).toBeGreaterThan(1);
-    const leaking: string[] = [];
-    for (const r of reached) {
-      const res = await call(ADMIN, r.method, r.path);
-      const text = await res.text();
-      // Reached: the refusal for a route not registered for the control plane is not what is read here.
-      expect(text, `${r.method} ${r.path}`).not.toContain('The control plane reaches only the routes registered for it');
-      if (STAMPED.test(text)) leaking.push(`${r.method} ${r.path}`);
-      if (r.path === '/api/export') expect(text, 'the export carries the stamped rows').toContain('shop_report-1');
+  it('answers the control plane with neither on any route it reaches, down its success path, but the export', async () => {
+    const engine = (api as unknown as { engine: Record<string, unknown> }).engine;
+    // A Google connection, so the Google routes run past their "not connected" answer.
+    const google = {
+      consentSeq: 0, foreignGrant: false,
+      isAuthenticated: () => false,
+      getAccountInfo: () => ({ scopes: [] }),
+      revoke: async () => ({ revokedAtGoogle: true }),
+    };
+    const spies = [
+      vi.spyOn(engine as never, 'getGoogleAuth' as never).mockReturnValue(google as never),
+      vi.spyOn(engine as never, 'withGoogleAuthToRevoke' as never).mockImplementation((async (fn: (g: unknown) => Promise<unknown>) => fn(google)) as never),
+      vi.spyOn(engine as never, 'recordGoogleRemoval' as never).mockImplementation((() => undefined) as never),
+    ];
+    try {
+      const reached = api.routeStancesForTesting().filter((r) => r.cpAdmin).map((r) => `${r.method} ${r.path}`);
+      // Every route has its success path here, and every success path a route.
+      expect([...reached].sort()).toEqual(Object.keys(SUCCESS).sort());
+      const leaking: string[] = [];
+      for (const key of reached) {
+        const want = SUCCESS[key]!;
+        const [method, path] = key.split(' ') as [string, string];
+        const res = await call(ADMIN, method, path, want.body);
+        const text = await res.text();
+        expect(res.status, `${key}: ${text.slice(0, 200)}`).toBe(want.status);
+        expect(text, key).toContain(want.marker);
+        if (STAMPED.test(text)) leaking.push(key);
+        if (key === 'GET /api/export') expect(text, 'the export carries the stamped rows').toContain('shop_report-1');
+      }
+      expect(leaking).toEqual(['GET /api/export']);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
-    expect(leaking).toEqual(['GET /api/export']);
   });
 });

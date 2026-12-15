@@ -16764,7 +16764,8 @@ export class LynoxHTTPApi {
     // owner, and it is the owner's only one: it carries what the owner reads in lynox, stamped tables
     // included, as contained chats' messages went out here before. Every other route, the control
     // plane's included, reads stamped data through `_stampReaderOf`, where it is a reader without a
-    // chat (`http-api-stamp-reader.test.ts` holds that).
+    // chat; `http-api-stamp-reader.test.ts` calls each of the control plane's routes with its bearer
+    // and holds that only this one answers with stamped data.
     this.addCpAdminRoute('GET /api/export', async (req, res) => {
       const exportData: Record<string, unknown> = {
         exported_at: new Date().toISOString(),
