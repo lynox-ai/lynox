@@ -782,18 +782,40 @@ export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
  * How an approved translation run reaches a product's text, through its store's GraphQL endpoint:
  * a read answers the target's one text in the run's locale, as the preview read it; a write sends
  * exactly the write the run's grant holds for the target (`writes`, from `shopifyApplyOf`) and only
- * for the very value the loop passes — anything else sends nothing (refused). How the store answers
- * a write whose digest is out of date is unmeasured (M2): any error it names is a refusal.
+ * for the very value the loop passes — anything else sends nothing (refused).
+ *
+ * Two answers of the store say less than they seem (measured 2026-12-15), so the target is read
+ * again before they are taken:
+ *  - a register it refuses names `INVALID_TRANSLATABLE_CONTENT` for any digest that is not the
+ *    text's current one, an out-of-date one as well as one that never was. It is a conflict only
+ *    when the read again finds the text's digest moved on from the one the write sent; otherwise it
+ *    stays a refusal;
+ *  - a removal that removed nothing answers `translations: null` with no error, as it does for a
+ *    key or a locale the product does not have. It is done, as already gone, only when the read
+ *    again finds the product and no translation of the key in the locale; otherwise it stays
+ *    without a clear answer. A product that is gone answers `RESOURCE_NOT_FOUND`, a refusal.
  */
 export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: string, writes: readonly ShopifyWrite[]):
-  TargetIo & { digestsOf(key: string): Readonly<Record<string, string | null>> | undefined } {
+  TargetIo & { digestsOf(key: string): Readonly<Record<string, string | null>> | undefined; foundRemoved(key: string): boolean } {
   const byKey = new Map<string, ShopifyWrite>();
+  // Targets whose removal found nothing left to remove, confirmed by a read: written as `already`.
+  const removedAlready = new Set<string>();
+  // The target's text as the store answers it now, for a write's answer that cannot say on its own.
+  const answerNow = async (w: Extract<ShopifyWrite, { form: 'shopify_product_translation' }>) => {
+    const field = Object.keys(w.after)[0];
+    if (field === undefined) return null;
+    const textKey = shopifyTranslationKeyOf(field);
+    if (textKey === null) return null;
+    const got = await client.graphqlRead(endpoint, { form: 'shopify_translation_read', gid: w.gid, locale: w.locale });
+    return got.kind === 'ok' ? { field, answer: shopifyTranslationReadAnswer(got.value, w.gid, textKey, w.locale) } : null;
+  };
   // The digest of the text translated, as the last read of each target answered it: kept with the
   // read-back, so an undo registers its text against the digest the run left.
   const digests = new Map<string, Readonly<Record<string, string | null>>>();
   // Before the first write the store's locales are read again, as the preview read them: a locale
-  // that has become the primary one, or is gone, halts the run before anything is sent (unmeasured,
-  // M7: whether the store itself refuses a write into its primary locale).
+  // that has become the primary one, or is gone, halts the run before anything is sent. The store
+  // itself refuses a register into its primary locale (`INVALID_LOCALE_FOR_SHOP`, measured
+  // 2026-12-15), but a removal there answers with no error, so the halt does not lean on it.
   let localesHeld = false;
   const localesHold = async (locale: string): Promise<ExternalRead | null> => {
     if (localesHeld) return null;
@@ -826,12 +848,26 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
       return { kind: 'ok', value: image.value };
     },
     digestsOf: (key) => digests.get(key),
+    foundRemoved: (key) => removedAlready.has(key),
     async write(key, value, onSend, onRefused) {
+      removedAlready.delete(key);
       const w = byKey.get(key);
       if (w === undefined || !isPlainObject(value) || !sameJson(value, w.after) || w.form !== 'shopify_product_translation') return { kind: 'refused' };
       const unanswered = await localesHold(w.locale);
       if (unanswered !== null) return unanswered;
-      return client.graphqlWrite(endpoint, w, undefined, onSend, onRefused);
+      const got = await client.graphqlWrite(endpoint, w, undefined, onSend, onRefused);
+      if (w.op === 'register' && got.kind === 'refused') {
+        const now = await answerNow(w);
+        const sent = now === null ? undefined : w.digests[now.field];
+        return now !== null && now.answer.kind === 'ok' && typeof sent === 'string' && now.answer.digest !== sent ? { kind: 'stale' } : got;
+      }
+      if (w.op === 'remove' && got.kind === 'graphql_error') {
+        const now = await answerNow(w);
+        if (now === null || now.answer.kind !== 'ok' || now.answer.translation !== null) return got;
+        removedAlready.add(key);
+        return { kind: 'ok', value: null };
+      }
+      return got;
     },
   };
 }

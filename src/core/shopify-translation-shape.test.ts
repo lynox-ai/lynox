@@ -1,5 +1,5 @@
 /**
- * The translation form's assumptions about Shopify (one file, unmeasured) and the bodies built from
+ * The translation form's assumptions about Shopify (one file, most measured 2026-12-15) and the bodies built from
  * them: the read of a product's translatable texts, the read of the store's locales, and the two
  * writes, register and remove. Each assumption is pinned here by name, so a measurement that
  * differs changes this file and the shape module, nothing else.
@@ -20,19 +20,19 @@ const D1 = '0123456789abcdef'.repeat(4);
 const body = (b: string | null): { query: string; variables: Record<string, unknown> } => JSON.parse(b!) as { query: string; variables: Record<string, unknown> };
 const ALL_DOCUMENTS = [SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, SHOPIFY_TRANSLATION_REMOVE_DOCUMENT];
 
-describe('the assumptions, each unmeasured', () => {
+describe('the assumptions', () => {
   it('writes the title and the two SEO texts, never the handle and not the description', () => {
     expect(SHOPIFY_TRANSLATION_KEYS).toEqual(['title', 'meta_title', 'meta_description']);
     expect(Object.isFrozen(SHOPIFY_TRANSLATION_KEYS)).toBe(true);
     expect(Object.keys(SHOPIFY_TRANSLATION_MAX_LENGTH).sort()).toEqual([...SHOPIFY_TRANSLATION_KEYS].sort());
   });
 
-  it('takes a digest of 64 lower-case hex digits (M1, M2) and no other shape', () => {
+  it('takes a digest of 64 lower-case hex digits (measured) and no other shape', () => {
     expect(SHOPIFY_TRANSLATION_DIGEST.test(D1)).toBe(true);
     for (const d of [D1.toUpperCase(), D1.slice(1), `${D1}0`, `${D1.slice(1)}g`, '']) expect(SHOPIFY_TRANSLATION_DIGEST.test(d), d).toBe(false);
   });
 
-  it('takes a locale of two or three letters with an optional region or script (M1)', () => {
+  it('takes a locale of two or three letters with an optional region or script (measured for de, en, fr, it only)', () => {
     for (const l of ['fr', 'it', 'pt-BR', 'zh-Hant', 'fil']) expect(SHOPIFY_TRANSLATION_LOCALE.test(l), l).toBe(true);
     for (const l of ['FR', 'f', 'fr_FR', 'fr-fr', 'fr-', 'fr-BRA', 'fr/it', 'fr#x', ' fr', '']) expect(SHOPIFY_TRANSLATION_LOCALE.test(l), l).toBe(false);
   });
@@ -144,7 +144,7 @@ describe('the bodies', () => {
   });
 });
 
-describe('a product\'s translation as read (unmeasured, M1)', () => {
+describe('a product\'s translation as read (measured)', () => {
   const resource = (over: Record<string, unknown> = {}): unknown => ({
     translatableResource: {
       resourceId: P1,
@@ -182,7 +182,7 @@ describe('a product\'s translation as read (unmeasured, M1)', () => {
   });
 });
 
-describe('a store\'s locales as read (unmeasured, M1/M5)', () => {
+describe('a store\'s locales as read (measured)', () => {
   const locales = (...l: unknown[]): unknown => ({ shopLocales: l });
   const de = { locale: 'de', primary: true, published: true };
 

@@ -1,6 +1,6 @@
 /**
  * A translation run's preview against a store that answers in the shape documented for Shopify
- * (unmeasured until M1): the product list, the store's locales, then each product read once per
+ * (measured against a dev store 2026-12-15): the product list, the store's locales, then each product read once per
  * text the run writes, in the run's locale — under the run's stored contract, the in-memory copies
  * that grant each exact body, and the real client. Its apply and undo then write only where a
  * confirmed customer text covers translations: none in the engine yet, so the tests that write
@@ -95,7 +95,7 @@ function serve(): () => void {
 
 const productOf = (gid: string) => s.products.get(Number(gid.slice(gid.lastIndexOf('/') + 1)))!;
 
-/** `translationsRegister` and `translationsRemove` as documented (unmeasured, M2/M3). */
+/** `translationsRegister` and `translationsRemove` as documented (their answers measured 2026-12-15). */
 function mutate(query: string, variables: Record<string, unknown>): unknown {
   const p = productOf(variables['id'] as string);
   const key = variables['k'] as string;

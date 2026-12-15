@@ -49,7 +49,7 @@ export function externalRunWriter(
     // Each text written with the digest its grant holds; nothing is read back beyond the text.
     if (shopifyApply.form === 'shopify_product_translation') {
       const io = shopifyTranslationTargetIo(client, endpoint, shopifyApply.writes);
-      return externalWriter(client, { io, digestsOf: io.digestsOf, stopped });
+      return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
     }
     const io = shopifyTargetIo(client, endpoint, shopifyApply.form);
     // A product's description is read back for markup the write never sent (PRD shopify-preset

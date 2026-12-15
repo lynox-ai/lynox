@@ -688,7 +688,8 @@ function translationFieldOf(after: Readonly<Record<string, unknown>>): { field: 
  * null when it does not fit: `gid` not a product GID; `after` not exactly one translation field;
  * its value empty, not text, or over the key's bound; `locale` not one a run writes; no digest for
  * the field in `digests`, or one of another shape. The digest is the one the read found for the
- * text translated: Shopify writes nothing when it no longer matches (unmeasured, M2).
+ * text translated: Shopify writes nothing when it no longer matches (`INVALID_TRANSLATABLE_CONTENT`,
+ * measured 2026-12-15).
  */
 export function shopifyTranslationRegisterBody(
   gid: string, after: Readonly<Record<string, unknown>>, locale: string, digests: Readonly<Record<string, string | null>>,

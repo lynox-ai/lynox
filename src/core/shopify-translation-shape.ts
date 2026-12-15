@@ -1,8 +1,8 @@
 /**
- * What the engine assumes about Shopify's translation API, in one place. Every line here is
- * taken from Shopify's documentation and not yet measured against a store: a measurement that
- * differs is a change to this file and its test, nowhere else. Each assumption names the
- * measurement that settles it (M1 … M7).
+ * What the engine assumes about Shopify's translation API, in one place. Each line is taken from
+ * Shopify's documentation and says whether it was measured against a store (a dev store, API
+ * 2026-10, 2026-12-15) or not: a measurement that differs is a change to this file and its test,
+ * nowhere else.
  *
  * Constants and pure checks only: no request is built or sent from here. Nothing in this file
  * lets a run write; whether a store may be written to is decided by the connection's grant and
@@ -17,9 +17,11 @@ export const SHOPIFY_TRANSLATION_KEYS: readonly string[] = Object.freeze(['title
 export const SHOPIFY_TRANSLATION_FIELD_PREFIX = 'tr_';
 
 /**
- * The most characters a translated text of each key may hold. Unmeasured (M6 measures the
- * edges): Shopify documents 255 for a product title and 320 for an SEO description, and takes
- * the SEO title as a text of the same bound as the title.
+ * The most characters a translated text of each key may hold. Measured 2026-12-15 for the title:
+ * 255 characters are taken, 256 refused (`FAILS_RESOURCE_VALIDATION`). The store takes an SEO title
+ * of 256 and an SEO description of 321 characters; these bounds stay stricter on purpose (255 and
+ * 320, as Shopify documents them for search results). An empty value the store refuses
+ * (`FAILS_RESOURCE_VALIDATION`, measured); it is never sent.
  */
 export const SHOPIFY_TRANSLATION_MAX_LENGTH: Readonly<Record<string, number>> = Object.freeze({
   title: 255,
@@ -30,43 +32,47 @@ export const SHOPIFY_TRANSLATION_MAX_LENGTH: Readonly<Record<string, number>> = 
 /**
  * A locale as Shopify names one: two or three lower-case letters, then optionally a region
  * (`pt-BR`) or a script (`zh-Hant`). Narrower than Shopify's own, so a locale outside it is
- * not written. Unmeasured (M1 reads the store's locales).
+ * not written. Measured 2026-12-15 only for `de`, `en`, `fr` and `it`.
  */
 export const SHOPIFY_TRANSLATION_LOCALE = /^[a-z]{2,3}(?:-(?:[A-Z]{2}|[A-Z][a-z]{3}))?$/;
 
 /**
  * The digest of a translatable text, as `translatableContent { digest }` answers it and as
- * `translationsRegister` takes it back in `translatableContentDigest`. Unmeasured (M1, M2):
- * assumed to be 64 lower-case hex digits, as a metafield's `compareDigest` measured. A digest
- * of another shape is not sent: if Shopify's differs, every write is refused until this line
- * is corrected.
+ * `translationsRegister` takes it back in `translatableContentDigest`. Measured 2026-12-15: 64
+ * lower-case hex digits, the SHA-256 of the text (an empty text has one too), the same again once a
+ * text is changed back. A digest of another shape is not sent.
  */
 export const SHOPIFY_TRANSLATION_DIGEST = /^[0-9a-f]{64}$/;
 
 /**
  * The read of one product's translatable texts and of their translation into one locale.
- * Unmeasured (M1): field names as documented for `translatableResource`. One operation, no
- * fragment, no mutation.
+ * Field names measured 2026-12-15 (read with `read_translations`). One operation, no fragment,
+ * no mutation.
  */
 export const SHOPIFY_TRANSLATION_READ_DOCUMENT =
   'query($id: ID!, $l: String!) { translatableResource(resourceId: $id) { resourceId translatableContent { key value digest locale } translations(locale: $l) { key value outdated locale } } }';
 
 /** The read of the store's locales: which exist, which is the primary one, which are published.
- *  Unmeasured (M1, M5). One operation, no fragment, no mutation. */
+ *  Measured 2026-12-15: it needs `read_locales` (without it the store answers `ACCESS_DENIED`), and
+ *  an unpublished locale is written like a published one. One operation, no fragment, no mutation. */
 export const SHOPIFY_SHOP_LOCALES_DOCUMENT = 'query { shopLocales { locale primary published } }';
 
 /**
  * The write of one translated text: one key, one locale, the digest of the text it translates.
- * No `marketId` variable at all, so no market's translation is written. Unmeasured (M2: the
- * answer to a current, an old and an invented digest; M6: an empty value; M7: the primary locale).
+ * No `marketId` variable at all, so no market's translation is written. Measured 2026-12-15: a
+ * current digest is written (`translations` holds it, `userErrors` empty); any other digest, old,
+ * invented or another key's, is refused as `INVALID_TRANSLATABLE_CONTENT`; the primary locale as
+ * `INVALID_LOCALE_FOR_SHOP`; a product that is gone as `RESOURCE_NOT_FOUND`.
  */
 export const SHOPIFY_TRANSLATION_REGISTER_DOCUMENT =
   'mutation($id: ID!, $k: String!, $v: String!, $l: String!, $d: String!) { translationsRegister(resourceId: $id, translations: [{key: $k, value: $v, locale: $l, translatableContentDigest: $d}]) { translations { key value locale } userErrors { field message code } } }';
 
 /**
  * The removal of one translated text, for an undo of a text that had none before. No `marketIds`,
- * so a market's own translation is not removed. Unmeasured (M3: the answer with a hit, without
- * one, and beside a market's translation).
+ * so a market's own translation is not removed. Measured 2026-12-15: with a hit `translations`
+ * holds what was removed; without one, and for a key or locale the product does not have, it is
+ * `null` with no error; a product that is gone is `RESOURCE_NOT_FOUND`. Not measured: beside a
+ * market's own translation (the measuring app has no markets scope).
  */
 export const SHOPIFY_TRANSLATION_REMOVE_DOCUMENT =
   'mutation($id: ID!, $k: String!, $l: String!) { translationsRemove(resourceId: $id, translationKeys: [$k], locales: [$l]) { translations { key value locale } userErrors { field message code } } }';
@@ -109,7 +115,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 /** One text of a product as {@link SHOPIFY_TRANSLATION_READ_DOCUMENT} answers it for one key. */
 export type ShopifyTranslationReadAnswer =
-  /** The product is gone: `translatableResource` is `null` (unmeasured, M1). */
+  /** The product is gone: `translatableResource` is `null` (measured 2026-12-15). */
   | { readonly kind: 'not_found' }
   /** Not the answer to this product, or not in the shape assumed. */
   | { readonly kind: 'unreadable' }
@@ -126,9 +132,10 @@ export type ShopifyTranslationReadAnswer =
   };
 
 /**
- * The text `key` of the product `gid` from a read's `data`, in `locale`. Unmeasured (M1): the field
- * names, `null` for a product that is gone, one entry per key in `translatableContent` and in
- * `translations`, and `outdated` as a boolean. A second entry for the key, an entry of another
+ * The text `key` of the product `gid` from a read's `data`, in `locale`. Measured 2026-12-15: the
+ * field names, `null` for a product that is gone, one entry per key in `translatableContent` and in
+ * `translations`, `outdated` as a boolean (true once the text changed), and no entry at all for an
+ * SEO text the product does not have. A second entry for the key, an entry of another
  * locale, or a digest of another shape is unreadable, never guessed.
  */
 export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: string, locale: string): ShopifyTranslationReadAnswer {
@@ -155,7 +162,7 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
 export type ShopifyLocaleStanding = 'published' | 'unpublished' | 'primary' | 'missing' | 'unreadable';
 
 /**
- * Where `locale` stands in the store from a locales read's `data`. Unmeasured (M1, M5): the field
+ * Where `locale` stands in the store from a locales read's `data`. Measured 2026-12-15: the field
  * names and `primary`/`published` as booleans. The primary locale is never written: it is the
  * text a translation is made from.
  */

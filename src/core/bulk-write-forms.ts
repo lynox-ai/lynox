@@ -96,7 +96,8 @@ export function isMeasuredShopifyWrite(form: ShopifyWriteForm, after: Readonly<R
   // An image's after-state builds no product variables; the form check below also refuses it.
   // The metafield form is not measured: it has no single document, and no write of it was measured as a run.
   if (form === 'shopify_product_metafields') return false;
-  // The translation form is not measured yet (M2, M3): no write of it is confirmed.
+  // The translation form has no measured write: its answers were measured against a dev store
+  // (2026-12-15), but no run of it has written and been confirmed.
   if (form === 'shopify_product_translation') return false;
   const variables = form === 'shopify_product' ? shopifyProductWriteVariables(after) : null;
   return variables !== null && isMeasuredShopifySend(form, variables, SHOPIFY_WRITE_DOCUMENTS[form], shopifyAdminApiVersion());
