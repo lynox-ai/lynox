@@ -964,7 +964,7 @@ describe('projectMessages: attached files in a user message', () => {
     expect(out[0]!.content).toBe(`${png}\n📎 preise.csv`);
   });
 
-  it('reads a block of a megabyte that only starts like a file in constant time and leaves it as it is', () => {
+  it('reads a block of a megabyte that only starts like a file within a fixed bound and leaves it as it is', () => {
     // Unclosed, with the brackets a pattern over the block would retry at each one; and closed,
     // with no bracket that ends a name. A pattern over the block took about a second at 64 KB.
     const typed = `<untrusted_data source="file_upload">\n[File: ${'] — '.repeat(250_000)}`;
@@ -977,7 +977,7 @@ describe('projectMessages: attached files in a user message', () => {
   });
 
   it('does not read a name longer than an upload name can be', () => {
-    const long = `<untrusted_data source="file_upload">\n[File: ${'a'.repeat(600)}]\nx\n</untrusted_data>`;
+    const long = `<untrusted_data source="file_upload">\n[File: ${'a'.repeat(257)}]\nx\n</untrusted_data>`;
     const out = projectMessages([rec(1, 'user', [{ type: 'text', text: long }, { type: 'text', text: 'ok' }])]);
     expect(out[0]!.content).toBe(`${long}ok`);
   });
