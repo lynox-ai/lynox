@@ -3382,8 +3382,10 @@ const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
  *  - the body reads as one GraphQL request that names no `mutation` or `subscription` anywhere
  *    (`graphqlWrite`), and its document, read by the grammar, holds only queries and fragments
  *    (`graphqlDocumentOnlyReads`). Two readings, and a read must pass both.
- * It says nothing about who sends it or whether the store is connected: the handler and the origin
- * check each add that.
+ * It says nothing about who sends it or whether the store is connected. The origin check adds the
+ * owner (`sendIsOwnerRead`); the handler adds the owner and a store connected through the Shopify
+ * provider, so a read of a store nobody connected skips the send-origin question but is still asked
+ * as a write before it goes out.
  */
 export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
   try {

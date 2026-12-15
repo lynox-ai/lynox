@@ -805,6 +805,29 @@ describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
     expect(atReceipt.map((r) => r.url)).toEqual([GRAPHQL]);
   });
 
+  it('the owner\'s read of a store nobody connected is not sent, though the predicate reads it as a read', async () => {
+    // The exchange switch off (its default): a store host is then no provider's host. The request
+    // still goes only through a store connection, so it is refused before anything is asked or sent.
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    const other = `https://evil.myshopify.com/admin/api/${shopifyAdminApiVersion()!}/graphql.json`;
+    expect(shopifyGraphqlRead({ url: other, method: 'POST', headers: json, body: READ })).toBe(true);
+    const out = await send(caller(), { url: other, method: 'POST', headers: json, body: READ });
+    expect(out).toContain('go only through a store connected with api_setup');
+    expect(asked).toBe(0);
+    expect(atReceipt).toEqual([]);
+  });
+
+  it('the tool declares the read as the owner\'s read, with its host as the target after outside content', () => {
+    const read = { url: GRAPHQL, method: 'POST', headers: json, body: READ };
+    const write = { ...read, body: JSON.stringify({ query: 'mutation { x }' }) };
+    expect(httpRequestTool.sendIsOwnerRead?.(read)).toBe(true);
+    expect(httpRequestTool.sendIsOwnerRead?.(write)).toBe(false);
+    expect(httpRequestTool.sendTargetsWhenLatched?.(read)).toEqual([{ kind: 'host', value: 'acme.myshopify.com' }]);
+    expect(httpRequestTool.sendTargetsWhenLatched?.(write)).toBeNull();
+    // The send target stays declared for everyone else.
+    expect(httpRequestTool.sendTargets?.(read)).toEqual([{ kind: 'host', value: 'acme.myshopify.com' }]);
+  });
+
   it('the predicate reads only the store\'s own endpoint, and no other store host as a store', () => {
     expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: json, body: READ })).toBe(true);
     expect(shopifyGraphqlRead({ url: 'https://api.example.com/admin/api/2025-10/graphql.json', method: 'POST', headers: json, body: READ })).toBe(false);

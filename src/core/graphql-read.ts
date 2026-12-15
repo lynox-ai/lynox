@@ -5,7 +5,9 @@
  * top level and always starts with its keyword, so a document of queries and fragments runs
  * nothing else, whichever operation `operationName` picks.
  *
- * Fails closed: a character the grammar has no token for, a string or block string left open, an
+ * Fails closed: a character the grammar has no token for, a control character or a Unicode line or
+ * paragraph separator anywhere (a comment and a string included), an escape a string may not hold,
+ * a string or block string left open, an
  * unbalanced bracket, a definition of any other kind (a type system definition included), a
  * definition that never reaches its selection set, and an empty document are all "not only reads".
  * A loop over the text, no pattern that backtracks: the time is linear in the document.
@@ -66,8 +68,20 @@ function isName(token: string | undefined): boolean {
   return token !== undefined && NAME_START.test(token[0]!);
 }
 
-/** The punctuators of the grammar, one character each (`...` is read as three dots). */
-const PUNCTUATORS = new Set(['!', '$', '&', '(', ')', '.', ':', '=', '@', '[', ']', '{', '|', '}']);
+/** The punctuators of the grammar, one character each; the spread `...` is read on its own. */
+const PUNCTUATORS = new Set(['!', '$', '&', '(', ')', ':', '=', '@', '[', ']', '{', '|', '}']);
+
+/**
+ * A character no part of a document may hold, inside a comment, a string or a block string
+ * included: a control character other than tab, line feed and carriage return, and the Unicode
+ * line and paragraph separators, which GraphQL does not count as line ends while a reader
+ * elsewhere may. Stricter than the grammar, which allows the separators in comments and strings:
+ * a document that holds one is no read.
+ */
+const FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u2028\u2029]/;
+
+/** The escapes a string may hold after its backslash, besides `u`. */
+const SIMPLE_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't']);
 
 const NAME_START = /[_A-Za-z]/;
 const NAME_CONTINUE = /[_0-9A-Za-z]/;
@@ -78,6 +92,7 @@ const DIGIT = /[0-9]/;
  * number, a string, a block string) as `"value"`. `null` where the text does not lex.
  */
 function lexGraphql(doc: string): string[] | null {
+  if (FORBIDDEN.test(doc)) return null;
   const tokens: string[] = [];
   let i = 0;
   const n = doc.length;
@@ -109,6 +124,7 @@ function lexGraphql(doc: string): string[] | null {
       i = end;
       continue;
     }
+    if (doc.startsWith('...', i)) { tokens.push('...'); i += 3; continue; }
     if (PUNCTUATORS.has(c)) { tokens.push(c); i++; continue; }
     return null;
   }
@@ -138,14 +154,26 @@ function numberEnd(doc: string, from: number): number | null {
   return i;
 }
 
-/** The end of a string whose body starts at `from`, or `null` where it is left open or breaks a line. */
+/**
+ * The end of a string whose body starts at `from`, or `null` where it is left open, breaks a line
+ * or holds an escape the grammar does not have: `\\` followed by one of `"\\/bfnrt`, by `u` and
+ * four hex digits, or by `u{` hex digits `}`.
+ */
 function stringEnd(doc: string, from: number): number | null {
   let i = from;
   while (i < doc.length) {
     const c = doc[i]!;
     if (c === '"') return i + 1;
     if (c === '\n' || c === '\r') return null;
-    i += c === '\\' ? 2 : 1;
+    if (c !== '\\') { i++; continue; }
+    const e = doc[i + 1];
+    if (e !== undefined && SIMPLE_ESCAPES.has(e)) { i += 2; continue; }
+    if (e !== 'u') return null;
+    const fixed = /^[0-9A-Fa-f]{4}/.exec(doc.slice(i + 2, i + 6));
+    if (fixed !== null) { i += 6; continue; }
+    const braced = /^\{[0-9A-Fa-f]{1,8}\}/.exec(doc.slice(i + 2, i + 13));
+    if (braced === null) return null;
+    i += 2 + braced[0].length;
   }
   return null;
 }

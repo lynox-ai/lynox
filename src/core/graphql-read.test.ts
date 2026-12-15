@@ -17,6 +17,9 @@ describe('graphqlDocumentOnlyReads', () => {
     ['an escaped block quote', 'query A { shop { d(t: """ a \\""" b """) } }'],
     ['numbers', 'query A { products(first: 10, x: -1.5e3, y: 0) { nodes { id } } }'],
     ['a field named like a keyword', 'query A { shop { subscriptionContracts(first: 1) { nodes { id } } } }'],
+    ['a spread and an inline fragment', 'query A { node(id: "1") { ...P ... on Product { id } } } fragment P on Node { id }'],
+    ['the escapes a string may hold', 'query A { s(t: "\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u00e9 \\u{1F600}") { x } }'],
+    ['a tab in a string', 'query A { s(t: "a\tb") { x } }'],
   ])('reads %s as a read', (_label, doc) => {
     expect(graphqlDocumentOnlyReads(doc)).toBe(true);
   });
@@ -51,6 +54,17 @@ describe('graphqlDocumentOnlyReads', () => {
     ['an unbalanced parenthesis', 'query A($n: Int { shop { name } }'],
     ['a closing parenthesis first', 'query A) { shop { name } }'],
     ['a closing brace before the selection set', 'query A } { shop { name } }'],
+    ['an object value left open before the selection set', 'query A ( { ) { x }'],
+    ['a line separator in a string', 'query A { s(t: "a\u2028b") { x } }'],
+    ['a paragraph separator in a comment', 'query A { s { x } } # a\u2029mutation { y }'],
+    ['a line separator in a block string', 'query A { s(t: """ a\u2028b """) { x } }'],
+    ['a control character in a string', 'query A { s(t: "a\u0001b") { x } }'],
+    ['a vertical tab between tokens', 'query A {\u000B s { x } }'],
+    ['an escape a string may not hold', 'query A { s(t: "a\\xb") { x } }'],
+    ['a backslash before a line end in a string', 'query A { s(t: "a\\\nb") { x } }'],
+    ['a short unicode escape', 'query A { s(t: "\\u00g1") { x } }'],
+    ['a lone dot', 'query A { s . { x } }'],
+    ['two dots', 'query A { .. x }'],
   ])('does not read %s as a read', (_label, doc) => {
     expect(graphqlDocumentOnlyReads(doc)).toBe(false);
   });
