@@ -101,8 +101,8 @@ describe('the contained table (v40)', () => {
     const own = readFileSync(join(SRC, 'core/containment.ts'), 'utf-8');
     expect(own).not.toMatch(/\b(DELETE\s+FROM|UPDATE)\s+contained\b/i);
     // The hosts beside it (v98): written by INSERT, here and by the migration that gave the rows
-    // from before it theirs. One DELETE, in the erasure's scrub alone, which replaces a real host
-    // by the unknown one; never an UPDATE.
+    // from before it theirs. One DELETE, in the erasure's scrub alone, which leaves the erased host
+    // as the connection's only host row (the unknown one included goes); never an UPDATE.
     const hostWriters = sources(SRC)
       .filter((p) => /\b(DELETE\s+FROM|UPDATE|INSERT\s+(OR\s+\w+\s+)?INTO)\s+contained_store_host\b/i.test(readFileSync(p, 'utf-8')))
       .map((p) => relative(SRC, p).replace(/\\/g, '/'))
