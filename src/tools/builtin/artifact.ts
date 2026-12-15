@@ -203,7 +203,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       }
 
       lines.push(stamped
-        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. It has no file path, because it holds data read through a store connection. The user opens it in the gallery like any other report; it is deleted there when that store connection is removed.`
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. It has no file path, because it holds data read through a store connection. The owner of this lynox can open it in the gallery like any other report. It is deleted when that store connection is removed.`
         : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
           `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');

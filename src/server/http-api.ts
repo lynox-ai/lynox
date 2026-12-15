@@ -13071,10 +13071,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { ...artifact, allowedTargets });
     }, free('re-syncs the artifact index with the files on disk before reading')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const deleted = store.delete(params['id']!, { kind: 'owner' });
+      // The route is the owner's (`ownerOnly`); the reader is still the requester's, so a stamped
+      // report is never deleted for anyone the read rule would not show it to.
+      const deleted = store.delete(params['id']!, this._stampReaderOf(req));
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
       // The notes of which run saved which version go with the artifact.
       try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }

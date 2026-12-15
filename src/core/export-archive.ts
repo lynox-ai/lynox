@@ -519,7 +519,7 @@ function storeConnectionData(stores: readonly StorePart[], directories: readonly
 const DIR_ABOUT: Readonly<Record<string, string>> = {
   memory: 'the notes the assistant keeps, one text file per area, and for each project a list of the files it has already read',
   artifacts: 'the documents and pages the assistant made for you, as files (index.json describes them)',
-  'artifacts-contained': 'the reports the assistant made in a chat from data read through a store connection, as files (index.json describes them)',
+  'artifacts-contained': 'the reports lynox made in a chat from data read through a store connection, as files (index.json describes them)',
   apis: 'the descriptions of the services you connected, one file each, without passwords or keys',
   sweeps: 'records of clean-ups in which duplicate people, companies or topics were merged or archived; each keeps the state from before, so the clean-up can be undone',
 };

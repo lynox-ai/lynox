@@ -92,7 +92,7 @@ export function corruptOverHttp(s: StampedWriteSubject): string {
  * through a store connection (stamped, or with a stamp that cannot be read): the owner reads them
  * in lynox, so the owner's own copy holds them too.
  */
-export const STORE_CONNECTION_EXPORT_NOTE = 'These tables and reports hold data read through a store connection. In lynox they can be read as usual, and they are deleted there when that store connection is removed. That deletion does not reach this copy: you are responsible for it.';
+export const STORE_CONNECTION_EXPORT_NOTE = 'These tables and reports hold data read through a store connection. lynox deletes them when that store connection is removed, but not from this copy. Deleting them here is up to you.';
 
 /** Thrown by a read the rule for stamped data refuses; nothing was read. */
 export class StampedReadRefused extends Error {
