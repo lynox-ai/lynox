@@ -207,6 +207,9 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  change arrived. A target whose sends the host all refused is in neither. Absent from an
 	 *  engine before this field. */
 	undoableParts?: { written: number; open: number };
+	/** Targets the write found already holding their planned value: counted as unchanged, never
+	 *  written, so an undo leaves them as they are. Optional: an older engine sends none. */
+	foundAsPlanned?: number | undefined;
 	/** For an undo: how many of the targets it gives a value back take back a write never confirmed. */
 	undoOpen?: number;
 	/** A Shopify run that writes through a connection a mandate set up, shown to the owner before the
@@ -1232,6 +1235,9 @@ export interface BulkTarget {
 	deselected: boolean;
 	/** This run wrote it (not found already as planned). Optional: an older engine sends neither. */
 	written?: boolean | undefined;
+	/** The write found it already holding its planned value and sent nothing (the head's
+	 *  unchanged): its row says so instead of a change. Set only where it holds. */
+	found?: true | undefined;
 	/** A rollback or an undo took this run's write back. */
 	undone?: boolean | undefined;
 	/** Beside an error on a target still to write only: recorded as applied. Optional: an older
@@ -2049,13 +2055,22 @@ export function bulkListLabel(run: Pick<BulkRun, 'kind' | 'total'>, i18n: BulkI1
 
 /** The undo offer's sentence: written targets only, written plus targets of which it is open
  *  whether the change arrived, or only those. The open ones are named apart from the written ones
- *  (the head's count), because the undo reads them first and resets only where the run's value is. */
-export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts'>, i18n: BulkI18n): string {
+ *  (the head's count), because the undo reads them first and resets only where the run's value is.
+ *  Targets the write found already holding their value follow in a sentence of their own: they stay. */
+export function bulkUndoExplainText(run: Pick<BulkRunDetailData, 'undoableParts' | 'foundAsPlanned'>, i18n: BulkI18n): string {
 	const open = run.undoableParts?.open ?? 0;
-	if (open === 0) return i18n.t('bulk.undo.explain');
-	const one = open === 1 ? '_one' : '';
-	const key = run.undoableParts!.written > 0 ? `bulk.undo.explain_open${one}` : `bulk.undo.explain_open_only${one}`;
-	return i18n.tf(key, { n: String(open) });
+	let text: string;
+	if (open === 0) text = i18n.t('bulk.undo.explain');
+	else {
+		const one = open === 1 ? '_one' : '';
+		const key = run.undoableParts!.written > 0 ? `bulk.undo.explain_open${one}` : `bulk.undo.explain_open_only${one}`;
+		text = i18n.tf(key, { n: String(open) });
+	}
+	// A target the write found already holding its value was not written, so the undo leaves it:
+	// said here, before the owner prepares it, as the approval's count leaves it out.
+	const found = run.foundAsPlanned ?? 0;
+	if (found <= 0) return text;
+	return `${text} ${i18n.tf(found === 1 ? 'bulk.undo.explain_found_one' : 'bulk.undo.explain_found', { n: String(found) })}`;
 }
 
 /** The undo approval's count sentence. `n` is every target the undo gives a value back; of those,

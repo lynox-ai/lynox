@@ -787,6 +787,11 @@ const BULK_HEAD_SQL = `CASE
   WHEN ${WRITE_FAILED_SQL} THEN 'failed'
   ELSE 'open' END`;
 
+/** A target {@link BULK_HEAD_SQL} counts as `unchanged` because the write found it already holding
+ *  its planned value, not because the plan left it unchanged: the page says so on its row instead
+ *  of a change lynox did not make. Kept in step with the head's own branches, in their order. */
+const FOUND_TARGET_SQL = `(deselected_at IS NULL AND change NOT IN ('invalid', 'unchanged') AND undone_at IS NULL AND applied_at IS NOT NULL AND ${FOUND_SQL})`;
+
 /** The failure-rate halt (PRD §3.4): a pass halts once more than this share of the run's
  *  writing targets failed in it. */
 const HALT_FAILURE_SHARE = 0.05;
@@ -1174,6 +1179,9 @@ export interface PreviewTarget {
   /** A rollback or an undo took this run's write back (`undone_at`). After a rollback that did
    *  not complete, a target that is `written` and not `undone` is one lynox left as it was. */
   undone: boolean;
+  /** The write found the target already holding its planned value and sent nothing: the head's
+   *  `unchanged` for it, never `written`. Set only where it holds. */
+  found?: true | undefined;
   /** An undo's target that gives a value back and takes back a source target sent to without a
    *  confirmed write: the undo reads it first and resets only where the source's value is in place.
    *  The same targets {@link BulkLedger.countUndoOpenTargets} counts, taken out or not. Set only
@@ -2574,13 +2582,13 @@ export class BulkLedger {
       // settled it: the run may have changed it, and a rollback that left it must mark it.
       `SELECT seq, target_key, change, undo, before, after_planned, error, judged_at, deselected_at,
          (((applied_at IS NOT NULL AND found_unsent = 0) OR (applied_at IS NULL AND write_sent = 1 AND undone_at IS NULL)) AND ${WRITING_SQL}) AS written,
-         undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear,
+         undone_at IS NOT NULL AS undone, applied_at IS NOT NULL AS applied, unknown_sends > 0 AS send_unclear, ${FOUND_TARGET_SQL} AS found,
          shop_added_markup, host_rewrote, context_secret_field, link_domain, target_title, target_handle, refusal_detail, source_numbers
        FROM bulk_targets WHERE run_id = ?${opts.changed === true ? " AND change != 'unchanged' ORDER BY written DESC, (applied_at IS NULL AND error IS NOT NULL AND (change != 'invalid' OR error = 'read_failed')) DESC, seq" : ' ORDER BY seq'} LIMIT ? OFFSET ?`,
     ).all(runId, Math.max(1, Math.min(opts.limit ?? 500, 500)), Math.max(0, opts.offset ?? 0)) as {
       seq: number; target_key: string; change: BulkChange; undo: UndoKind | null;
       before: string | null; after_planned: string | null; error: string | null; judged_at: string | null;
-      deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; shop_added_markup: number; host_rewrote: number;
+      deselected_at: string | null; written: number; undone: number; applied: number; send_unclear: number; found: number; shop_added_markup: number; host_rewrote: number;
       context_secret_field: number | null; link_domain: string | null; target_title: string | null; target_handle: string | null; refusal_detail: string | null;
       source_numbers: string | null;
     }[];
@@ -2676,6 +2684,7 @@ export class BulkLedger {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
         changedFields: pending ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
         error: r.error, deselected: r.deselected_at !== null, written: r.written === 1, undone: r.undone === 1,
+        ...(r.found === 1 ? { found: true as const } : {}),
         // Only beside an error a target still to write can carry: what the page says about it.
         ...(r.error !== null && r.change !== 'invalid' ? { applied: r.applied === 1, sendUnclear: r.send_unclear === 1 } : {}),
         ...(r.shop_added_markup === 1 ? { shopAddedMarkup: true as const } : {}),

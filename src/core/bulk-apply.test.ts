@@ -501,6 +501,33 @@ describe('a target found already holding its value', () => {
       { seq: 1, found_unsent: 0, write_sent: 1, applied: 1, undone: 0 },
     ]);
   });
+
+  it('marks the found target on its row, as the head counts it, and no other', async () => {
+    const { runId, initial } = recordMemoryRun(3);
+    const found = (id: string) => ledger.getPreview(id).map((t) => [t.seq, t.found === true, t.written]);
+    // Before the write: nothing found, nothing written.
+    expect(found(runId)).toEqual([[0, false, false], [1, false, false], [2, false, false]]);
+    approve(runId);
+    const { writer, state } = memory(initial);
+    state.set('k001', 'w1');
+    expect((await runBulkEffect(runId, 'bulk_apply', effectDeps(writer))).status).toBe('done');
+    // The one found already holding its value is marked found and not written; the head agrees.
+    expect(found(runId)).toEqual([[0, false, true], [1, true, false], [2, false, true]]);
+    expect(ledger.getPreview(runId).filter((t) => t.found === true).length).toBe(ledger.getStatus(runId)!.foundAsPlanned);
+    // The key is absent where it does not hold, as the page reads it.
+    expect(Object.hasOwn(ledger.getPreview(runId)[0]!, 'found')).toBe(false);
+
+    // The undo: the target it finds already back is marked on its own row, and the source's found
+    // one stays found once the undo has taken back the two the run wrote.
+    const undo = ledger.planUndo(runId);
+    if (!undo.ok) throw new Error(undo.reason);
+    approve(undo.status.id);
+    state.set('k002', 'v2');
+    expect((await runBulkEffect(undo.status.id, 'bulk_undo', effectDeps(writer))).status).toBe('done');
+    expect(found(undo.status.id)).toEqual([[0, true, false], [1, false, true]]);
+    expect(ledger.getPreview(undo.status.id).filter((t) => t.found === true).length).toBe(ledger.getStatus(undo.status.id)!.foundAsPlanned);
+    expect(found(runId).map(([seq, f]) => [seq, f])).toEqual([[0, false], [1, true], [2, false]]);
+  });
 });
 
 describe('approval checks (§7 g)', () => {
