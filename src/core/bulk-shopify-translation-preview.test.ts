@@ -313,8 +313,9 @@ describe('applying a translation run, and taking it back', () => {
   afterEach(() => { consent.versions.splice(0, consent.versions.length); });
 
   /** Both products' titles written in French: the probe on the first, then the rest. */
-  async function written(): Promise<string> {
+  async function written(store: () => void = () => {}): Promise<string> {
     fill();
+    store();
     const { id } = await previewed({ tr_title: 'Titre' });
     expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
     expect((await apply(id)).status).not.toBe('refused');
@@ -353,6 +354,14 @@ describe('applying a translation run, and taking it back', () => {
       ['remove', { id: product(20), k: 'title', l: 'fr' }],
       ['register', { id: product(10), k: 'title', v: 'Ancien titre', l: 'fr', d: digest('a') }],
     ]);
+  });
+
+  it('puts back a translation the text it translates does not vouch for: an undo restores what the store held, unchecked', async () => {
+    // The French title before the run states a year the German text does not: a run would never write it.
+    const undo = plannedUndo(await written(() => { s.products.get(10)!.translations['fr']!['title'] = { value: 'Ancien titre 2019', outdated: true }; }));
+    await apply(undo, 'bulk_undo');
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 2, failed: 0 });
+    expect(french(10)).toEqual({ title: 'Ancien titre 2019' });
   });
 
   it('removes no translation that someone changed since the run wrote it: a conflict, the change kept', async () => {
