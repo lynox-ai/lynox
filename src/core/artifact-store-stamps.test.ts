@@ -348,7 +348,7 @@ describe('the stamped directory, against what is outside its index', () => {
 });
 
 describe('artifact_save text for a stamped report', () => {
-  it('sends the model to no file: a revision is a new save with the id, a large rewrite is undone by a restore', async () => {
+  it('sends the model to no file and to no gallery: a revision is a new save with the id, a large rewrite is undone by a restore', async () => {
     const { artifactSaveTool } = await import('../tools/builtin/artifact.js');
     const { OWNER_PRINCIPAL } = await import('./request-principal.js');
     const agent = { principal: OWNER_PRINCIPAL, toolContext: { artifactStore: store }, currentThreadId: 'shop-chat' } as never;
@@ -359,6 +359,8 @@ describe('artifact_save text for a stamped report', () => {
     expect(out).not.toMatch(/read_file|backup/);
     expect(out).toContain(`artifact_restore to v1`);
     expect(out).toContain(`artifact_save again with id ${id}`);
+    expect(out).not.toMatch(/gallery picks up/);
+    expect(out).toContain('is not shown in the gallery yet');
   });
 });
 

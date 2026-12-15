@@ -43,8 +43,11 @@ function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: numb
     : `${err.path} has more than one name (a hard link); artifact_restore does not write such a file, so`;
   // A stamped report's versions lie where no file tool reads: there is nothing to read them with.
   if (versionPath === null) {
-    return `${cause}${err.reason === 'link' ? ';' : ''} nothing was restored, and artifact ${id} is unchanged. ` +
-      `Tell the user that artifact ${id} could not be restored to v${version}.`;
+    const why = err.reason === 'link'
+      ? `${err.path}: a link on the way to the file is not followed.`
+      : `${err.path} has more than one name (a hard link), and artifact_restore does not write such a file.`;
+    return `${why} Nothing was restored, and the report is unchanged. ` +
+      `Tell the user, by the report's title, that it could not be restored to version ${version}.`;
   }
   return `${cause}${err.reason === 'link' ? ';' : ''} nothing was restored, and artifact ${id} is unchanged. ` +
     `Tell the user that artifact ${id} could not be restored to v${version}, and that you are keeping v${version} as a new artifact instead. ` +
@@ -169,7 +172,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       }
 
       lines.push(stamped
-        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document — the gallery picks up the change automatically.`
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. This report holds data read through a store connection, so it is kept apart and is not shown in the gallery yet. Tell the user that it is saved but cannot be opened yet, and give them its content here in the chat if they need it now.`
         : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
           `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');

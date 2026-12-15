@@ -65,13 +65,13 @@ export type StampedWriteSubject = 'table' | 'report';
 export type StampedWriteOp = 'create' | 'write' | 'delete';
 
 const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => string>> = {
-  unreadable: (s) => `This ${s} cannot be written: what it was written from cannot be read.`,
-  no_chat: (s) => `This ${s} holds data read through a store connection; only a chat can write to it.`,
+  unreadable: (s) => `This ${s} cannot be written: lynox cannot read where the data it is written from came from. Nothing was written. Tell the user.`,
+  no_chat: (s) => `This ${s} holds data read through a store connection, so only a chat can write to it. Nothing was written.`,
   not_stampable: (s) => `This ${s} holds data read through a store connection, and this chat could not be marked as reading it. Nothing was written.`,
-  host_unknown: () => 'This chat is from before a change; start a new chat for tables and reports.',
+  host_unknown: () => 'This chat read store data before lynox recorded which store it came from, so it cannot write tables or reports. Tell the user to start a new chat for them and read the data there again.',
   clean_target: (s) => `This chat read data through a store connection, so it writes only to ${s}s it creates itself. Create a new ${s} for it.`,
-  erasing: (s) => `The data of a store connection this ${s} holds is being deleted. Nothing was written.`,
-  changed: (s) => `The ${s} changed while it was written. Nothing was written; try again.`,
+  erasing: (s) => `A store connection whose data this ${s} holds is being removed. Nothing was written.`,
+  changed: (s) => `The ${s} changed while it was being written. Nothing was written. Try again.`,
   shared_name: () => 'This chat read data through a store connection, so it cannot use a contacts, companies, people, deals or interactions table. Choose another name.',
   subject_column: () => 'This chat read data through a store connection, so its tables cannot have a subject column. Use a string column.',
   type: () => 'A report with data read through a store connection is saved as markdown or mermaid only.',
