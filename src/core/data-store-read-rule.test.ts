@@ -17,6 +17,7 @@ import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { DataStore, type RowStamp } from './data-store.js';
 import { StampedReadRefused, type StampedReadRefusal } from './stamp-read-rule.js';
 import { dataStoreWriter } from './bulk-apply.js';
+import { CRM } from './crm.js';
 
 const ACME = 'acme.myshopify.com';
 const OTHER = 'other.myshopify.com';
@@ -116,7 +117,13 @@ describe('a read by name of a stamped table', () => {
   });
 
   it.each(READS)('%s: the owner and a chat still get the plain answer for a table that is not there', (_name, read) => {
-    for (const reader of [OWNER, chat('clean-chat')]) expect(refusal(() => read('no_such_table', reader))).not.toBe('hidden');
+    const plain: Readonly<Record<string, string>> = {
+      getCollectionInfo: JSON.stringify({ ok: null }),
+      sourceOfRow: JSON.stringify({ ok: null }),
+      holdsValue: JSON.stringify({ ok: false }),
+    };
+    const expected = plain[_name] ?? JSON.stringify({ refused: 'other', text: 'Collection "no_such_table" not found.' });
+    for (const reader of [OWNER, chat('clean-chat')]) expect(outcome(() => read('no_such_table', reader))).toBe(expected);
   });
 
   it.each(READS)('%s: a clean chat is contained for the stamp first, and private, then reads it', (_name, read) => {
@@ -277,9 +284,30 @@ describe('the read rule\'s own steps', () => {
     const seen: boolean[] = [];
     const real = ds.stampOf.bind(ds);
     const spy = vi.spyOn(ds, 'stampOf').mockImplementation((n: string) => { seen.push(raw().inTransaction); return real(n); });
-    try { read('clean_list', OWNER); } finally { spy.mockRestore(); }
+    // Every statement that reads the table's rows is prepared inside the same transaction too.
+    const rowReads: boolean[] = [];
+    const realPrepare = raw().prepare.bind(raw());
+    const prep = vi.spyOn(raw(), 'prepare').mockImplementation((sql: string) => {
+      if (sql.includes('"ds_clean_list"')) rowReads.push(raw().inTransaction);
+      return realPrepare(sql);
+    });
+    try { read('clean_list', OWNER); } finally { spy.mockRestore(); prep.mockRestore(); }
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every(Boolean)).toBe(true);
+    if (_name !== 'getCollectionInfo') expect(rowReads.length).toBeGreaterThan(0);
+    expect(rowReads.every(Boolean)).toBe(true);
+  });
+
+  it('refuses the CRM\'s own origin lookup on a contacts table it may not read, so the lookup is seen to fail', () => {
+    const crm = new CRM(ds);
+    crm.upsertContact({ name: 'Ida', email: 'ida@example.invalid' }, ROW);
+    expect(crm.contactOrigin('ida@example.invalid')).not.toBeNull();
+    for (const stampJson of [JSON.stringify([{ ...X, host: ACME }]), '{not json']) {
+      raw().prepare('INSERT OR REPLACE INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('contacts', stampJson);
+      expect(() => crm.contactOrigin('ida@example.invalid')).toThrow(StampedReadRefused);
+    }
+    // A reader outside the house is still answered as for a table that is not there.
+    expect(ds.sourceOfRow('contacts', 'email', 'ida@example.invalid', HEADLESS)).toBeNull();
   });
 
   it('gives a bulk run no writer for a stamped table, so the run halts as for a table that is gone', () => {

@@ -7,8 +7,9 @@
  * - A chat that reads stamped data by its name or id is contained for the stamp first
  *   (`containThreadFromStamp`); when that fails, nothing is read.
  * - A reader without a chat (a workflow step without one, a bulk run applying, a helper or a
- *   mandate over HTTP) reads clean data only, and stamped data by name answers it exactly as data
- *   that does not exist, so it cannot learn which stamped names there are. A task runs in its own
+ *   mandate over HTTP) reads clean data only, and stamped data read by name answers it exactly as
+ *   data that does not exist, so no read tells it which stamped names there are (the write side
+ *   is the write rule's). A task runs in its own
  *   session and reads as that chat, which is contained like any reading chat; so is a mandate's
  *   chat, while the same mandate over HTTP reads without one. A bulk run's planning reads are the
  *   planning chat's: it is contained like any reading chat, since the dry run shows it what it read.
@@ -29,8 +30,15 @@ import {
 } from './containment.js';
 import type { StampGate, StampedWriteSubject } from './stamp-write-rule.js';
 
-/** Who reads: a chat, the owner, or a reader without a chat, as for the write rule. */
-export type StampReader = StampAccess;
+/**
+ * Who reads: a chat, the owner, or a reader without a chat, as for the write rule. `inHouse` marks
+ * a reader without a chat whose answer stays inside lynox (the CRM's own lookups): it is refused
+ * like any other, but a refusal is not dressed as a missing table, since a lookup that treats
+ * "missing" as an answer would then answer wrongly.
+ */
+export type StampReader =
+  | Exclude<StampAccess, { readonly kind: 'headless' }>
+  | { readonly kind: 'headless'; readonly inHouse?: true };
 
 /** Why a read was refused by the rule for stamped data. */
 export type StampedReadRefusal =
@@ -113,8 +121,10 @@ export function admitRead(
   if (containment.holdsStamp(reader.threadId, stamp)) return;
   try {
     containThreadFromStamp({ containment, threadStore: gate?.threadStore() ?? null }, reader.threadId, stamp);
-  } catch {
+  } catch (err: unknown) {
     // Its own errors name lynox's inner steps; the chat is told it was not opened, nothing more.
+    // The operator gets the class of the failure, no id: a chat left half-contained has a trace.
+    process.stderr.write(`⚠ read rule: containing a reading chat failed (${err instanceof Error ? err.name : typeof err}) — refused\n`);
     return refuse('not_stampable');
   }
   if (!containment.holdsStamp(reader.threadId, stamp)) refuse('not_stampable');

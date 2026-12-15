@@ -388,13 +388,16 @@ export class DataStore {
    * for a stamped table (`hidden`), so it cannot tell the two apart; anyone else the plain one.
    */
   private _notFound(name: string, reader: StampReader): never {
-    if (reader.kind === 'headless') throw new StampedReadRefused('hidden', 'table');
+    if (reader.kind === 'headless' && reader.inHouse !== true) throw new StampedReadRefused('hidden', 'table');
     throw new Error(`Collection "${name}" not found.`);
   }
 
-  /** Whether `name` is stamped data a reader without a chat is answered about as if it were not there. */
+  /**
+   * Whether `name` is stamped data a reader without a chat is answered about as if it were not
+   * there. A reader in the house is refused instead (`StampReader`).
+   */
   private _hiddenFrom(name: string, reader: StampReader): boolean {
-    return reader.kind === 'headless' && this.stampOf(name) !== null;
+    return reader.kind === 'headless' && reader.inHouse !== true && this.stampOf(name) !== null;
   }
 
   /**
