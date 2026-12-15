@@ -615,10 +615,14 @@ export async function prepareArchive(dataDir: string, opts: PrepareArchiveOption
       for (const store of INCLUDED_STORES) stores.push(await exportStore(tar, dataDir, dir, store, opts, mtime));
       const secrets = secretInodes(dataDir);
       const directories: DirectoryPart[] = [];
-      // A stamped directory holds reports when a file besides its index is there, looked at before
-      // and after the copy: a report saved or erased while it ran is named rather than missed.
+      // A stamped directory holds reports when a report's file is there (`<id>.html`, or a prior
+      // version under `versions/`, which an erasure empties but leaves), looked at before and after
+      // the copy: a report saved or erased while it ran is named rather than missed.
       const holdsReports = (name: string): boolean => {
-        try { return readdirSync(join(dataDir, name)).some((f) => f !== 'index.json'); } catch { return false; }
+        const html = (rel: string): boolean => {
+          try { return readdirSync(join(dataDir, rel)).some((f) => f.endsWith('.html')); } catch { return false; }
+        };
+        return html(name) || html(join(name, 'versions'));
       };
       const withReports = new Set<string>();
       for (const name of INCLUDED_DIRS) {

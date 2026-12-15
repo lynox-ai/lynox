@@ -134,6 +134,28 @@ describe('stamped tables on the HTTP routes', () => {
     }
   });
 
+  it('the export log counts a stamped table it could not read, never names it', async () => {
+    const ds = dataStoreOf();
+    const realWalk = ds.listRecordsForExport.bind(ds);
+    const walk = vi.spyOn(ds, 'listRecordsForExport').mockImplementation((p) => {
+      if (p.collection === 'shop_report' || p.collection === 'clean_list') throw new Error('disk');
+      return realWalk(p);
+    });
+    const lines: string[] = [];
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; });
+    try {
+      const dump = (await (await get('/api/export')).json()) as { datastore_may_be_incomplete?: boolean };
+      expect(dump.datastore_may_be_incomplete).toBe(true);
+      const line = lines.find((l) => l.includes('truncated or unreadable')) ?? '';
+      expect(line).toContain('clean_list');
+      expect(line).toContain('1 with data read through a store connection');
+      expect(line).not.toContain('shop_report');
+    } finally {
+      err.mockRestore();
+      walk.mockRestore();
+    }
+  });
+
   it('the export names a table stamped while it was being walked', async () => {
     const ds = dataStoreOf();
     const real = ds.stampOf.bind(ds);

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
-import { Containment, type StampAccess } from './containment.js';
+import { Containment, STORE_HOST_UNKNOWN, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { ArtifactStore } from './artifact-store.js';
 import { StampedReadRefused, type StampedReadRefusal } from './stamp-read-rule.js';
@@ -57,7 +57,7 @@ beforeEach(() => {
   mirrorDb = new Database(':memory:');
   mirrorDb.exec(HISTORY_MARKERS_DDL);
   containment = new Containment(engineDb.getDb(), new ContainmentMirror(mirrorDb));
-  flags = new Map([['shop-chat', 0], ['other-shop-chat', 0], ['clean-chat', 0]]);
+  flags = new Map([['shop-chat', 0], ['other-shop-chat', 0], ['clean-chat', 0], ['unknown-host-chat', 0]]);
   store = open();
   containment.contain({ kind: 'thread', id: 'shop-chat' }, X, ACME);
   containment.contain({ kind: 'thread', id: 'other-shop-chat' }, Y, OTHER);
@@ -189,18 +189,22 @@ describe('a chat', () => {
     expect(store.getStamped(a.id)).not.toBeNull();
   });
 
-  it('a chat contained for another connection deletes a stamped report only as a write of its own', () => {
+  it('a chat contained for another connection is contained for the report\'s stamp too, and then deletes it', () => {
     const a = saveStamped();
-    let outcome: 'deleted' | 'refused';
-    try {
-      outcome = store.delete(a.id, chat('other-shop-chat')) ? 'deleted' : 'refused';
-    } catch (err: unknown) {
-      expect(err instanceof StampedReadRefused || err instanceof StampedWriteRefused).toBe(true);
-      outcome = 'refused';
+    expect(store.delete(a.id, chat('other-shop-chat'))).toBe(true);
+    expect(containment.holdsStamp('other-shop-chat', STAMP)).toBe(true);
+    expect(store.getStamped(a.id)).toBeNull();
+  });
+
+  it('a chat the read rule admits is still held to the write rule: one with a connection of unknown host deletes nothing', () => {
+    const a = saveStamped();
+    containment.contain({ kind: 'thread', id: 'unknown-host-chat' }, Y, STORE_HOST_UNKNOWN);
+    let refusal: string = 'none';
+    try { store.delete(a.id, chat('unknown-host-chat')); } catch (err: unknown) {
+      refusal = err instanceof StampedWriteRefused ? err.refusal : err instanceof StampedReadRefused ? `read:${err.refusal}` : 'other';
     }
-    // Contained for the report's stamp and deleted, or refused with the report left in place.
-    if (outcome === 'deleted') expect(containment.holdsStamp('other-shop-chat', STAMP)).toBe(true);
-    else expect(store.getStamped(a.id)).not.toBeNull();
+    expect(refusal).toBe('host_unknown');
+    expect(store.getStamped(a.id)).not.toBeNull();
   });
 });
 
@@ -236,5 +240,50 @@ describe('a bulk rule', () => {
     const a = saveStamped('only rows with stock');
     const refusal = judgeRuleSourceChanged({ source: { artifact: a.id, version: 1, sha256: 'x' } }, store);
     expect(refusal?.code).toBe('rule_source_gone');
+  });
+});
+
+describe('the artifact tools on a stamped report', () => {
+  const agentIn = async (threadId: string): Promise<never> => {
+    const { OWNER_PRINCIPAL } = await import('./request-principal.js');
+    return { principal: OWNER_PRINCIPAL, toolContext: { artifactStore: store }, currentThreadId: threadId } as never;
+  };
+
+  it('artifact_list shows a holder the stamped report without a path, and a clean chat not at all', async () => {
+    const { artifactListTool } = await import('../tools/builtin/artifact.js');
+    const a = saveStamped();
+    const holder = await artifactListTool.handler({} as never, await agentIn('shop-chat'));
+    expect(holder).toContain(a.id);
+    expect(holder).toContain('holds data read through a store connection: no file path; revise it with artifact_save');
+    expect(holder).not.toContain('artifacts-contained');
+    expect(await artifactListTool.handler({} as never, await agentIn('clean-chat'))).not.toContain(a.id);
+    // Listing contained nobody.
+    expect(containment.holdsStamp('clean-chat', STAMP)).toBe(false);
+  });
+
+  it('artifact_delete answers a refusal with its text and deletes nothing', async () => {
+    const { artifactDeleteTool } = await import('../tools/builtin/artifact.js');
+    const a = saveStamped();
+    isolated = false;
+    const out = await artifactDeleteTool.handler({ id: a.id } as never, await agentIn('shop-chat'));
+    expect(out).toBe(new StampedReadRefused('no_isolation', 'report').message);
+    expect(store.getStamped(a.id)).not.toBeNull();
+  });
+
+  it('artifact_delete answers the write rule\'s refusal with its text', async () => {
+    const { artifactDeleteTool } = await import('../tools/builtin/artifact.js');
+    const a = saveStamped();
+    containment.contain({ kind: 'thread', id: 'unknown-host-chat' }, Y, STORE_HOST_UNKNOWN);
+    const out = await artifactDeleteTool.handler({ id: a.id } as never, await agentIn('unknown-host-chat'));
+    expect(out).toBe(new StampedWriteRefused('host_unknown', 'report').message);
+    expect(store.getStamped(a.id)).not.toBeNull();
+  });
+
+  it('artifact_history answers a refusal with its text', async () => {
+    const { artifactHistoryTool } = await import('../tools/builtin/artifact.js');
+    const a = saveStamped();
+    isolated = false;
+    const out = await artifactHistoryTool.handler({ id: a.id } as never, await agentIn('shop-chat'));
+    expect(out).toBe(new StampedReadRefused('no_isolation', 'report').message);
   });
 });

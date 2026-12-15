@@ -605,7 +605,10 @@ describe('prepareArchive', () => {
     const contained = join(dir, 'artifacts-contained');
     mkdirSync(contained, { recursive: true });
     writeFileSync(join(contained, 'abcdef12.html'), '# Sales by product');
-    writeFileSync(join(contained, 'index.json'), JSON.stringify([{ id: 'abcdef12', title: 'Shop report', type: 'markdown', version: 1, createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z', threadId: '', stamp: [{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }] }]));
+    // A revised report leaves a versions/ directory, which its erasure empties but keeps.
+    mkdirSync(join(contained, 'versions'), { recursive: true });
+    writeFileSync(join(contained, 'versions', 'abcdef12.v1.html'), '# Sales');
+    writeFileSync(join(contained, 'index.json'), JSON.stringify([{ id: 'abcdef12', title: 'Shop report', type: 'markdown', version: 2, createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z', threadId: '', stamp: [{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }] }]));
     const before = acquireSlot(dir, 'export', 'http');
     if (!before.ok) throw new Error('fixture');
     const first = await prepareArchive(dir, opts(before.slot));

@@ -17195,7 +17195,12 @@ export class LynoxHTTPApi {
         }
         if (fromStore.length > 0) exportData['datastore_from_store_connections'] = { tables: fromStore, note: STORE_CONNECTION_EXPORT_NOTE };
         if (incomplete.length > 0) {
-          process.stderr.write(`⚠ /api/export: datastore collection(s) ${incomplete.join(', ')} truncated or unreadable — dump may be incomplete\n`);
+          // A stamped table's name can come from what its chat read: the log counts those, never names them.
+          const fromStoreOrUnsure = (name: string): boolean => { try { return stamped(name); } catch { return true; } };
+          const named = incomplete.filter((n) => !fromStoreOrUnsure(n));
+          const counted = incomplete.length - named.length;
+          const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection`] : [])].join(', ');
+          process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
         exportData['datastore'] = datastoreExport;
         exportData['datastore_may_be_incomplete'] = incomplete.length > 0;
