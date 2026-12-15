@@ -1,11 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SecurityAudit } from './security-audit.js';
 import { channels } from './observability.js';
 import { checkInput } from './input-guard.js';
-import { wrapUntrustedData } from './data-boundary.js';
+import { wrapUntrustedData, sourceKind } from './data-boundary.js';
 import { ToolCallTracker } from './output-guard.js';
 import { _resetErrorEgress, reduceErrorTextForProcess } from './error-egress.js';
 
@@ -302,6 +303,62 @@ describe('SecurityAudit', () => {
       audit.close();
       audit = new SecurityAudit(join(tmpDir, 'test-history.db'));
       expect(audit.getRecentEvents(1)).toEqual(before);
+    });
+
+    it('cuts an old label to the same kind sourceKind gives, and empties what it cannot rewrite', () => {
+      audit = createAudit();
+      const labels = ['Mail:x', 'mail2:x', ':x', `${'a'.repeat(33)}:x`, `${'a'.repeat(32)}:x`];
+      for (const source of labels) {
+        audit.record({ event_type: 'injection_detected', decision: 'flagged', source, detail: `Injection patterns in ${source}: ignore_previous` });
+      }
+      // A detail that does not start with its own label, and a sensitive-read detail in a form
+      // the rewrite does not know: neither can be brought to the new form, so both are emptied.
+      audit.record({ event_type: 'injection_detected', decision: 'flagged', source: 'file:x', detail: 'Patterns "kunden.csv"' });
+      audit.record({ event_type: 'anomaly_google_then_sensitive_read', decision: 'flagged', detail: 'read of "kunden.csv"' });
+      audit.close();
+      reduceErrorTextForProcess();
+      audit = new SecurityAudit(join(tmpDir, 'test-history.db'));
+      const rows = audit.getRecentEvents(1);
+      for (const source of labels) {
+        const kind = sourceKind(source);
+        const row = rows.find(e => e['event_type'] === 'injection_detected' && e['source'] === kind && e['detail'] !== null);
+        expect(row, source).toBeDefined();
+        expect(row!['detail']).toBe(`Injection patterns in ${kind}: ignore_previous`);
+      }
+      expect(labels.map(sourceKind)).toEqual(['data', 'data', 'data', 'data', 'a'.repeat(32)]);
+      const unmatched = rows.find(e => e['event_type'] === 'injection_detected' && e['detail'] === null)!;
+      expect(unmatched['source']).toBe('file');
+      expect(rows.find(e => e['event_type'] === 'anomaly_google_then_sensitive_read')!['detail']).toBeNull();
+      expect(JSON.stringify(rows)).not.toContain('kunden');
+    });
+
+    it('still opens and records when the rewrite of old rows fails, and tries again on the next open', () => {
+      audit = createAudit();
+      audit.record({ event_type: 'content_flagged', input_preview: 'Bestellung Musterladen', decision: 'flagged' });
+      audit.close();
+      const path = join(tmpDir, 'test-history.db');
+      const db = new Database(path);
+      db.exec(`CREATE TRIGGER refuse_update BEFORE UPDATE ON security_events BEGIN SELECT RAISE(ABORT, 'busy'); END`);
+      db.close();
+      reduceErrorTextForProcess();
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      try {
+        audit = new SecurityAudit(path);
+        expect(stderr.mock.calls.map(c => String(c[0])).join('')).toContain('retrying on the next start');
+      } finally {
+        stderr.mockRestore();
+      }
+      audit.record({ event_type: 'tool_blocked', input_preview: 'Bestellung Musterladen 2', decision: 'blocked' });
+      const rows = audit.getRecentEvents(1);
+      expect(rows.find(e => e['event_type'] === 'tool_blocked')!['input_preview']).toBeNull();
+      // The failed rewrite left the old row as it was, whole.
+      expect(rows.find(e => e['event_type'] === 'content_flagged')!['input_preview']).toBe('Bestellung Musterladen');
+      audit.close();
+      const again = new Database(path);
+      again.exec('DROP TRIGGER refuse_update');
+      again.close();
+      audit = new SecurityAudit(path);
+      expect(JSON.stringify(audit.getRecentEvents(1))).not.toContain('usterladen');
     });
   });
 });

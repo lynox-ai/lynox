@@ -92,27 +92,14 @@ export class SecurityAudit {
     // anomaly events, and the injection event's label cut to its kind (`sourceKind`). Most of them
     // carry no run id, so no erasure would. Only the old forms match (a quoted path, a label with
     // `:`), so rows in the new form are left as they are on every later boot.
-    if (isErrorTextReducedForProcess()) {
-      this.db.transaction(() => {
-        this.db.prepare('UPDATE security_events SET input_preview = NULL WHERE input_preview IS NOT NULL').run();
-        this.db.prepare(`UPDATE security_events SET detail = '${EXFIL_DETAIL_REDUCED}'
-          WHERE event_type = 'anomaly_read_then_exfil' AND instr(detail, '"') > 0`).run();
-        this.db.prepare(`UPDATE security_events SET detail = substr(detail, 1, instr(detail, ' followed by read_file on "') - 1) || ' followed by read_file on a sensitive path'
-          WHERE event_type = 'anomaly_google_then_sensitive_read' AND instr(detail, ' followed by read_file on "') > 0`).run();
-        this.db.prepare(`UPDATE security_events SET detail = NULL
-          WHERE event_type = 'anomaly_google_then_sensitive_read' AND instr(detail, '"') > 0`).run();
-        // kind = the part before the first ':', or 'data' outside [a-z_]{1,32}, as sourceKind.
-        this.db.prepare(`UPDATE security_events
-          SET source = k.kind,
-              detail = CASE WHEN substr(detail, 1, length('Injection patterns in ' || source || ':')) = 'Injection patterns in ' || source || ':'
-                THEN 'Injection patterns in ' || k.kind || substr(detail, length('Injection patterns in ' || source) + 1) ELSE NULL END
-          FROM (SELECT id AS kid, CASE
-                  WHEN length(substr(source, 1, instr(source, ':') - 1)) BETWEEN 1 AND 32
-                   AND substr(source, 1, instr(source, ':') - 1) NOT GLOB '*[^a-z_]*'
-                  THEN substr(source, 1, instr(source, ':') - 1) ELSE 'data' END AS kind
-                FROM security_events WHERE event_type = 'injection_detected' AND instr(source, ':') > 0) AS k
-          WHERE security_events.id = k.kid`).run();
-      })();
+    if (isErrorTextReducedForProcess() && this.hasOldForms()) {
+      // A rewrite that fails (a busy database, say) costs only the rewrite: the audit still opens
+      // and records, in the reduced form, and the next open tries again.
+      try {
+        this.rewriteOldForms();
+      } catch {
+        process.stderr.write('[lynox] Security audit: older events could not be brought to the reduced form; retrying on the next start\n');
+      }
     }
 
     this.insertStmt = this.db.prepare(`
@@ -154,6 +141,37 @@ export class SecurityAudit {
    * events of a later engine in the same process were recorded once per engine that came
    * before it.
    */
+  /** Whether any row is still in a form the reduced rule no longer writes. A read, so an open with nothing to rewrite takes no write lock. */
+  private hasOldForms(): boolean {
+    return this.db.prepare(`SELECT 1 FROM security_events WHERE input_preview IS NOT NULL
+      OR (event_type IN ('anomaly_read_then_exfil', 'anomaly_google_then_sensitive_read') AND instr(detail, '"') > 0)
+      OR (event_type = 'injection_detected' AND instr(source, ':') > 0) LIMIT 1`).get() !== undefined;
+  }
+
+  /** Brings every old-form row to the reduced form, in one transaction. */
+  private rewriteOldForms(): void {
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE security_events SET input_preview = NULL WHERE input_preview IS NOT NULL').run();
+      this.db.prepare(`UPDATE security_events SET detail = '${EXFIL_DETAIL_REDUCED}'
+        WHERE event_type = 'anomaly_read_then_exfil' AND instr(detail, '"') > 0`).run();
+      this.db.prepare(`UPDATE security_events SET detail = substr(detail, 1, instr(detail, ' followed by read_file on "') - 1) || ' followed by read_file on a sensitive path'
+        WHERE event_type = 'anomaly_google_then_sensitive_read' AND instr(detail, ' followed by read_file on "') > 0`).run();
+      this.db.prepare(`UPDATE security_events SET detail = NULL
+        WHERE event_type = 'anomaly_google_then_sensitive_read' AND instr(detail, '"') > 0`).run();
+      // kind = the part before the first ':', or 'data' outside [a-z_]{1,32}, as sourceKind.
+      this.db.prepare(`UPDATE security_events
+        SET source = k.kind,
+            detail = CASE WHEN substr(detail, 1, length('Injection patterns in ' || source || ':')) = 'Injection patterns in ' || source || ':'
+              THEN 'Injection patterns in ' || k.kind || substr(detail, length('Injection patterns in ' || source) + 1) ELSE NULL END
+        FROM (SELECT id AS kid, CASE
+                WHEN length(substr(source, 1, instr(source, ':') - 1)) BETWEEN 1 AND 32
+                 AND substr(source, 1, instr(source, ':') - 1) NOT GLOB '*[^a-z_]*'
+                THEN substr(source, 1, instr(source, ':') - 1) ELSE 'data' END AS kind
+              FROM security_events WHERE event_type = 'injection_detected' AND instr(source, ':') > 0) AS k
+        WHERE security_events.id = k.kid`).run();
+    })();
+  }
+
   close(): void {
     for (const [ch, fn] of this.subscriptions) ch.unsubscribe(fn);
     this.subscriptions = [];
