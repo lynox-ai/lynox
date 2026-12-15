@@ -976,6 +976,12 @@ describe('projectMessages: attached files in a user message', () => {
     expect(out[0]!.content === `${typed}${closed}ok`).toBe(true);
   });
 
+  it('does not read a name longer than an upload name can be', () => {
+    const long = `<untrusted_data source="file_upload">\n[File: ${'a'.repeat(600)}]\nx\n</untrusted_data>`;
+    const out = projectMessages([rec(1, 'user', [{ type: 'text', text: long }, { type: 'text', text: 'ok' }])]);
+    expect(out[0]!.content).toBe(`${long}ok`);
+  });
+
   it('leaves a block of another source and words that only look like a file as they are', () => {
     const page = wrapUntrustedData('[File: x.csv]\nfrom a page', 'web_page');
     const out = projectMessages([rec(1, 'user', [{ type: 'text', text: page }, { type: 'text', text: '[File: y.csv] ist meine Liste' }])]);
