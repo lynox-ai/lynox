@@ -1,74 +1,109 @@
 /**
  * The control plane's admin reads stamped data as the owner on one route only, the owner's export
- * (`GET /api/export`): on every other route a fixed owner reader would hand it stamped tables or
- * reports, which it reads elsewhere as a reader without a chat (`_stampReaderOf`). The routes it
- * reaches are pinned here as a list the running API is held to (`datastore-read-rule-http.test.ts`),
- * so a new one has to be added here, where it is scanned.
+ * (`GET /api/export`). Every route it reaches is called here with its bearer, on a managed instance
+ * holding a stamped table and a stamped report: none but the export answers with either.
  */
-import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-/** Every route the control plane's admin reaches, as the running API registers it. */
-export const CP_ADMIN_ROUTES = [
-  'GET /api/admin/google/status',
-  'GET /api/admin/workspace/status',
-  'GET /api/export',
-  'POST /api/admin/google/revoke',
-  'POST /api/admin/mandates/revoke',
-  'POST /api/admin/owner-sessions/end',
-] as const;
-
-const SOURCE = readFileSync(join(import.meta.dirname, 'http-api.ts'), 'utf-8');
-const REGISTRATION = /this\.(addStatic|addCpAdminRoute)\(\s*(?:'[a-z-]+',\s*)?'([A-Z]+ [^']+)'|parseDynamicRoute\(\s*'[a-z-]+',\s*'([A-Z]+)',\s*'([^']+)'/g;
-/** A reader or writer fixed to the owner, in any spelling the stores accept. */
-const FIXED_OWNER = /kind:\s*['"`]owner['"`]|\bOWNER(?:_[A-Z]+)*\b/;
-
-/** Each route registered in the file with the text of its handler: up to the next registration. */
-function routes(): Array<{ via: string; key: string; body: string }> {
-  const found = [...SOURCE.matchAll(REGISTRATION)];
-  return found.map((m, i) => ({
-    via: m[1] ?? 'parseDynamicRoute',
-    key: m[2] ?? `${m[3]!} ${m[4]!}`,
-    body: SOURCE.slice(m.index, found[i + 1]?.index ?? SOURCE.length),
-  }));
-}
-
-/** The control plane's own routes and its aliases, each with the route whose handler it runs. */
-function cpAdminRoutes(): Array<{ key: string; handler: string }> {
-  const own = routes().filter((r) => r.via === 'addCpAdminRoute').map((r) => ({ key: r.key, handler: r.key }));
-  const aliased = [...SOURCE.matchAll(/\['([A-Z]+ \/api\/[^']+)', '([A-Z]+ \/api\/admin\/[^']+)', [^\]]+\]/g)]
-    .map((m) => ({ key: m[2]!, handler: m[1]! }));
-  return [...own, ...aliased];
-}
-
-/** A handler's text with the text of every private method of the API it calls, one level down. */
-function reach(body: string): string {
-  const helpers = [...new Set([...body.matchAll(/this\.(_\w+)\(/g)].map((m) => m[1]!))];
-  return [body, ...helpers.map((name) => {
-    const at = SOURCE.search(new RegExp(`\\n  (?:private |protected )?(?:async )?${name}\\(`));
-    if (at < 0) return '';
-    const end = SOURCE.indexOf('\n  }\n', at);
-    return SOURCE.slice(at, end < 0 ? SOURCE.length : end);
-  })].join('\n');
-}
+import type { Server } from 'node:http';
+import type Database from 'better-sqlite3';
+import { LynoxHTTPApi } from './http-api.js';
+import { reloadConfig } from '../core/config.js';
+import type { DataStore } from '../core/data-store.js';
+import type { ArtifactStore } from '../core/artifact-store.js';
 
 describe('the control plane\'s admin and stamped data', () => {
-  it('scans every route the control plane reaches, as the list names them', () => {
-    expect(cpAdminRoutes().map((r) => r.key).sort()).toEqual([...CP_ADMIN_ROUTES]);
-    expect(routes().length).toBeGreaterThan(100);
+  // Built at RUNTIME: a key-shaped literal in a fixture is what the commit-time secret scan looks for.
+  const SECRET = `t-${randomBytes(12).toString('hex')}`;
+  const ADMIN = `a-${randomBytes(12).toString('hex')}`;
+  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_HTTP_ADMIN_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE'];
+  const saved: Record<string, string | undefined> = {};
+  /** What only the stamped table and the stamped report hold. */
+  const STAMPED = /shop_report|abcdef12|Sales by product|Shop report/;
+  let api: LynoxHTTPApi;
+  let baseUrl: string;
+  let dir: string;
+
+  const engineOf = (): { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null } =>
+    (api as unknown as { engine: { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null } }).engine;
+  const call = (token: string, method: string, path: string): Promise<Response> => fetch(`${baseUrl}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'x-lynox-cp-request': randomBytes(16).toString('hex') },
+    ...(method === 'GET' ? {} : { body: '{}' }),
   });
 
-  it('reads stamped data with a fixed owner reader on the export only, its helpers included', () => {
-    const bodies = new Map(routes().map((r) => [r.key, r.body]));
-    const fixed = cpAdminRoutes().filter((r) => FIXED_OWNER.test(reach(bodies.get(r.handler) ?? ''))).map((r) => r.key);
-    expect(fixed).toEqual(['GET /api/export']);
-    // Each handler was found: an empty text would pass the line above.
-    for (const r of cpAdminRoutes()) expect(bodies.get(r.handler)?.length ?? 0, r.key).toBeGreaterThan(50);
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-cp-stamped-'));
+    for (const k of ENV) saved[k] = process.env[k];
+    process.env['LYNOX_DATA_DIR'] = dir;
+    process.env['LYNOX_HTTP_SECRET'] = SECRET;
+    process.env['LYNOX_HTTP_ADMIN_SECRET'] = ADMIN;
+    process.env['LYNOX_ALLOW_PLAIN_HTTP'] = 'true';
+    process.env['LYNOX_VAULT_KEY'] = `v-${randomBytes(12).toString('hex')}`;
+    delete process.env['LYNOX_BILLING_TIER'];
+    delete process.env['LYNOX_MANAGED_MODE'];
+    // A stamped report as the stamped root holds it, there before the engine opens its store.
+    const contained = join(dir, 'artifacts-contained');
+    mkdirSync(contained, { recursive: true });
+    writeFileSync(join(contained, 'abcdef12.html'), '# Sales by product');
+    writeFileSync(join(contained, 'index.json'), JSON.stringify([{ id: 'abcdef12', title: 'Shop report', type: 'markdown', version: 1, createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z', threadId: 'shop-chat', stamp: [{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }] }]));
+    reloadConfig();
+    api = new LynoxHTTPApi();
+    await api.init();
+    await api.start(0);
+    const addr = (api as unknown as { server: Server | null }).server?.address();
+    if (addr === null || addr === undefined || typeof addr === 'string') throw new Error('no port');
+    baseUrl = `http://127.0.0.1:${String(addr.port)}`;
+    // Managed from here on: the bearer's scope is read per request, and a managed boot would want
+    // the platform's vault key delivery, which is no part of what is checked here.
+    process.env['LYNOX_BILLING_TIER'] = 'managed';
+
+    const ds = engineOf().getDataStore();
+    if (ds === null) throw new Error('fixture: no data store');
+    ds.createCollection({ name: 'shop_report', scope: { type: 'global', id: '' }, columns: [{ name: 'sku', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'shop_report', records: [{ sku: 'shop_report-1' }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+    (ds as unknown as { db: Database.Database }).db
+      .prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)')
+      .run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }]));
+  }, 120_000);
+
+  afterAll(async () => {
+    try {
+      await api?.shutdown();
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+      reloadConfig();
+    }
   });
 
-  it('counts the control plane\'s admin as a reader without a chat everywhere else', () => {
-    const reader = SOURCE.slice(SOURCE.indexOf('private _stampReaderOf('), SOURCE.indexOf('private _stampReaderOf(') + 300);
-    expect(reader).toContain("isOwnerPrincipal(this._principalOf(req)) ? { kind: 'owner' } : { kind: 'headless' }");
+  it('holds a stamped table and a stamped report the owner reads', async () => {
+    expect(engineOf().getDataStore()?.stampOf('shop_report')).not.toBeNull();
+    expect(engineOf().getArtifactStore()?.stampOf('abcdef12')).not.toBeNull();
+    expect(await (await call(SECRET, 'GET', '/api/artifacts')).text()).toContain('abcdef12');
+    // The admin bearer is the control plane's here: a route not registered for it is refused.
+    expect(await (await call(ADMIN, 'GET', '/api/artifacts')).text()).toContain('The control plane reaches only the routes registered for it');
+  });
+
+  it('answers the control plane with neither on any route it reaches, but the export', async () => {
+    const reached = api.routeStancesForTesting().filter((r) => r.cpAdmin);
+    expect(reached.map((r) => `${r.method} ${r.path}`)).toContain('GET /api/export');
+    expect(reached.length).toBeGreaterThan(1);
+    const leaking: string[] = [];
+    for (const r of reached) {
+      const res = await call(ADMIN, r.method, r.path);
+      const text = await res.text();
+      // Reached: the refusal for a route not registered for the control plane is not what is read here.
+      expect(text, `${r.method} ${r.path}`).not.toContain('The control plane reaches only the routes registered for it');
+      if (STAMPED.test(text)) leaking.push(`${r.method} ${r.path}`);
+      if (r.path === '/api/export') expect(text, 'the export carries the stamped rows').toContain('shop_report-1');
+    }
+    expect(leaking).toEqual(['GET /api/export']);
   });
 });

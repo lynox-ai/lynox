@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -84,16 +84,6 @@ describe('stamped tables on the HTTP routes', () => {
 
   const names = async (res: Response): Promise<string[]> =>
     ((await res.json()) as { collections: Array<{ name: string }> }).collections.map((c) => c.name).sort();
-
-  it('the control plane reaches exactly the routes the stamped-reader scan covers', () => {
-    // Read from the scan's source, not imported: an import would run its tests here a second time.
-    const scan = readFileSync(join(import.meta.dirname, 'http-api-stamp-reader.test.ts'), 'utf-8');
-    const block = /export const CP_ADMIN_ROUTES = \[([^\]]*)\]/.exec(scan)?.[1] ?? '';
-    const listed = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
-    expect(listed.length).toBeGreaterThan(0);
-    const reached = api.routeStancesForTesting().filter((r) => r.cpAdmin).map((r) => `${r.method} ${r.path}`).sort();
-    expect(reached).toEqual(listed);
-  });
 
   it('the owner lists and reads the stamped table', async () => {
     expect(await names(await get('/api/datastore/collections'))).toEqual(['clean_list', 'shop_report']);
