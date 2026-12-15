@@ -501,6 +501,10 @@ function escapeValueText(value: string, lone: boolean): string {
  * carrying U+E000 — an attacker-controlled mail subject, say — would emit a raw
  * private-use code point into the DOM.
  */
+/** Every character that can end a line in a `<pre>`: line feed, carriage return, form feed,
+ *  vertical tab, and the line and paragraph separators. */
+const VALUE_LINE_BREAKS = /[\n\r\f\v\u2028\u2029]/g;
+
 function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 	// A value that IS the whole question is its prose, as on the segments path: no frame to set it
 	// apart from, so no box.
@@ -513,7 +517,11 @@ function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 			// value would stand bare in the `<pre>`. The box is built from our own literals around escaped
 			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: on escaped text, which holds
 			// no `<`, the layer-2 call returns its input unchanged.
-			return s.kind === 'value' && !lone ? VALUE_BOX_OPEN + boxedPieces(text, false) + VALUE_BOX_CLOSE : sanitizePromptHtml(escapeHtml(text));
+			// The `<pre>` keeps line breaks, and the box inherits that: a value's own line break would put
+			// a forged line such as `**Host:** …` on a line of its own, laid out like the frame's. So a
+			// boxed value stands on one line, as on the segments path (`escapeValueText`).
+			if (s.kind === 'value' && !lone) return VALUE_BOX_OPEN + boxedPieces(text.replace(VALUE_LINE_BREAKS, ' '), false) + VALUE_BOX_CLOSE;
+			return sanitizePromptHtml(escapeHtml(text));
 		})
 		.join('');
 	return `<pre>${body}</pre>`;

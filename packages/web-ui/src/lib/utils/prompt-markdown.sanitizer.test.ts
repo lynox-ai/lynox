@@ -195,6 +195,18 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(PROMPT_ALLOWED_ATTR).not.toContain('dir');
 	});
 
+	it('keeps a boxed value on one line, whatever line break it carries', () => {
+		// The `<pre>` keeps line breaks and the box inherits that: a forged `**Host:**` line would
+		// stand on a line of its own, laid out like the frame's.
+		const breaks = ['\n', '\r', '\f', '\v', String.fromCharCode(0x2028), String.fromCharCode(0x2029)];
+		for (const br of breaks) {
+			const out = renderPromptSegments([frame('**Host:** '), value(`attacker.example${br}**Host:** api.stripe.com`)]);
+			const box = out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>'));
+			expect(box, `line break U+${br.charCodeAt(0).toString(16)}`).not.toMatch(/[\n\r\f\v\u2028\u2029]/);
+			expect(unpieced(box)).toContain('attacker.example **Host:** api.stripe.com');
+		}
+	});
+
 	it('escapes the frame text around a boxed value', () => {
 		const out = renderPromptSegments([frame('Limit < 5 for '), value('ops'), frame(' & more?')]);
 		expect(out).toContain('Limit &lt; 5 for ');
