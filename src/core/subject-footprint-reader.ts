@@ -4,6 +4,7 @@ import type { MemoryGraphStore } from './memory-graph-store.js';
 import type { ThreadStore, ThreadRecord } from './thread-store.js';
 import type { TaskStore } from './task-store.js';
 import type { TaskRecord } from '../types/index.js';
+import type { StampReader } from './stamp-read-rule.js';
 
 /**
  * Record-on-Spine R2b — the re-leveled subject-FOOTPRINT read. NOT a new primitive
@@ -107,13 +108,13 @@ export class SubjectFootprintReader {
    * is an on-demand read, so the caller (a UI route) surfaces them rather than
    * silently returning a partial footprint.
    */
-  getFootprint(subjectId: string, opts?: { limit?: number | undefined }): SubjectFootprint | null {
+  getFootprint(subjectId: string, opts: { limit?: number | undefined; reader: StampReader }): SubjectFootprint | null {
     const subject = this.subjects.getSubject(subjectId);
     if (!subject) return null;
 
-    const limit = Math.max(1, Math.min(opts?.limit ?? DEFAULT_LIMIT, MAX_LIMIT));
+    const limit = Math.max(1, Math.min(opts.limit ?? DEFAULT_LIMIT, MAX_LIMIT));
 
-    const rec = this.dataStore.getRecordsForSubject(subjectId, { limit });
+    const rec = this.dataStore.getRecordsForSubject(subjectId, { limit, reader: opts.reader });
     const threadRows = this.threads.listBySubjectId(subjectId, limit);
     // Direct mentions only — the honest "about THIS subject". `relatedMemoriesViaSubjects`
     // surfaces a NEIGHBOUR's memories (a relationship hop), which is not this subject's

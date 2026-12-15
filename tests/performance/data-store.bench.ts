@@ -91,7 +91,7 @@ describe('DataStore — collection lifecycle', () => {
   });
 
   bench('listCollections (13+ collections)', () => {
-    ds.listCollections();
+    ds.listCollections({ kind: 'owner' });
   });
 });
 
@@ -126,11 +126,11 @@ describe('DataStore — insert', () => {
 
 describe('DataStore — query', () => {
   bench('query without filter (1000 rows)', () => {
-    ds.queryRecords({ collection: 'query_bench', limit: 50 });
+    ds.queryRecords({ reader: { kind: 'owner' }, collection: 'query_bench', limit: 50 });
   });
 
   bench('query with $eq filter', () => {
-    ds.queryRecords({
+    ds.queryRecords({ reader: { kind: 'owner' },
       collection: 'query_bench',
       filter: { category: { $eq: 'beta' } },
       limit: 50,
@@ -138,7 +138,7 @@ describe('DataStore — query', () => {
   });
 
   bench('query with compound $and filter', () => {
-    ds.queryRecords({
+    ds.queryRecords({ reader: { kind: 'owner' },
       collection: 'query_bench',
       filter: {
         $and: [
@@ -151,7 +151,7 @@ describe('DataStore — query', () => {
   });
 
   bench('query with sort', () => {
-    ds.queryRecords({
+    ds.queryRecords({ reader: { kind: 'owner' },
       collection: 'query_bench',
       sort: [{ column: 'value', direction: 'desc' }],
       limit: 20,
@@ -159,7 +159,7 @@ describe('DataStore — query', () => {
   });
 
   bench('query with aggregation (avg)', () => {
-    ds.queryRecords({
+    ds.queryRecords({ reader: { kind: 'owner' },
       collection: 'query_bench',
       aggregate: {
         groupBy: ['category'],
