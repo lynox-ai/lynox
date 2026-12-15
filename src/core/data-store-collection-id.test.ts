@@ -55,8 +55,8 @@ describe('DataStore collection id', () => {
     it('gives each created table its own id and names it by collectionIdOf', () => {
       ds = new DataStore(path);
       expect(ds.hasCollectionIdColumn()).toBe(true);
-      ds.createCollection({ name: 'projekt_geheim', scope: SCOPE, columns: COLS });
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'projekt_geheim', scope: SCOPE, columns: COLS }, { kind: 'owner' });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       const a = ds.collectionIdOf('projekt_geheim');
       const b = ds.collectionIdOf('leads');
       expect(a).toMatch(ID);
@@ -67,24 +67,24 @@ describe('DataStore collection id', () => {
 
     it('writes exactly the id it is given', () => {
       ds = new DataStore(path);
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS, collectionId: 'dsc_00000000000000aa' });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS, collectionId: 'dsc_00000000000000aa' }, { kind: 'owner' });
       expect(ds.collectionIdOf('leads')).toBe('dsc_00000000000000aa');
     });
 
     it('a table dropped and created again under the same name is another table with another id', () => {
       ds = new DataStore(path);
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       const first = ds.collectionIdOf('leads');
-      ds.dropCollection('leads');
+      ds.dropCollection('leads', { kind: 'owner' });
       expect(ds.collectionIdOf('leads')).toBeUndefined();
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       expect(ds.collectionIdOf('leads')).toMatch(ID);
       expect(ds.collectionIdOf('leads')).not.toBe(first);
     });
 
     it('names no id for a table whose id is NULL or empty: never the word "null"', () => {
       ds = new DataStore(path);
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       db(ds).prepare("UPDATE ds_collections SET collection_id = NULL WHERE name = 'leads'").run();
       expect(ds.collectionIdOf('leads')).toBeUndefined();
       db(ds).prepare("UPDATE ds_collections SET collection_id = '' WHERE name = 'leads'").run();
@@ -93,7 +93,7 @@ describe('DataStore collection id', () => {
 
     it('a failure that is not the missing column is thrown, not read as "no id"', () => {
       ds = new DataStore(path);
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       const real = db(ds).prepare.bind(db(ds));
       vi.spyOn(db(ds), 'prepare').mockImplementation(((sql: string) => {
         if (sql.startsWith('SELECT collection_id FROM ds_collections')) throw new Error('disk I/O error');
@@ -109,7 +109,7 @@ describe('DataStore collection id', () => {
       ds = new DataStore(path);
       expect(ds.hasCollectionIdColumn()).toBe(false);
       expect(ds.collectionIdOf('old')).toBeUndefined();
-      ds.createCollection({ name: 'fresh', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'fresh', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       expect(ds.listCollections().map(c => c.name)).toContain('fresh');
       expect(ds.hasCollectionIdColumn()).toBe(false);
     });
@@ -117,7 +117,7 @@ describe('DataStore collection id', () => {
     it('a table asked to carry a given id is not created at all when the column is missing', () => {
       legacyFile(path, []);
       ds = new DataStore(path);
-      expect(() => ds!.createCollection({ name: 'leads', scope: SCOPE, columns: COLS, collectionId: 'dsc_00000000000000aa' })).toThrow(/collection_id/);
+      expect(() => ds!.createCollection({ name: 'leads', scope: SCOPE, columns: COLS, collectionId: 'dsc_00000000000000aa' }, { kind: 'owner' })).toThrow(/collection_id/);
       expect(ds.listCollections().map(c => c.name)).not.toContain('leads');
       expect(db(ds).prepare("SELECT name FROM sqlite_master WHERE name = 'ds_leads'").get()).toBeUndefined();
     });
@@ -137,7 +137,7 @@ describe('DataStore collection id', () => {
 
     it('a table without an id on a migrated file (written by an older build) gets one at the next boot', () => {
       ds = new DataStore(path);
-      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       db(ds).prepare("UPDATE ds_collections SET collection_id = NULL WHERE name = 'leads'").run();
       expect(ds.ensureCollectionIds().assigned).toBe(1);
       expect(ds.collectionIdOf('leads')).toMatch(ID);
@@ -201,14 +201,14 @@ describe('DataStore collection id', () => {
       expect(ds.hasCollectionIdColumn()).toBe(false);
       other = new DataStore(path);
       other.ensureCollectionIds();
-      ds.createCollection({ name: 'later', scope: SCOPE, columns: COLS });
+      ds.createCollection({ name: 'later', scope: SCOPE, columns: COLS }, { kind: 'owner' });
       expect(ds.collectionIdOf('later')).toMatch(ID);
     });
 
     it('creating without an id survives a failing column check: the table is created, without an id', () => {
       ds = new DataStore(path);
       vi.spyOn(ds, 'hasCollectionIdColumn').mockImplementation(() => { throw new Error('disk I/O error'); });
-      expect(() => ds!.createCollection({ name: 'leads', scope: SCOPE, columns: COLS })).not.toThrow();
+      expect(() => ds!.createCollection({ name: 'leads', scope: SCOPE, columns: COLS }, { kind: 'owner' })).not.toThrow();
       vi.restoreAllMocks();
       expect(ds.listCollections().map(c => c.name)).toContain('leads');
       expect(ds.collectionIdOf('leads')).toBeUndefined();

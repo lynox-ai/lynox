@@ -6,6 +6,18 @@ import { NAME_DEDUPED_SUBJECT_KINDS } from '../../core/subject-store.js';
 import { compose, engineText, renderFence } from '../../core/data-boundary.js';
 import { newCollectionId, rowStampOf } from '../../core/data-store.js';
 import { ifCounts, ifRemovedIds, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
+import type { StampAccess } from '../../core/containment.js';
+import type { IAgent } from '../../types/index.js';
+import { chatThreadOf } from './private-thread.js';
+
+/**
+ * Who writes, for the store's rule on stamped tables: the chat the agent runs for (its own, or
+ * the chat a child agent or a workflow step runs for), or no chat at all.
+ */
+export function dataStoreWriterOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId'>): StampAccess {
+  const threadId = chatThreadOf(agent);
+  return threadId === undefined || threadId === '' ? { kind: 'headless' } : { kind: 'chat', threadId };
+}
 
 // DataStore accessed via agent.toolContext.dataStore
 
@@ -105,7 +117,7 @@ export const dataStoreCreateTool: ToolEntry<CreateInput> = {
           columns,
           uniqueKey: input.unique_key,
           collectionId,
-        }), ifReturned);
+        }, dataStoreWriterOf(agent)), ifReturned);
 
         // Publish for Knowledge Graph bridge (collection registration)
         channels.dataStoreInsert.publish({
@@ -166,7 +178,7 @@ export const dataStoreInsertTool: ToolEntry<InsertInput> = {
           collection: input.collection,
           records: input.records,
           stamp: rowStampOf(agent),
-        }), ifCounts);
+        }, dataStoreWriterOf(agent)), ifCounts);
 
         // Publish for Knowledge Graph bridge (entity extraction from records)
         if (result.inserted > 0 || result.updated > 0) {
@@ -450,7 +462,7 @@ export const dataStoreDeleteTool: ToolEntry<DeleteInput> = {
         const { deleted } = w.run('delete', () => storeRef.deleteRecordsReturningIds({
           collection: input.collection,
           filter: input.filter,
-        }), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids }));
+        }, dataStoreWriterOf(agent)), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids }));
 
         if (deleted > 0) {
           channels.dataStoreInsert.publish({
@@ -497,7 +509,7 @@ export const dataStoreDropTool: ToolEntry<DropInput> = {
 
     try {
       return withInstanceWrite(agent, { site: 'data_store_drop#delete', kind: 'delete', store: 'data_store', target: () => [['collection', storeRef.collectionIdOf(input.collection)]], main: ['drop'] }, (w) => {
-        const dropped = w.run('drop', () => storeRef.dropCollection(input.collection), ifTrue);
+        const dropped = w.run('drop', () => storeRef.dropCollection(input.collection, dataStoreWriterOf(agent)), ifTrue);
         if (dropped) {
           channels.dataStoreInsert.publish({
             event: 'collection_dropped',

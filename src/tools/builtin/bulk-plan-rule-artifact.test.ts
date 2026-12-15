@@ -88,17 +88,17 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
   it('carries the text and its source on every form that takes a judge: a data-store run and a run from a collection to a host', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
     const source = { artifact: saved.id, version: saved.version, sha256: sha(RULE_TEXT), title: 'Regeln' };
-    data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] });
-    data.insertRecords({ collection: 'products', records: [{ sku: 'A', title: 'old' }], stamp: TEST_STAMP });
-    data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] });
-    data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP });
+    data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
+    data.insertRecords({ collection: 'products', records: [{ sku: 'A', title: 'old' }], stamp: TEST_STAMP }, { kind: 'owner' });
+    data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] }, { kind: 'owner' });
+    data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP }, { kind: 'owner' });
     const toStore = await bulkPlanAnswer({
       target_system: 'data_store', target_collection: 'products', source_collection: 'staged',
       judge: { rule_artifact: saved.id, schema: { title: { type: 'string', maxLength: 70 } } },
     } as unknown as Parameters<typeof bulkPlanTool.handler>[0], agent());
     const a = ledger.getJudgeRuleForOwner(runId(toStore))!;
     expect([a.rule, a.source]).toEqual([RULE_TEXT, source]);
-    data.insertRecords({ collection: 'staged', records: [{ target: '/products/1' }], stamp: TEST_STAMP });
+    data.insertRecords({ collection: 'staged', records: [{ target: '/products/1' }], stamp: TEST_STAMP }, { kind: 'owner' });
     const toHost = await bulkPlanAnswer({
       target_system: 'http', target_host: 'api.example.com', source_collection: 'staged',
       judge: { rule_artifact: saved.id, schema: { title: { type: 'string', maxLength: 70 } } },
@@ -109,9 +109,9 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
 
   it('a data-store run whose rule is read from an artifact records unknown in the run\'s stamp beside the conversation\'s grants; a typed rule does not', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
-    data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] });
-    data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] });
-    data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: { ...TEST_STAMP, grants: ['gS'] } });
+    data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
+    data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] }, { kind: 'owner' });
+    data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: { ...TEST_STAMP, grants: ['gS'] } }, { kind: 'owner' });
     const withGrants = { ...agent(), conversationGrants: { members: () => ['gA'] } } as unknown as IAgent;
     const planWith = async (judge: Record<string, unknown>): Promise<unknown> => {
       const out = await bulkPlanAnswer({
@@ -126,9 +126,9 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
 
   it('a data-store run whose rule is read from an artifact is marked as carrying outside content; one with a typed rule, from a clean turn and clean rows, is not', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
-    data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] });
-    data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] });
-    data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP });
+    data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
+    data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] }, { kind: 'owner' });
+    data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP }, { kind: 'owner' });
     const planWith = async (judge: Record<string, unknown>): Promise<number | null> => {
       const out = await bulkPlanAnswer({
         target_system: 'data_store', target_collection: 'products', source_collection: 'staged',

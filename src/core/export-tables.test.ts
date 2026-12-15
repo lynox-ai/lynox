@@ -93,7 +93,7 @@ describe('the export decides every store and every table', () => {
     const { dir, tables } = migratedStores();
     try {
       const store = new DataStore(join(dir, 'datastore.db'));
-      store.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] });
+      store.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
       store.close();
       const names = [...tables('datastore.db').keys()].sort();
       expect(names).toEqual([DATASTORE_EXPORT.registry, `${DATASTORE_EXPORT.tablePrefix}leads`]);

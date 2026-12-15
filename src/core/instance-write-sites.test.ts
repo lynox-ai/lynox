@@ -376,8 +376,8 @@ describe('the steps of each write site against the source', () => {
 
   it('flags a set-removing step that names nothing, outside the legacy memory tools (planted)', () => {
     const planted = ts.createSourceFile('planted.ts', `
-      withInstanceWrite(a, { site: 'x#g', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p), ifRemovedIds); });
-      withInstanceWrite(a, { site: 'x#h', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids })); });
+      withInstanceWrite(a, { site: 'x#g', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p, { kind: 'owner' }), ifRemovedIds); });
+      withInstanceWrite(a, { site: 'x#h', kind: 'delete', store: 'data_store', main: ['d'] }, (w) => { w.run('d', () => s.deleteRecordsReturningIds(p, { kind: 'owner' }), ifRemovedIds, (v) => ({ noun: 'records', ids: v.ids })); });
       withInstanceWrite(a, { site: 'memory_delete#delete', kind: 'delete', store: 'memory', main: ['d'] }, (w) => { w.run('d', () => m.deleteScoped(n, p, r), ifPositive); });
     `, ts.ScriptTarget.Latest, true);
     expect(unnamedSets(stepUsesOf(planted)).map(s => s.split(' ').slice(1).join(' '))).toEqual(['x#g step=d']);

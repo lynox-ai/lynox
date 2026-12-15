@@ -17703,7 +17703,7 @@ export class LynoxHTTPApi {
             // store had failed. The same holds for the secret names below.
             let collections: ReturnType<typeof ds.listCollections> = [];
             attempt('datastore#list', () => { collections = ds.listCollections(); });
-            attemptEach('datastore', collections, col => { ds.dropCollection(col.name); }, col => col.name);
+            attemptEach('datastore', collections, col => { ds.dropCollection(col.name, { kind: 'owner' }); }, col => col.name);
           } finally {
             // In a `finally`, and the position IS the fix rather than a detail of it:
             // anything holding a cached view of those collections is now wrong, and

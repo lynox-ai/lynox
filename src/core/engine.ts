@@ -155,7 +155,7 @@ import {
   knowledgeMask,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
-import { DataStore } from './data-store.js';
+import { DataStore, datastoreStampedSink } from './data-store.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
@@ -2341,6 +2341,11 @@ export class Engine {
     try {
       this._dataStore = new DataStore();
       this._toolContext.dataStore = this._dataStore;
+      // The rule on stamped tables asks, at each write, whether the writing chat is contained.
+      this._dataStore.setStampGate({
+        containment: () => this._toolContext.containment ?? null,
+        threadStore: () => this._threadStore,
+      });
       // Drop empty CRM-shaped collections (`contacts` / `deals` / `interactions`
       // …) that are not in the CRM's current shape: the ones older agent sessions
       // left behind, which duplicate the dedicated CRM tab in the UI, and empty CRM
@@ -3324,6 +3329,8 @@ export class Engine {
         triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
         bulkLedger: () => this._bulkLedgerIfOn,
       });
+      // Tables a contained chat wrote, stamped with its store connections.
+      this._containedSinks.register(datastoreStampedSink(() => this._dataStore));
     }
     return this._containedSinks;
   }

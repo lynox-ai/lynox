@@ -1173,7 +1173,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
 
   it('a table whose id is NULL (created by an older build on a migrated file) is named by the kind only, never "null"', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     (store['db'] as Database.Database).prepare("UPDATE ds_collections SET collection_id = NULL WHERE name = 'leads'").run();
     const r = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(r.db)[0]).toBe('data_store');
@@ -1199,7 +1199,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
 
   it('a table id that cannot be read for another reason refuses the write instead of recording it without saying where', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     const db = store['db'] as Database.Database;
     const real = db.prepare.bind(db);
     vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
