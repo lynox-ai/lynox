@@ -454,8 +454,8 @@ export class Containment {
    *
    * The erased host closes the connection whatever still runs: a workflow step or a spawned agent
    * the run stopper does not see cannot be attached again, since the erased host never reads as
-   * held. A second call writes nothing and answers 0 once no chat run is live in a thread that
-   * holds the connection. The run check covers threads already closed at the erased host too: while
+   * held. With the run stopper present and no chat run live in a thread that holds the connection,
+   * a second call writes nothing and answers 0. The run check covers threads already closed at the erased host too: while
    * a chat runs in one, a second call answers `agent_running`, and with `force` it aborts that run.
    */
   async scrubStoreHost(connection: ContainedConnection, opts: { readonly force?: boolean; readonly waitBoundMs?: number } = {}): Promise<ScrubStoreHostResult> {
