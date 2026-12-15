@@ -334,7 +334,8 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
 	// A run holding a store chat's data whose target or connections the lock refuses: going on meets
 	// the same refusal.
 	'containedTarget',
-	// A data-store run whose table was removed and created again: going on meets the same table.
+	// A data-store run whose table is not the one it was planned on (removed and created again, or
+	// holding data a store chat read): going on meets the same table.
 	'targetCollectionChanged',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
