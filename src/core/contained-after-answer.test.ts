@@ -3,7 +3,8 @@
  * (`agent.ts › promptUser`, `call-connection.ts › heldIfContainedSince`): the answer reads as
  * dismissed, nothing is written, and the call is answered with the containment's refusal. Driven
  * on a real `Agent` with real tools (`_executeOneInner`), and for `http_request` once more at its
- * own handler, whose check right before the request goes out holds without the agent's slot.
+ * own handler, in a slot like the agent's but without the agent's answer wrapper, where the
+ * check right before the request goes out holds alone.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -353,7 +354,7 @@ describe('ask_user: the chat is contained while its question is open', () => {
   });
 });
 
-// ── http_request at its own handler, with no agent slot ─────────────────────
+// ── http_request at its own handler, without the agent's answer wrapper ─────
 
 describe('http_request in a contained chat, at the handler alone', () => {
   const TOKEN = 'shpat-store-value';
@@ -466,6 +467,52 @@ describe('http_request in a contained chat, at the handler alone', () => {
     const out = await send(OTHER_SERVICE_POST, false);
     expect(asked).toBe(1);
     expect(otherServiceSends(), out).toEqual([{ url: OTHER_SERVICE_POST.url, method: 'POST' }]);
+  });
+
+  /** The real agent over the same store: its answer wrapper and its slot decide, with the
+   *  containment the call's own store request causes. */
+  function storeAgent(containOther: boolean): { agent: Agent; asked: Asked[]; events: Array<Record<string, unknown>> } {
+    const agent = new Agent({
+      name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools: [httpRequestTool as unknown as ToolEntry], toolContext: ctx,
+      secretStore: {
+        resolve: (n: string) => (n === accessTokenKey('shop-a') ? TOKEN : null),
+        containsSecret: () => false,
+        maskSecrets: (t: string) => t,
+        listNames: () => [accessTokenKey('shop-a')],
+        hasConsent: () => true,
+        resolveSecretRefs: (x: unknown) => x,
+        extractSecretNames: () => [],
+      } as never,
+    });
+    agent.currentThreadId = CHAT;
+    const asked: Asked[] = [];
+    agent.promptUser = vi.fn(async (question: unknown, _options?: string[], meta?: PromptMeta) => {
+      const inCall = currentCallSignal() !== undefined;
+      asked.push({ inCall, consent: meta?.consent, question: flattenPrompt(question as never) });
+      if (inCall && containOther) containment.contain({ kind: 'thread', id: CHAT }, { kind: 'api', connectionId: 'shop-b' }, 'other.myshopify.com');
+      return inCall ? GUARD_YES : 'allow';
+    }) as never;
+    const events: Array<Record<string, unknown>> = [];
+    agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    return { agent, asked, events };
+  }
+
+  it('through the agent, sends a write to the store from a clean chat once: the containment its own request causes does not hold it', async () => {
+    const { agent, asked, events } = storeAgent(false);
+    const r = await dispatch(agent, 'http_request', STORE_WRITE);
+    expect(asked.filter((a) => a.inCall)).toHaveLength(1);
+    expect(containment.isContained({ threadId: CHAT })).toBe(true);
+    expect(r.is_error, String(r.content)).not.toBe(true);
+    expect(sent.map((s) => [s.url, s.method])).toEqual([[STORE_WRITE.url, 'PUT']]);
+    expect(resultEvents(events).some((e) => 'contained' in e)).toBe(false);
+  });
+
+  it('through the agent, holds the same write when another store connection contains the chat during its question, and sends nothing', async () => {
+    const { agent, asked, events } = storeAgent(true);
+    const r = await dispatch(agent, 'http_request', STORE_WRITE);
+    expect(asked.filter((a) => a.inCall)).toHaveLength(1);
+    expectHeld(r, events, 'http_request', STORE_WRITE);
+    expect(sent).toEqual([]);
   });
 
   it('sends the same POST from a chat that is not contained (control)', async () => {

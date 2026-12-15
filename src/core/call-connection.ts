@@ -324,8 +324,6 @@ export function joinCallSignal(signal: AbortSignal): AbortSignal {
   return call === undefined ? signal : AbortSignal.any([signal, call]);
 }
 
-/** Count `answer` as a question the current call waits on until it settles; outside a slot it
- *  is returned as is. */
 /**
  * The answer to a question the current call raised, unless the chat became contained while it
  * was open and may no longer make this call: then `no` instead, and the call is marked, so the
@@ -358,12 +356,19 @@ export function noteOwnContainment(connection: ContainedConnection): void {
   if (slot) (slot.ownContainment ??= []).push({ kind: connection.kind, connectionId: connection.connectionId });
 }
 
+/** Whether an answer to the current call was turned into a no for its chat's containment. */
+export function currentCallHeldByContainment(): boolean {
+  return slotStorage.getStore()?.heldByContainment !== undefined;
+}
+
 /** Whether the current call's chat is contained by something other than the call itself;
  *  undefined outside a call the agent dispatched. */
 export function currentCallContainedBeyondOwn(): boolean | undefined {
   return slotStorage.getStore()?.containedBeyondOwn?.();
 }
 
+/** Count `answer` as a question the current call waits on until it settles; outside a slot it
+ *  is returned as is. */
 export function trackCallAnswer<T>(answer: Promise<T>): Promise<T> {
   const slot = slotStorage.getStore();
   if (!slot) return answer;

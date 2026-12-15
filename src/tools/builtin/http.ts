@@ -44,7 +44,7 @@ import type { HtmlExtractResult } from '../../core/html-extract.js';
 import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
-import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, type CallApiCost } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
@@ -4247,9 +4247,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               if (!tickets) { tickets = new Map(); approvedInBatch.set(batch, tickets); }
               tickets.set(key, (tickets.get(key) ?? 0) + twins);
             }
-            // A question withdrawn because this call timed out was answered by no one: it does not
-            // stand as the user's denial for the rest of the batch.
-            const withdrawn = answer === '__dismissed__' && currentCallSignal()?.aborted === true;
+            // A question withdrawn because this call timed out was answered by no one, and an answer
+            // the engine turned into a no because the chat became contained meanwhile is not the
+            // user's (`heldIfContainedSince`): neither stands as the user's denial for the rest of the batch.
+            const withdrawn = answer === '__dismissed__' && (currentCallSignal()?.aborted === true || currentCallHeldByContainment());
             if (remembers && !allowed && !withdrawn && batch !== undefined) {
               let denied = deniedInBatch.get(batch);
               if (!denied) { denied = new Set(); deniedInBatch.set(batch, denied); }
@@ -4263,6 +4264,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         }
         const outcome = await pending;
         if (outcome !== 'allow') {
+          // A no the chat's containment made, not the user: this call is refused for that, with its
+          // reason, also when it only awaited a twin's question.
+          refuseIfContainedAtSend(input, method, headers, repairedBody?.body ?? input.body);
           blockedVerbatim(consentRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()} denied by user.${effectHeld}`));
         }
         // Outside a batch, and for a write asked every time, the answer covers this call alone.

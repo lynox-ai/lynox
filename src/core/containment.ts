@@ -1139,7 +1139,7 @@ export const CONTAINED_WRITE_REFUSAL =
  * answer: the user may have said yes, and nothing was done all the same.
  */
 export const CONTAINED_AFTER_ANSWER =
-  'Not done, whatever the user answered: while the question was open, this chat read data through a store connection.';
+  'Even if the user said yes, this call was not carried out: the reason below arose while the question was open. Tell the user that their answer did not carry it out.';
 
 /**
  * The answer `tools/builtin/http.ts` gives when it refuses a contained store write the dispatch
