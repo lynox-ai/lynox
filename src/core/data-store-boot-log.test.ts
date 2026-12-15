@@ -57,8 +57,8 @@ describe('Engine boot — DataStore lines in the container log', () => {
     dirs.push(dir);
     const ds = new DataStore(join(dir, 'datastore.db'));
     const db = ds['db'] as Database.Database;
-    ds.createCollection({ name: 'first_kunde', scope: SCOPE, columns: COLS });
-    ds.createCollection({ name: 'twin_kunde', scope: SCOPE, columns: COLS });
+    ds.createCollection({ name: 'first_kunde', scope: SCOPE, columns: COLS }, { kind: 'owner' });
+    ds.createCollection({ name: 'twin_kunde', scope: SCOPE, columns: COLS }, { kind: 'owner' });
     db.exec('DROP INDEX IF EXISTS idx_ds_collections_collection_id');
     db.prepare("UPDATE ds_collections SET collection_id = (SELECT collection_id FROM ds_collections WHERE name = 'first_kunde') WHERE name = 'twin_kunde'").run();
     const listed = db.prepare("INSERT INTO ds_collections (name, scope_type, scope_id, schema_json, unique_key, record_count, created_at, updated_at) VALUES (?, 'global', '', ?, NULL, 0, 'x', 'x')");

@@ -234,14 +234,14 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     const canon = subs.createSubject({ kind: 'person', name: 'Dr. Ada Lovelace' });
     // A datastore.db carrying a subject cell = dup (the Record-on-spine follow-through target).
     const ds = new DataStore(join(dir, 'datastore.db'));
-    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP });
+    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP }, { kind: 'owner' });
     ds.close();
 
     const r = doMerge(engine, dir, dup, canon);
     expect(r.ok && r.dataStoreRows).toBe(1);
     const ds2 = new DataStore(join(dir, 'datastore.db'));
-    expect(ds2.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(canon);
+    expect(ds2.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(canon);
     ds2.close();
 
     if (!r.ok) return;
@@ -249,7 +249,7 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     expect(file.dataStore).toHaveLength(1);
     rollbackMergeFile(engine, dir, file);
     const ds3 = new DataStore(join(dir, 'datastore.db'));
-    expect(ds3.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(dup);   // reversed
+    expect(ds3.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(dup);   // reversed
     ds3.close();
   });
 });

@@ -354,13 +354,13 @@ describe('subjects_merge tool (PR-C3)', () => {
 
   it('repoints datastore cells and reports them (singular) after a confirmed merge', async () => {
     const ds = new DataStore(join(dir, 'ds.db'));
-    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: dupId }], stamp: TEST_STAMP });
+    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: dupId }], stamp: TEST_STAMP }, { kind: 'owner' });
     const agent = makeAgent('merge');
     agent.toolContext.dataStore = ds;
     const res = await subjectsMergeTool.handler({ duplicate: 'Ada', canonical: 'Dr. Ada Lovelace' }, agent);
     expect(res).toContain('1 record cell repointed');
-    expect(ds.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(canonId);
+    expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(canonId);
     ds.close();
   });
 

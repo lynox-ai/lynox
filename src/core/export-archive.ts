@@ -2,6 +2,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
+import { classifyStamp } from './data-store.js';
 import { DATASTORE_EXPORT, DIR_JSON_STRIP, EXPORT_TABLES, type ExportedStore, type ExportTable } from './export-tables.js';
 import { readSlot, type HeldSlot } from './export-slot.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
@@ -292,14 +293,39 @@ async function exportStore(
   const db = new Database(snap, { readonly: true });
   try {
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(r => r.name).filter(n => !isMigrationTemp(n));
-    let carry: (name: string) => { decision: ExportTable | null } | { why: string } | null;
+    let carry: (name: string) => { decision: ExportTable | null } | { why: string } | { count: true } | null;
+    /** A row of a carried table that is left out: the registry row of a stamped table. */
+    let leaveOut: (table: string, row: Record<string, unknown>) => boolean = () => false;
     if (store === 'datastore.db') {
       const registered = names.includes(DATASTORE_EXPORT.registry)
         ? new Set((db.prepare(`SELECT name FROM "${DATASTORE_EXPORT.registry}"`).all() as Array<{ name: string }>).map(r => String(r.name)))
         : new Set<string>();
+      // Every table with a stamp row, readable or not, is left out (the read rule's owner-only
+      // data, `stamp-read-rule.ts`): it goes with its store connection, and an export would outlast it.
+      // Classified as the store does (`classifyStamp`): a CRM table with a stamp row is `corrupt`
+      // and named with its own reason. Its rows are the owner's to read in lynox; the erasure of a
+      // store connection drops it when its stamp is unreadable or names that connection, as for any
+      // table (`dropStampedFor`).
+      const stamped = new Map<string, 'stamped' | 'corrupt'>();
+      if (names.includes('collection_stamps')) {
+        for (const r of db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>) {
+          const name = String(r.collection);
+          stamped.set(name, classifyStamp(name, 'stamped') === 'corrupt' ? 'corrupt' : 'stamped');
+        }
+      }
+      leaveOut = (table, row) => table === DATASTORE_EXPORT.registry && stamped.has(String(row['name']));
       carry = (name) => {
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
-        if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
+        const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
+        if (why !== undefined) return { why };
+        if (name.startsWith(DATASTORE_EXPORT.tablePrefix)) {
+          // Before the registry: a stamped table without its registry row (a damaged datastore)
+          // is counted too, never listed as undecided by name.
+          const kind = stamped.get(name.slice(DATASTORE_EXPORT.tablePrefix.length));
+          // A stamped table's name can come from what its chat read, so it is counted, not named.
+          if (kind !== undefined) return kind === 'corrupt' ? { why: DATASTORE_EXPORT.corrupt } : { count: true };
+          if (registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
+        }
         return null;
       };
     } else {
@@ -313,9 +339,11 @@ async function exportStore(
       };
     }
     const key = keyFor(store, opts.keys);
+    let counted = 0;
     for (const name of names) {
       const c = carry(name);
       if (c === null) { undecided.push(name); continue; }
+      if ('count' in c) { counted++; continue; }
       if ('why' in c) { notIncluded.push({ table: name, why: c.why }); continue; }
       const file = `stores/${store}/${name}.jsonl`;
       const partPath = join(dir, `part-${tables.length}.jsonl`);
@@ -324,6 +352,7 @@ async function exportStore(
       let rows = 0;
       try {
         for (const row of db.prepare(`SELECT * FROM "${name.replace(/"/g, '""')}"`).iterate() as Iterable<Record<string, unknown>>) {
+          if (leaveOut(name, row)) continue;
           w.line(JSON.stringify(exportRow(row, c.decision, key, opts.guard, counts)));
           rows++;
           if (rows % 1000 === 0) await turn();
@@ -334,6 +363,7 @@ async function exportStore(
       await moveIntoTar(tar, file, partPath, mtime, dir);
       tables.push({ table: name, file, rows, ...counts });
     }
+    if (counted > 0) notIncluded.push({ table: `${DATASTORE_EXPORT.tablePrefix}* (${counted} ${counted === 1 ? 'table' : 'tables'})`, why: counted === 1 ? DATASTORE_EXPORT.stamped : DATASTORE_EXPORT.stampedMany });
   } finally {
     db.close();
     rmSync(snap, { force: true });
@@ -482,7 +512,7 @@ export function renderReadme(isolation: ShellIsolation, provisioned = false): st
   lines.push('YOUR DATA FROM LYNOX');
   lines.push('');
   lines.push('This archive is a copy of the data this lynox installation holds for you. A few parts are left out;');
-  lines.push('manifest.json lists each one under "not_included", with the reason.');
+  lines.push('manifest.json lists them under "not_included", with the reason.');
   lines.push('The quick JSON export in your account is a smaller summary; this archive holds much more.');
   lines.push('');
   lines.push('How to read it:');

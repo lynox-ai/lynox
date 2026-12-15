@@ -47,7 +47,7 @@ import { createToolContext, type ToolContext } from '../../core/tool-context.js'
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { attachStoredCredential, httpRequestTool, storeAttachRefusal } from './http.js';
-import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED } from '../../core/shopify-host.js';
+import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION } from '../../core/shopify-host.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
 
 const ORIGIN = 'https://acme.myshopify.com';
@@ -154,6 +154,8 @@ async function request(a: never, headers: Record<string, string> = {}): Promise<
   }
 }
 
+const hostRows = (): { container_kind: string; container_id: string; connection_id: string; host: string }[] =>
+  engineDb.getDb().prepare('SELECT container_kind, container_id, connection_id, host FROM contained_store_host ORDER BY container_kind, container_id, connection_id, host').all() as never;
 const containedRows = (): { container_kind: string; container_id: string; kind: string; connection_id: string }[] =>
   engineDb.getDb().prepare('SELECT container_kind, container_id, kind, connection_id FROM contained').all() as never;
 
@@ -278,6 +280,29 @@ describe('a request to the store under a thread', () => {
     await request(agent({ origin: 'thread-parent' }));
     expect(atReceipt).toHaveLength(1);
     expect(containedRows()).toEqual([{ container_kind: 'thread', container_id: 'thread-parent', kind: 'api', connection_id: 'shop-acme' }]);
+  });
+
+  it('a chat that holds the connection at another store host is refused, and nothing is sent', async () => {
+    containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    engineDb.getDb().prepare("DELETE FROM contained_store_host").run();
+    engineDb.getDb().prepare("INSERT INTO contained_store_host VALUES ('thread', 'thread-1', 'api', 'shop-acme', 'other.myshopify.com', datetime('now'))").run();
+    const out = await request(agent({ current: 'thread-1' }));
+    expect(out).toContain(STORE_HOST_CHANGED);
+    expect(atReceipt).toEqual([]);
+    expect(cpAsked).toBe(0);
+  });
+
+  it('a chat that holds the connection at the unknown host alone reads on, and is bound to the host it read at', async () => {
+    // A chat of before hosts were recorded: its row and the unknown host alone.
+    engineDb.getDb().prepare("INSERT INTO contained VALUES ('thread', 'thread-1', 'api', 'shop-acme', datetime('now'))").run();
+    engineDb.getDb().prepare("INSERT INTO contained_store_host VALUES ('thread', 'thread-1', 'api', 'shop-acme', '?', datetime('now'))").run();
+    await request(agent({ current: 'thread-1' }));
+    expect(atReceipt).toHaveLength(1);
+    expect(hostRows()).toEqual([
+      { container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: '?' },
+      { container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: 'acme.myshopify.com' },
+    ]);
+    expect(containment.attachRefusal({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'other.myshopify.com')).toBe('other_host');
   });
 
   it('a request that fails at the store leaves the thread contained', async () => {
@@ -481,6 +506,59 @@ describe('a bulk run\'s request a store refuses names the cause it halts on', ()
     expect(await attach('run-1', { containment: null })).toEqual({ attached: null, refusal: 'containmentUnwritable', reconnect: null });
   });
 
+  it('a run that holds the connection at another store host: refused before anything is written or asked', async () => {
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'other.myshopify.com');
+    const hostsBefore = hostRows();
+    expect(await attach()).toEqual({ attached: null, refusal: 'containedTarget', reconnect: null });
+    expect(hostRows()).toEqual(hostsBefore);
+    expect(cpAsked).toBe(0);
+  });
+
+  it('a run that holds another connection does not get a second one', async () => {
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: 'shop-other' }, 'acme.myshopify.com');
+    expect(await attach()).toEqual({ attached: null, refusal: 'containedTarget', reconnect: null });
+    expect(containedRows()).toEqual([{ container_kind: 'bulk_run', container_id: 'run-1', kind: 'api', connection_id: 'shop-other' }]);
+    expect(cpAsked).toBe(0);
+  });
+
+  it('a run is contained at the host the binding was checked for, and attaches again there', async () => {
+    expect((await attach()).attached).not.toBeNull();
+    expect(hostRows()).toEqual([{ container_kind: 'bulk_run', container_id: 'run-1', connection_id: 'shop-acme', host: 'acme.myshopify.com' }]);
+    expect((await attach()).attached).not.toBeNull();
+    expect(hostRows()).toHaveLength(1);
+  });
+
+  it('the connection points at another store now: a contained run and a clean run both halt on credential, and the contained one reaches the other store through nothing', async () => {
+    const OTHER_ORIGIN = 'https://other.myshopify.com';
+    containment.contain({ kind: 'bulk_run', id: 'run-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    // The same connection, connected again for the other store.
+    ctx.apiStore!.remove('shop-acme');
+    ctx.apiStore!.register({
+      ...shopProfile(), base_url: OTHER_ORIGIN,
+      auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'other' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+      custom_endpoint_ack: { accepted: true, hosts: ['other.myshopify.com'], accepted_at: '2026-10-18T00:00:00.000Z' },
+      oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-acme', OTHER_ORIGIN, TOKEN) },
+    } as ApiProfile);
+    // Its own store, under the run's lock: no connection reaches it, so reconnecting is the way on.
+    expect(await attach('run-1')).toEqual({ attached: null, refusal: undefined, reconnect: null });
+    expect(await attach('run-clean')).toEqual({ attached: null, refusal: undefined, reconnect: null });
+    // The other store: the contained run holds the connection at its first host and is refused by name;
+    // a clean run attaches there, as it would to any connected store.
+    const atOther = async (runId: string): Promise<{ attached: unknown; refusal: unknown }> => {
+      const out: { refusal?: unknown } = {};
+      const attached = await attachStoredCredential(`${OTHER_ORIGIN}/admin/api/2025-10/shop.json`, {}, false, { hostPolicy: { networkPolicy: undefined, allowedHosts: undefined, allowedWildcards: [], enforceHttps: false },
+        apiStore: ctx.apiStore!,
+        secretStore: { resolve: (n: string) => (n === accessTokenKey('shop-acme') ? TOKEN : null) } as never,
+        principal: OWNER_PRINCIPAL, mandateEnds: null, secretReleases: null,
+        exactClearance: ctx.exactClearance, storeBindingDigest: ctx.storeBindingDigest,
+        containment, vaultNameBindings: ctx.vaultNameBindings, shellIsolation: ctx.shellIsolation,
+      }, { bulkRunId: runId }, out as never);
+      return { attached, refusal: out.refusal };
+    };
+    expect(await atOther('run-1')).toEqual({ attached: null, refusal: 'containedTarget' });
+    expect((await atOther('run-clean')).attached).not.toBeNull();
+  });
+
   it('no connection to the store, or no run to contain: no cause of the store\'s, so the halt stays credential', async () => {
     expect(await attach('')).toEqual({ attached: null, refusal: undefined, reconnect: null });
     ctx.apiStore!.remove('shop-acme');
@@ -494,6 +572,8 @@ describe('storeAttachRefusal', () => {
     [SHOPIFY_NOT_SET_UP, 'shopifyNotSetUp'],
     [SHOPIFY_UNCONFIRMED, 'shopifyUnconfirmed'],
     [SHOPIFY_NOT_CLEARED, 'shopifyNotCleared'],
+    [STORE_HOST_CHANGED, 'containedTarget'],
+    [STORE_SECOND_CONNECTION, 'containedTarget'],
   ])('reads %s with and without its Error: prefix', (text, cause) => {
     expect(storeAttachRefusal(text)).toBe(cause);
     expect(storeAttachRefusal(`Error: ${text}`)).toBe(cause);
@@ -548,7 +628,7 @@ describe('a contained chat reads the store and writes nowhere', () => {
     }
   }
 
-  const containForA = (): void => containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' });
+  const containForA = (): void => containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
   const rowsOf = (thread: string): string[] => containedRows().filter((r) => r.container_id === thread).map((r) => r.connection_id).sort();
 
   it('a write to its own store is refused before anything is asked or sent, though the owner would allow it', async () => {

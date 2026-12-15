@@ -510,6 +510,8 @@ describe('where the stored Shopify list form is read', () => {
     // parseShopifyMetafieldListSource: the planner's metafield form and the form it is stored under.
     'core/bulk-list.ts | if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopi',
     'core/bulk-list.ts | return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: \'\', filte',
+    // The translation check names the product form for the SEO fields of a key; it reads no stored form.
+    'core/bulk-translation-checks.ts | const seo = checkSeoText(\'shopify\', SEO_FIELD_OF[key], targe',
   ];
   // Lines that name the provider `shopify` (its OAuth preset), not a list form.
   const NOT_A_LIST_FORM = [
@@ -517,6 +519,8 @@ describe('where the stored Shopify list form is read', () => {
     'core/shopify-graphql.ts | const version = OAUTH_PRESETS.get(\'shopify\')?.adminApiVersio',
     'server/webhook-receiver.ts | const secret = this.deps.secret(presetClientKeys(\'shopify\').',
     'core/webhook-verifiers.ts | return profile.auth?.type === \'oauth2\' && profile.auth.oauth',
+    // The shop report checks the connection's OAuth preset, not a list form.
+    'core/shopify-shop-report.ts | if (profile.auth?.oauth?.preset_id !== \'shopify\') return nul',
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',

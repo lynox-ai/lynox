@@ -71,6 +71,13 @@ export class ContainmentMirror {
     return rows.map((r) => ({ kind: r.kind, connectionId: r.connection_id }));
   }
 
+  /** Every row: the boot reads it to restore a chat engine.db lost (`restoreUnknownHosts`). */
+  allRows(): Array<{ threadId: string } & ContainedConnection> {
+    const rows = this.db.prepare('SELECT thread_id, kind, connection_id FROM contained_threads')
+      .all() as { thread_id: string; kind: string; connection_id: string }[];
+    return rows.map((r) => ({ threadId: r.thread_id, kind: r.kind, connectionId: r.connection_id }));
+  }
+
   /** The threads contained for one connection, each once. */
   threadsFor(kind: string, connectionId: string): string[] {
     const rows = this.db.prepare('SELECT DISTINCT thread_id AS id FROM contained_threads WHERE kind = ? AND connection_id = ? ORDER BY thread_id')

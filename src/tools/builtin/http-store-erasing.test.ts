@@ -201,7 +201,7 @@ describe('an attach for a connection being erased', () => {
   });
 
   it('an attach from a new thread between the mark and the second read of the containers is refused and writes no row', async () => {
-    containment.contain({ kind: 'thread', id: 'thread-old' }, { kind: 'api', connectionId: X });
+    containment.contain({ kind: 'thread', id: 'thread-old' }, { kind: 'api', connectionId: X }, 'acme.myshopify.com');
     const e = erasure();
     let during = '';
     e.seams.afterMark = async () => { during = await request('thread-new'); };

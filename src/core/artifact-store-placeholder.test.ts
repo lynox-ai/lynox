@@ -52,17 +52,17 @@ const restore = (id: string, version: number): Promise<string> =>
 describe('ArtifactStore.save refuses the placeholder', () => {
   it('as a new artifact: nothing is stored', () => {
     for (const [form, placeholder] of placeholders()) {
-      expect(() => store.save({ title: 'Pitch', content: placeholder }), form).toThrow(ArtifactPlaceholderError);
-      expect(() => store.save({ title: 'Pitch', content: placeholder }), form)
+      expect(() => store.save({ title: 'Pitch', content: placeholder }, { kind: 'owner' }), form).toThrow(ArtifactPlaceholderError);
+      expect(() => store.save({ title: 'Pitch', content: placeholder }, { kind: 'owner' }), form)
         .toThrow("The content holds only the engine's placeholder, not a document. Nothing was saved.");
       expect(store.list(), form).toEqual([]);
     }
   });
 
   it('as an update: the document keeps its content and its version', () => {
-    const doc = store.save({ title: 'Pitch', content: GOOD });
+    const doc = store.save({ title: 'Pitch', content: GOOD }, { kind: 'owner' });
     for (const [form, placeholder] of placeholders()) {
-      expect(() => store.save({ id: doc.id, title: 'Pitch', content: placeholder }), form).toThrow(ArtifactPlaceholderError);
+      expect(() => store.save({ id: doc.id, title: 'Pitch', content: placeholder }, { kind: 'owner' }), form).toThrow(ArtifactPlaceholderError);
       expect(store.get(doc.id)?.content, form).toBe(GOOD);
       expect(store.get(doc.id)?.version, form).toBe(1);
     }
@@ -71,14 +71,14 @@ describe('ArtifactStore.save refuses the placeholder', () => {
   it('control: a document larger than the placeholder leaves that quotes it is saved', () => {
     const quoting = `<h1>About the save bug</h1><p>The chat showed: ${placeholders()[1]![1]}</p>${'<p>Details.</p>'.repeat(200)}`;
     expect(Buffer.byteLength(quoting)).toBeGreaterThan(2048);
-    const doc = store.save({ title: 'Bug report', content: quoting });
+    const doc = store.save({ title: 'Bug report', content: quoting }, { kind: 'owner' });
     expect(store.get(doc.id)?.content).toBe(quoting);
   });
 
   it('control: an artifact that already holds it can still be repaired with real content', () => {
-    const doc = store.save({ title: 'Pitch', content: GOOD });
+    const doc = store.save({ title: 'Pitch', content: GOOD }, { kind: 'owner' });
     writeFileSync(store.pathFor(doc.id), placeholders()[0]![1]);
-    const repaired = store.save({ id: doc.id, title: 'Pitch', content: GOOD });
+    const repaired = store.save({ id: doc.id, title: 'Pitch', content: GOOD }, { kind: 'owner' });
     expect(repaired.version).toBe(2);
     expect(readFileSync(store.pathFor(doc.id), 'utf-8')).toBe(GOOD);
   });
@@ -87,8 +87,8 @@ describe('ArtifactStore.save refuses the placeholder', () => {
 describe('a restore of a version that holds the placeholder', () => {
   /** An artifact whose stored v1 holds `content`, as an earlier unchecked save left it; current is v2. */
   function withStoredV1(content: string): string {
-    const doc = store.save({ title: 'Pitch', content: GOOD });
-    store.save({ id: doc.id, title: 'Pitch', content: `${GOOD}<p>v2</p>` });
+    const doc = store.save({ title: 'Pitch', content: GOOD }, { kind: 'owner' });
+    store.save({ id: doc.id, title: 'Pitch', content: `${GOOD}<p>v2</p>` }, { kind: 'owner' });
     mkdirSync(join(dir, 'versions'), { recursive: true });
     writeFileSync(join(dir, 'versions', `${doc.id}.v1.html`), content);
     return doc.id;
@@ -97,7 +97,7 @@ describe('a restore of a version that holds the placeholder', () => {
   it('is refused by the store, and the artifact stays as it was', () => {
     for (const [form, placeholder] of placeholders()) {
       const id = withStoredV1(placeholder);
-      expect(() => store.restore(id, 1), form).toThrow(ArtifactPlaceholderError);
+      expect(() => store.restore(id, 1, { kind: 'owner' }), form).toThrow(ArtifactPlaceholderError);
       expect(store.get(id)?.content, form).toBe(`${GOOD}<p>v2</p>`);
       expect(store.get(id)?.version, form).toBe(2);
     }

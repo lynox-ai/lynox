@@ -75,7 +75,7 @@ describe('Engine boot — the markers outlive engine.db', { timeout: 60_000 }, (
     const engine = await boot();
     vi.stubGlobal('fetch', (async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch);
     expect(await engine.getToolContext().exactClearance!.ensure()).toEqual({ ok: true });
-    engine.getToolContext().containment!.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' });
+    engine.getToolContext().containment!.contain({ kind: 'thread', id: 't1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
     vi.unstubAllGlobals();
     await stop();
   }
@@ -179,7 +179,7 @@ describe('Engine boot — the markers outlive engine.db', { timeout: 60_000 }, (
     expect(containment.canContain).toBe(false);
     expect(containment.isContained({ threadId: 't1' })).toBe(true);
     expect(containment.isContained({ threadId: 't2' })).toBe(false);
-    expect(() => containment.contain({ kind: 'thread', id: 't2' }, { kind: 'api', connectionId: 'shop-acme' })).toThrow();
+    expect(() => containment.contain({ kind: 'thread', id: 't2' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com')).toThrow();
     expect(engine.getToolContext().exactClearance).toBeNull();
   });
 

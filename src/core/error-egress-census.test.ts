@@ -372,6 +372,9 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
     { marker: 'of the Google connection is not recorded', count: 2, forms: ['${cause}', '${cause}'], why: 'cause is a GoogleRemovalCause literal; the error itself goes through processErrorText, or is the lynox text for a missing engine.db' },
     { marker: 'it gets a new epoch', count: 1, forms: ["${earlier.cause ?? 'cause unknown'}"], why: 'earlier.cause is a record cause read from engine.db, one of the literals its CHECK allows; the epoch id is a UUID' },
   ],
+  'core/bulk-ledger.ts': [
+    { marker: 'the target lock refuses it (cause:', count: 1, forms: ['${lock.cause}'], why: 'lock.cause is a ContainedTargetCause literal from runTargetLock; the rest is the run id, a UUID, and lynox text' },
+  ],
   'core/connection-erasure.ts': [
     { marker: 'it closes nothing', count: 1, forms: ['${cause}'], why: 'cause is a ConnectionRecordCause literal; the rest is a record id and lynox text' },
   ],
@@ -461,6 +464,7 @@ it('pins every raw form a printed name was declared with, not only its first', (
 /** Raw sinks per file as of this change. A rise fails (a new sink); a drop asks to lower it here. */
 const FROZEN: Record<string, number> = {
   'core/api-store.ts': 6,
+  'core/bulk-ledger.ts': 1,
   'core/config.ts': 1,
   'core/connection-erasure.ts': 1,
   'core/cp-trail.ts': 2,

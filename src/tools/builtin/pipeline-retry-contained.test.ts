@@ -114,7 +114,7 @@ describe('a retry of a run a contained chat started', () => {
   it('contains the retrying chat before a step runs, and again after a retry from the same chat', async () => {
     await firstRun('chat-shop');
     // A step of the run read the store: the run's chat is contained.
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     mockRetryManifest.mockImplementationOnce(async () => {
       // Contained before the retried steps run, not after they return.
       expect(containment.isContained({ threadId: 'chat-other' })).toBe(true);
@@ -134,7 +134,7 @@ describe('a retry of a run a contained chat started', () => {
     await firstRun('chat-shop'); // a chat that never reads the store
     // The retry from chat-other re-runs a step that reads the store, which contains chat-other.
     mockRetryManifest.mockImplementationOnce(async () => {
-      containment.contain({ kind: 'thread', id: 'chat-other' }, { kind: 'api', connectionId: 'shop-a' });
+      containment.contain({ kind: 'thread', id: 'chat-other' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
       return runState('completed');
     });
     expect(await runWorkflowTool.handler({ workflow_id: ID, retry: true }, chat('chat-other'))).toContain('store order 1001');
@@ -147,7 +147,7 @@ describe('a retry of a run a contained chat started', () => {
 
   it('refuses, running nothing, when the retrying chat cannot be contained or has no thread', async () => {
     await firstRun('chat-shop');
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     threads.frozen.on = true;
     expect(await retry(chat('chat-other'))).toBe(`Error: ${CONTAINED_READ_REFUSAL}`);
     threads.frozen.on = false;
@@ -160,7 +160,7 @@ describe('a retry of a run a contained chat started', () => {
     expect(await retry(chat('chat-other'))).toContain('store order 1001');
     expect(containment.isContained({ threadId: 'chat-other' })).toBe(false);
     expect(threads.flags.get('chat-other')).toBe(0);
-    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' });
+    containment.contain({ kind: 'thread', id: 'chat-shop' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
     expect(await retry(chat('chat-shop'))).toContain('store order 1001');
     expect(mockRetryManifest).toHaveBeenCalledTimes(2);
   });

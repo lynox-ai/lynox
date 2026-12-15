@@ -12,7 +12,7 @@ import {
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkHostGlued, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, bulkWooProductId, bulkWooVariationIds, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
 import type { BulkTarget } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
@@ -273,24 +273,57 @@ describe('a Shopify run\'s field names and note', () => {
 	});
 
 	it('knows a WooCommerce product by its own address, a list without one by the list form, not by its host', () => {
+		const W = 'http:shop.example.com';
 		const P = (n: number): string => `https://shop.example.com/wp-json/wc/v3/products/${String(n)}`;
-		expect(bulkIsWooRun('woocommerce', undefined)).toBe(true);
+		expect(bulkIsWooRun(W, 'woocommerce', undefined)).toBe(true);
 		// With an address, the address alone decides: a list run stored before its form read products only can hold an order.
-		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/orders/7')).toBe(false);
-		expect(bulkIsWooRun('woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
-		expect(bulkIsWooRun(null, P(11))).toBe(true);
-		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
-		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
-		expect(bulkIsWooRun(null, P(11) + '/variations/3')).toBe(false);
-		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
-		expect(bulkIsWooRun(null, undefined)).toBe(false);
-		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
+		expect(bulkIsWooRun(W, 'woocommerce', 'https://shop.example.com/wp-json/wc/v3/orders/7')).toBe(false);
+		expect(bulkIsWooRun(W, 'woocommerce', 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		expect(bulkIsWooRun(W, null, P(11))).toBe(true);
+		expect(bulkIsWooRun(W, undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
+		expect(bulkIsWooRun(W, null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
+		// A product's variation carries its product's field names.
+		expect(bulkIsWooRun(W, null, P(11) + '/variations/3')).toBe(true);
+		expect(bulkIsWooRun(W, null, P(11) + '/variations/3/')).toBe(true);
+		expect(bulkIsWooRun(W, null, P(11) + '/variations')).toBe(false);
+		expect(bulkIsWooRun(W, 'shopify', 'gid://shopify/Product/1')).toBe(false);
+		expect(bulkIsWooRun(W, null, undefined)).toBe(false);
+		expect(bulkIsWooRun(W, null, 'not a url')).toBe(false);
 		// Without an address, a run given its targets one by one goes by the engine's word that all are products.
-		expect(bulkIsWooRun(null, undefined, true)).toBe(true);
-		expect(bulkIsWooRun(null, undefined, false)).toBe(false);
-		expect(bulkIsWooRun(null, undefined, undefined)).toBe(false);
+		expect(bulkIsWooRun(W, null, undefined, true)).toBe(true);
+		expect(bulkIsWooRun(W, null, undefined, false)).toBe(false);
+		expect(bulkIsWooRun(W, null, undefined, undefined)).toBe(false);
 		// An address still decides on its own.
-		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/orders/7', true)).toBe(false);
+		expect(bulkIsWooRun(W, null, 'https://shop.example.com/wp-json/wc/v3/orders/7', true)).toBe(false);
+	});
+
+	it('reads a WooCommerce variation\'s ids from its address only, without leading zeros', () => {
+		const W = 'http:shop.example.com';
+		const H = 'https://shop.example.com';
+		expect(bulkWooVariationIds(W, `${H}/wp-json/wc/v3/products/239/variations/240`)).toEqual({ product: '239', variation: '240' });
+		expect(bulkWooVariationIds(W, `${H}/shop/wp-json/wc/v3/products/0239/variations/0240/`)).toEqual({ product: '239', variation: '240' });
+		expect(bulkWooVariationIds(W, `${H}/wp-json/wc/v3/products/0/variations/00`)).toEqual({ product: '0', variation: '0' });
+		for (const key of [`${H}/wp-json/wc/v3/products/239`, `${H}/wp-json/wc/v3/products/239/variations`, `${H}/wp-json/wc/v3/products/239/variations/batch`, `${H}/wp-json/wc/v3/products/239/variations/240/x`, `${H}/?rest_route=/wc/v3/products/239/variations/240`, 'not a url']) {
+			expect(bulkWooVariationIds(W, key), key).toBeNull();
+		}
+	});
+
+	it('reads no key of a workspace or data-store run as a WooCommerce address, however it looks', () => {
+		const P = 'https://shop.example.com/wp-json/wc/v3/products/11';
+		const V = `${P}/variations/3`;
+		for (const system of ['workspace', 'data_store']) {
+			expect(bulkWooProductId(system, P), system).toBeNull();
+			expect(bulkWooVariationIds(system, V), system).toBeNull();
+			expect(bulkIsWooRun(system, null, P), system).toBe(false);
+			expect(bulkIsWooRun(system, null, V), system).toBe(false);
+			// Not by the list form or the engine's word either: neither is ever said of a local run.
+			expect(bulkIsWooRun(system, 'woocommerce', undefined), system).toBe(false);
+			expect(bulkIsWooRun(system, null, undefined, true), system).toBe(false);
+		}
+		// The same keys on an external run are a product and a variation.
+		expect(bulkWooProductId('http:shop.example.com', P)).toBe('11');
+		expect(bulkWooVariationIds('http:shop.example.com', V)).toEqual({ product: '11', variation: '3' });
+		expect(bulkIsWooRun('http:shop.example.com', null, V)).toBe(true);
 	});
 
 	it('reads a price of a WooCommerce product as an amount, never by the field\'s name alone', () => {
@@ -579,6 +612,7 @@ describe('going on from a run that halted', () => {
 	it('notes beside a run no restart moves on what does help, by its halt', () => {
 		expect(bulkRestartNoneNote('shopifySelfHosted')).toBe('bulk.restart.none_self_hosted');
 		expect(bulkRestartNoneNote('shopifyNoApiVersion')).toBeNull();
+		expect(bulkRestartNoneNote('containedTarget')).toBeNull();
 		for (const k of ['contract', 'listOrder', 'formCost', 'shopifyReadOff', null]) expect(bulkRestartNoneNote(k), String(k)).toBe('bulk.restart.none');
 		expect([DE.t('bulk.restart.none_self_hosted'), EN.t('bulk.restart.none_self_hosted')])
 			.toEqual(['Weder neu starten noch neu planen hilft hier.', 'Neither restarting nor planning the run again helps here.']);
@@ -591,7 +625,7 @@ describe('going on from a run that halted', () => {
 		// Over the source lines, not the table above: an English text in double quotes is no entry there.
 		const asksInChat = (k: string): boolean => source.split('\n').some((l) => (l.trimStart().startsWith(`'bulk.halt.${k}':`) || l.trimStart().startsWith(`'bulk.halt.${k}_`)) && l.includes('im Chat'));
 		expect(none).toContain('listTooLarge');
-		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing')) {
+		for (const k of none.filter((key) => key !== 'shopifySelfHosted' && key !== 'shopifyNoApiVersion' && key !== 'connectionErasing' && key !== 'containedTarget')) {
 			expect(bulkRestartNoneNote(k), k).toBe(asksInChat(k) ? null : 'bulk.restart.none');
 		}
 		expect(none.filter(asksInChat)).toEqual(['listTooLarge']);
@@ -2209,7 +2243,7 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(entries.length, 'an entry over several lines').toBe(body.split('effect:').length - 1);
 		// Every entry is one of three classes, each named as the page names it: bexio by its host,
 		// WooCommerce by its own path, and the app for the rest, which the list below names one by one.
-		const theApp = ['path: WP_USERS,', 'path: WP_APPLICATION_PASSWORDS,', 'path: WP_PLUGINS,', 'path: WCCOM_SITE,', 'path: WC_EMAIL_EDITOR,', 'path: WP_WOO_EMAIL,', "path: WP_TEMPLATES, fields: ['woocommerce_data'],", "path: WP_TEMPLATES, fields: 'any',", 'path: WP_XMLRPC,', 'path: WP_ABILITIES,', 'path: WP_MCP,', 'path: WP_JETPACK,','path: /\\/batch\\/v\\d+$/,', "path: /\\/wp\\/v2\\/settings$/, fields: ['email'],", "path: /\\/wp\\/v2\\/settings$/, fields: ['url'],", 'path: /\\/wc-admin-test-helper(?:\\/.*)?$/,'];
+		const theApp = ["path: WP_USERS, fields: ['email'", "path: WP_USERS, fields: 'any', deleteOnly: true,", 'path: WP_APPLICATION_PASSWORDS,', 'path: WP_PLUGINS,', 'path: WCCOM_SITE,', 'path: WC_EMAIL_EDITOR,', 'path: WP_WOO_EMAIL,', "path: WP_TEMPLATES, fields: ['woocommerce_data'],", "path: WP_TEMPLATES, fields: 'any',", 'path: WP_XMLRPC,', 'path: WP_ABILITIES,', 'path: WP_MCP,', 'path: WP_JETPACK,','path: /\\/batch\\/v\\d+$/,', "path: /\\/wp\\/v2\\/settings$/, fields: ['email'],", "path: /\\/wp\\/v2\\/settings$/, fields: ['url'],", 'path: /\\/wc-admin-test-helper(?:\\/.*)?$/,'];
 		for (const e of entries) {
 			if (e.includes('host:')) expect(e, e).toContain("host: 'api.bexio.com'");
 			else if (/path: WOO\(|path: \/\\\/wc-api\(/.test(e)) continue;

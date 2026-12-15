@@ -311,6 +311,12 @@ vi.mock('../core/shopify-graphql.js', async (importActual) => {
   return { ...actual, shopifyGraphqlEndpoint: (host: string) => (noApiVersion.on ? null : actual.shopifyGraphqlEndpoint(host)) };
 });
 
+const mockReportShopifyShop = vi.fn(async (..._a: unknown[]) => true);
+vi.mock('../core/shopify-shop-report.js', async (importActual) => ({
+  ...(await importActual<typeof import('../core/shopify-shop-report.js')>()),
+  reportShopifyShop: (...a: unknown[]) => mockReportShopifyShop(...a),
+}));
+
 const mockExchangeToken = vi.fn();
 vi.mock('../core/oauth-token-exchange.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/oauth-token-exchange.js')>()),
@@ -12237,7 +12243,7 @@ describe('LynoxHTTPApi', () => {
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual(footprint);
         expect(captured[0]![0]).toBe('s1');
-        expect(captured[0]![1]).toEqual({ limit: 10 });
+        expect(captured[0]![1]).toEqual({ limit: 10, reader: { kind: 'owner' } });
       });
     });
 
@@ -12265,8 +12271,8 @@ describe('LynoxHTTPApi', () => {
       }, async () => {
         await jsonFetch('/api/subjects/s1/footprint?limit=500');
         await jsonFetch('/api/subjects/s1/footprint?limit=abc');
-        expect(captured[0]![1]).toEqual({ limit: 200 }); // over-cap clamped
-        expect(captured[1]![1]).toEqual({ limit: 50 });   // NaN → default
+        expect(captured[0]![1]).toEqual({ limit: 200, reader: { kind: 'owner' } }); // over-cap clamped
+        expect(captured[1]![1]).toEqual({ limit: 50, reader: { kind: 'owner' } });   // NaN → default
       });
     });
 
@@ -24371,6 +24377,87 @@ describe('metered audio routes: managed credit gate + debit', () => {
       expect(onAfterRun.mock.calls[0]?.[0]).toBe(onBeforeRun.mock.calls[0]?.[0]);
     });
   });
+
+  // A voice run has no chat, or only the one the client names: an erasure keyed by chat does not
+  // reach the first. On an instance that holds an exact connection its text is not kept.
+  describe('the cost line of a voice run on an instance that holds an exact connection', () => {
+    const recorded = async (send: () => Promise<Response>): Promise<Array<Record<string, unknown>>> => {
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = ref['getRunHistory'];
+      const rows: Array<Record<string, unknown>> = [];
+      ref['getRunHistory'] = () => ({
+        insertRun: (row: Record<string, unknown>) => { rows.push(row); return `voice-${rows.length}`; },
+        updateRun: () => undefined,
+      });
+      try {
+        const res = await send();
+        expect(res.status).toBe(200);
+        await readSse(res);
+        return rows;
+      } finally {
+        ref['getRunHistory'] = saved;
+      }
+    };
+    const speak = (): Promise<Response> => jsonFetch('/api/speak', { method: 'POST', body: JSON.stringify({ text: 'Bestellung von Musterladen' }) });
+    const transcribe = (sessionId?: string): Promise<Response> => jsonFetch('/api/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audio: Buffer.from('x').toString('base64'), ...(sessionId !== undefined ? { sessionId } : {}) }),
+    });
+
+    beforeEach(() => {
+      // Snapshot taken here, before the test's requests, and given back when it ends.
+      repayRateWindow();
+      mockEngineHooks = [];
+      mockSpeakStream.mockResolvedValue({ characters: 29, model: 'voxtral-tts', voice: 'default', latencyMs: 1, ttfbMs: 1 });
+      mockGetActiveTranscribeProvider.mockReturnValue({ name: 'mistral-voxtral' });
+      mockGetAudioDurationSec.mockResolvedValue(3);
+    });
+    afterEach(() => { _resetErrorEgress(); });
+
+    /** `transcribe` with a chat store that knows exactly the chat `thread-7`. */
+    const inChats = async <T>(run: () => Promise<T>): Promise<T> => {
+      const ref = (api as unknown as { engine: Record<string, unknown> }).engine;
+      const saved = ref['getThreadStore'];
+      ref['getThreadStore'] = () => ({ getThread: (id: string) => (id === 'thread-7' ? { id } : undefined) });
+      try { return await run(); } finally { ref['getThreadStore'] = saved; }
+    };
+
+    it('keeps the characters of a read-aloud, not its text', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await recorded(speak);
+      expect(row?.['kind']).toBe('voice_tts');
+      expect(row?.['taskText']).toBe('');
+      expect(row?.['units']).toBe(29);
+    });
+
+    it('keeps no transcript of a dictation without a chat', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await recorded(() => transcribe());
+      expect(row?.['kind']).toBe('voice_stt');
+      expect(row?.['taskText']).toBe('');
+    });
+
+    it('keeps the transcript of a dictation in a chat that exists, under that chat', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await inChats(() => recorded(() => transcribe('thread-7')));
+      expect(row?.['sessionId']).toBe('thread-7');
+      expect(row?.['taskText']).toBe('transcribed text');
+    });
+
+    it('keeps no transcript under a session id that names no chat', async () => {
+      reduceErrorTextForProcess();
+      const [row] = await inChats(() => recorded(() => transcribe('voice')));
+      expect(row?.['sessionId']).toBe('voice');
+      expect(row?.['taskText']).toBe('');
+    });
+
+    it('keeps both texts where the instance holds no exact connection (control)', async () => {
+      const [spoken] = await recorded(speak);
+      expect(spoken?.['taskText']).toBe('Bestellung von Musterladen');
+      const [heard] = await recorded(() => transcribe());
+      expect(heard?.['taskText']).toBe('transcribed text');
+    });
+  });
 });
 
 describe('managed instance: data-lifecycle admin routes are system-controlled', () => {
@@ -24792,7 +24879,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'broken') throw new Error('disk I/O error');
           return (p as { afterId?: number }).afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null, readStampOf: () => null };
       };
       const huge = await exportWith<DsBody>({ getDataStore: () => dsOf(['small', 'huge']) });
       expect(huge.datastore_may_be_incomplete, 'a collection cut at the budget').toBe(true);
@@ -24820,7 +24907,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'contacts' || p.collection === 'deals') return again(p);
           return p.afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null, readStampOf: () => null };
       };
       const full = await exportWith<Body>({ getCRM: () => crmOf(BUDGET - 1, 0), getDataStore: dsWith() });
       expect(full.datastore['user_rows'], 'the user collection still fits').toHaveLength(1);
@@ -24954,7 +25041,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
         expect(res.status, 'a recorded failure must not read as success').toBe(500);
         expect(deleteAllData).toHaveBeenCalledTimes(1);
-        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1');
+        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1', { kind: 'owner' });
         expect(deleteSecret, 'and the last one too').toHaveBeenCalledWith('S1');
       });
     });
@@ -25070,7 +25157,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         const body = await res.json() as { failed: string[] };
         // The store ONCE; `#scrub` is a different step (not run, the wipe failed).
         expect(body.failed.filter(k => k.startsWith('knowledge_graph'))).toEqual(['knowledge_graph', 'knowledge_graph#scrub']);
-        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1');
+        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1', { kind: 'owner' });
       });
     });
 
@@ -25337,6 +25424,56 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           expect(body.deleted).toBe(true);
           expect(body.skipped ?? [], 'no file, nothing to erase: not a skip').not.toContain('engine_db');
           expect(body.message).toBe('All user data has been permanently deleted');
+        });
+      });
+    });
+
+    // The control plane is told a connection is gone only when the erasure is complete: after a
+    // partial one the shop's data may still be here, and a released shop's uninstall would be
+    // routed to no instance.
+    function reportingApiStore() {
+      const gone = { id: 'acme-shop' } as ApiProfile;
+      const onProfileRemoved = vi.fn();
+      return { store: { forgetAll: () => [gone], onProfileRemoved }, onProfileRemoved, gone };
+    }
+
+    it('DELETE /api/data reports the forgotten connections as removed when nothing failed', async () => {
+      await withDataDir(async () => {
+        const r = reportingApiStore();
+        await swapEngine({ ...reachableExceptEngineDb, getApiStore: () => r.store }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect(res.status).toBe(200);
+          expect(r.onProfileRemoved).toHaveBeenCalledTimes(1);
+          expect(r.onProfileRemoved).toHaveBeenCalledWith(r.gone);
+        });
+      });
+    });
+
+    it('DELETE /api/data reports no removal when a store failed', async () => {
+      await withDataDir(async (dir) => {
+        writeFileSync(join(dir, 'engine.db'), 'stands in for a file a migration failed on');
+        const r = reportingApiStore();
+        await swapEngine({ ...reachableExceptEngineDb, getApiStore: () => r.store }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect((await res.json() as { failed: string[] }).failed).toContain('engine_db');
+          expect(r.onProfileRemoved).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    it('DELETE /api/data reports no removal when a store could not be reached', async () => {
+      await withDataDir(async () => {
+        const r = reportingApiStore();
+        await swapEngine({
+          getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+          getKnowledgeLayer: () => ({ getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }) }),
+          getDataStore: () => ({ scrubFreedPages: () => undefined, listCollections: () => [], dropCollection: () => undefined }),
+          getMemory: () => null,
+          getApiStore: () => r.store,
+        }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect((await res.json() as { skipped?: string[] }).skipped).toEqual(['memory']);
+          expect(r.onProfileRemoved).not.toHaveBeenCalled();
         });
       });
     });
@@ -26688,6 +26825,23 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       const { cookie, store } = await arrange();
       expect((await call(signed(good()), cookie)).status).toBe(200);
       expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('a completed store connect reports the bound shop to the control plane, once, under the connection id', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      mockReportShopifyShop.mockClear();
+      const { cookie } = await arrange();
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(mockReportShopifyShop).toHaveBeenCalledTimes(1);
+      expect(mockReportShopifyShop).toHaveBeenCalledWith('acme.myshopify.com', PROFILE);
+    });
+
+    it('a callback refused for another shop reports nothing (kills: report before the bind check)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      mockReportShopifyShop.mockClear();
+      const { cookie } = await arrange({ base: 'https://other.myshopify.com', oauthExtra: { preset_params: { shop: 'other' } }, grant: boundToAcme });
+      expect((await call(signed(good({ shop: 'other.myshopify.com' })), cookie)).status).toBe(409);
+      expect(mockReportShopifyShop).not.toHaveBeenCalled();
     });
 
     it('a callback for a shop other than the one the connection is bound to stores no token and leaves the profile as it is (kills: comparison removed)', async () => {

@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
+import { DataStore } from './data-store.js';
 import { SecretVault } from './secret-vault.js';
 import { exportMaskValues, maskSecretsAndPatterns, shiftedBase64 } from './secret-store.js';
-import { EXPORT_TABLES, type ExportedStore } from './export-tables.js';
+import { DATASTORE_EXPORT, EXPORT_TABLES, type ExportedStore } from './export-tables.js';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
 import {
   acquireSlot, EXPORT_SLOT_FILE, EXPORT_SLOT_TTL_MS, readSlot, releaseSlotByJob, sweepSlot,
@@ -510,6 +511,71 @@ describe('prepareArchive', () => {
     expect(prepared.manifest.may_be_incomplete).toBe(true);
     const list = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
     expect(list).not.toContain('ds_orphan');
+  });
+
+  it('names the datastore\'s own stamp bookkeeping as not carried, so a real datastore exports complete', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamps-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.undecided).toEqual([]);
+    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps']);
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
+    expect(spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout).not.toContain('collection_stamps');
+  });
+
+  it('counts a single stamped table in the singular', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamped-one-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'shop_report', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    const raw = (ds as unknown as { db: Database.Database }).db;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.not_included.filter(n => n.table !== 'collection_stamps')).toEqual([{ table: 'ds_* (1 table)', why: DATASTORE_EXPORT.stamped }]);
+  });
+
+  it('leaves out every table with a stamp row, readable or not, with its registry row: counts the stamped ones and names a damaged CRM table, each with why', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamped-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    for (const name of ['leads', 'shop_report', 'odd_report', 'people']) {
+      ds.createCollection({ name, scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: name, records: [{ email: `${name}@example.invalid` }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+    }
+    const raw = (ds as unknown as { db: Database.Database }).db;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('odd_report', '{not json');
+    // One of lynox's own CRM table names with a stamp row: classified `corrupt`, as the store does.
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', '{not json');
+    // A damaged datastore: odd_report has lost its registry row but kept its stamp row (the cascade
+    // that normally takes the stamp row with it is off). It is counted, never undecided by name.
+    raw.pragma('foreign_keys = OFF');
+    raw.prepare('DELETE FROM ds_collections WHERE name = ?').run('odd_report');
+    expect(raw.prepare('SELECT COUNT(*) AS n FROM collection_stamps WHERE collection = ?').get('odd_report')).toEqual({ n: 1 });
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.undecided).toEqual([]);
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
+    // The stamped tables are counted, not named: a name can come from what their chat read.
+    expect(store.not_included.filter(n => n.table !== 'collection_stamps')).toEqual([
+      { table: 'ds_people', why: DATASTORE_EXPORT.corrupt },
+      { table: 'ds_* (2 tables)', why: DATASTORE_EXPORT.stampedMany },
+    ]);
+    expect(JSON.stringify(prepared.manifest)).not.toMatch(/shop_report|odd_report/);
+    const registry = spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_collections.jsonl'], { encoding: 'utf8' }).stdout;
+    expect(registry).toContain('leads');
+    expect(registry).not.toMatch(/shop_report|odd_report|people/);
+    expect(store.tables.find(t => t.table === 'ds_collections')!.rows).toBe(1);
   });
 
   it('the HTTP boot sweep removes a staged archive unless the export command holds the slot', () => {

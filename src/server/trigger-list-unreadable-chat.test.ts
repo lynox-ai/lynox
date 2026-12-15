@@ -76,8 +76,8 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     threads.createThread('c-open', { title: 'c', created_by: 'owner' });
     // An open chat that is deleted once a plan was written in it.
     threads.createThread('c-gone', { title: 'd', created_by: 'owner' });
-    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' });
-    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' });
+    containment.contain({ kind: 'thread', id: 'c-owner-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
+    containment.contain({ kind: 'thread', id: 'c-ida-closed' }, { kind: 'api', connectionId: 'shop-x' }, 'acme.myshopify.com');
 
     // `chat`: the chat the workflow is written in, as the tools that save one from a chat pass it.
     const workflow = (id: string, template: boolean, chat?: string): void => {

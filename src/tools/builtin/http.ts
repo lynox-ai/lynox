@@ -50,10 +50,10 @@ import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
 import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
-import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
+import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
-import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, type ContainedConnection, type StoreContainer } from '../../core/containment.js';
+import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -2247,6 +2247,8 @@ async function mintStorePassFor(
   toolContext: ToolContext,
   container: StoreContainer,
   connection: ContainedConnection,
+  /** The store host the binding was checked for (`presetStoreHost`): recorded with the containment row. */
+  storeHost: string,
   origin: string,
   slot: string,
   value: string,
@@ -2266,22 +2268,34 @@ async function mintStorePassFor(
   // 1b. A connection being erased contains nothing new. Asked before the clearance, which writes;
   // engine.db's trigger refuses the row in step 3 too, for a mark set during that await.
   if (containment.erasing(connection)) return { refusal: CONNECTION_ERASING };
+  // 1c. One store per connection and one connection per run: a container that holds this
+  // connection at another store host, or a run that holds another connection, gets nothing. Asked
+  // before the clearance too, since it writes nothing; `contain` refuses the same pairs in its
+  // transaction, for a row written during the await.
+  let hostRefusal: StoreAttachHostRefusal | null;
+  try {
+    hostRefusal = containment.attachRefusal(target, connection, storeHost);
+  } catch {
+    return { refusal: CONTAINMENT_UNWRITABLE };
+  }
+  if (hostRefusal !== null) return { refusal: hostRefusal === 'other_host' ? STORE_HOST_CHANGED : STORE_SECOND_CONNECTION };
   const clearance = await toolContext.exactClearance.ensure();
   if (!clearance.ok) return { refusal: clearanceRefusalText(clearance.reason, toolContext.exactClearance.heldRefusal()) };
   try {
-    containment.contain(target, connection);
+    containment.contain(target, connection, storeHost);
     // Read back in both records: `INSERT OR IGNORE` swallows a refused row as well.
-    if (!containment.holds(target, connection)) throw new Error('the containment row did not hold');
+    if (!containment.holds(target, connection, storeHost)) throw new Error('the containment row did not hold');
     if (threads) {
       // Read back, not trusted: an UPDATE of a thread row that does not exist (the session's
       // insert is best-effort) changes nothing and throws nothing.
       if (threads.getThread(target.id)?.skip_extraction !== 1) threads.updateThread(target.id, { skip_extraction: true });
       if (threads.getThread(target.id)?.skip_extraction !== 1) throw new Error('the private flag did not hold');
     }
-  } catch {
+  } catch (err) {
     // A mark set while the clearance was asked is refused by engine.db's trigger: said as what it
     // is, so a bulk run halts on the erasure and not on a record it could write later.
     if (containment.erasing(connection)) return { refusal: CONNECTION_ERASING };
+    if (err instanceof StoreAttachHostError) return { refusal: err.refusal === 'other_host' ? STORE_HOST_CHANGED : STORE_SECOND_CONNECTION };
     return { refusal: CONTAINMENT_UNWRITABLE };
   }
   return { pass: mintStorePass(origin, slot, value) };
@@ -2297,6 +2311,8 @@ const STORE_ATTACH_REFUSALS: ReadonlyMap<string, StoreAttachRefusal> = new Map<s
   [SHOPIFY_NOT_CLEARED, 'shopifyNotCleared'],
   [CONTAINMENT_UNWRITABLE, 'containmentUnwritable'],
   [CONNECTION_ERASING, 'connectionErasing'],
+  [STORE_HOST_CHANGED, 'containedTarget'],
+  [STORE_SECOND_CONNECTION, 'containedTarget'],
 ]);
 
 /**
@@ -2713,7 +2729,7 @@ async function attachEngineManagedAuth(
       // token in the same save, and the profile this attach began with still holds the old binding.
       const bound = held.oauth_grant?.store_binding;
       const digest = origin === null ? null : toolContext?.storeBindingDigest?.(profile.id, origin, resolved) ?? null;
-      if (origin === null || typeof bound !== 'string' || digest === null || !digestsEqual(digest, bound)) {
+      if (storeHost === null || origin === null || typeof bound !== 'string' || digest === null || !digestsEqual(digest, bound)) {
         // An expiring connection whose binding a refresh took away ended there: a bulk run says so.
         const ended = typeof bound !== 'string' && attachPreset?.expiringParam !== undefined && (held.oauth_grant?.state === 'refresh-dead' || typeof held.auth?.oauth?.token_expires_at === 'number');
         return { refusal: `Error: the Shopify store connection of api_profile "${profile.id}" is not the one this engine connected, so nothing was sent to the store. Connect it again with api_setup action "connect".`, reconnect: ended ? 'ended' : undefined };
@@ -2722,7 +2738,7 @@ async function attachEngineManagedAuth(
       // there records nothing and contains nothing (`mintStorePassFor`). The pass's own checks
       // (path, encoding, access tokens, `store-pass.ts`) run at the send, after this: a request
       // they refuse has contained the chat without anything sent, the safe direction.
-      const minted = await mintStorePassFor(toolContext!, container, { kind: 'api', connectionId: profile.id }, origin, oauthSlot, oauthValue);
+      const minted = await mintStorePassFor(toolContext!, container, { kind: 'api', connectionId: profile.id }, storeHost, origin, oauthSlot, oauthValue);
       if ('refusal' in minted) return { refusal: `Error: ${minted.refusal}` };
       const renew = attachPreset?.expiringParam !== undefined && toolContext !== undefined
         ? async (): Promise<StoreRefreshOutcome> => {

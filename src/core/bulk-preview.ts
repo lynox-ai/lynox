@@ -40,7 +40,7 @@ import { SHOPIFY_LIST_PAGE_SIZE, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_LIST_PAGE
 import type { BulkMetafieldBinding } from './bulk-ledger.js';
 import {
   BULK_HALT_REASONS, BULK_TARGET_BUDGET_MS, externalHostOf,
-  isWooProductKey, type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
+  isWooProductKey, isWooVariationKey, type BulkHaltReason, type BulkInvalidReason, type BulkLedger, type BulkListRun, type BulkRunForPreview,
 } from './bulk-ledger.js';
 import { sourceTokensOf } from './bulk-unsourced.js';
 
@@ -85,6 +85,36 @@ export function wooProductNameOf(key: string, value: unknown): string | undefine
   if (typeof raw !== 'string') return undefined;
   const name = decodeNameEntities(raw);
   return name.trim() !== '' ? name : undefined;
+}
+
+/**
+ * The label a WooCommerce product variation's read answered, as the target's title: what tells the
+ * owner which variation of a product it is („Größe M, Farbe Grün“), since a variation has no name of
+ * its own that WooCommerce keeps apart from its product's. Only for a key that is a variation and only
+ * the store's own answer to this read, never the plan's: each of its `attributes`, in the order the
+ * store sent them, as "<name> <option>", joined by ", ". An attribute whose option is missing, blank
+ * or not a string is left out, one without a name stands by its option alone; its name and option are
+ * entities decoded once (as a product's name, {@link decodeNameEntities}), text, the label cut to its
+ * bound where it is stored (`bulkTargetTitleCell`). A variation keeps no slug. Undefined for any other target or a read without an attribute that has a
+ * value, so nothing is stored for it and the page shows the address.
+ */
+export function wooVariationLabelOf(key: string, value: unknown): string | undefined {
+  if (!isWooVariationKey(key) || !isRecord(value)) return undefined;
+  const attributes = value['attributes'];
+  if (!Array.isArray(attributes)) return undefined;
+  const parts: string[] = [];
+  for (const attribute of attributes) {
+    if (!isRecord(attribute)) continue;
+    const rawOption = attribute['option'];
+    if (typeof rawOption !== 'string') continue;
+    const option = decodeNameEntities(rawOption);
+    if (option.trim() === '') continue;
+    // An attribute without a name still tells the variation apart by its value.
+    const rawName = attribute['name'];
+    const name = typeof rawName === 'string' ? decodeNameEntities(rawName) : '';
+    parts.push(name.trim() === '' ? option : `${name} ${option}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : undefined;
 }
 
 /**
@@ -259,6 +289,10 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   // Such a run is no longer this pass's own, and the worker is told so (`gone`).
   const storedHalt = (reason: BulkHaltReason): string => ledger.getStatus(runId)?.haltReason ?? reason;
   const goneIf = (held: string, reason: BulkHaltReason): { gone?: true } => (held === reason ? {} : { gone: true });
+  // A contained run writes only to the store of its one connection (`runTargetLock`, containment.ts),
+  // and reads nowhere else either: asked before any client is built, the list's included, so a run
+  // the lock refuses sends nothing. After `storedHalt` and `goneIf`, which `halt` reads.
+  if (ledger.targetLock(runId, run.targetSystem).kind === 'refused') return halt(BULK_HALT_REASONS.containedTarget);
   if (list !== null && !isOfferedListSource(list.source)) {
     // A filtered Shopify list fails on its filters (a key or value the rule no longer takes), not on a
     // path; so does any other list whose form and path are still offered.
@@ -472,7 +506,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const markup = planMarkupRefusal(target.after, read.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key);
       if (markup !== null) ledger.recordRead(runId, seq, markup);
-      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value),
+      else ledger.recordRead(runId, seq, beforeOverFields(read.value, target.after), carried(), undefined, wooProductNameOf(target.key, read.value) ?? wooVariationLabelOf(target.key, read.value), contextOf(read.value), sourceTokensOf(read.value),
         wooProductSlugOf(target.key, read.value));
       consecutive = 0;
       continue;

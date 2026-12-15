@@ -2,7 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from './consent-ask.js';
 import { SECRET_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import { dialogToolHead } from '../tools/tool-words.js';
-import { processErrorText } from './error-egress.js';
+import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 import { APIError } from '@anthropic-ai/sdk';
 import type {
   IAgent,
@@ -5979,7 +5979,10 @@ export class Agent implements IAgent {
     // The file a read tool reads, resolved ONCE for this call in the same way: the guard below
     // judges it, and the handler reads exactly it.
     const readTarget = readTargetFor(tool, tc.input);
-    if (mutatesFile && !reviewedLater && this.promptUser) {
+    // The preview goes to stderr, the container log: on an instance that holds an exact connection
+    // the file's text and the path can quote what a run read from a store, and no erasure reaches
+    // a log line. There no preview is written; the prompt itself still asks.
+    if (mutatesFile && !reviewedLater && this.promptUser && !isErrorTextReducedForProcess()) {
       // Show diff preview before permission prompt (non-changeset mode)
       try {
         const input = tc.input as { path?: string; content?: string; old_string?: string; new_string?: string };

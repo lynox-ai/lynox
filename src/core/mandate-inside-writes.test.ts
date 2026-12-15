@@ -1173,7 +1173,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
 
   it('a table whose id is NULL (created by an older build on a migrated file) is named by the kind only, never "null"', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     (store['db'] as Database.Database).prepare("UPDATE ds_collections SET collection_id = NULL WHERE name = 'leads'").run();
     const r = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(r.db)[0]).toBe('data_store');
@@ -1183,10 +1183,10 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     await open(true);
     const c = await run(dataStoreCreateTool as ToolEntry, { name: 'leads', columns: COLS });
     expect(targets(c.db)[0]).toBe('data_store');
-    expect(store.listCollections().map(x => x.name)).toContain('leads');
+    expect(store.listCollections({ kind: 'owner' }).map(x => x.name)).toContain('leads');
     const i = await run(dataStoreInsertTool as ToolEntry, { collection: 'leads', records: [{ email: 'a@b.c' }] });
     expect(targets(i.db)[0]).toBe('data_store');
-    expect(store.queryRecords({ collection: 'leads' }).rows).toHaveLength(1);
+    expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows).toHaveLength(1);
   });
 
   it('a failing column check before a create: the table is created, the row names the kind only', async () => {
@@ -1194,12 +1194,12 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     vi.spyOn(store, 'hasCollectionIdColumn').mockImplementation(() => { throw new Error('disk I/O error'); });
     const c = await run(dataStoreCreateTool as ToolEntry, { name: 'leads', columns: COLS });
     expect(targets(c.db)[0]).toBe('data_store');
-    expect(store.listCollections().map(x => x.name)).toContain('leads');
+    expect(store.listCollections({ kind: 'owner' }).map(x => x.name)).toContain('leads');
   });
 
   it('a table id that cannot be read for another reason refuses the write instead of recording it without saying where', async () => {
     await open();
-    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never });
+    store.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: COLS as never }, { kind: 'owner' });
     const db = store['db'] as Database.Database;
     const real = db.prepare.bind(db);
     vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
@@ -1210,7 +1210,7 @@ describe('a mandate\'s row names a table by its opaque id', () => {
     vi.restoreAllMocks();
     expect(String(r.out)).toContain(INSTANCE_WRITE_UNRECORDED);
     expect(targets(r.db)).toEqual([]);
-    expect(store.queryRecords({ collection: 'leads' }).rows).toHaveLength(0);
+    expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows).toHaveLength(0);
   });
 
   it('control: the owner\'s create writes no row, and the table still gets its id', async () => {

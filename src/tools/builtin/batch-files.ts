@@ -11,6 +11,7 @@ import { readEnvAlias } from '../../core/env.js';
 import { getErrorMessage } from '../../core/utils.js';
 import { containsEvictionMarker } from '../../core/artifact-eviction.js';
 import { MAX_BUFFER_BYTES } from '../../core/constants.js';
+import { isStampedDirName } from '../../core/stamped-paths.js';
 
 const MAX_FIND_DEPTH = 10;
 const MAX_FIND_FILES = 10_000;
@@ -47,6 +48,9 @@ function findFiles(dir: string, pattern: string, depth = 0, count = { value: 0 }
     if (entry.isSymbolicLink()) continue;
     const fullPath = join(dir, entry.name);
     if (entry.isDirectory()) {
+      // A directory of stamped data is the store's alone (`stamped-paths.ts`): a link is not followed
+      // here, so its name is enough, wherever the walk meets it.
+      if (isStampedDirName(entry.name)) continue;
       results.push(...findFiles(fullPath, pattern, depth + 1, count));
     } else if (entry.isFile() && globMatch(pattern, entry.name) && count.value < MAX_FIND_FILES) {
       results.push(fullPath);
@@ -75,6 +79,7 @@ function findFilesAt(anchor: WorkspaceAnchor, rel: string, pattern: string, dept
     if (!entry.exactName) continue;
     const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
     if (entry.type === 'dir') {
+      if (isStampedDirName(entry.name)) continue;
       results.push(...findFilesAt(anchor, childRel, pattern, depth + 1, count));
     } else if (entry.type === 'file' && globMatch(pattern, entry.name) && count.value < MAX_FIND_FILES) {
       results.push(childRel);

@@ -32,8 +32,10 @@ import { canonicalHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
 import { shopifyConsentBlock, shopifyProductWriteAccess, translationWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
+import { normalizeHostForMatch } from './shopify-host.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
 import { statEntry, unlinkAt, WorkspaceAccessError, writeFileAt } from './workspace-fd.js';
+import type { StampAccess } from './containment.js';
 
 export type BulkEffect = BulkWriteEffect;
 
@@ -367,6 +369,16 @@ async function applyRunEffect(
     if (ledger.halt(runId, BULK_HALT_REASONS.shopifyWriteOff, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
   }
+  // A contained run writes only to the store of its one connection, at the host recorded when it
+  // was contained (`runTargetLock`, containment.ts): asked once per pass, before its writer is
+  // built, so a run the lock refuses sends nothing, neither a read nor a write. Here too, not only
+  // when the run was planned: a run planned before the lock, and an undo, never met that check.
+  const lock = ledger.targetLock(runId, run.targetSystem);
+  if (lock.kind === 'refused') {
+    if (ledger.halt(runId, BULK_HALT_REASONS.containedTarget, lease) === 'lease') return displaced();
+    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
+  }
+  const lockedHost = lock.kind === 'held' ? lock.host : null;
   const host = externalHostOf(run.targetSystem);
   // A translation run, or an undo of one, writes only through a connection whose grant and confirmed
   // customer text cover translations (`translationWriteAccess`). Read on every call and before the
@@ -710,6 +722,8 @@ async function applyRunEffect(
     held: { since: number; lost: boolean; displaced: boolean },
   ): Promise<{ kind: 'applied'; result: string; actual: ActualImage | null; hostAddedMarkup?: true; hostRewrote?: true } | { kind: BulkTargetError } | { kind: 'halt'; reason: BulkHaltReason } | { kind: 'stopped' } | { kind: 'lost' }> {
     let localSent = false;
+    // Belt to the pass's lock: a key that names a host names the locked one, compared in memory.
+    if (lockedHost !== null && keyLeavesHost(t.key, lockedHost)) return { kind: 'halt', reason: BULK_HALT_REASONS.containedTarget };
     try {
       const cur = await w.read(t.key, fieldsOf(t));
       if (cur === 'path_changed') return { kind: 'path_changed' };
@@ -1035,7 +1049,7 @@ export function anchoredWorkspaceWriter(): TargetWriter {
  * write that creates a row.
  */
 export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean): TargetWriter | null {
-  const info = store.getCollectionInfo(collection);
+  const info = store.getCollectionInfo(collection, BULK_APPLY_WRITER);
   if (!info || !info.uniqueKey || info.uniqueKey.length !== 1) return null;
   const keyCol = info.uniqueKey[0]!;
   const keyDef = info.columns.find((c) => c.name === keyCol);
@@ -1043,7 +1057,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
   const meta = SYSTEM_COLUMNS;
   const readRow = (key: string): BeforeImage => {
     const stored = coercePlainColumnValue(key, keyDef);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2 });
+    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2, reader: BULK_APPLY_WRITER });
     const row = rows[0];
     if (!row) return { absent: true };
     const clean: Record<string, unknown> = {};
@@ -1056,7 +1070,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
     },
     async write(key, after, _onSend, _onRefused, grants) {
       if (after.absent) {
-        store.deleteRecords({ collection, filter: { [keyCol]: coercePlainColumnValue(key, keyDef) } });
+        store.deleteRecords({ collection, filter: { [keyCol]: coercePlainColumnValue(key, keyDef) } }, BULK_APPLY_WRITER);
         return 'deleted';
       }
       const row = after.value;
@@ -1072,9 +1086,34 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
       // without the mark it held, which the before-image does not carry (a system column): it is
       // marked, as its grants get `unknown` beside them.
       const marked = untrusted || (markCreated && readRow(key).absent);
-      return store.putRowVerbatim(collection, row as Record<string, unknown>, { grants: grants ?? null, runId: null, writtenBy: null, untrusted: marked });
+      return store.putRowVerbatim(collection, row as Record<string, unknown>, { grants: grants ?? null, runId: null, writtenBy: null, untrusted: marked }, BULK_APPLY_WRITER);
     },
   };
+}
+
+/**
+ * How a bulk run writes a DataStore table, for the store's rule on stamped tables: in the worker,
+ * without a chat, so a stamped table refuses it and a clean one takes it.
+ */
+const BULK_APPLY_WRITER: StampAccess = { kind: 'headless' };
+
+/**
+ * Whether a target's key names a host other than `host`: a key the web parser reads as an http or
+ * https address, by its hostname, as the external writer reads it (`new URL`) and the funnel
+ * matches a request's host. So a spelling it reads to another host (a backslash, one slash, a
+ * leading space) leaves too. Any other key (a Shopify id such as `gid://shopify/Product/1`, a path)
+ * names no host and goes to the run's own. A key that starts like a web address and does not parse
+ * leaves.
+ */
+export function keyLeavesHost(key: string, host: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(key);
+  } catch {
+    return /^\s*https?:/i.test(key);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  return normalizeHostForMatch(url.hostname) !== normalizeHostForMatch(host);
 }
 
 /** The writer for a run's target system, or null when it cannot be reached. An external
