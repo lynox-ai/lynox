@@ -231,7 +231,7 @@ export const DATASTORE_EXPORT = {
   tablePrefix: 'ds_',
   name: {
     collection_stamps: 'which of your tables were written from a chat that read data through a store connection; the tables themselves are carried',
-    stamp_scrub_owed: 'whether space freed by removing such tables still has to be wiped; it holds no data',
+    stamp_scrub_owed: 'whether space freed by removing tables written from a chat that read data through a store connection still has to be wiped; it holds no data',
   },
 } as const;
 
