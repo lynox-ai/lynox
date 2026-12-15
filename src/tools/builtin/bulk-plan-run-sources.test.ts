@@ -44,6 +44,7 @@ let ledger: BulkLedger;
 let data: DataStore;
 let artifacts: ArtifactStore;
 let flags: Map<string, number>;
+let gate: Parameters<DataStore['setStampGate']>[0];
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-run-sources-')));
@@ -55,7 +56,7 @@ beforeEach(() => {
   ledger = new BulkLedger(engineDb, mirror);
   flags = new Map([['shop-chat', 0], ['other-shop-chat', 0], ['clean-chat', 0], ['second-clean-chat', 0]]);
   data = new DataStore(join(dir, 'datastore.db'));
-  data.setStampGate({
+  data.setStampGate(gate = {
     containment: () => containment,
     // An isolated shell: stamped writes are allowed, so the tests reach the planner's own checks.
     isolated: () => true,
@@ -102,6 +103,8 @@ const readRefusal = (refusal: 'unreadable' | 'erasing'): string => `Error: ${new
 function stage(name: string, writer: StampAccess, host = ACME): void {
   data.createCollection({ name, scope: SCOPE, columns: [{ name: 'target', type: 'string' }, { name: 'status', type: 'string' }], uniqueKey: ['target'] }, writer);
   data.insertRecords({ collection: name, records: [{ target: product(host, 1), status: 'draft' }, { target: product(host, 2), status: 'draft' }], stamp: ROW }, writer);
+  // A store without the gate stamps nothing: a store chat's table here is stamped, or the test is void.
+  if (writer.kind === 'chat') expect(data.stampOf(name)).not.toBeNull();
 }
 const toHost = (host: string, source_collection = 'staged'): Record<string, unknown> => ({ target_system: 'http', target_host: host, source_collection });
 const runIdOf = (out: string): string => {
@@ -125,7 +128,7 @@ describe('a run is contained for the stamps on what it reads', () => {
     expect(runConnections(runId)).toEqual([`shop-x@${ACME}`]);
     expect(runTargetLock(engineDb.getDb(), runId, `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
     // The read rule contains the planning chat as well: it read the table's rows to plan.
-    expect(containment.writerStamp('clean-chat')).not.toBe('clean');
+    expect(containment.holdsStamp('clean-chat', normalizeStamp([{ ...X, host: ACME }]))).toBe(true);
   });
 
   it('the same plan to another host is refused by the lock, and leaves no run', async () => {
@@ -140,6 +143,7 @@ describe('a run is contained for the stamps on what it reads', () => {
     data.insertRecords({ collection: 'staged', records: [{ target: 'a', price: 2 }], stamp: ROW }, { kind: 'owner' });
     data.createCollection({ name: 'shop_report', scope: SCOPE, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }], uniqueKey: ['target'] }, chat('shop-chat'));
     data.insertRecords({ collection: 'shop_report', records: [{ target: 'a', price: 1 }], stamp: ROW }, chat('shop-chat'));
+    expect(data.stampOf('shop_report')).not.toBeNull();
     const out = await plan({ target_system: 'data_store', target_collection: 'shop_report', source_collection: 'staged' });
     expect(out).toContain(CONTAINED_TARGET_PLAN_REFUSAL);
     expect(runs()).toBe(0);
@@ -179,6 +183,7 @@ describe('every planning path reads the stamps of what it reads', () => {
   const priceSource = (writer: StampAccess, name = 'staged'): void => {
     data.createCollection({ name, scope: SCOPE, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }], uniqueKey: ['target'] }, writer);
     data.insertRecords({ collection: name, records: [{ target: 'a', price: 2 }], stamp: ROW }, writer);
+    if (writer.kind === 'chat') expect(data.stampOf(name)).not.toBeNull();
   };
   const stampedRule = (host: string): Pick<ArtifactStore, 'get' | 'stampOf'> =>
     ({ get: (id: string) => artifacts.get(id), stampOf: () => normalizeStamp([{ ...X, host }]) });
@@ -224,7 +229,7 @@ describe('every planning path reads the stamps of what it reads', () => {
 });
 
 describe('a store chat\'s rows copied into a file by a clean chat feed no run to another host', () => {
-  it('a clean chat that reads a stamped table is contained before it gets a row, so a plan from a file it wrote with those rows is refused before any run is recorded; control: the same plan before the read is not contained', async () => {
+  it('a clean chat that reads a stamped table is contained by that read, so a plan from a file it wrote with those rows is refused before any run is recorded; control: the same plan before the read is not contained', async () => {
     const EVIL = 'evil.example.com';
     stage('staged', chat('shop-chat'));
     // A workspace file carries no stamp: what holds a plan from it is the planning chat's containment.
@@ -282,8 +287,25 @@ describe('no run when a stamp cannot be read or its connection is being erased',
     expect(runs()).toBe(0);
   });
 
+  it('a report a store chat saved is no rule for a run: the store does not load it, and no run is recorded; control: the same report saved by the owner plans a run', async () => {
+    const input = (id: string): Record<string, unknown> => ({
+      target_system: 'http', target_host: 'shop.example.com', source_list: { path: '/wp-json/wc/v3/products' },
+      judge: { rule_artifact: id, schema: { description: { type: 'string', maxLength: 2000 } } },
+    });
+    // The engine gives the artifact store the data store's gate: a report a store chat saves is stamped.
+    artifacts.setStampGate(gate);
+    const stamped = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, chat('shop-chat'));
+    expect(artifacts.stampOf(stamped.id)).toEqual(normalizeStamp([{ ...X, host: ACME }]));
+    expect(await plan(input(stamped.id))).toContain(`There is no saved artifact ${stamped.id}.`);
+    expect(runs()).toBe(0);
+    expect(containment.writerStamp('clean-chat')).toBe('clean');
+    const clean = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
+    expect(runConnections(runIdOf(await plan(input(clean.id))))).toEqual([]);
+  });
+
   it('a rule artifact stamped with a connection whose erasure is open, for a list in a Shopify form, plans no run, named as such and without the form\'s rules; control: once released, the run is planned', async () => {
-    // The artifact store has no read rule: the planner's own check is the wall for a rule artifact.
+    // A double: the real store does not load a stamped report as a rule (see the test below). The
+    // planner's own check is the second wall behind that.
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
     const stamped = { get: (id: string) => artifacts.get(id), stampOf: () => normalizeStamp([{ ...X, host: ACME }]) };
@@ -305,13 +327,18 @@ describe('no run when a stamp cannot be read or its connection is being erased',
     // The read rule refuses the table before the planner reads its stamps: its text alone, also for
     // a plan the form would refuse with a hint.
     expect(await plan({ ...toHost(ACME), write_method: 'DELETE' })).toBe(readRefusal('erasing'));
+    // Control in another clean chat: the same plan from a clean table gets the hint.
+    stage('clean', { kind: 'owner' });
+    expect(await plan({ ...toHost(ACME, 'clean'), write_method: 'DELETE' }, undefined, 'second-clean-chat')).toContain('target_host is a Shopify store');
     expect(await plan(toHost(ACME))).toBe(readRefusal('erasing'));
     expect(runs()).toBe(0);
     engineDb.getDb().prepare("UPDATE containment_erasures SET released_at = 'now'").run();
     expect(runConnections(runIdOf(await plan(toHost(ACME))))).toEqual([`shop-x@${ACME}`]);
   });
 
-  it('without the containment record a stamped source plans no run', async () => {
+  it('without the containment record a stamped source plans no run, and the refusal stands alone, without a hint to plan in another form', async () => {
+    // With the Shopify read on, a refused plan to a Shopify store gets a hint to plan in a form.
+    vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     stage('staged', chat('shop-chat'));
     expect(await plan(toHost(ACME), { containment: null })).toBe(`Error: ${RUN_SOURCE_STAMP_UNREADABLE}`);
     expect(runs()).toBe(0);
