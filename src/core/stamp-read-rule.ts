@@ -15,6 +15,9 @@
  * - Nothing stamped by a connection that is being erased is read by a chat.
  * - A stamp that cannot be read refuses every read but the owner's, and leaves the data out of
  *   every list but the owner's.
+ * - On an instance whose shell is not isolated (`StampGate.isolated`) no stamped data is kept, and
+ *   what is there anyway (a restored backup, a sidecar switched off) is read by the owner alone,
+ *   so no chat takes it further.
  */
 import {
   containThreadFromStamp,
@@ -35,13 +38,16 @@ export type StampedReadRefusal =
   /** The reading chat could not be contained for the stamp. */
   | 'not_stampable'
   /** A connection of the stamp is being erased. */
-  | 'erasing';
+  | 'erasing'
+  /** The instance's shell is not isolated, so stamped data is the owner's alone. */
+  | 'no_isolation';
 
 const TEXT: Readonly<Record<StampedReadRefusal, (s: StampedWriteSubject) => string>> = {
   unreadable: (s) => `This ${s} cannot be read: lynox cannot read where its data came from. Nothing was shown. Tell the user.`,
   no_chat: (s) => `This ${s} holds data read through a store connection, so only a chat or the owner can read it. Nothing was shown. Tell the user to open it in a chat.`,
   not_stampable: (s) => `This ${s} holds data read through a store connection, and this chat could not be marked as reading it. Nothing was shown. Tell the user.`,
   erasing: (s) => `A store connection whose data this ${s} holds is being removed, so it cannot be read any more. Nothing was shown.`,
+  no_isolation: (s) => `This ${s} holds data read through a store connection, and on this instance only the owner can open such data, because its shell does not run apart from lynox. Nothing was shown. Tell the user to open it themselves.`,
 };
 
 /**
@@ -65,7 +71,7 @@ export class StampedReadRefused extends Error {
  */
 export function listShows(gate: StampGate | null, stamp: Stamp | null | 'unreadable', reader: StampReader): boolean {
   if (reader.kind === 'owner' || stamp === null) return true;
-  if (stamp === 'unreadable' || reader.kind === 'headless') return false;
+  if (stamp === 'unreadable' || reader.kind === 'headless' || gate?.isolated() !== true) return false;
   const containment = gate?.containment() ?? null;
   if (containment === null || stamp.some((c) => containment.erasing(c))) return false;
   return containment.holdsStamp(reader.threadId, stamp);
@@ -87,6 +93,7 @@ export function admitRead(
   if (stamp === 'unreadable') return refuse('unreadable');
   if (stamp === null) return;
   if (reader.kind === 'headless') return refuse('no_chat');
+  if (gate?.isolated() !== true) return refuse('no_isolation');
   const containment = gate?.containment() ?? null;
   if (containment === null) return refuse('not_stampable');
   if (stamp.some((c) => containment.erasing(c))) return refuse('erasing');

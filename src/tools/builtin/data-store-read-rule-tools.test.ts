@@ -35,6 +35,7 @@ let containment: Containment;
 let ledger: BulkLedger;
 let data: DataStore;
 let flags: Map<string, number>;
+let isolated: boolean;
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'lynox-ds-read-tools-')));
@@ -44,6 +45,7 @@ beforeEach(() => {
   const mirror = new ContainmentMirror(mirrorDb);
   containment = new Containment(engineDb.getDb(), mirror);
   ledger = new BulkLedger(engineDb, mirror);
+  isolated = true;
   flags = new Map([['shop-chat', 0], ['clean-chat', 0]]);
   data = new DataStore(join(dir, 'datastore.db'));
   data.setStampGate({
@@ -52,6 +54,7 @@ beforeEach(() => {
       getThread: (id: string) => (flags.has(id) ? { skip_extraction: flags.get(id) ?? 0 } as never : undefined),
       updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (flags.has(id)) flags.set(id, u.skip_extraction ? 1 : 0); return true as never; },
     }),
+    isolated: () => isolated,
   });
   mkdirSync(join(dir, 'workspace'));
   setTenantWorkspace(join(dir, 'workspace'));

@@ -33,6 +33,7 @@ let mirrorDb: Database.Database;
 let containment: Containment;
 let ds: DataStore;
 let flags: Map<string, number>;
+let isolated: boolean;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'lynox-ds-read-rule-'));
@@ -40,6 +41,7 @@ beforeEach(() => {
   mirrorDb = new Database(':memory:');
   mirrorDb.exec(HISTORY_MARKERS_DDL);
   containment = new Containment(engineDb.getDb(), new ContainmentMirror(mirrorDb));
+  isolated = true;
   flags = new Map([['shop-chat', 0], ['clean-chat', 0], ['wrong-host-chat', 0]]);
   ds = new DataStore(join(dir, 'datastore.db'));
   ds.setStampGate({
@@ -48,6 +50,7 @@ beforeEach(() => {
       getThread: (id: string) => (flags.has(id) ? { skip_extraction: flags.get(id) ?? 0 } as never : undefined),
       updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (flags.has(id)) flags.set(id, u.skip_extraction ? 1 : 0); return true as never; },
     }),
+    isolated: () => isolated,
   });
   containment.contain({ kind: 'thread', id: 'shop-chat' }, X, ACME);
   // A clean table and one the contained chat wrote, each with one row.
@@ -171,6 +174,28 @@ describe('a table whose stamp cannot be read', () => {
     for (const reader of [HEADLESS, chat('clean-chat'), chat('shop-chat')]) {
       expect(ds.listCollections(reader).map((c) => c.name)).toEqual(['clean_list']);
     }
+  });
+});
+
+describe('an instance whose shell is not isolated', () => {
+  // Stamped data that got here anyway: written while isolated, then the sidecar was switched off.
+  beforeEach(() => { isolated = false; });
+
+  it.each(READS)('%s: the owner reads it; no chat does, and none is contained', (_name, read) => {
+    expect(refusal(() => read('shop_report', OWNER))).toBe('none');
+    expect(refusal(() => read('shop_report', chat('clean-chat')))).toBe('no_isolation');
+    expect(refusal(() => read('shop_report', chat('shop-chat')))).toBe('no_isolation');
+    expect(refusal(() => read('shop_report', HEADLESS))).toBe('no_chat');
+    expect(containment.isContained({ threadId: 'clean-chat' })).toBe(false);
+  });
+
+  it.each(READS)('%s: a clean table is read as before', (_name, read) => {
+    for (const reader of [OWNER, HEADLESS, chat('clean-chat')]) expect(refusal(() => read('clean_list', reader))).toBe('none');
+  });
+
+  it('lists the stamped table to the owner alone, the chat holding its stamp included', () => {
+    expect(ds.listCollections(OWNER).map((c) => c.name).sort()).toEqual(['clean_list', 'shop_report']);
+    expect(ds.listCollections(chat('shop-chat')).map((c) => c.name)).toEqual(['clean_list']);
   });
 });
 
