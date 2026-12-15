@@ -323,17 +323,20 @@ describe('the halt on writing translations', () => {
     expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).not.toContain(SHOPIFY_CONSENT_VERSION);
   });
 
-  it('writes nothing under any text yet: no customer text names translations', () => {
-    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).toEqual([]);
+  it('writes only under the one text that names translations', () => {
+    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).toHaveLength(1);
     expect(Object.isFrozen(SHOPIFY_TRANSLATION_CONSENT_VERSIONS)).toBe(true);
-    for (const consent of [undefined, null, '', 'bd121d2355d89db5x', 7, ['bd121d2355d89db5']]) {
+    expect(translationWriteAccess(grant(ALL, ALL, SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]))).toBe('writable');
+    const wide = SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]!;
+    for (const consent of [undefined, null, '', 'bd121d2355d89db5x', `${wide}x`, wide.toUpperCase(), 7, [wide]]) {
       expect(translationWriteAccess(grant(ALL, ALL, consent)), JSON.stringify(consent)).toBe('consent_not_covering');
     }
   });
 
-  it('is never asked for by a connection today', () => {
+  it('is asked for only when the profile names it', () => {
     const shopify = OAUTH_PRESETS.get('shopify')!;
-    for (const scope of SHOPIFY_TRANSLATION_SCOPES) expect(shopify.allowedScopes, scope).not.toContain(scope);
+    for (const scope of SHOPIFY_TRANSLATION_SCOPES) expect(shopify.allowedScopes, scope).toContain(scope);
+    expect(shopify.requiredScopes).toEqual([]);
   });
 });
 

@@ -146,6 +146,8 @@ export function shopifyConsentBlock(
 ): string[] {
   const recorded: unknown = isPlainObject(grant) ? grant['consent_version'] : undefined;
   if (recorded === SHOPIFY_CONSENT_VERSION) return [];
+  // The wider text repeats the product text word for word, so a consent to it is one to that too.
+  if (typeof recorded === 'string' && SHOPIFY_TRANSLATION_CONSENT_VERSIONS.includes(recorded)) return [];
   const allowed = new Set(apply.form === 'shopify_product' ? SHOPIFY_FIELDS_BEFORE_CONSENT_TEXT : []);
   const fields = new Set<string>();
   for (const w of apply.writes) for (const f of Object.keys(w.after)) if (!allowed.has(f)) fields.add(f);

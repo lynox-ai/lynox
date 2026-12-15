@@ -18,7 +18,7 @@
  * proves nothing, so the test iterates it.
  */
 import type { ApiProfile } from '../core/api-store.js';
-import { derivePresetEndpoints, presetIds, presetScopeParam, presetScopeRequest, OAUTH_PRESETS, type ConsentNotice, type PresetRegister } from '../core/oauth-presets.js';
+import { derivePresetEndpoints, presetIds, presetConsentNotice, presetScopeParam, presetScopeRequest, OAUTH_PRESETS, type ConsentNotice, type PresetRegister } from '../core/oauth-presets.js';
 import { checkRedirectTarget } from '../core/oauth-redirect-guard.js';
 import { shownProfileName } from './oauth-pages.js';
 
@@ -246,7 +246,17 @@ export function decideConnect(
 
   // Read from the preset of the link, so the page shows exactly the write access this link asks
   // for, and appears whenever it asks for any.
-  const notice = preset?.consentNotice;
+  // A preset with a customer text whose texts together do not name a write scope this link asks
+  // for is refused: no page could show what the link asks for, and a link without one must not go.
+  const notice = preset ? presetConsentNotice(preset, scope.scopes) : undefined;
+  if (preset?.consentNotice !== undefined && notice === undefined) {
+    return {
+      kind: 'broken-preset',
+      status: 500,
+      message: 'The built-in provider this profile names is defined wrongly in lynox, so there is no page to send you to. Nothing you can change on the profile fixes it.',
+      de: 'Der eingebaute Anbieter, den dieses Profil nennt, ist in lynox falsch definiert, deshalb gibt es keine Seite, auf die du weitergeleitet werden kannst. Am Profil lässt sich das nicht beheben.',
+    };
+  }
   const writes = notice ? scope.scopes.filter((s) => notice.writeScopes.includes(s)) : [];
   return {
     ...endpoints,
