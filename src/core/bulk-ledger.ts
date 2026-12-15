@@ -232,11 +232,11 @@ export type BulkInvalidReason =
   | 'seo_text_refused'
   // A translation against the German text it translates, as the read stored it (`sources` on the
   // before-image; `translationRefusal`, bulk-translation-checks.ts). Never against the plan or a model.
-  /** a translation states a link, an e-mail address, a phone number or a character reference its source does not */
+  /** a translation states a link (a script scheme such as `javascript:` included), an e-mail address, a phone number or a character reference its source does not */
   | 'translation_new_mark'
   /** a translation states a number its source does not, as often and with the same unit */
   | 'translation_new_number'
-  /** a translation holds a letter of another script, a script marker, or a control or format character */
+  /** a translation holds a letter of another script, or a control or format character */
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */
   | 'translation_markup'
