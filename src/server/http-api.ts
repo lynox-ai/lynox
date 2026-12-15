@@ -34,6 +34,7 @@ import {
 import { beginStoreConnect, endStoreConnect, storeAccessEnd } from '../core/store-token-refresh.js';
 import { codeExchangeExtraParams, consentNoticeVersion, derivePresetEndpoints, isPresetClientSecretName, isRetiredPresetClientSecretName, OAUTH_PRESETS, presetClientKeys, presetStoreHost, presetTokenBodyFormat, type ConsentNotice } from '../core/oauth-presets.js';
 import { bindShopifyCallback, shopifyCallbackRefusalLine, type VerifiedStoreCallback } from '../core/oauth-callback-hmac.js';
+import { reportShopifyShop } from '../core/shopify-shop-report.js';
 import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '../core/oauth-account.js';
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
@@ -15082,6 +15083,9 @@ export class LynoxHTTPApi {
       // Set when the save of a profile its provider had revoked was refused: no new grant was
       // recorded, so an erasure that revocation started is still held and will run.
       let revokedNotRecorded = false;
+      // The shop a store grant bound, once its save went through: the only shop reported to the
+      // control plane as held by this instance (shopify-shop-report.ts).
+      let completedShop: string | null = null;
       if (preset?.callbackVerification === 'shopify-hmac') {
         const rawQuery = (req.url ?? '').split('#')[0]!.split('?').slice(1).join('?');
         const bound = bindShopifyCallback(rawQuery, clientSecret, Date.now(), profile.id, presetStoreHost(profile));
@@ -15467,6 +15471,8 @@ export class LynoxHTTPApi {
             );
             if (storeCallback !== undefined) storeBindingFailed = true;
             if (fresh.oauth_grant?.state === 'revoked') revokedNotRecorded = true;
+          } else if (storeCallback !== undefined) {
+            completedShop = new URL(storeCallback.origin).hostname;
           }
         } else {
           // Deleted while the exchange was out. The tokens are already in the
@@ -15489,6 +15495,8 @@ export class LynoxHTTPApi {
         sendOAuthHtml(res, 500, OAUTH_RESULT_TEXTS.recordFailed, 'apis');
         return;
       }
+      // Best effort, after the grant is stored: a report that does not arrive is sent again at boot.
+      if (completedShop !== null) void reportShopifyShop(completedShop, signed.profileId);
       if (grantedBeyond.length > 0) {
         sendOAuthHtml(res, 200, connectedWithMoreText(grantedBeyond), 'apis');
         return;
@@ -17840,7 +17848,8 @@ export class LynoxHTTPApi {
         // What the engine still holds in memory of the files just removed: the artifact
         // index, the API profiles (listed by the API and sent to the model), the batch index.
         engine.getArtifactStore()?.forgetAll();
-        engine.getApiStore()?.forgetAll();
+        const apiStore = engine.getApiStore();
+        const forgotten = apiStore?.forgetAll() ?? [];
         engine.getBatchIndex().forgetAll();
         // A `backup_dir` outside the data dir holds full copies too. BOTH the directory the
         // backup manager writes to — fixed when it was built — and the configured one, which
@@ -17877,6 +17886,12 @@ export class LynoxHTTPApi {
         // collection or secret names (`note` above already writes those per failure,
         // masked for credential shapes only), and this line adds none of them.
         process.stderr.write(`[http-api] data erasure ran at ${new Date().toISOString()}: failed=${String(failed.length)} degraded=${String(degraded.length)} skipped=${String(skipped.length)}\n`);
+        // The connections are reported as removed only when nothing failed and every store was
+        // reached: a removal tells the control plane this instance no longer holds a shop's data,
+        // and after a partial erasure it may still. Fail-closed: no list of which failures matter.
+        if (failed.length === 0 && skipped.length === 0) {
+          for (const profile of forgotten) apiStore?.onProfileRemoved?.(profile);
+        }
         if (failed.length > 0) {
           // 500, not a 200 with `deleted: false`: a client that reads the status code
           // alone must not conclude the erasure succeeded, and an Art. 17 answer is
