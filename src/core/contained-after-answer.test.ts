@@ -515,8 +515,9 @@ describe('http_request in a contained chat, at the handler alone', () => {
     expect(sent).toEqual([]);
   });
 
-  /** Calls of one tool batch, each in its own slot as the agent builds it, with the agent's answer
-   *  wrapper: twins wait on one question, and a later call of the batch reads what it left. */
+  /** Calls of one tool batch, each in a slot of its own with the agent's containment checks and
+   *  answer wrapper (not its twins count): twins wait on one question, and a later call of the
+   *  batch reads what it left. */
   function batchOf(answer: string, containDuring: boolean): { send: (input: typeof OTHER_SERVICE_POST) => Promise<string> } {
     const batch = {};
     const base = owner() as unknown as Record<string, unknown>;
@@ -551,6 +552,17 @@ describe('http_request in a contained chat, at the handler alone', () => {
     const [a, b] = await Promise.all([send(OTHER_SERVICE_POST), send(OTHER_SERVICE_POST)]);
     expect(asked).toBe(1);
     expect([a, b]).toEqual([refusal, refusal]);
+    expect(sent).toEqual([]);
+  });
+
+  it('asks a second call of the batch to the same host itself when the first one\'s answer was held, not as denied earlier', async () => {
+    const { send } = batchOf(GUARD_YES, true);
+    const refusal = containedCallRefusal('http_request', OTHER_SERVICE_POST)!.text;
+    const other = { ...OTHER_SERVICE_POST, body: '{"a":2}' };
+    const [a, b] = await Promise.all([send(OTHER_SERVICE_POST), send(other)]);
+    expect(asked).toBe(2);
+    expect([a, b]).toEqual([refusal, containedCallRefusal('http_request', other)!.text]);
+    for (const out of [a, b]) expect(out).not.toContain('denied earlier in this batch');
     expect(sent).toEqual([]);
   });
 
