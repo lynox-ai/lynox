@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Copying an Allow/Deny question in Firefox keeps the line break after a
+  value boxed at the end of a line, so the value no longer runs into the next
+  line of the copied text.
+
 ## 2.22.0 — 2026-12-14
 
 This release lets bulk runs on a Shopify store write a product's own
