@@ -753,9 +753,15 @@ describe('translationRefusal: each rule against the one next to it', () => {
     expect(translationRefusal('title', 'Gewicht 5 kg', 'Poids 5 - - - kg')).toBeNull();
   });
 
-  it('hands a currency to the next number only across a mark', () => {
+  it('keeps a currency on the number before it when no mark parts them', () => {
     expect(translationRefusal('title', 'Preis 3 CHF, 12 Stück', 'Prix 3 CHF 12 pièces')).toBeNull();
     expect(translationRefusal('title', 'Preis 3 CHF 12 Stück', 'Prix 3 CHF, 12 pièces')).toBeNull();
+  });
+
+  it('counts a digit a symbol holds only once NFKC spells it out', () => {
+    // U+32C0 is a symbol, no number, so no token reads it; NFKC writes it as a 1 and a month sign.
+    expect(translationRefusal('title', `Kalender ${c(0x32c0)}`, `Calendrier ${c(0x32c0)} ${c(0x32c0)}`)).toBe('new_number');
+    expect(translationRefusal('title', `Kalender ${c(0x32c0)}`, `Calendrier ${c(0x32c0)}`)).toBeNull();
   });
 
   it('keeps the case of a mixed-case symbol', () => {
