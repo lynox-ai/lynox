@@ -35,6 +35,13 @@ interface MailTriageInput {
 /** Said when every account asked for is one a run nobody watches does not read. */
 export const UNWATCHED_LEFT_OUT = leftOutRefusal('mail_triage');
 
+/**
+ * What a result says when it looked at unread messages only (the default): a read message is
+ * still in the folder, and an answer about "the inbox" must not leave it out without saying so.
+ */
+export const UNREAD_ONLY_NOTE =
+  'Only UNREAD messages were considered: read messages in this folder are not listed above. If the user asked about the whole inbox, call mail_triage again with unseen_only: false, or say in the answer that only unread messages were looked at.';
+
 const BUCKETS = new Set(['requires_user', 'draft_ready', 'auto_handled']);
 const USER_ACTIONS = new Set(['archived', 'replied', 'snoozed', 'unhandled']);
 
@@ -118,7 +125,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
     definition: {
       name: 'mail_triage',
       description:
-        'Get a quick inbox overview: lists recent (unseen) messages, drops obvious noise (newsletters, no-reply notifications), groups remaining messages by thread, and returns a token-efficient summary. Use this BEFORE mail_search/mail_read when the user asks "what\'s new" or "anything important". Read-only.',
+        'Get a quick inbox overview: lists recent messages, drops obvious noise (newsletters, no-reply notifications), groups remaining messages by thread, and returns a token-efficient summary. By default it lists UNREAD messages only; when the user asks about everything in the inbox (not just what is new), set unseen_only: false. Use this BEFORE mail_search/mail_read when the user asks "what\'s new" or "anything important". Read-only.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -126,7 +133,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           folder: { type: 'string', description: 'Mailbox folder. Default: INBOX.' },
           since: { type: 'string', description: 'ISO date — only consider messages received on or after this date.' },
           limit: { type: 'number', description: 'Max envelopes to consider per tick. Default 50, hard cap 50.' },
-          unseen_only: { type: 'boolean', description: 'Only triage unread messages. Default true.' },
+          unseen_only: { type: 'boolean', description: 'Only triage unread messages. Default true. Set false to include messages already read.' },
           include_noise: { type: 'boolean', description: 'Disable the deterministic noise filter. Default false.' },
         },
         required: [],
@@ -207,7 +214,14 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
         const totalSurvivors = reports.reduce((n, r) => n + r.survivors.length, 0);
         const totalThreads = reports.reduce((n, r) => n + r.threadCount, 0);
 
+        const unreadOnly = opts.unseenOnly === true;
+        const scopeNote = unreadOnly ? `\n${UNREAD_ONLY_NOTE}` : '';
         if (totalConsidered === 0 && perAccountErrors.length === 0) {
+          if (unreadOnly) {
+            return (providers.length === 1
+              ? `No unread messages (${providers[0]!.accountId}).`
+              : `No unread messages in ${String(providers.length)} inbox(es).`) + scopeNote + leftOutNote;
+          }
           return (providers.length === 1
             ? `Inbox is empty (${providers[0]!.accountId}).`
             : `All ${String(providers.length)} inbox(es) empty.`) + leftOutNote;
@@ -278,7 +292,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           for (const e of perAccountErrors) lines.push(`  - ${e}`);
         }
 
-        return lines.join('\n').trimEnd() + leftOutNote;
+        return lines.join('\n').trimEnd() + scopeNote + leftOutNote;
       } catch (err: unknown) {
         if (err instanceof MailError) return `mail_triage error (${err.code}): ${err.message}`;
         return `mail_triage error: ${getErrorMessage(err)}`;

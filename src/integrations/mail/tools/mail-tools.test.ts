@@ -24,7 +24,7 @@ import { createMailReadTool } from './mail-read.js';
 import { createMailSendTool } from './mail-send.js';
 import { createMailReplyTool, prepareReply, commitReply } from './mail-reply.js';
 import { prepareSend, commitSend } from '../send-core.js';
-import { createMailTriageTool, inboxGroupOf, inboxLabelText, INBOX_LABEL_LEGEND, UNWATCHED_LEFT_OUT } from './mail-triage.js';
+import { createMailTriageTool, inboxGroupOf, inboxLabelText, INBOX_LABEL_LEGEND, UNREAD_ONLY_NOTE, UNWATCHED_LEFT_OUT } from './mail-triage.js';
 import type { InboxLabel } from '../context.js';
 import { createMailTools } from './index.js';
 import { createMailConnectTool } from './mail-connect.js';
@@ -1033,6 +1033,38 @@ describe('mail_triage tool', () => {
     expect(out).not.toContain('Newsletter');
   });
 
+  // A read business mail is still in the inbox: a default call that leaves it out says so, and
+  // a call with unseen_only: false lists it.
+  it('says when it looked at unread messages only, and lists read ones when asked to', async () => {
+    const read = envelope(1, { messageId: '<m-1@x>', from: 'buyer@example.com', subject: 'Offertanfrage Lager', flags: ['\\Seen'] });
+    const unread = envelope(2, { messageId: '<m-2@x>', from: 'shop@example.com', subject: 'Haendleranfrage' });
+    provider.list.mockImplementation((opts?: { unseenOnly?: boolean }) => Promise.resolve(opts?.unseenOnly ? [unread] : [read, unread]));
+    const tool = createMailTriageTool(registry);
+
+    const unreadOnly = await tool.handler({}, noPromptAgent);
+    expect(unreadOnly).toContain('Haendleranfrage');
+    expect(unreadOnly).not.toContain('Offertanfrage Lager');
+    expect(unreadOnly).toContain(UNREAD_ONLY_NOTE);
+
+    const all = await tool.handler({ unseen_only: false }, noPromptAgent);
+    expect(all).toContain('Haendleranfrage');
+    expect(all).toContain('Offertanfrage Lager');
+    expect(all).not.toContain(UNREAD_ONLY_NOTE);
+  });
+
+  it('calls an inbox with no unread message neither empty nor complete', async () => {
+    provider.list.mockImplementation((opts?: { unseenOnly?: boolean }) => Promise.resolve(opts?.unseenOnly ? [] : [envelope(1, { messageId: '<m-1@x>', flags: ['\\Seen'] })]));
+    const tool = createMailTriageTool(registry);
+    const none = await tool.handler({}, noPromptAgent);
+    expect(none).not.toContain('empty');
+    expect(none).toContain('No unread messages');
+    expect(none).toContain(UNREAD_ONLY_NOTE);
+    provider.list.mockResolvedValue([]);
+    const empty = await tool.handler({ unseen_only: false }, noPromptAgent);
+    expect(empty).toContain('Inbox is empty');
+    expect(empty).not.toContain(UNREAD_ONLY_NOTE);
+  });
+
   // 1070: the chat called a mail "no action needed" that the inbox had put in draft_ready —
   // its ask stood past the 200-character snippet. The tool now shows the inbox's verdict.
   it('shows the inbox verdict per message, with its legend, from the account the message is in', async () => {
@@ -1327,10 +1359,10 @@ describe('mail_triage tool', () => {
     expect(out).toContain('Noise filtered: 0');
   });
 
-  it('returns "Inbox is empty" for no matches', async () => {
+  it('returns "Inbox is empty" for no matches when it read every message, and "No unread messages" when it read unread ones only', async () => {
     const tool = createMailTriageTool(registry);
-    const out = await tool.handler({}, noPromptAgent);
-    expect(out).toContain('Inbox is empty');
+    expect(await tool.handler({ unseen_only: false }, noPromptAgent)).toContain('Inbox is empty');
+    expect(await tool.handler({}, noPromptAgent)).toContain('No unread messages');
   });
 
   it('honours since + folder + limit', async () => {
