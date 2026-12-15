@@ -728,6 +728,43 @@ describe('translationRefusal: every pair the reviews named', () => {
   });
 });
 
+describe('translationRefusal: each rule against the one next to it', () => {
+  // A pair per rule that only that rule decides: without it the answer turns.
+  it('reads a unit glued to its number as the unit written apart', () => {
+    expect(translationRefusal('title', 'Olivenöl 500ml', 'Huile 500 ml')).toBeNull();
+  });
+
+  it('reads a number a character reference writes as the number a page shows', () => {
+    expect(translationRefusal('title', 'Gewicht 5&#x30; g', 'Poids 50 g')).toBeNull();
+    expect(translationRefusal('title', 'Gewicht 5&#48; g', 'Poids 50 g')).toBeNull();
+  });
+
+  it('takes a meta title of 60 characters and refuses one of 61', () => {
+    const source = 'Bio Olivenöl aus Kreta, kaltgepresst, in der Flasche zu haben';
+    const target = 'Huile d’olive bio de Crète, pressée à froid, en bouteille ici';
+    expect(Array.from(target)).toHaveLength(61);
+    expect(translationRefusal('meta_title', source, target)).toBe('too_long');
+    expect(translationRefusal('meta_title', source, target.slice(0, -1))).toBeNull();
+  });
+
+  it('reads a unit across three marks at most', () => {
+    expect(translationRefusal('title', 'Gewicht 5 kg', 'Poids 5 - - - - kg')).toBe('new_number');
+    expect(translationRefusal('title', 'Gewicht 5 - - - - kg', 'Poids 5 kg')).toBe('new_number');
+    expect(translationRefusal('title', 'Gewicht 5 kg', 'Poids 5 - - - kg')).toBeNull();
+  });
+
+  it('hands a currency to the next number only across a mark', () => {
+    expect(translationRefusal('title', 'Preis 3 CHF, 12 Stück', 'Prix 3 CHF 12 pièces')).toBeNull();
+    expect(translationRefusal('title', 'Preis 3 CHF 12 Stück', 'Prix 3 CHF, 12 pièces')).toBeNull();
+  });
+
+  it('keeps the case of a mixed-case symbol', () => {
+    expect(translationRefusal('title', 'Dosis 5 mg', 'Dose 5 Mg')).toBe('new_number');
+    expect(translationRefusal('title', 'Länge 5 cm', 'Longueur 5 Cm')).toBe('new_number');
+    expect(translationRefusal('title', 'Leistung 5 kW', 'Puissance 5 Kw')).toBe('new_number');
+  });
+});
+
 describe('translationNewNames', () => {
   it('lists a capitalised word the source does not hold, once, in order', () => {
     expect(translationNewNames('Olivenöl aus der Toskana', 'Huile d’olive de Toscane, façon Olivarra et Olivarra'))
