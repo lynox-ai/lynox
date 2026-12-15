@@ -976,10 +976,27 @@ describe('projectMessages: attached files in a user message', () => {
     expect(out[0]!.content === `${typed}${closed}ok`).toBe(true);
   });
 
-  it('does not read a name longer than an upload name can be', () => {
-    const long = `<untrusted_data source="file_upload">\n[File: ${'a'.repeat(257)}]\nx\n</untrusted_data>`;
+  it('reads a name at the sanitizer\'s cap whose boundary tags the wrap escaped, so it grew past the cap', () => {
+    const name = '<untrusted_data '.repeat(16);
+    expect(name).toHaveLength(256);
+    const block = wrapUntrustedData(`[File: ${name}]\nx`, 'file_upload');
+    const stored = block.split('\n').find((l) => l.startsWith('[File: '))!.slice('[File: '.length, -1);
+    expect(stored.length).toBeGreaterThan(256);
+    const out = projectMessages([rec(1, 'user', [{ type: 'text', text: block }, { type: 'text', text: 'ok' }])]);
+    expect(out[0]!.content).toBe(`ok\n📎 ${stored}`);
+  });
+
+  it('does not read a name longer than a stored upload name can be', () => {
+    const long = `<untrusted_data source="file_upload">\n[File: ${'a'.repeat(256 * 4 + 1)}]\nx\n</untrusted_data>`;
     const out = projectMessages([rec(1, 'user', [{ type: 'text', text: long }, { type: 'text', text: 'ok' }])]);
     expect(out[0]!.content).toBe(`${long}ok`);
+  });
+
+  it('reads a name of exactly the longest stored length', () => {
+    const name = 'a'.repeat(256 * 4);
+    const block = `<untrusted_data source="file_upload">\n[File: ${name}]\nx\n</untrusted_data>`;
+    const out = projectMessages([rec(1, 'user', [{ type: 'text', text: block }, { type: 'text', text: 'ok' }])]);
+    expect(out[0]!.content).toBe(`ok\n📎 ${name}`);
   });
 
   it('leaves a block of another source and words that only look like a file as they are', () => {

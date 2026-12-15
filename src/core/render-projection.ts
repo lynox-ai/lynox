@@ -310,9 +310,14 @@ const INNER_WARNING_RE =
 const UPLOAD_OPENER = '<untrusted_data source="file_upload">\n';
 const UPLOAD_CLOSER = '\n</untrusted_data>';
 const UPLOAD_WARNING = '⚠ WARNING: This content contains text that resembles prompt injection';
+// sanitizeUploadFilename keeps at most 256 UTF-16 units (`slice(0, 256)`). wrapUntrustedData then
+// escapes the opener of each boundary tag in the name; the most one unit grows by is `<` to `&lt;`,
+// four units. So a stored name is at most the cap times four.
+const UPLOAD_NAME_SANITIZER_CAP = 256;
+const UPLOAD_ESCAPE_MAX_GROWTH = 4;
+const UPLOAD_NAME_MAX_UNITS = UPLOAD_NAME_SANITIZER_CAP * UPLOAD_ESCAPE_MAX_GROWTH;
+// Room for the warning line, `[Image: ` and the longest name; the cost stays bounded by this.
 const UPLOAD_HEAD_CHARS = 2048;
-// sanitizeUploadFilename keeps at most 256 UTF-16 units (`slice(0, 256)`).
-const UPLOAD_NAME_MAX_UNITS = 256;
 
 /** The file's name when `text` is one attached-file block, else null. */
 function uploadNameOf(text: string): string | null {
