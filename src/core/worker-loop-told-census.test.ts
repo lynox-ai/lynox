@@ -40,10 +40,10 @@ const told = (text: string): boolean => FIXED.test(text) || ARGUED.some((a) => a
 
 /** The calls that tell other text, each with why a hidden reader reads no word of the plan. */
 const JUDGED: readonly { call: string; why: string }[] = [
-  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\' ? true : outcome.planned === true ? \'halted\' : false, outcome.pushSummary)', why: 'a bulk apply: a bulk run has no workflow, so no reader is hidden from it' },
-  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\')', why: 'a bulk preview or judge: no workflow' },
-  { call: 'this.recordAndNotify(task, summary, false)', why: '#endGonePass: a bulk preview or judge, no workflow' },
-  { call: 'this.recordAndNotify(task, sentence, row.phase === \'aborted\' ? \'stopped\' : false)', why: '#endGonePass: the bulk ledger\'s halt sentence, no workflow' },
+  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\' ? true : outcome.planned === true ? \'halted\' : false, outcome.pushSummary, haltOf(outcome))', why: 'a bulk apply: a bulk run has no workflow, so no reader is hidden from it; the halt reason only picks lynox\'s own sentence for a reader' },
+  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\', undefined, haltOf(outcome))', why: 'a bulk preview or judge: no workflow' },
+  { call: 'this.recordAndNotify(task, summary, false, undefined, told)', why: '#endGonePass: a bulk preview or judge, no workflow; `told` is the halt reason it was said with' },
+  { call: 'this.recordAndNotify(task, sentence, row.phase === \'aborted\' ? \'stopped\' : false, undefined, { haltReason: row.haltReason })', why: '#endGonePass: the bulk ledger\'s halt sentence, no workflow' },
   { call: 'this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true })', why: 'the run\'s error is recorded, the push tells `told` (`said`), a fixed notice by step number' },
   { call: 'this.recordAndNotify(task, resultSummary, false)', why: '#refuseBeforeDispatch: its callers pass fixed notices (checked below)' },
 ];
@@ -59,7 +59,9 @@ describe('what a run\'s end tells a person with access who may not read its chat
       // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
       if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
       const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
-      const toldText = args[3] ?? args[1] ?? '';
+      // No push text (absent, or passed as `undefined` before the options): the push tells the result.
+      const push = args[3]?.trim();
+      const toldText = push !== undefined && push !== 'undefined' ? push : args[1] ?? '';
       return !told(toldText.trim());
     });
     expect(open).toEqual([]);
