@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag, type RequestPrincipal } from './request-principal.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { dropContentChats, readContentChatRows, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
+import { dropContentChats, markCreatedFromChat, readContentChatRows, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
@@ -184,8 +184,10 @@ export class WorkflowStore {
    */
   upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
     this.db.transaction(() => {
+      const existed = this.db.prepare('SELECT 1 FROM workflows WHERE id = ?').get(row.id) !== undefined;
       this._upsertRow(row, author, ts, takenIn);
       recordContentChat(this.db, 'workflow', row.id, contentChat);
+      markCreatedFromChat(this.db, 'workflow', row.id, existed, contentChat);
     })();
   }
 
@@ -508,6 +510,12 @@ export class WorkflowStore {
     const target = this._resolveWriteId(id);
     if (target === null) return false;
     return this._delete(target, runs);
+  }
+
+  /** {@link remove} by the exact id only, never a prefix: a store connection's erasure deletes the rows it read (`contained-gap-sinks.ts`). */
+  removeExact(id: string, runs: WorkflowRunReads): boolean {
+    if (id === '') return false;
+    return this._delete(id, runs);
   }
 
   /**

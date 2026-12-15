@@ -4043,6 +4043,11 @@ export class RunHistory {
     return this._requireWorkflowStore().remove(id, this._workflowRunReads());
   }
 
+  /** What a workflow's delete reads from this history, for a delete on another handle of engine.db's (`contained-gap-sinks.ts`). */
+  workflowRunReads(): WorkflowRunReads {
+    return this._workflowRunReads();
+  }
+
   /** Whether the definition was removed: its run row says so (660b). */
   markPipelineExecuted(id: string): boolean {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach

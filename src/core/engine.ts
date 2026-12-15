@@ -38,8 +38,10 @@ import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
+import { registerContainedGapSinks } from './contained-gap-sinks.js';
 import { erasureBulkLedger } from './store-erasure-bulk.js';
 import { TriggerStore } from './trigger-store.js';
+import { WorkflowStore } from './workflow-store.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -3331,6 +3333,18 @@ export class Engine {
       registerStoreErasureSinks(this._containedSinks, {
         triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
         bulkLedger: () => this._bulkLedgerIfOn,
+      });
+      // And what the contained chats left outside themselves: queued mails, plans and workflows.
+      registerContainedGapSinks(this._containedSinks, {
+        triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
+        workflows: () => {
+          const engineDb = this.engineDb;
+          const history = this.runHistory;
+          if (engineDb === null || history === null) return null;
+          const store = new WorkflowStore(engineDb);
+          const reads = history.workflowRunReads();
+          return { removeExact: (id: string) => store.removeExact(id, reads) };
+        },
       });
     }
     return this._containedSinks;

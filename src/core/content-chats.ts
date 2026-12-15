@@ -28,6 +28,21 @@ export function recordContentChat(db: Database.Database, kind: ContentChatKind, 
   }
 }
 
+/** Whether `threadIds` names at least one chat: a write that records one (`recordContentChat`). */
+export function fromSomeChat(threadIds: WritingChats): boolean {
+  const chats = typeof threadIds === 'string' ? [threadIds] : (threadIds ?? []);
+  return chats.some((t) => typeof t === 'string' && t !== '');
+}
+
+/**
+ * Mark the row `rowId` as created from a chat (engine.db v100), when `existed` says the write
+ * created it and `threadIds` names a chat. Called in the transaction that writes the row.
+ */
+export function markCreatedFromChat(db: Database.Database, kind: ContentChatKind, rowId: string, existed: boolean, threadIds: WritingChats): void {
+  if (existed || !fromSomeChat(threadIds)) return;
+  db.prepare(`UPDATE ${kind === 'trigger' ? 'triggers' : 'workflows'} SET created_from_chat = 1 WHERE id = ?`).run(rowId);
+}
+
 /** Remove what is recorded for the row `rowId`: called in the transaction that deletes the row. */
 export function dropContentChats(db: Database.Database, kind: ContentChatKind, rowId: string): void {
   db.prepare('DELETE FROM content_chats WHERE kind = ? AND row_id = ?').run(kind, rowId);

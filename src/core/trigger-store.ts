@@ -5,7 +5,7 @@ import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTr
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
-import { dropContentChats, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
+import { dropContentChats, markCreatedFromChat, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
 
 /**
@@ -714,8 +714,10 @@ export class TriggerStore {
     textMandateId?: string | undefined;
   }): void {
     this.db.transaction(() => {
+      const existed = this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined;
       this._insertRow(params);
       recordContentChat(this.db, 'trigger', params.id, params.contentChat);
+      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.contentChat);
     })();
   }
 
