@@ -80,6 +80,14 @@ export function hiddenOverHttp(s: StampedWriteSubject): string {
 }
 
 /**
+ * What a helper or a mandate over HTTP is told for one of lynox's own CRM tables that carries a
+ * stamp row (`corrupt`): openly, since every reader sees the table listed.
+ */
+export function corruptOverHttp(s: StampedWriteSubject): string {
+  return `This ${s} is one of lynox's own, and its records look damaged, so only the owner can open it. The owner can check it or ask lynox support.`;
+}
+
+/**
  * What the owner's data export says about the tables it leaves out: those holding data read through
  * a store connection, which go with that connection, and those whose stamp cannot be read.
  */

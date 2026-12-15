@@ -226,8 +226,9 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
  * `ds_*` table without its row is an inconsistency the export refuses to guess at. The tables in
  * `name` are the store's own bookkeeping, named with why they are not carried. A table with a row
  * in `collection_stamps` (stamped, or a stamp that cannot be read) is not carried, and neither is
- * its registry row: it is named in `not_included` with `stamped` as why, or with `corrupt` for one
- * of lynox's own CRM tables (`classifyStamp`).
+ * its registry row. They are counted in one `not_included` entry with `stamped` as why, since a
+ * name can come from what its chat read; one of lynox's own CRM tables (`classifyStamp`) is named,
+ * with `corrupt`.
  */
 export const DATASTORE_EXPORT = {
   registry: 'ds_collections',

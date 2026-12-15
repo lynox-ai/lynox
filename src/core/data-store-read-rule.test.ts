@@ -174,6 +174,9 @@ describe('a read by name of a stamped table', () => {
       expect(text).toMatch(/Nothing was shown/);
       expect(text).not.toMatch(/shop-x|acme|myshopify|'\?'|'!'/);
     }
+    // Every refusal's own text, also those this table does not reach.
+    const all: readonly StampedReadRefusal[] = ['unreadable', 'hidden', 'not_stampable', 'erasing', 'no_isolation', 'corrupt_stamp'];
+    for (const r of all) expect(new StampedReadRefused(r, 'table').message).toMatch(/Nothing was shown\./);
   });
 });
 
@@ -391,7 +394,7 @@ describe('the read rule\'s own steps', () => {
     });
   });
 
-  it('gives a bulk run no writer for a stamped table, so the run halts as for a table that is gone', () => {
+  it('gives a bulk run no writer for a stamped table, as for a table that is gone, and one for a clean table', () => {
     expect(dataStoreWriter(ds, 'shop_report', false, false)).toBeNull();
     expect(dataStoreWriter(ds, 'no_such_table', false, false)).toBeNull();
     expect(dataStoreWriter(ds, 'clean_list', false, false)).not.toBeNull();

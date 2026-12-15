@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { DataStore } from '../core/data-store.js';
-import { hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE } from '../core/stamp-read-rule.js';
+import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE } from '../core/stamp-read-rule.js';
 
 /**
  * The read rule for stamped tables on the routes (`stamp-read-rule.ts`): the owner reads a table
@@ -162,6 +162,27 @@ describe('stamped tables on the HTTP routes', () => {
       expect(dump.datastore_may_be_incomplete).toBe(true);
     } finally {
       db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('contacts');
+    }
+  });
+
+  it('refuses a mandate a CRM-named table with a stamp row openly, which it sees listed, not as a missing table', async () => {
+    const ds = dataStoreOf();
+    const db = (ds as unknown as { db: Database.Database }).db;
+    ds.createCollection({ name: 'people', scope: { type: 'global', id: '' }, columns: COLS, uniqueKey: ['sku'] }, OWNER);
+    ds.insertRecords({ collection: 'people', records: [{ sku: 'people-1' }], stamp: ROW }, OWNER);
+    db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', '{not json');
+    asMandate();
+    try {
+      expect(await names(await get('/api/datastore/collections'))).toContain('people');
+      const res = await get('/api/datastore/people');
+      expect(res.status).toBe(403);
+      const body = JSON.stringify(await res.json());
+      expect(body).toContain(corruptOverHttp('table'));
+      expect(body).not.toMatch(/people-1/);
+      expect((await get('/api/datastore/no_such_table')).status).toBe(404);
+    } finally {
+      db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('people');
+      ds.dropCollection('people', OWNER);
     }
   });
 

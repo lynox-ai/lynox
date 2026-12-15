@@ -77,7 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
+import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -16707,9 +16707,13 @@ export class LynoxHTTPApi {
         const result = ds.queryRecords({ collection: params['collection']!, limit, offset, reader: this._stampReaderOf(req) });
         jsonResponse(res, 200, result);
       } catch (err: unknown) {
-        // Only a reader without the owner's rights is refused here, and only as `hidden`: a stamped
-        // table and one that is not there get the same 404, so the names cannot be probed.
-        if (err instanceof StampedReadRefused) { errorResponse(res, 404, hiddenOverHttp('table')); return; }
+        // Only a reader without the owner's rights is refused here. A stamped table and one that is
+        // not there get the same 404, so the names cannot be probed; a `corrupt` CRM table, which
+        // every reader sees listed, is refused openly.
+        if (err instanceof StampedReadRefused) {
+          if (err.refusal === 'corrupt_stamp') { errorResponse(res, 403, corruptOverHttp('table')); return; }
+          errorResponse(res, 404, hiddenOverHttp('table')); return;
+        }
         errorResponse(res, 400, err instanceof Error ? err.message : 'Query failed');
       }
     }, READS));

@@ -293,7 +293,7 @@ async function exportStore(
   const db = new Database(snap, { readonly: true });
   try {
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(r => r.name).filter(n => !isMigrationTemp(n));
-    let carry: (name: string) => { decision: ExportTable | null } | { why: string } | null;
+    let carry: (name: string) => { decision: ExportTable | null } | { why: string } | { count: true } | null;
     /** A row of a carried table that is left out: the registry row of a stamped table. */
     let leaveOut: (table: string, row: Record<string, unknown>) => boolean = () => false;
     if (store === 'datastore.db') {
@@ -321,7 +321,8 @@ async function exportStore(
         if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) {
           const kind = stamped.get(name.slice(DATASTORE_EXPORT.tablePrefix.length));
           if (kind === undefined) return { decision: null };
-          return { why: kind === 'corrupt' ? DATASTORE_EXPORT.corrupt : DATASTORE_EXPORT.stamped };
+          // A stamped table's name can come from what its chat read, so it is counted, not named.
+          return kind === 'corrupt' ? { why: DATASTORE_EXPORT.corrupt } : { count: true };
         }
         return null;
       };
@@ -336,9 +337,11 @@ async function exportStore(
       };
     }
     const key = keyFor(store, opts.keys);
+    let counted = 0;
     for (const name of names) {
       const c = carry(name);
       if (c === null) { undecided.push(name); continue; }
+      if ('count' in c) { counted++; continue; }
       if ('why' in c) { notIncluded.push({ table: name, why: c.why }); continue; }
       const file = `stores/${store}/${name}.jsonl`;
       const partPath = join(dir, `part-${tables.length}.jsonl`);
@@ -358,6 +361,7 @@ async function exportStore(
       await moveIntoTar(tar, file, partPath, mtime, dir);
       tables.push({ table: name, file, rows, ...counts });
     }
+    if (counted > 0) notIncluded.push({ table: `${DATASTORE_EXPORT.tablePrefix}* (${counted} ${counted === 1 ? 'table' : 'tables'})`, why: DATASTORE_EXPORT.stamped });
   } finally {
     db.close();
     rmSync(snap, { force: true });
