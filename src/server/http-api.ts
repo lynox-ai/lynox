@@ -12466,6 +12466,7 @@ export class LynoxHTTPApi {
       expired: [409, 'This mail expired before it was approved.'],
       checksum: [409, 'This mail is not the one you were shown; reload it and decide again.'],
       not_executable: [409, 'This mail cannot be sent by this version of lynox.'],
+      plan_erased: [409, 'This mail comes from a plan that was erased with its store. It cannot be sent.'],
     };
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/approvals/:id/decide', async (req, res, params, body) => {
       const store = approvalQueueEnabled() ? this.engine?.getApprovalStore() ?? null : null;
