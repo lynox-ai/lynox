@@ -502,7 +502,7 @@ describe('a target found already holding its value', () => {
     ]);
   });
 
-  it('marks the found target on its row, as the head counts it, and no other', async () => {
+  it('marks the found target on its row, as many as the run counts found, and no other', async () => {
     const { runId, initial } = recordMemoryRun(3);
     const found = (id: string) => ledger.getPreview(id).map((t) => [t.seq, t.found === true, t.written]);
     // Before the write: nothing found, nothing written.

@@ -109,6 +109,19 @@ describe('a target the write found already holding its planned value', () => {
 		expect(inCell(cell!, 'bulk-found-value')?.textContent).toBe(t('bulk.preview.empty_value'));
 	});
 
+	it('lists no markup change on a found target, and does on a written one', async () => {
+		const link = { kind: 'element' as const, namespace: 'html', element: 'a', attributes: [['href', 'https://x.example/']] as [string, string][], text: null, inTemplate: false };
+		const markup = [{ field: 'body_html', added: [link], removed: [], addsOutsideAllowlist: true }];
+		targets = [
+			targetAt(0, fields('Alt', '<a href="https://x.example/">Neu</a>'), { written: true, markupChanges: markup } as unknown as Partial<BulkTarget>),
+			targetAt(1, fields('Alt', '<a href="https://x.example/">Neu</a>'), { found: true, markupChanges: markup } as unknown as Partial<BulkTarget>),
+		];
+		await render();
+		const [written, found] = cells();
+		expect(inCell(written!, 'bulk-markup')).not.toBeNull();
+		expect(inCell(found!, 'bulk-markup')).toBeNull();
+	});
+
 	it('shows no line of a description diff on a found description target, only the sentence', async () => {
 		targets = [targetAt(0, { kind: 'text', removed: ['alt'], added: ['neu'] } as BulkTarget['diff'], { found: true })];
 		await render();
@@ -124,8 +137,19 @@ describe('a target the write found already holding its planned value', () => {
 	});
 });
 
-describe('an undo whose value to go back to is empty', () => {
-	it('shows "(leer)" on the right of the arrow, not nothing', async () => {
+describe('nothing on the right of the arrow', () => {
+	it('leaves the right of the arrow of a value to delete blank, not "(leer)": it goes, it is not emptied', async () => {
+		run = makeRun({ phase: 'previewed', total: 1, applied: 0, foundAsPlanned: 0, undoable: 0, undoableParts: { written: 0, open: 0 },
+			changes: { update: 0, create: 0, delete: 1, unchanged: 0, invalid: 0 },
+			heads: { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, settled: 0, conflict: 0, unclear: 0, failed: 0, open: 1 } });
+		targets = [targetAt(0, { kind: 'fields', fields: [{ field: '', before: 'Inhalt', after: null }] } as BulkTarget['diff'], { change: 'delete' })];
+		await render();
+		const [cell] = cells();
+		expect(inCell(cell!, 'bulk-after')).not.toBeNull();
+		expect(inCell(cell!, 'bulk-after')?.textContent).toBe('');
+	});
+
+	it('shows "(leer)" in an undo whose value to go back to is empty, not nothing', async () => {
 		run = makeRun({ kind: 'undo', phase: 'previewed', sourceRunId: 's1', applied: 0, foundAsPlanned: 0, undoable: 0, undoableParts: { written: 0, open: 0 },
 			heads: { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, settled: 0, conflict: 0, unclear: 0, failed: 0, open: 2 } });
 		targets = [targetAt(0, fields('LX Probe SEO-Titel 2', null)), targetAt(1, fields('LX Probe SEO-Titel 2', 'LX Probe SEO-Titel'))];
