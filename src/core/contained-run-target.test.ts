@@ -147,7 +147,7 @@ describe('a container gets the host the funnel checked, or the unknown host', ()
     expect(hosts('thread', 'no-copy')).toEqual([STORE_HOST_UNKNOWN]);
   });
 
-  it('a chat at the unknown host reads on and gets no real host beside it; a run at it holds nothing', () => {
+  it('a chat at the unknown host reads on and gets no real host beside it; a run at it holds nothing, its real host beside it included', () => {
     new Containment(db(), null).contain({ kind: 'thread', id: 't1' }, X, ACME);
     expect(chats.holds({ kind: 'thread', id: 't1' }, X, ACME)).toBe(false); // the copy does not hold it
     mirror.write('t1', X);
@@ -163,6 +163,14 @@ describe('a container gets the host the funnel checked, or the unknown host', ()
     chats.contain({ kind: 'bulk_run', id: 'r2' }, X, ACME);
     expect(hosts('bulk_run', 'r2')).toEqual([]);
     expect(chats.holds({ kind: 'bulk_run', id: 'r2' }, X, ACME)).toBe(false);
+    // A run that holds the connection at its real host and at the unknown host beside it (an
+    // undo of a run with both, or a copy from a chat with both) holds it nowhere, the real host
+    // included. Control: the same run without the unknown host holds it there.
+    db().prepare("INSERT INTO contained VALUES ('bulk_run', 'r3', 'api', 'shop-x', datetime('now'))").run();
+    db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', 'r3', 'api', 'shop-x', 'acme.myshopify.com', datetime('now'))").run();
+    expect(chats.holds({ kind: 'bulk_run', id: 'r3' }, X, ACME)).toBe(true);
+    db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', 'r3', 'api', 'shop-x', '?', datetime('now'))").run();
+    expect(chats.holds({ kind: 'bulk_run', id: 'r3' }, X, ACME)).toBe(false);
   });
 
   it('a container that holds the connection at another host, or a run that holds another connection, is refused', () => {

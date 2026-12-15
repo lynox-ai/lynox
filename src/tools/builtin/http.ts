@@ -51,7 +51,7 @@ import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } 
 import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
-import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, type StorePass } from '../../core/store-pass.js';
+import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
@@ -100,6 +100,15 @@ export class OverrideHopRefused extends Error {
 /** After `Blocked: <write> to <service>`: a JSON object that cannot be a GraphQL request at a
  *  GraphQL-looking address, as a write to a file named `graphql.*` sends (`jsonObjectNotGraphql`). */
 export const GRAPHQL_NOT_A_REQUEST_REFUSAL = 'looks like a GraphQL address to this check, and the body is not a GraphQL request, so it was not sent. If this writes or changes a file whose name contains graphql, lynox cannot send it this way: tell the user which file it is and that they need to change it themselves. Otherwise send one JSON object with a query string and Content-Type: application/json.';
+
+/** After `Blocked: <write> to <service>`: a GraphQL request to a Shopify store that names a
+ *  translation writer in one of its layers (`translationWriteReading`). */
+export const SHOPIFY_TRANSLATION_WRITE_REFUSAL = 'may write or remove a translation in the store, in its document, its variables or a mutation it passes on. lynox does not send such a request, with or without a yes, so nothing was sent. Stop here and do not try another way to write translations. Tell the user that lynox cannot write translations to their store.';
+
+/** After `Blocked: <write> to <service>`: a GraphQL request to a Shopify store whose escapes this
+ *  check cannot read to their end (`translationWriteReading`), so it cannot tell whether it writes
+ *  a translation. */
+export const SHOPIFY_UNREADABLE_WRITE_REFUSAL = 'holds escapes this check cannot read to their end (nested too many layers deep, or a block string with a backslash in it), so it cannot tell whether the request writes a translation, and nothing was sent. Send it again with the text written out, without escapes nested in escapes and without block strings.';
 
 function friendlyBlockMessage(technical: string): string {
   if (technical.includes('private IP')) return 'That address points to an internal network and cannot be reached.';
@@ -3560,6 +3569,16 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       }
       if ('refusal' in reading) {
         blockedVerbatim(`Blocked: ${writeShown} to ${service()} is a GraphQL request this check cannot read: ${reading.refusal}. Send one JSON object with a query string and Content-Type: application/json.`);
+      }
+      // No translation is written to a Shopify store from this tool, whatever the answer to a
+      // question: the store grants the translation scope for the whole shop (templates, policies,
+      // notifications), and no answer here narrows that. The whole body is read
+      // (`translationWriteReading`), not the query alone; `graphqlWrite` above made sure it is a
+      // string, and anything else is refused as unreadable.
+      if (isShopifyAdminUrl(input.url)) {
+        const translation = typeof input.body === 'string' ? translationWriteReading(input.body) : 'unreadable';
+        if (translation === 'names') blockedVerbatim(`Blocked: ${writeShown} to ${service()} ${SHOPIFY_TRANSLATION_WRITE_REFUSAL}`);
+        if (translation === 'unreadable') blockedVerbatim(`Blocked: ${writeShown} to ${service()} ${SHOPIFY_UNREADABLE_WRITE_REFUSAL}`);
       }
       graphqlMutates = reading.mutates;
     } else if (graphqlEndpoint && graphqlUrlWrites(input.url)) {
