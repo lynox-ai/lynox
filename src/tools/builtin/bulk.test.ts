@@ -302,15 +302,15 @@ describe('bulk_plan over data-store rows', () => {
     store.createCollection({
       name: 'products', scope, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }, { name: 'note', type: 'string' }],
-    });
+    }, { kind: 'owner' });
     const records = Array.from({ length: 210 }, (_, i) => ({ sku: `S${String(i)}`, price: 10, note: `${MARK}-${String(i)}` }));
-    for (let i = 0; i < records.length; i += 100) store.insertRecords({ collection: 'products', records: records.slice(i, i + 100), stamp: TEST_STAMP });
+    for (let i = 0; i < records.length; i += 100) store.insertRecords({ collection: 'products', records: records.slice(i, i + 100), stamp: TEST_STAMP }, { kind: 'owner' });
   }
 
   function allRows(): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (let offset = 0; ; offset += 500) {
-      const { rows, total } = store.queryRecords({ collection: 'products', limit: 500, offset, sort: [{ field: 'sku', direction: 'asc' }] });
+      const { rows, total } = store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', limit: 500, offset, sort: [{ field: 'sku', direction: 'asc' }] });
       out.push(...rows);
       if (offset + 500 >= total) return out;
     }
@@ -330,7 +330,7 @@ describe('bulk_plan over data-store rows', () => {
     );
 
     expect(allRows()).toEqual(rowsBefore);
-    expect(store.getCollectionInfo('products')!.recordCount).toBe(210);
+    expect(store.getCollectionInfo('products', { kind: 'owner' })!.recordCount).toBe(210);
     expect(result).toContain('Targets: 210 — update 200, create 5, unchanged 5, invalid 0');
     expect(result).not.toContain(MARK);
 
@@ -376,8 +376,8 @@ describe('bulk_plan over data-store rows', () => {
     store.createCollection({
       name: 'staged', scope,
       columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }],
-    });
-    store.insertRecords({ collection: 'staged', records: [{ target: 'S1', price: 99 }, { target: 'S2', price: 10 }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'staged', records: [{ target: 'S1', price: 99 }, { target: 'S2', price: 10 }], stamp: TEST_STAMP }, { kind: 'owner' });
     const result = await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_collection: 'staged' }, agent(),
     );
@@ -388,11 +388,11 @@ describe('bulk_plan over data-store rows', () => {
   // whose value sets off an effect at the provider is refused from it as from a file.
   it('(016) plans a collection row that sets an order\'s status as invalid, and a product\'s as a target', async () => {
     seed();
-    store.createCollection({ name: 'staged_http', scope, columns: [{ name: 'target', type: 'string' }, { name: 'status', type: 'string' }] });
+    store.createCollection({ name: 'staged_http', scope, columns: [{ name: 'target', type: 'string' }, { name: 'status', type: 'string' }] }, { kind: 'owner' });
     store.insertRecords({ collection: 'staged_http', records: [
       { target: 'https://shop.example.com/wp-json/wc/v3/orders/5', status: 'completed' },
       { target: 'https://shop.example.com/wp-json/wc/v3/products/5', status: 'draft' },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     const result = await bulkPlanAnswer(
       { target_system: 'http', target_host: 'shop.example.com', source_collection: 'staged_http' }, agent(),
     );
@@ -402,11 +402,11 @@ describe('bulk_plan over data-store rows', () => {
 
   it('plans a WooCommerce variation\'s description as invalid and says why, and a product\'s as a target', async () => {
     seed();
-    store.createCollection({ name: 'staged_var', scope, columns: [{ name: 'target', type: 'string' }, { name: 'description', type: 'string' }] });
+    store.createCollection({ name: 'staged_var', scope, columns: [{ name: 'target', type: 'string' }, { name: 'description', type: 'string' }] }, { kind: 'owner' });
     store.insertRecords({ collection: 'staged_var', records: [
       { target: 'https://shop.example.com/wp-json/wc/v3/products/5/variations/9', description: 'Neu' },
       { target: 'https://shop.example.com/wp-json/wc/v3/products/5', description: 'Neu' },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     const result = await bulkPlanAnswer(
       { target_system: 'http', target_host: 'shop.example.com', source_collection: 'staged_var' }, agent(),
     );
@@ -416,14 +416,14 @@ describe('bulk_plan over data-store rows', () => {
 
   it('pages a staging collection past one query page, and caps it at the target limit', async () => {
     seed();
-    store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] });
+    store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
     const put = (from: number, to: number): void => {
       for (let i = from; i < to; i += 100) {
         store.insertRecords({
           collection: 'staged',
           records: Array.from({ length: Math.min(100, to - i) }, (_, j) => ({ target: `X${String(i + j)}`, price: 1 })),
           stamp: TEST_STAMP,
-        });
+        }, { kind: 'owner' });
       }
     };
     put(0, 501);
@@ -437,7 +437,7 @@ describe('bulk_plan over data-store rows', () => {
 
   it('holds a collection source to the same byte cap as a file', async () => {
     seed();
-    store.createCollection({ name: 'fat', scope, columns: [{ name: 'target', type: 'string' }, { name: 'note', type: 'string' }] });
+    store.createCollection({ name: 'fat', scope, columns: [{ name: 'target', type: 'string' }, { name: 'note', type: 'string' }] }, { kind: 'owner' });
     // 1100 rows of ~9 KB over three pages of 500: under the cap after page one, over it
     // after page two. The read must stop there — a cap counted per page never trips, and
     // one checked only after the loop reads page three first.
@@ -446,7 +446,7 @@ describe('bulk_plan over data-store rows', () => {
         collection: 'fat',
         records: Array.from({ length: 100 }, (_, j) => ({ target: `F${String(i + j)}`, note: 'n'.repeat(9 * 1024) })),
         stamp: TEST_STAMP,
-      });
+      }, { kind: 'owner' });
     }
     const reads = vi.spyOn(store, 'queryRecords');
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'products', source_collection: 'fat' }, agent()))
@@ -468,7 +468,7 @@ describe('bulk_plan over data-store rows', () => {
         { name: 'email', type: 'string' }, { name: 'age', type: 'number' },
         { name: 'employer', type: 'subject', subjectKind: 'organization' },
       ],
-    });
+    }, { kind: 'owner' });
     writeFileSync(join(ws, 'p.json'), JSON.stringify([
       { target: 'a@x.test', after: { nope: 1 } },
       { target: 'b@x.test', after: { employer: 'Acme' } },
@@ -488,14 +488,14 @@ describe('bulk_plan over data-store rows', () => {
     store.createCollection({
       name: 'nums', scope, uniqueKey: ['n'],
       columns: [{ name: 'n', type: 'number' }, { name: 'v', type: 'string' }],
-    });
+    }, { kind: 'owner' });
     writeFileSync(join(ws, 'n.json'), JSON.stringify([{ target: '12', after: { v: 'a' } }, { target: '12.0', after: { v: 'b' } }]));
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'nums', source_file: 'n.json' }, agent()))
       .toBe('Error: The source names the same target more than once.');
   });
 
   it('refuses a collection without a single-column unique key', async () => {
-    store.createCollection({ name: 'loose', scope, columns: [{ name: 'a', type: 'string' }] });
+    store.createCollection({ name: 'loose', scope, columns: [{ name: 'a', type: 'string' }] }, { kind: 'owner' });
     writeFileSync(join(ws, 'l.json'), JSON.stringify([{ target: 'x', after: { a: 'y' } }]));
     expect(await bulkPlanAnswer({ target_system: 'data_store', target_collection: 'loose', source_file: 'l.json' }, agent()))
       .toBe('Error: The target collection needs a single-column unique key to address its rows.');

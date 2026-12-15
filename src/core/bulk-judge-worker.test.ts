@@ -60,8 +60,8 @@ beforeEach(() => {
   engineDb = new EngineDb(join(dir, 'engine.db'), 'test-vault-key');
   ledger = new BulkLedger(engineDb, null);
   store = new DataStore(join(dir, 'datastore.db'));
-  store.createCollection({ name: 'products', scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }] });
-  store.insertRecords({ collection: 'products', records: [{ sku: 'A', title: `${MARK}-title` }], stamp: TEST_STAMP });
+  store.createCollection({ name: 'products', scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }] }, { kind: 'owner' });
+  store.insertRecords({ collection: 'products', records: [{ sku: 'A', title: `${MARK}-title` }], stamp: TEST_STAMP }, { kind: 'owner' });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -455,7 +455,7 @@ describe('bulk_judge through the worker: a judged run over 210 targets, each wit
     setTenantWorkspace(ws);
     try {
       const skus = Array.from({ length: COUNT }, (_, i) => `S${String(i).padStart(3, '0')}`);
-      store.insertRecords({ collection: 'products', records: skus.map((sku, i) => ({ sku, title: `${markOf(i)} old title` })), stamp: TEST_STAMP });
+      store.insertRecords({ collection: 'products', records: skus.map((sku, i) => ({ sku, title: `${markOf(i)} old title` })), stamp: TEST_STAMP }, { kind: 'owner' });
       writeFileSync(join(ws, 'skus.csv'), ['target', ...skus].join('\n'));
       const agent = { toolContext: { bulkLedger: ledger, dataStore: store }, currentThreadId: 'thread-1', principal: OWNER_PRINCIPAL } as unknown as IAgent;
       const planned = await bulkPlanAnswer({

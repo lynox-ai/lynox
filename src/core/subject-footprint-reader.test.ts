@@ -56,7 +56,7 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
   /** Seed the full footprint of `subjectId` across all four stores. */
   function seedFootprint(engine: EngineDb, ds: DataStore, subjectId: string, tag: string): void {
     // records — an invoices collection with a subject client column + occurred_at
-    if (!ds.getCollectionInfo('invoices')) {
+    if (!ds.getCollectionInfo('invoices', { kind: 'owner' })) {
       ds.createCollection({
         name: 'invoices', scope,
         columns: [
@@ -64,12 +64,12 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
           { name: 'client', type: 'subject', subjectKind: 'organization' },
           { name: 'invoice_date', type: 'date', role: 'occurred_at' },
         ],
-      });
+      }, { kind: 'owner' });
     }
     ds.insertRecords({ collection: 'invoices', records: [
       { label: `${tag}-old`, client: subjectId, invoice_date: '2026-01-10' },
       { label: `${tag}-new`, client: subjectId, invoice_date: '2026-03-15' },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
 
     // memory (linked via the memory_subjects junction)
     const mem = new MemoryGraphStore(engine);
@@ -96,7 +96,7 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
     const acme = subs.findOrCreate({ kind: 'organization', name: 'Acme GmbH' }).id;
     seedFootprint(engine, ds, acme, 'acme');
 
-    const fp = reader.getFootprint(acme);
+    const fp = reader.getFootprint(acme, { reader: { kind: 'owner' } });
     expect(fp).not.toBeNull();
     expect(fp!.subject).toEqual({ id: acme, kind: 'organization', name: 'Acme GmbH' });
 
@@ -135,7 +135,7 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
       'INSERT INTO threads (id, primary_subject_id, updated_at) VALUES (?, ?, ?)',
     ).run('th-acme2', acme, '2026-06-02');
 
-    const fp = reader.getFootprint(acme, { limit: 1 })!;
+    const fp = reader.getFootprint(acme, { reader: { kind: 'owner' }, limit: 1 })!;
     expect(fp.truncated).toEqual({ records: true, threads: true, memories: true, tasks: true });
     expect(fp.memories).toHaveLength(1);
     expect(fp.tasks).toHaveLength(1);
@@ -147,7 +147,7 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
     const { engine, subs, ds, reader } = make();
     const acme = subs.findOrCreate({ kind: 'organization', name: 'Acme GmbH' }).id;
     seedFootprint(engine, ds, acme, 'acme');
-    const mem = reader.getFootprint(acme)!.memories[0]!;
+    const mem = reader.getFootprint(acme, { reader: { kind: 'owner' } })!.memories[0]!;
     expect(Object.keys(mem).sort()).toEqual(['confidence', 'createdAt', 'id', 'text']);
     expect('embedding' in mem).toBe(false);
   });
@@ -159,7 +159,7 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
     seedFootprint(engine, ds, acme, 'acme');
     seedFootprint(engine, ds, beta, 'beta');
 
-    const fp = reader.getFootprint(acme)!;
+    const fp = reader.getFootprint(acme, { reader: { kind: 'owner' } })!;
     // every timeline record belongs to acme; the anchored thread is th-acme
     for (const e of fp.timeline) {
       if (e.type === 'record') expect(String(e.row['label'])).toMatch(/^acme-/);
@@ -171,13 +171,13 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
 
   it('returns null for a stale / unknown subject id (dangling cross-DB soft ref)', () => {
     const { reader } = make();
-    expect(reader.getFootprint('subj-does-not-exist')).toBeNull();
+    expect(reader.getFootprint('subj-does-not-exist', { reader: { kind: 'owner' } })).toBeNull();
   });
 
   it('an empty subject yields an empty-but-shaped footprint', () => {
     const { subs, reader } = make();
     const lonely = subs.findOrCreate({ kind: 'person', name: 'Nobody' }).id;
-    const fp = reader.getFootprint(lonely)!;
+    const fp = reader.getFootprint(lonely, { reader: { kind: 'owner' } })!;
     expect(fp.timeline).toEqual([]);
     expect(fp.memories).toEqual([]);
     expect(fp.tasks).toEqual([]);

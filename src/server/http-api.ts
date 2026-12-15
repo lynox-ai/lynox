@@ -77,6 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -114,6 +115,7 @@ import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
 import { allowedTargetsOf, headlessRunTargets, targetsNamedIn, workflowRunOfSpawnChild } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
+import { StampedWriteRefused } from '../core/stamp-write-rule.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
@@ -3477,6 +3479,14 @@ export class LynoxHTTPApi {
 
   private _principalOf(req: IncomingMessage): RequestPrincipal {
     return this._principalResolver(req);
+  }
+
+  /**
+   * Who reads stamped data over HTTP (`stamp-read-rule.ts`): the owner, or anyone else as a reader
+   * without a chat, so a helper sees no stamped table or report and is refused one by name.
+   */
+  private _stampReaderOf(req: IncomingMessage): StampReader {
+    return isOwnerPrincipal(this._principalOf(req)) ? { kind: 'owner' } : { kind: 'headless' };
   }
 
   /**
@@ -8933,7 +8943,7 @@ export class LynoxHTTPApi {
       if (!requireService(res, engine.getSubjectStore(), 'Subject graph')) return;
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 200));
-      const footprint = engine.getSubjectFootprint(params['id']!, { limit });
+      const footprint = engine.getSubjectFootprint(params['id']!, { limit, reader: this._stampReaderOf(req) });
       // null = stale/purged/unknown id (or flag off, already 503'd above) → 404.
       if (!footprint) { errorResponse(res, 404, 'Subject not found'); return; }
       jsonResponse(res, 200, footprint);
@@ -13006,10 +13016,24 @@ export class LynoxHTTPApi {
           ...(rawType ? { type: rawType as typeof VALID_TYPES[number] } : {}),
           ...(typeof b['description'] === 'string' ? { description: b['description'] } : {}),
           ...(typeof b['id'] === 'string' ? { id: b['id'] } : {}),
-        });
+        }, { kind: 'owner' });
       } catch (err) {
         if (err instanceof ArtifactFileRefusedError) {
           errorResponse(res, 409, 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.', 'artifact_file_refused');
+          return;
+        }
+        // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these three
+        // reasons only; any other is not answered with a cause that would not be the case.
+        if (err instanceof StampedWriteRefused && err.refusal === 'unreadable') {
+          errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
+          return;
+        }
+        if (err instanceof StampedWriteRefused && err.refusal === 'no_isolation') {
+          errorResponse(res, 409, 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
+          return;
+        }
+        if (err instanceof StampedWriteRefused && err.refusal === 'type') {
+          errorResponse(res, 409, 'This artifact holds data read through a store connection, so it can only be saved as markdown or mermaid. Nothing was saved.', 'artifact_stamp_type');
           return;
         }
         if (!(err instanceof ArtifactPlaceholderError)) throw err;
@@ -16661,7 +16685,7 @@ export class LynoxHTTPApi {
 
     // ── DataStore ────────────────────────────────────────────────
 
-    this.addStatic('user', 'GET /api/datastore/collections', async (_req, res) => {
+    this.addStatic('user', 'GET /api/datastore/collections', async (req, res) => {
       const ds = engine.getDataStore();
       if (!ds) { jsonResponse(res, 200, { collections: [] }); return; }
       const { CRM_OVERLAP_NAMES } = await import('../core/data-store.js');
@@ -16669,7 +16693,7 @@ export class LynoxHTTPApi {
       // at startup, but if the agent re-creates one mid-session it must not
       // resurface in the UI alongside the dedicated Contacts tab. Hide only
       // when empty — a non-empty user-owned table is legitimate.
-      const collections = ds.listCollections().filter(c => !(CRM_OVERLAP_NAMES.has(c.name) && c.recordCount === 0));
+      const collections = ds.listCollections(this._stampReaderOf(req)).filter(c => !(CRM_OVERLAP_NAMES.has(c.name) && c.recordCount === 0));
       jsonResponse(res, 200, { collections });
     }, READS);
 
@@ -16680,9 +16704,16 @@ export class LynoxHTTPApi {
       const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') ?? '20', 10) || 20, 1), 500);
       const offset = Math.max(parseInt(url.searchParams.get('offset') ?? '0', 10) || 0, 0);
       try {
-        const result = ds.queryRecords({ collection: params['collection']!, limit, offset });
+        const result = ds.queryRecords({ collection: params['collection']!, limit, offset, reader: this._stampReaderOf(req) });
         jsonResponse(res, 200, result);
       } catch (err: unknown) {
+        // Only a reader without the owner's rights is refused here. A stamped table and one that is
+        // not there get the same 404, so the names cannot be probed; a `corrupt` CRM table, which
+        // every reader sees listed, is refused openly.
+        if (err instanceof StampedReadRefused) {
+          if (err.refusal === 'corrupt_stamp') { errorResponse(res, 403, corruptOverHttp('table')); return; }
+          errorResponse(res, 404, hiddenOverHttp('table')); return;
+        }
         errorResponse(res, 400, err instanceof Error ? err.message : 'Query failed');
       }
     }, READS));
@@ -17098,8 +17129,20 @@ export class LynoxHTTPApi {
 
       const crm = engine.getCRM();
       if (crm) {
-        const contacts = walkRecords((afterId, limit) => crm.listForExport('contacts', { afterId, limit }));
-        const deals = walkRecords((afterId, limit) => crm.listForExport('deals', { afterId, limit }));
+        // A CRM table the read rule refuses (a stamp row on it, which only a damaged or restored
+        // datastore holds) exports empty and marked, like one that could not be read: the rest of
+        // the export still goes out.
+        const crmWalk = (table: 'contacts' | 'deals'): Walked => {
+          try {
+            return walkRecords((afterId, limit) => crm.listForExport(table, { afterId, limit }));
+          } catch (err) {
+            if (!(err instanceof StampedReadRefused)) throw err;
+            process.stderr.write(`⚠ /api/export: CRM ${table} not readable under the read rule — exported empty and marked incomplete\n`);
+            return { rows: [], truncated: true };
+          }
+        };
+        const contacts = crmWalk('contacts');
+        const deals = crmWalk('deals');
         exportData['contacts'] = contacts.rows;
         exportData['contacts_may_be_incomplete'] = contacts.truncated;
         exportData['deals'] = deals.rows;
@@ -17119,7 +17162,14 @@ export class LynoxHTTPApi {
 
       const ds = engine.getDataStore();
       if (ds) {
-        const collections = ds.listCollections();
+        // A table holding data read through a store connection is left out (it goes with that
+        // connection), and the dump says how many were and why; one whose stamp cannot be read too.
+        const listed = ds.listCollections({ kind: 'owner' });
+        // `corrupt` (a CRM table with a stamp row) is not stamped data: it stays in the block and is
+        // marked unread below, as the CRM block above marks it.
+        const stamped = (name: string): boolean => { const st = ds.readStampOf(name); return st !== null && st !== 'corrupt'; };
+        const collections = listed.filter((c) => !stamped(c.name));
+        let leftOut = listed.length - collections.length;
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
         // not be read: the latter used to export as `[]`, an empty collection to
@@ -17127,8 +17177,11 @@ export class LynoxHTTPApi {
         const incomplete: string[] = [];
         for (const col of collections) {
           try {
+            if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             const walked = crmWalked.get(col.name)
-              ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit }));
+              ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
+            // The walk reads in pages: a stamp that landed while it ran leaves the table out too.
+            if (stamped(col.name)) { leftOut++; continue; }
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
@@ -17136,6 +17189,7 @@ export class LynoxHTTPApi {
             incomplete.push(col.name);
           }
         }
+        if (leftOut > 0) exportData['datastore_left_out'] = { tables: leftOut, reason: STAMPED_TABLES_EXPORT_NOTE };
         if (incomplete.length > 0) {
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${incomplete.join(', ')} truncated or unreadable — dump may be incomplete\n`);
         }
@@ -17717,8 +17771,8 @@ export class LynoxHTTPApi {
             // outer handler, no `failed` list, and the answer could not say which
             // store had failed. The same holds for the secret names below.
             let collections: ReturnType<typeof ds.listCollections> = [];
-            attempt('datastore#list', () => { collections = ds.listCollections(); });
-            attemptEach('datastore', collections, col => { ds.dropCollection(col.name); }, col => col.name);
+            attempt('datastore#list', () => { collections = ds.listCollections({ kind: 'owner' }); });
+            attemptEach('datastore', collections, col => { ds.dropCollection(col.name, { kind: 'owner' }); }, col => col.name);
           } finally {
             // In a `finally`, and the position IS the fix rather than a detail of it:
             // anything holding a cached view of those collections is now wrong, and

@@ -35,6 +35,7 @@ import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
 import { statEntry, unlinkAt, WorkspaceAccessError, writeFileAt } from './workspace-fd.js';
+import type { StampAccess } from './containment.js';
 
 export type BulkEffect = BulkWriteEffect;
 
@@ -1041,7 +1042,7 @@ export function anchoredWorkspaceWriter(): TargetWriter {
  * write that creates a row.
  */
 export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean): TargetWriter | null {
-  const info = store.getCollectionInfo(collection);
+  const info = store.getCollectionInfo(collection, BULK_APPLY_WRITER);
   if (!info || !info.uniqueKey || info.uniqueKey.length !== 1) return null;
   const keyCol = info.uniqueKey[0]!;
   const keyDef = info.columns.find((c) => c.name === keyCol);
@@ -1049,7 +1050,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
   const meta = SYSTEM_COLUMNS;
   const readRow = (key: string): BeforeImage => {
     const stored = coercePlainColumnValue(key, keyDef);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2 });
+    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2, reader: BULK_APPLY_WRITER });
     const row = rows[0];
     if (!row) return { absent: true };
     const clean: Record<string, unknown> = {};
@@ -1062,7 +1063,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
     },
     async write(key, after, _onSend, _onRefused, grants) {
       if (after.absent) {
-        store.deleteRecords({ collection, filter: { [keyCol]: coercePlainColumnValue(key, keyDef) } });
+        store.deleteRecords({ collection, filter: { [keyCol]: coercePlainColumnValue(key, keyDef) } }, BULK_APPLY_WRITER);
         return 'deleted';
       }
       const row = after.value;
@@ -1078,10 +1079,16 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
       // without the mark it held, which the before-image does not carry (a system column): it is
       // marked, as its grants get `unknown` beside them.
       const marked = untrusted || (markCreated && readRow(key).absent);
-      return store.putRowVerbatim(collection, row as Record<string, unknown>, { grants: grants ?? null, runId: null, writtenBy: null, untrusted: marked });
+      return store.putRowVerbatim(collection, row as Record<string, unknown>, { grants: grants ?? null, runId: null, writtenBy: null, untrusted: marked }, BULK_APPLY_WRITER);
     },
   };
 }
+
+/**
+ * How a bulk run writes a DataStore table, for the store's rule on stamped tables: in the worker,
+ * without a chat, so a stamped table refuses it and a clean one takes it.
+ */
+const BULK_APPLY_WRITER: StampAccess = { kind: 'headless' };
 
 /**
  * Whether a target's key names a host other than `host`: a key the web parser reads as an http or

@@ -11,6 +11,7 @@ import { proveBashCommand, BASH_OBSERVE_EVENT, type BashProof } from './bash-all
 import { shellIsolation } from '../core/shell-isolation.js';
 import { namesSidecarLabel } from '../core/workspace-root.js';
 import { getLynoxDir } from '../core/config.js';
+import { isStampedPath, namesStampedDir } from '../core/stamped-paths.js';
 import { channels } from '../core/observability.js';
 import { globToRegex } from '../core/glob.js';
 import { detectInjectionAttempt } from '../core/data-boundary.js';
@@ -585,6 +586,13 @@ const SENSITIVE_PATHS: RegExp[] = [
 ];
 
 const AGENT_FILE_DIRS = ['artifacts', 'workspace'] as const;
+
+/**
+ * The shell rule for the directories of the data dir that hold stamped data (`stamped-paths.ts`):
+ * a command that spells one is blocked in every mode, in a chat too. A best effort, not a boundary:
+ * stamped data is kept only where the shell runs apart from the data dir (`StampGate.isolated`).
+ */
+const STAMPED_BASH = { label: 'access artifacts with store data that lynox keeps apart (use the artifact tools instead)' } as const;
 
 /** Whether a path is one the guard asks about before it is read or written: a rule in
  *  `SENSITIVE_PATHS`, with `/root/` and `.config/` stepping aside in the data dir's
@@ -1970,6 +1978,15 @@ function _scanBashDanger(
   return null;
 }
 
+/** Whether a window of the command, as written or normalized, names a stamped directory. */
+function stampedNamedIn(rawCmd: string, surfaces: BashSurfaces): boolean {
+  if (rawCmd.length <= BASH_SCAN_WINDOW) return surfaces(0, false).some(namesStampedDir);
+  for (let start = 0; start < rawCmd.length; start += BASH_SCAN_WINDOW - BASH_SCAN_OVERLAP) {
+    if (surfaces(start, false).some(namesStampedDir)) return true;
+  }
+  return false;
+}
+
 /** Text the agent wrote, interpolated into a danger prompt (see {@link agentText}). */
 interface AgentText { readonly agentText: string }
 /** The system's own text, interpolated into a danger prompt (see {@link system}). */
@@ -2144,6 +2161,12 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // One pass per class, strictest first, each over the whole command: in a chain, the
     // strictest rule any segment matches decides, wherever that segment stands.
     const surfaces = bashSurfaces(rawCmd);
+    // The name read in each window as written and normalized (quotes and escapes the shell joins
+    // taken out), never with options dropped: one fixed word, so linear. Not a boundary; see
+    // `namesStampedDir`.
+    if (stampedNamedIn(rawCmd, surfaces)) {
+      return hardBlock(framed`⚠ ${tool(toolName)}: ${system(L(STAMPED_BASH.label))} — "${agentText(preview)}" [${system(T.blocked)}]`);
+    }
     if (autonomy === 'autonomous') {
       const hit = _scanBashDanger(rawCmd, CRITICAL_BASH, surfaces);
       if (hit) {
@@ -2177,6 +2200,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // link set after this judgement is refused by the read, never followed to a file judged by nobody.
     const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
+    for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
+      if (isStampedPath(judged)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+      }
+    }
     const shown = target !== null && isSensitivePath(target) ? target : filePath;
     if (isSensitivePath(rawPath) || isSensitivePath(filePath) || (target !== null && isSensitivePath(target))) {
       if (autonomy === 'autonomous') {
@@ -2200,6 +2228,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // The engine resolves it once for the call and hands the same file to the handler, which then
     // writes exactly it (`ToolCallContext`); a caller that hands none gets it resolved here.
     const target = writeTarget !== undefined ? writeTarget : entry?.writeTarget?.(rawPath) ?? null;
+    for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
+      if (isStampedPath(judged)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.writeSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+      }
+    }
     for (const judged of target !== null && target !== filePath ? [filePath, target] : [filePath]) {
       if (isSensitivePath(judged)) {
         if (autonomy === 'autonomous') {
@@ -2231,6 +2264,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const dirPath = dirRaw ? resolveRealPath(dirRaw) : '';
 
     if (dirPath) {
+      if (isStampedPath(dirRaw) || isStampedPath(dirPath)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
+      }
       if (isSensitivePath(dirRaw) || isSensitivePath(dirPath) || LYNOX_DIR.test(dirRaw) || LYNOX_DIR.test(dirPath)) {
         if (autonomy === 'autonomous') {
           return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
@@ -2242,6 +2278,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (obj.operation === 'move' && typeof obj.destination === 'string') {
       const destRaw = resolveToolPath(asPath('destination', obj.destination));
       const destPath = resolveRealPath(destRaw);
+      if (isStampedPath(destRaw) || isStampedPath(destPath)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);
+      }
       if (isSensitivePath(destRaw) || isSensitivePath(destPath) || LYNOX_DIR.test(destRaw) || LYNOX_DIR.test(destPath)) {
         if (autonomy === 'autonomous') {
           return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);

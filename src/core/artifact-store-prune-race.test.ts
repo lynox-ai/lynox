@@ -40,15 +40,15 @@ afterEach(() => {
 describe('pruning versions while versions/ is swapped for a link', () => {
   it('removes nothing where the link points', () => {
     const store = new ArtifactStore(dir);
-    const a = store.save({ title: 't', content: 'v1' });
-    for (let n = 2; n <= 11; n++) store.save({ id: a.id, title: 't', content: `v${n}` });
+    const a = store.save({ title: 't', content: 'v1' }, { kind: 'owner' });
+    for (let n = 2; n <= 11; n++) store.save({ id: a.id, title: 't', content: `v${n}` }, { kind: 'owner' });
     // The next update snapshots v11 and prunes the oldest, v1 — by then versions/ points outside.
     writeFileSync(join(outside, `${a.id}.v1.html`), 'kept');
     swap = () => {
       renameSync(join(dir, 'versions'), join(dir, 'versions.real'));
       symlinkSync(outside, join(dir, 'versions'));
     };
-    store.save({ id: a.id, title: 't', content: 'v12' });
+    store.save({ id: a.id, title: 't', content: 'v12' }, { kind: 'owner' });
     expect(swap).toBeNull(); // the hook ran
     expect(existsSync(join(outside, `${a.id}.v1.html`))).toBe(true);
     expect(readFileSync(join(outside, `${a.id}.v1.html`), 'utf-8')).toBe('kept');

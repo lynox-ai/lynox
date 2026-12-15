@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { ArtifactStore } from '../core/artifact-store.js';
+import { StampedWriteRefused } from '../core/stamp-write-rule.js';
 
 /**
  * The gallery route (`POST /api/artifacts`, what "save to gallery" in the chat calls) refuses content
@@ -73,7 +74,7 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
     expect(JSON.parse(refused.text)).toMatchObject({ code: 'artifact_placeholder' });
     expect(store().list()).toHaveLength(before);
 
-    const doc = store().save({ title: 'Pitch', content: '<h1>Pitch</h1>' });
+    const doc = store().save({ title: 'Pitch', content: '<h1>Pitch</h1>' }, { kind: 'owner' });
     expect((await post({ id: doc.id, title: 'Pitch', content: PLACEHOLDER })).status).toBe(422);
     expect(store().get(doc.id)?.content).toBe('<h1>Pitch</h1>');
   }, 60_000);
@@ -86,7 +87,7 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
   }, 60_000);
 
   it('refuses an update whose file is a link with 409, and writes nothing through it', async () => {
-    const doc = store().save({ title: 'Linked', content: '<h1>Linked</h1>' });
+    const doc = store().save({ title: 'Linked', content: '<h1>Linked</h1>' }, { kind: 'owner' });
     const target = join(dir!, 'outside-target.txt');
     writeFileSync(target, 'kept');
     const file = join(dir!, 'artifacts', `${doc.id}.html`);
@@ -99,6 +100,37 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
       error: 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.',
     });
     expect(readFileSync(target, 'utf-8')).toBe('kept');
+  }, 60_000);
+
+  // The owner keeps a stamp, so the rule refuses their save for three reasons only: each gets its own
+  // code and text. Any other reason is not translated into a cause that would not be the case.
+  it.each([
+    ['unreadable', 'artifact_stamp_unreadable', 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.'],
+    ['type', 'artifact_stamp_type', 'This artifact holds data read through a store connection, so it can only be saved as markdown or mermaid. Nothing was saved.'],
+    ['no_isolation', 'artifact_stamp_no_isolation', 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.'],
+  ] as const)('answers a refusal of the rule for stamped data (%s) with 409, its code and its text', async (refusal, code, error) => {
+    const doc = store().save({ title: 'Kept apart', content: '<h1>v1</h1>' }, { kind: 'owner' });
+    const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused(refusal, 'report'); });
+    try {
+      const refused = await post({ id: doc.id, title: 'Kept apart', content: '<h1>v2</h1>' });
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.text)).toEqual(expect.objectContaining({ code, error }));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(store().get(doc.id)?.content).toBe('<h1>v1</h1>');
+  }, 60_000);
+
+  it('gives no other refusal of the rule a 409 and a cause', async () => {
+    const doc = store().save({ title: 'Kept apart', content: '<h1>v1</h1>' }, { kind: 'owner' });
+    const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused('erasing', 'report'); });
+    try {
+      const res = await post({ id: doc.id, title: 'Kept apart', content: '<h1>v2</h1>' });
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('artifact_stamp');
+    } finally {
+      spy.mockRestore();
+    }
   }, 60_000);
 
   it('control: real content is saved', async () => {

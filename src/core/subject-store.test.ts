@@ -373,7 +373,7 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
           { name: 'note', type: 'string' },
           { name: 'patient', type: 'subject', subjectKind: 'person' },
         ],
-      });
+      }, { kind: 'owner' });
       ds.insertRecords({
         collection: 'appointments',
         records: [
@@ -381,14 +381,14 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
           { note: 'again', patient: 'anna meier' }, // case-variant → same subject
         ],
         stamp: TEST_STAMP,
-      });
+      }, { kind: 'owner' });
     }
 
     it('stores a real subject_id and dedups the same identity to one subject', () => {
       const { store, engine, ds } = makeWired();
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({ collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
       const id = rows[0]!['patient'] as string;
       // Resolved to a real subject row of the declared kind.
       expect(store.getSubject(id)?.kind).toBe('person');
@@ -404,7 +404,7 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
       const { engine, ds } = makeWired();
       seedAppointments(ds);
 
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'anna meier' }, // lower-case surface form
         subjectsByName: true,
@@ -421,7 +421,7 @@ describe('SubjectStore S4a — self-person + assignee resolution', () => {
       const { store, engine, ds } = makeWired();
       seedAppointments(ds);
 
-      const { total } = ds.queryRecords({
+      const { total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'Nobody Here' },
         subjectsByName: true,
@@ -801,15 +801,15 @@ describe('SubjectStore.referenceReason + reapOrphans (orphan-subject reap)', () 
       name: 'appointments',
       scope: { type: 'context', id: '' },
       columns: [{ name: 'note', type: 'string' }, { name: 'patient', type: 'subject', subjectKind: 'person' }],
-    });
-    ds.insertRecords({ collection: 'appointments', records: [{ note: 'first', patient: 'Anna Meier' }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'appointments', records: [{ note: 'first', patient: 'Anna Meier' }], stamp: TEST_STAMP }, { kind: 'owner' });
     const anna = store.findCanonical('Anna Meier', 'person')!.id;
     const other = store.createSubject({ kind: 'person', name: 'Nobody' });
     expect(ds.hasRecordsForSubject(anna)).toBe(true);
     expect(ds.hasRecordsForSubject(other)).toBe(false);
     // a collection without a subject column is skipped, not scanned
-    ds.createCollection({ name: 'plain', scope: { type: 'context', id: '' }, columns: [{ name: 'x', type: 'string' }] });
-    ds.insertRecords({ collection: 'plain', records: [{ x: anna }], stamp: TEST_STAMP });
+    ds.createCollection({ name: 'plain', scope: { type: 'context', id: '' }, columns: [{ name: 'x', type: 'string' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'plain', records: [{ x: anna }], stamp: TEST_STAMP }, { kind: 'owner' });
     expect(ds.hasRecordsForSubject(other)).toBe(false);
     ds.close();
     engine.close();
