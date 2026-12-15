@@ -101,7 +101,7 @@ describe('data_store_query', () => {
 
   it('refuses a run without a chat', async () => {
     const out = await dataStoreQueryTool.handler({ collection: 'staged' }, agentFor(undefined));
-    expect(out).toMatch(/only a chat or the owner can read it/);
+    expect(out).toMatch(/does not exist, or it holds data read through a store connection and can only be read in a chat/);
     expect(out).not.toContain('products/1');
   });
 });
@@ -129,7 +129,7 @@ describe('bulk_plan over a stamped table', () => {
   it('plans nothing without a chat, and says why', async () => {
     const before = (engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get() as { n: number }).n;
     const out = await plan(agentFor(undefined)).then((s) => s, (err: unknown) => (err instanceof Error ? err.message : String(err)));
-    expect(out).toMatch(/only a chat or the owner can read it/);
+    expect(out).toMatch(/does not exist, or it holds data read through a store connection and can only be read in a chat/);
     expect((engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get() as { n: number }).n).toBe(before);
   });
 });

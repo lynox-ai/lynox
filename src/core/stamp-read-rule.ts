@@ -6,9 +6,12 @@
  * - The owner reads anything.
  * - A chat that reads stamped data by its name or id is contained for the stamp first
  *   (`containThreadFromStamp`); when that fails, nothing is read.
- * - A reader without a chat (a task, a workflow step without one, a helper) reads clean data only.
- *   A bulk run's planning reads are the planning chat's: it is contained like any reading chat,
- *   since the dry run shows it what it read.
+ * - A reader without a chat (a workflow step without one, a bulk run applying, a helper or a
+ *   mandate over HTTP) reads clean data only, and stamped data by name answers it exactly as data
+ *   that does not exist, so it cannot learn which stamped names there are. A task runs in its own
+ *   session and reads as that chat, which is contained like any reading chat; so is a mandate's
+ *   chat, while the same mandate over HTTP reads without one. A bulk run's planning reads are the
+ *   planning chat's: it is contained like any reading chat, since the dry run shows it what it read.
  * - A list, or anything that spans many tables or reports, leaves stamped data out for every
  *   reader but the owner and a chat that holds the stamp already, so a chat that only looks
  *   around is never contained by it. The names and titles of stamped data are stamped too.
@@ -33,8 +36,11 @@ export type StampReader = StampAccess;
 export type StampedReadRefusal =
   /** The stamp cannot be read. */
   | 'unreadable'
-  /** A task, a workflow step or a helper without a chat, on stamped data. */
-  | 'no_chat'
+  /**
+   * A reader without a chat, on stamped data or on data that does not exist: one answer for both,
+   * so the answer does not tell which names are stamped.
+   */
+  | 'hidden'
   /** The reading chat could not be contained for the stamp. */
   | 'not_stampable'
   /** A connection of the stamp is being erased. */
@@ -43,18 +49,26 @@ export type StampedReadRefusal =
   | 'no_isolation';
 
 const TEXT: Readonly<Record<StampedReadRefusal, (s: StampedWriteSubject) => string>> = {
-  unreadable: (s) => `This ${s} cannot be read: lynox cannot read where its data came from. Nothing was shown. Tell the user.`,
-  no_chat: (s) => `This ${s} holds data read through a store connection, so only a chat or the owner can read it. Nothing was shown. Tell the user to open it in a chat.`,
-  not_stampable: (s) => `This ${s} holds data read through a store connection, and this chat could not be marked as reading it. Nothing was shown. Tell the user.`,
-  erasing: (s) => `A store connection whose data this ${s} holds is being removed, so it cannot be read any more. Nothing was shown.`,
-  no_isolation: (s) => `This ${s} holds data read through a store connection, and on this instance only the owner can open such data, because its shell does not run apart from lynox. Nothing was shown. Tell the user to open it themselves.`,
+  unreadable: (s) => `This ${s} cannot be read: lynox cannot read where its data came from. Nothing was shown. Do not try to read it another way. Tell the user that lynox could not check where this ${s}'s data came from and so did not open it.`,
+  hidden: (s) => `No ${s} with this name can be read here: it does not exist, or it holds data read through a store connection and can only be read in a chat. Nothing was shown. Tell the user to check the name, or to work with this ${s} in a chat.`,
+  not_stampable: (s) => `This ${s} holds data read through a store connection, and this chat could not be marked as reading it. Nothing was shown. Do not try to read it another way. Tell the user that lynox could not open this ${s} in this chat.`,
+  erasing: (s) => `A store connection whose data this ${s} holds is being removed, so it cannot be read any more. Nothing was shown. Tell the user that this ${s} goes with that connection.`,
+  no_isolation: (s) => `This ${s} holds data read through a store connection, and on this instance such data can only be opened outside a chat, by the owner. Nothing was shown. Tell the user that the owner can open it on its page in lynox, not in a chat.`,
 };
+
+/**
+ * What a helper or a mandate over HTTP is told for stamped data by name, and for a name that does
+ * not exist: one answer for both, like {@link StampedReadRefusal} `hidden` for a run.
+ */
+export function hiddenOverHttp(s: StampedWriteSubject): string {
+  return `No ${s} with this name can be opened here. It does not exist, or only the owner can open it.`;
+}
 
 /**
  * What the owner's data export says about the tables it leaves out: those holding data read through
  * a store connection, which go with that connection, and those whose stamp cannot be read.
  */
-export const STAMPED_TABLES_EXPORT_NOTE = 'Tables with data read through a store connection are not in this export: they are removed when that connection is removed, and a copy here would outlast that.';
+export const STAMPED_TABLES_EXPORT_NOTE = 'Tables with data read through a store connection are not in this export. They are deleted together with that connection, and a copy in the export would outlast that deletion.';
 
 /** Thrown by a read the rule for stamped data refuses; nothing was read. */
 export class StampedReadRefused extends Error {
@@ -79,8 +93,8 @@ export function listShows(gate: StampGate | null, stamp: Stamp | null | 'unreada
 
 /**
  * Admit a read by name or id of data carrying `stamp`, before anything is read: a chat is
- * contained for the stamp here when it does not hold it yet. Throws {@link StampedReadRefused};
- * containing the chat throws its own error.
+ * contained for the stamp here when it does not hold it yet. Throws {@link StampedReadRefused},
+ * also when containing the chat fails.
  */
 export function admitRead(
   gate: StampGate | null,
@@ -89,15 +103,19 @@ export function admitRead(
   reader: StampReader,
 ): void {
   const refuse = (r: StampedReadRefusal): never => { throw new StampedReadRefused(r, subject); };
-  if (reader.kind === 'owner') return;
+  if (reader.kind === 'owner' || stamp === null) return;
+  if (reader.kind === 'headless') return refuse('hidden');
   if (stamp === 'unreadable') return refuse('unreadable');
-  if (stamp === null) return;
-  if (reader.kind === 'headless') return refuse('no_chat');
   if (gate?.isolated() !== true) return refuse('no_isolation');
   const containment = gate?.containment() ?? null;
   if (containment === null) return refuse('not_stampable');
   if (stamp.some((c) => containment.erasing(c))) return refuse('erasing');
   if (containment.holdsStamp(reader.threadId, stamp)) return;
-  containThreadFromStamp({ containment, threadStore: gate?.threadStore() ?? null }, reader.threadId, stamp);
+  try {
+    containThreadFromStamp({ containment, threadStore: gate?.threadStore() ?? null }, reader.threadId, stamp);
+  } catch {
+    // Its own errors name lynox's inner steps; the chat is told it was not opened, nothing more.
+    return refuse('not_stampable');
+  }
   if (!containment.holdsStamp(reader.threadId, stamp)) refuse('not_stampable');
 }

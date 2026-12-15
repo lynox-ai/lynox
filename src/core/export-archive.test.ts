@@ -10,7 +10,7 @@ import { RunHistory } from './run-history.js';
 import { DataStore } from './data-store.js';
 import { SecretVault } from './secret-vault.js';
 import { exportMaskValues, maskSecretsAndPatterns, shiftedBase64 } from './secret-store.js';
-import { EXPORT_TABLES, type ExportedStore } from './export-tables.js';
+import { DATASTORE_EXPORT, EXPORT_TABLES, type ExportedStore } from './export-tables.js';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
 import {
   acquireSlot, EXPORT_SLOT_FILE, EXPORT_SLOT_TTL_MS, readSlot, releaseSlotByJob, sweepSlot,
@@ -526,6 +526,31 @@ describe('prepareArchive', () => {
     expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps']);
     expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
     expect(spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout).not.toContain('collection_stamps');
+  });
+
+  it('leaves out every table with a stamp row, readable or not, with its registry row, and names it with why', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamped-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    for (const name of ['leads', 'shop_report', 'odd_report']) {
+      ds.createCollection({ name, scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: name, records: [{ email: `${name}@example.invalid` }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
+    }
+    const raw = (ds as unknown as { db: Database.Database }).db;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('odd_report', '{not json');
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.undecided).toEqual([]);
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
+    expect(store.not_included.filter(n => n.table !== 'collection_stamps').map(n => n.table).sort()).toEqual(['ds_odd_report', 'ds_shop_report']);
+    for (const n of store.not_included) if (n.table !== 'collection_stamps') expect(n.why).toBe(DATASTORE_EXPORT.stamped);
+    const registry = spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_collections.jsonl'], { encoding: 'utf8' }).stdout;
+    expect(registry).toContain('leads');
+    expect(registry).not.toMatch(/shop_report|odd_report/);
+    expect(store.tables.find(t => t.table === 'ds_collections')!.rows).toBe(1);
   });
 
   it('the HTTP boot sweep removes a staged archive unless the export command holds the slot', () => {

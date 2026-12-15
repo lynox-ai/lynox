@@ -375,12 +375,13 @@ describe('DataStore tools', () => {
       expect(result).toContain('No results found');
     });
 
-    it('returns error for non-existent collection', async () => {
+    it('answers a run without a chat for a non-existent collection as for a stamped one', async () => {
+      // mockAgent has no chat: it is told the name does not exist or is readable in a chat only.
       const result = await dataStoreQueryTool.handler({
         collection: 'nonexistent',
       }, mockAgent);
 
-      expect(result).toContain('Error');
+      expect(result).toMatch(/^No table with this name can be read here: it does not exist/);
     });
 
     it('returns unavailable when store is null', async () => {

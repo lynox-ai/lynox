@@ -293,15 +293,25 @@ async function exportStore(
   try {
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(r => r.name).filter(n => !isMigrationTemp(n));
     let carry: (name: string) => { decision: ExportTable | null } | { why: string } | null;
+    /** A row of a carried table that is left out: the registry row of a stamped table. */
+    let leaveOut: (table: string, row: Record<string, unknown>) => boolean = () => false;
     if (store === 'datastore.db') {
       const registered = names.includes(DATASTORE_EXPORT.registry)
         ? new Set((db.prepare(`SELECT name FROM "${DATASTORE_EXPORT.registry}"`).all() as Array<{ name: string }>).map(r => String(r.name)))
         : new Set<string>();
+      // Every table with a stamp row, readable or not, is left out (the read rule's owner-only
+      // data, `stamp-read-rule.ts`): it goes with its store connection, and an export would outlast it.
+      const stamped = names.includes('collection_stamps')
+        ? new Set((db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>).map(r => String(r.collection)))
+        : new Set<string>();
+      leaveOut = (table, row) => table === DATASTORE_EXPORT.registry && stamped.has(String(row['name']));
       carry = (name) => {
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
         const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
         if (why !== undefined) return { why };
-        if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
+        if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) {
+          return stamped.has(name.slice(DATASTORE_EXPORT.tablePrefix.length)) ? { why: DATASTORE_EXPORT.stamped } : { decision: null };
+        }
         return null;
       };
     } else {
@@ -326,6 +336,7 @@ async function exportStore(
       let rows = 0;
       try {
         for (const row of db.prepare(`SELECT * FROM "${name.replace(/"/g, '""')}"`).iterate() as Iterable<Record<string, unknown>>) {
+          if (leaveOut(name, row)) continue;
           w.line(JSON.stringify(exportRow(row, c.decision, key, opts.guard, counts)));
           rows++;
           if (rows % 1000 === 0) await turn();

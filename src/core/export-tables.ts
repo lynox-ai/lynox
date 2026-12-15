@@ -224,14 +224,18 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
  * Carried are the registry and every `ds_<name>` table whose `<name>` has a registry row; a
  * `ds_*` table without its row is an inconsistency the export refuses to guess at. The tables in
- * `name` are the store's own bookkeeping, named with why they are not carried.
+ * `name` are the store's own bookkeeping, named with why they are not carried. A table with a row
+ * in `collection_stamps` (stamped, or a stamp that cannot be read) is not carried, and neither is
+ * its registry row: it is named in `not_included` with `stamped` as why.
  */
 export const DATASTORE_EXPORT = {
   registry: 'ds_collections',
   tablePrefix: 'ds_',
   name: {
-    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; the tables themselves are carried',
+    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; those tables are not carried either, each is named below',
   },
+  /** Why a table holding data read through a store connection is not carried (`stamp-read-rule.ts`). */
+  stamped: 'holds data read through a store connection: it is deleted together with that connection, and a copy in the export would outlast that deletion',
 } as const;
 
 

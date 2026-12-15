@@ -77,7 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
+import { hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -16700,7 +16700,9 @@ export class LynoxHTTPApi {
         const result = ds.queryRecords({ collection: params['collection']!, limit, offset, reader: this._stampReaderOf(req) });
         jsonResponse(res, 200, result);
       } catch (err: unknown) {
-        if (err instanceof StampedReadRefused) { errorResponse(res, 403, err.message); return; }
+        // Only a reader without the owner's rights is refused here, and only as `hidden`: a stamped
+        // table and one that is not there get the same 404, so the names cannot be probed.
+        if (err instanceof StampedReadRefused) { errorResponse(res, 404, hiddenOverHttp('table')); return; }
         errorResponse(res, 400, err instanceof Error ? err.message : 'Query failed');
       }
     }, READS));
@@ -17116,8 +17118,20 @@ export class LynoxHTTPApi {
 
       const crm = engine.getCRM();
       if (crm) {
-        const contacts = walkRecords((afterId, limit) => crm.listForExport('contacts', { afterId, limit }));
-        const deals = walkRecords((afterId, limit) => crm.listForExport('deals', { afterId, limit }));
+        // A CRM table the read rule refuses (a stamp row on it, which only a damaged or restored
+        // datastore holds) exports empty and marked, like one that could not be read: the rest of
+        // the export still goes out.
+        const crmWalk = (table: 'contacts' | 'deals'): Walked => {
+          try {
+            return walkRecords((afterId, limit) => crm.listForExport(table, { afterId, limit }));
+          } catch (err) {
+            if (!(err instanceof StampedReadRefused)) throw err;
+            process.stderr.write(`⚠ /api/export: CRM ${table} not readable under the read rule — exported empty and marked incomplete\n`);
+            return { rows: [], truncated: true };
+          }
+        };
+        const contacts = crmWalk('contacts');
+        const deals = crmWalk('deals');
         exportData['contacts'] = contacts.rows;
         exportData['contacts_may_be_incomplete'] = contacts.truncated;
         exportData['deals'] = deals.rows;
@@ -17141,9 +17155,7 @@ export class LynoxHTTPApi {
         // connection), and the dump says how many were and why; one whose stamp cannot be read too.
         const listed = ds.listCollections({ kind: 'owner' });
         const collections = listed.filter((c) => ds.stampOf(c.name) === null);
-        if (collections.length < listed.length) {
-          exportData['datastore_left_out'] = { tables: listed.length - collections.length, reason: STAMPED_TABLES_EXPORT_NOTE };
-        }
+        let leftOut = listed.length - collections.length;
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
         // not be read: the latter used to export as `[]`, an empty collection to
@@ -17153,6 +17165,8 @@ export class LynoxHTTPApi {
           try {
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
+            // The walk reads in pages: a stamp that landed while it ran leaves the table out too.
+            if (ds.stampOf(col.name) !== null) { leftOut++; continue; }
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
@@ -17160,6 +17174,7 @@ export class LynoxHTTPApi {
             incomplete.push(col.name);
           }
         }
+        if (leftOut > 0) exportData['datastore_left_out'] = { tables: leftOut, reason: STAMPED_TABLES_EXPORT_NOTE };
         if (incomplete.length > 0) {
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${incomplete.join(', ')} truncated or unreadable — dump may be incomplete\n`);
         }

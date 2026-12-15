@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { DataStore } from '../core/data-store.js';
-import { STAMPED_TABLES_EXPORT_NOTE } from '../core/stamp-read-rule.js';
+import { hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE } from '../core/stamp-read-rule.js';
 
 /**
  * The read rule for stamped tables on the routes (`stamp-read-rule.ts`): the owner reads a table
@@ -91,15 +91,18 @@ describe('stamped tables on the HTTP routes', () => {
     expect(((await res.json()) as { rows: Array<{ sku: string }> }).rows.map((r) => r.sku)).toEqual(['shop_report-1']);
   });
 
-  it('a helper does not see the stamped table in the list, and reading it by name is refused', async () => {
+  it('a helper does not see the stamped table in the list, and reading it by name answers as for a table that is not there', async () => {
     asMandate();
     expect(await names(await get('/api/datastore/collections'))).toEqual(['clean_list']);
     expect((await get('/api/datastore/clean_list')).status).toBe(200);
     const res = await get('/api/datastore/shop_report');
-    expect(res.status).toBe(403);
+    const missing = await get('/api/datastore/no_such_table');
+    expect(res.status).toBe(404);
+    expect(missing.status).toBe(404);
     const body = JSON.stringify(await res.json());
-    expect(body).toMatch(/Nothing was shown/);
-    expect(body).not.toMatch(/shop_report-1|acme|shop-x/);
+    expect(body).toBe(JSON.stringify(await missing.json()));
+    expect(body).toContain(hiddenOverHttp('table'));
+    expect(body).not.toMatch(/shop_report|acme|shop-x/);
   });
 
   it('the owner\'s export leaves the stamped table out and says why', async () => {
@@ -110,5 +113,45 @@ describe('stamped tables on the HTTP routes', () => {
     expect(Object.keys(dump.datastore ?? {})).not.toContain('shop_report');
     expect(dump.datastore_left_out).toEqual({ tables: 1, reason: STAMPED_TABLES_EXPORT_NOTE });
     expect(JSON.stringify(dump)).not.toMatch(/shop_report-1/);
+  });
+
+  it('the export leaves out a table stamped while it was being walked', async () => {
+    const ds = dataStoreOf();
+    const real = ds.stampOf.bind(ds);
+    const realWalk = ds.listRecordsForExport.bind(ds);
+    let walked = false;
+    // clean_list is clean until its rows have been read; every look after that sees it stamped.
+    const walk = vi.spyOn(ds, 'listRecordsForExport').mockImplementation((p) => {
+      const rows = realWalk(p);
+      if (p.collection === 'clean_list') walked = true;
+      return rows;
+    });
+    const spy = vi.spyOn(ds, 'stampOf').mockImplementation((name: string) =>
+      name === 'clean_list' && walked ? [{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }] : real(name));
+    try {
+      const dump = (await (await get('/api/export')).json()) as { datastore?: Record<string, unknown[]>; datastore_left_out?: { tables: number } };
+      expect(walked).toBe(true);
+      expect(Object.keys(dump.datastore ?? {})).not.toContain('clean_list');
+      expect(dump.datastore_left_out?.tables).toBe(2);
+      expect(JSON.stringify(dump)).not.toMatch(/clean_list-1/);
+    } finally {
+      spy.mockRestore();
+      walk.mockRestore();
+    }
+  });
+
+  it('a CRM table the read rule refuses exports empty and marked, and the rest of the export still goes out', async () => {
+    const db = (dataStoreOf() as unknown as { db: Database.Database }).db;
+    db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('contacts', '{not json');
+    try {
+      const res = await get('/api/export');
+      expect(res.status).toBe(200);
+      const dump = (await res.json()) as { contacts?: unknown[]; contacts_may_be_incomplete?: boolean; datastore?: Record<string, unknown[]> };
+      expect(dump.contacts).toEqual([]);
+      expect(dump.contacts_may_be_incomplete).toBe(true);
+      expect(Object.keys(dump.datastore ?? {})).toContain('clean_list');
+    } finally {
+      db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('contacts');
+    }
   });
 });

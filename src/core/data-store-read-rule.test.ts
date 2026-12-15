@@ -5,7 +5,7 @@
  * across every table, leaves a stamped table out for everyone but the owner and a chat holding its
  * stamp, and contains nobody; a table whose stamp cannot be read is read by the owner alone.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import ts from 'typescript';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import { Containment, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { DataStore, type RowStamp } from './data-store.js';
 import { StampedReadRefused, type StampedReadRefusal } from './stamp-read-rule.js';
+import { dataStoreWriter } from './bulk-apply.js';
 
 const ACME = 'acme.myshopify.com';
 const OTHER = 'other.myshopify.com';
@@ -70,6 +71,12 @@ const raw = (): Database.Database => (ds as unknown as { db: Database.Database }
 const refusal = (fn: () => unknown): StampedReadRefusal | 'none' | 'other' => {
   try { fn(); return 'none'; } catch (err: unknown) { return err instanceof StampedReadRefused ? err.refusal : 'other'; }
 };
+/** What a read answers, refused or not, so two answers can be compared whole. */
+const outcome = (fn: () => unknown): string => {
+  try { return JSON.stringify({ ok: fn() ?? null }); } catch (err: unknown) {
+    return JSON.stringify({ refused: err instanceof StampedReadRefused ? err.refusal : 'other', text: err instanceof Error ? err.message : '' });
+  }
+};
 const markErasure = (c: { connectionId: string }): void => {
   engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES (?, 'api', ?, 'owner_remove', 'marked', 0, 'running', 'now', 'later')")
     .run(`e-${c.connectionId}`, c.connectionId);
@@ -102,8 +109,14 @@ describe('a read by name of a stamped table', () => {
     expect(refusal(() => read('shop_report', OWNER))).toBe('none');
   });
 
-  it.each(READS)('%s: a reader without a chat is refused, and nothing is read', (_name, read) => {
-    expect(refusal(() => read('shop_report', HEADLESS))).toBe('no_chat');
+  it.each(READS)('%s: a reader without a chat is answered exactly as for a table that is not there', (_name, read) => {
+    const stamped = outcome(() => read('shop_report', HEADLESS));
+    expect(stamped).toBe(outcome(() => read('no_such_table', HEADLESS)));
+    expect(stamped).not.toMatch(/shop_report|acme|shop-x/);
+  });
+
+  it.each(READS)('%s: the owner and a chat still get the plain answer for a table that is not there', (_name, read) => {
+    for (const reader of [OWNER, chat('clean-chat')]) expect(refusal(() => read('no_such_table', reader))).not.toBe('hidden');
   });
 
   it.each(READS)('%s: a clean chat is contained for the stamp first, and private, then reads it', (_name, read) => {
@@ -163,7 +176,7 @@ describe('a table whose stamp cannot be read', () => {
 
   it.each(READS)('%s: the owner reads it; every other reader is refused and no chat is contained', (_name, read) => {
     expect(refusal(() => read('shop_report', OWNER))).toBe('none');
-    expect(refusal(() => read('shop_report', HEADLESS))).toBe('unreadable');
+    expect(outcome(() => read('shop_report', HEADLESS))).toBe(outcome(() => read('no_such_table', HEADLESS)));
     expect(refusal(() => read('shop_report', chat('clean-chat')))).toBe('unreadable');
     expect(refusal(() => read('shop_report', chat('shop-chat')))).toBe('unreadable');
     expect(containment.isContained({ threadId: 'clean-chat' })).toBe(false);
@@ -185,7 +198,7 @@ describe('an instance whose shell is not isolated', () => {
     expect(refusal(() => read('shop_report', OWNER))).toBe('none');
     expect(refusal(() => read('shop_report', chat('clean-chat')))).toBe('no_isolation');
     expect(refusal(() => read('shop_report', chat('shop-chat')))).toBe('no_isolation');
-    expect(refusal(() => read('shop_report', HEADLESS))).toBe('no_chat');
+    expect(outcome(() => read('shop_report', HEADLESS))).toBe(outcome(() => read('no_such_table', HEADLESS)));
     expect(containment.isContained({ threadId: 'clean-chat' })).toBe(false);
   });
 
@@ -250,6 +263,32 @@ describe('a read across every table (getRecordsForSubject)', () => {
   });
 });
 
+describe('the read rule\'s own steps', () => {
+  it.each(READS)('%s: a chat that cannot be contained is refused in the rule\'s own sentence', (_name, read) => {
+    ds.setStampGate({ containment: () => containment, threadStore: () => null, isolated: () => true });
+    let err: unknown;
+    try { read('shop_report', chat('clean-chat')); } catch (e: unknown) { err = e; }
+    expect(err).toBeInstanceOf(StampedReadRefused);
+    expect((err as StampedReadRefused).refusal).toBe('not_stampable');
+    expect((err as Error).message).toMatch(/^This table holds data read through a store connection, and this chat could not be marked/);
+  });
+
+  it.each(READS)('%s: reads the stamp and the rows in one transaction', (_name, read) => {
+    const seen: boolean[] = [];
+    const real = ds.stampOf.bind(ds);
+    const spy = vi.spyOn(ds, 'stampOf').mockImplementation((n: string) => { seen.push(raw().inTransaction); return real(n); });
+    try { read('clean_list', OWNER); } finally { spy.mockRestore(); }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(Boolean)).toBe(true);
+  });
+
+  it('gives a bulk run no writer for a stamped table, so the run halts as for a table that is gone', () => {
+    expect(dataStoreWriter(ds, 'shop_report', false, false)).toBeNull();
+    expect(dataStoreWriter(ds, 'no_such_table', false, false)).toBeNull();
+    expect(dataStoreWriter(ds, 'clean_list', false, false)).not.toBeNull();
+  });
+});
+
 describe('the DataStore source', () => {
   // Every public method that reads a `ds_*` table or the list of tables goes through the read rule:
   // by name (`_admitRead`) or as a list (`listShows`). A new read that does neither fails here.
@@ -273,6 +312,7 @@ describe('the DataStore source', () => {
     };
     const ungated: string[] = [];
     const gatedNames: string[] = [];
+    const early: string[] = [];
     for (const m of cls!.members) {
       if (!ts.isMethodDeclaration(m) || !m.body || !m.name || !ts.isIdentifier(m.name)) continue;
       const name = m.name.text;
@@ -282,10 +322,26 @@ describe('the DataStore source', () => {
       const body = m.body.getText(file);
       const readsTable = /"ds_\$\{|FROM "\$\{tableName\}"|FROM ds_collections|_getCollectionMeta\(/.test(body);
       if (!readsTable) continue;
-      if (/this\._admitRead\(|listShows\(/.test(body)) gatedNames.push(name);
-      else ungated.push(name);
+      // Calls, not text: a mention in a comment gates nothing.
+      const calls: ts.CallExpression[] = [];
+      const visit = (n: ts.Node): void => { if (ts.isCallExpression(n)) calls.push(n); ts.forEachChild(n, visit); };
+      visit(m.body);
+      const callee = (c: ts.CallExpression): string => c.expression.getText(file);
+      const admit = calls.find((c) => callee(c) === 'this._admitRead');
+      if (admit === undefined && !calls.some((c) => callee(c) === 'listShows')) { ungated.push(name); continue; }
+      gatedNames.push(name);
+      if (admit === undefined) continue;
+      // Before the rule admits a read by name, only the checks of the name may run: nothing that
+      // reads a row (the enclosing transaction aside, which holds the rule itself).
+      const BEFORE_ADMIT = new Set(['this.db.transaction', 'this._getCollectionMeta', 'this._notFound', 'this._hiddenFrom',
+        'COLLECTION_NAME_RE.test', 'VALID_COLUMN_NAME_RE.test', 'RESERVED_NAMES.has', 'Math.min', 'Math.max']);
+      for (const c of calls) {
+        if (c.getStart(file) >= admit.getStart(file) || (c.getStart(file) < admit.getStart(file) && c.getEnd() > admit.getEnd())) continue;
+        if (!BEFORE_ADMIT.has(callee(c))) early.push(`${name}: ${callee(c)}`);
+      }
     }
     expect(ungated).toEqual([]);
+    expect(early).toEqual([]);
     expect(gatedNames.sort()).toEqual([
       'getCollectionInfo', 'getRecordsForSubject', 'holdsValue', 'listCollections', 'listRecordsForExport',
       'queryRecords', 'sourceGrantsByKey', 'sourceGrantsOfIds', 'sourceOfRow', 'sourceUntrustedOfIds',
