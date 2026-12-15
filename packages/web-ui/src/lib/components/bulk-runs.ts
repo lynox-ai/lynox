@@ -1599,6 +1599,29 @@ export function bulkProbeNameRoom(after: string | null, bound: boolean): string 
 	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
 }
 
+/** The text after the probe's name box ({@link bulkProbeNameAfter}) cut in two: `glued`, kept on the
+ *  box's last line by a no-break space, and `rest`, which wraps as running text (empty: nothing).
+ *  A product's short „(ID n)“ stays glued whole. A variation's „(Variante v von Produkt p)“ keeps only
+ *  its first word glued: glued whole, its thirty-odd characters left the name box room for a few
+ *  letters at a phone's width, and the label broke letter by letter. A punctuation mark bound after
+ *  the target then follows the rest's last word. Null: nothing follows the box. */
+export function bulkProbeNameAfterParts(target: { id: string | null; variation?: { product: string; variation: string } | undefined }, i18n: Pick<BulkI18n, 'tf'>): { glued: string; rest: string } | null {
+	const after = bulkProbeNameAfter(target, i18n);
+	if (after === null) return null;
+	if (target.variation === undefined) return { glued: after, rest: '' };
+	const space = after.search(/[ \t\n\r]/);
+	return space <= 0 ? { glued: after, rest: '' } : { glued: after.slice(0, space), rest: after.slice(space) };
+}
+
+/** The probe's name box's least width, whatever the text after it: never below twelve characters
+ *  (nor the line), so no glued text, however long, leaves the name a few letters per line. Capped at
+ *  the name's own length, counted without combining marks, so a short name's box is not padded out:
+ *  the box sets its letters in a monospace face, a character to each `ch`. */
+export function bulkProbeNameFloor(name: string): string {
+	const chars = Math.min(12, [...name.replace(/\p{M}/gu, '')].length);
+	return `min(100%, ${String(chars)}ch)`;
+}
+
 /** The fields a Shopify run writes or its judge reads (U-140), each with the i18n key of its readable name. */
 const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	title: 'bulk.field.shopify.title',

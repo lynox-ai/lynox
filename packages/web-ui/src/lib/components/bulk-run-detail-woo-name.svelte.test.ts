@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale, getLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkBindAfter, bulkNameWords, bulkProbeNameAfter, bulkProbeNameRoom, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
+import { bulkBindAfter, bulkNameWords, bulkProbeNameAfter, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkProbeNameRoom, bulkProbeTarget, bulkVisibleText } from './bulk-runs.js';
 
 // The probe sentence names its target as U-550 says: the name the store's read answered in the value
 // box, a WooCommerce product's id after it; without a name „Produkt <Zahl>“ for a Shopify product, else
@@ -159,12 +159,29 @@ describe('bulkProbeTarget', () => {
 		expect(bulkProbeTarget(`http:${HOST}`, { key: `https://${HOST}/wp-json/wc/v3/products/0`, title: 'Kanne' }, i18nStub)).toEqual({ kind: 'name', name: 'Kanne', id: '0' });
 	});
 
+	it('glues a product\'s id whole to the box and of a variation\'s ids only the first word, in German and English', () => {
+		expect(bulkProbeNameAfterParts({ id: '11' }, { tf })).toEqual({ glued: '(ID 11)', rest: '' });
+		expect(bulkProbeNameAfterParts({ id: null }, { tf })).toBeNull();
+		const variation = { id: null, variation: { product: '239', variation: '240' } };
+		expect(bulkProbeNameAfterParts(variation, { tf })).toEqual({ glued: '(Variante', rest: ' 240 von Produkt 239)' });
+		setLocale('en');
+		expect(bulkProbeNameAfterParts(variation, { tf })).toEqual({ glued: '(variant', rest: ' 240 of product 239)' });
+	});
+
+	it('floors the name box at twelve characters, or the name\'s own length when shorter, never past the line', () => {
+		expect(bulkProbeNameFloor(LABEL)).toBe('min(100%, 12ch)');
+		expect(bulkProbeNameFloor('Teekanne Gusseisen 0,8 l')).toBe('min(100%, 12ch)');
+		expect(bulkProbeNameFloor('Kanne')).toBe('min(100%, 5ch)');
+		// A combining mark takes no width of its own.
+		expect(bulkProbeNameFloor(`Gro${String.fromCodePoint(0x308)}`)).toBe('min(100%, 3ch)');
+	});
+
 	it('leaves room on the name box\'s last line for an id of any length, a variation\'s ids and a bound mark', () => {
 		expect(bulkProbeNameRoom(null, false)).toBeNull();
 		expect(bulkProbeNameRoom(null, true)).toBe('calc(100% - 1ch)');
 		expect(bulkProbeNameRoom('(ID 11)', false)).toBe('calc(100% - 9ch)');
 		expect(bulkProbeNameRoom('(ID 48213)', true)).toBe('calc(100% - 13ch)');
-		// The longer text after a variation's label takes its own length the same way.
+		// Any text glued to the box counts by its length the same way.
 		expect(bulkProbeNameRoom('(Variante 240 von Produkt 239)', false)).toBe('calc(100% - 32ch)');
 		expect(bulkProbeNameRoom('(variant 240 of product 239)', true)).toBe('calc(100% - 31ch)');
 	});
@@ -302,10 +319,10 @@ describe('the probe sentence (U-550)', () => {
 			expect(box?.textContent).toBe(LABEL);
 			expect(box?.tagName).toBe('BDI');
 			expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(Variante 240 von Produkt 239)');
-			// The ids stand outside the box, after it, and the box leaves room for them on its last line.
+			// The ids stand outside the box, after it, and the box leaves room on its last line for their
+			// first word only; a full stop right after the target follows their last word, not that line.
 			expect(box?.contains(sentence()?.querySelector('[data-testid="bulk-probe-id"]') ?? null)).toBe(false);
-			// A full stop right after the target is bound to the box's line as well.
-			expect(box?.style.maxWidth).toBe(`calc(100% - ${t(probe.key).includes('{target}.') ? '33' : '32'}ch)`);
+			expect(box?.style.maxWidth).toBe('calc(100% - 11ch)');
 			expect(text).not.toContain('Variante:');
 			expect(text).not.toContain('::');
 			expect(text).not.toContain('/wp-json/');
@@ -323,6 +340,66 @@ describe('the probe sentence (U-550)', () => {
 		expect(sentence()?.querySelector('[data-testid="bulk-probe-id"]')?.textContent).toBe('(variant 240 of product 239)');
 		expect(text).not.toContain('Variant:');
 		expect(text).not.toContain('::');
+	});
+
+	it('keeps only a variation\'s first id word on the box\'s line and lets the rest wrap, in German', async () => {
+		run = makeRun({ probe: { key: VAR, fields: ['regular_price'] } });
+		targets = [wooTarget(LABEL, VAR)];
+		await render();
+		const box = sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]');
+		const id = sentence()?.querySelector('[data-testid="bulk-probe-id"]');
+		const rest = id?.querySelector('[data-testid="bulk-probe-id-rest"]');
+		// The box leaves room for the no-break space, „(Variante“ and one character: 9 + 2.
+		expect(box?.style.maxWidth).toBe('calc(100% - 11ch)');
+		expect(id?.firstChild?.textContent).toBe('(Variante');
+		expect(rest?.textContent).toBe(' 240 von Produkt 239)');
+		expect(rest?.className).toBe('whitespace-normal');
+		// The glued part stands in the line that does not wrap, the rest wraps inside it.
+		expect(id?.closest('.whitespace-nowrap')?.contains(box ?? null)).toBe(true);
+		// The full stop after the target follows the rest's last word, in the bound span.
+		const bound = sentence()?.querySelector('[data-testid="bulk-bound"]');
+		expect(bound?.textContent).toBe(`${LABEL}\u00A0(Variante 240 von Produkt 239).`);
+		expect(bound?.lastChild?.textContent).toBe('.');
+		expect(bound?.contains(rest ?? null)).toBe(true);
+	});
+
+	it('keeps only a variation\'s first id word on the box\'s line and lets the rest wrap, in English', async () => {
+		setLocale('en');
+		run = makeRun({ probe: { key: VAR, fields: ['regular_price'] } });
+		targets = [wooTarget(LABEL, VAR)];
+		await render();
+		const box = sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]');
+		const id = sentence()?.querySelector('[data-testid="bulk-probe-id"]');
+		// „(variant“ and the two characters more: 8 + 2.
+		expect(box?.style.maxWidth).toBe('calc(100% - 10ch)');
+		expect(id?.firstChild?.textContent).toBe('(variant');
+		expect(id?.querySelector('[data-testid="bulk-probe-id-rest"]')?.textContent).toBe(' 240 of product 239)');
+		expect(sentence()?.querySelector('[data-testid="bulk-bound"]')?.textContent).toBe(`${LABEL}\u00A0(variant 240 of product 239).`);
+	});
+
+	it('keeps a product\'s id glued whole, with no part that wraps', async () => {
+		await render();
+		const id = sentence()?.querySelector('[data-testid="bulk-probe-id"]');
+		// The id span holds its text alone, as before a variation's ids were cut.
+		expect(id?.childNodes).toHaveLength(1);
+		expect(id?.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+		expect(id?.textContent).toBe('(ID 11)');
+		expect(sentence()?.querySelector('[data-testid="bulk-probe-id-rest"]')).toBeNull();
+	});
+
+	it('puts the floor on the name box of a product, a variation and a name without an id', async () => {
+		await render();
+		expect(sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]')?.style.minWidth).toBe('min(100%, 12ch)');
+		if (component) unmount(component);
+		run = makeRun({ probe: { key: VAR, fields: ['regular_price'] } });
+		targets = [wooTarget(LABEL, VAR)];
+		await render();
+		expect(sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]')?.style.minWidth).toBe('min(100%, 12ch)');
+		if (component) unmount(component);
+		run = makeRun({ targetSystem: `http:${SHOP}`, probe: { key: 'gid://shopify/Product/42', fields: ['regular_price'] } });
+		targets = [wooTarget('Kanne', 'gid://shopify/Product/42')];
+		await render();
+		expect(sentence()?.querySelector<HTMLElement>('[data-testid="bulk-probe-name"]')?.style.minWidth).toBe('min(100%, 5ch)');
 	});
 
 	it('puts a variation\'s address in the value box when the read answered no label', async () => {
