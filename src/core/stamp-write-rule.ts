@@ -97,7 +97,7 @@ const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => str
   type: () => 'A report with data read through a store connection is saved as markdown or mermaid only.',
   corrupt_stamp: (s) => `This ${s} is one of lynox's own and carries a mark of store data it should never carry, so lynox does not change it. Nothing was written. Tell the user that lynox does not change this ${s} because its records look damaged, and that the owner should check it or ask lynox support.`,
   hidden: (s) => `No ${s} with this name can be written here: it does not exist, or it holds data read through a store connection and can only be written in a chat. Nothing was written. Tell the user to check the name, or to work with this ${s} in a chat.`,
-  name_taken: (s) => `No ${s} can be created under this name here. Nothing was written. If the list of ${s}s shows one with this name, write to it; otherwise choose another name.`,
+  name_taken: (s) => `No ${s} can be created under this name here. Nothing was written. If the list of ${s}s shows a ${s} with this name, write to that ${s}. Otherwise choose another name.`,
   no_isolation: (s) => `This ${s} would hold data read through a store connection, and this instance does not keep such data, because its shell does not run apart from lynox. Nothing was written. Tell the user that on this instance a chat that read store data cannot save tables or reports, and give them the result here in the chat instead.`,
 };
 
