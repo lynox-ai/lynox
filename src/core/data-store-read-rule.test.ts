@@ -368,7 +368,10 @@ describe('the read rule\'s own steps', () => {
       };
       const writes: ReadonlyArray<readonly [string, (w: StampAccess) => unknown]> = [
         ['insertRecords', (w) => ds.insertRecords({ collection: 'contacts', records: [{ name: 'Max', email: 'max@example.invalid' }], stamp: ROW }, w)],
+        ['putRowVerbatim', (w) => ds.putRowVerbatim('contacts', { name: 'Max', email: 'max@example.invalid' }, ROW, w)],
+        ['alterCollection', (w) => ds.alterCollection({ collection: 'contacts', addColumns: [{ name: 'note', type: 'string' }] }, w)],
         ['deleteRecords', (w) => ds.deleteRecords({ collection: 'contacts', filter: { email: 'ida@example.invalid' } }, w)],
+        ['deleteRecordsReturningIds', (w) => ds.deleteRecordsReturningIds({ collection: 'contacts', filter: { email: 'ida@example.invalid' } }, w)],
         ['dropCollection', (w) => ds.dropCollection('contacts', w)],
         ['CRM upsertContact', () => new CRM(ds).upsertContact({ name: 'Max', email: 'max@example.invalid' }, ROW)],
       ];

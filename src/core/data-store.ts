@@ -29,6 +29,15 @@ const COLLECTION_NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const RESERVED_NAMES = new Set(['meta', 'collections', 'schema_version', 'sqlite_master']);
 
 /**
+ * The one classification of a table's stamp for the rules (`stamp-read-rule.ts`): a CRM table
+ * (`CRM_OVERLAP_NAMES`) with any stamp row is `corrupt`, since no write gives it one. Used by the
+ * store and by the archive export, which reads a snapshot without a store.
+ */
+export function classifyStamp<T>(name: string, stamp: T | null): T | 'corrupt' | null {
+  return stamp !== null && CRM_OVERLAP_NAMES.has(name) ? 'corrupt' : stamp;
+}
+
+/**
  * Collection names that conceptually overlap with the dedicated CRM subsystem
  * (people/companies/deals/interactions live in `crm.ts` with a typed schema).
  * The agent has historically created empty DataStore collections under these
@@ -38,15 +47,6 @@ const RESERVED_NAMES = new Set(['meta', 'collections', 'schema_version', 'sqlite
  * and the web UI filters out any that survive (belt-and-suspenders). Non-empty
  * collections are preserved — a power user may have a legitimate "contacts" table.
  */
-/**
- * The one classification of a table's stamp for the rules (`stamp-read-rule.ts`): a CRM table
- * (`CRM_OVERLAP_NAMES`) with any stamp row is `corrupt`, since no write gives it one. Used by the
- * store and by the archive export, which reads a snapshot without a store.
- */
-export function classifyStamp<T>(name: string, stamp: T | null): T | 'corrupt' | null {
-  return stamp !== null && CRM_OVERLAP_NAMES.has(name) ? 'corrupt' : stamp;
-}
-
 export const CRM_OVERLAP_NAMES: ReadonlySet<string> = new Set([
   'contacts', 'companies', 'people', 'deals', 'interactions',
 ]);
