@@ -2035,6 +2035,12 @@ const MIGRATIONS: string[] = [
    WHEN NEW.host = '!' AND NOT EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
      AND NOT EXISTS (SELECT 1 FROM contained_store_host h WHERE h.kind = NEW.kind AND h.connection_id = NEW.connection_id AND h.host = '!')
    BEGIN SELECT RAISE(ABORT, 'only the erasure closes a connection'); END;`,
+  // v100: the id of the data-store collection a run was planned on (`DataStore.collectionIdOf`), so a
+  // pass that finds the name under another id (removed and created again) halts the run before it
+  // reads a row. NULL on every existing row: such a run takes the id its collection holds when a pass
+  // starts.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (100);
+   ALTER TABLE bulk_runs ADD COLUMN target_collection_id TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

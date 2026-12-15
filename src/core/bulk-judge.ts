@@ -106,8 +106,10 @@ export interface BulkJudgeDeps {
   scanSecret: (text: string) => string | null;
   /** The vault's known values masked (`SecretStore.maskSecrets`); identity without a vault. */
   maskVault: (text: string) => string;
-  /** A judged data-store run's collection: its key column and column types. */
-  columns?: ((collection: string) => Pick<ReturnType<typeof dataStoreColumns>, 'keyCol' | 'colDefs'> | null) | undefined;
+  /** A judged data-store run's collection: its key column and column types; null when it is gone or
+   *  cannot be read, `'changed'` when it is not the collection the run was planned on
+   *  (`dataStoreTargetState`), which is checked before its columns are read. */
+  columns?: ((collection: string, plannedId: string | null) => Pick<ReturnType<typeof dataStoreColumns>, 'keyCol' | 'colDefs'> | 'changed' | null) | undefined;
   /** Where an unexpected failure is reported — a fresh error, never the original. */
   captureError?: ((err: Error) => void) | undefined;
   /** Test seam for the model call. */
@@ -855,7 +857,8 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const external = externalHostOf(run.targetSystem) !== null;
   // Whether a target's shop runs shortcodes is asked per target, where its address is known.
   const textRun: Omit<VerdictTextRun, 'runsShortcodes'> = { listForm: run.listForm, storeHost: externalHostOf(run.targetSystem), startDomains: run.startDomains };
-  const cols = external ? null : deps.columns?.(run.targetCollection ?? '') ?? null;
+  const cols = external ? null : deps.columns?.(run.targetCollection ?? '', run.targetCollectionId) ?? null;
+  if (cols === 'changed') return halt(BULK_HALT_REASONS.targetCollectionChanged);
   if (!external && cols === null) return halt(BULK_HALT_REASONS.unavailable);
 
   let bookingFailed = false;

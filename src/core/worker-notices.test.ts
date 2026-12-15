@@ -338,7 +338,7 @@ describe('the notice tables', () => {
       expect([k, BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k])]).toEqual([k, own.en]);
     }
     // The reasons whose German push is the page's sentence word for word: the comparison above ran on them.
-    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'discarded']);
+    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'targetCollectionChanged', 'discarded']);
   });
 
   // A metafield's definition: the page's sentence is too long for a push (U-618), so the push says
@@ -799,7 +799,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff',
-    'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
+    'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
     'creditRefused', 'judgeModel', 'judgeProvider',
   ]);
 

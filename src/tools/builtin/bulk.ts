@@ -789,6 +789,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       let targets: PlannedTarget[];
       let scope: string;
       let judge: JudgeRule | undefined;
+      let targetCollectionId: string | undefined;
       if (input.target_system === 'workspace') {
         targets = planWorkspace(source, {
           resolve: bulkFileKey,
@@ -799,6 +800,9 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const store = agent.toolContext.dataStore;
         if (!store) throw new BulkSourceError('The data store is not available.');
         if (!input.target_collection) throw new BulkSourceError('target_system "data_store" needs target_collection.');
+        // Read before its rows: a collection removed and created again after this point has another
+        // id, and the run halts on it before it reads a row (`bulkWriterFor`, bulk-apply.ts).
+        targetCollectionId = store.collectionIdOf(input.target_collection);
         if (input.judge !== undefined) {
           const { keyCol, colDefs } = dataStoreColumns(store, input.target_collection);
           judge = normalizeJudgeRule(judgeInput, { idField: keyCol, source: ruleSource });
@@ -864,6 +868,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       const status = ledger.recordDryRun({
         createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets,
         targetCollection: input.target_system === 'data_store' ? input.target_collection ?? null : null,
+        targetCollectionId: targetCollectionId ?? null,
         atomic: input.atomic === true,
         judge,
         // The worker that writes the run holds no conversation: its data-store writes are stamped

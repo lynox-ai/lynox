@@ -3322,7 +3322,7 @@ export class WorkerLoop {
     try {
       const { runBulkJudge, resolveJudgeModel } = await import('./bulk-judge.js');
       const { runBulkPreview } = await import('./bulk-preview.js');
-      const { dataStoreColumns } = await import('./bulk-plan.js');
+      const { dataStoreJudgeColumns } = await import('./bulk-apply.js');
       const { fireBeforeRunGate, reportMeteredCost } = await import('./metered-request.js');
       const { checkPersistentBudget } = await import('./session-budget.js');
       const { getActiveProvider } = await import('./llm-client.js');
@@ -3358,14 +3358,7 @@ export class WorkerLoop {
         budgetAllows: () => checkPersistentBudget().allowed,
         scanSecret: detectSecretInContent,
         maskVault: (text) => secretStore ? secretStore.maskSecrets(text) : maskEngineEnvSecrets(text),
-        columns: (collection) => {
-          if (!dataStore) return null;
-          try {
-            return dataStoreColumns(dataStore, collection);
-          } catch {
-            return null;
-          }
-        },
+        columns: (collection, plannedId) => (dataStore ? dataStoreJudgeColumns(dataStore, collection, plannedId) : null),
         captureError: capture,
       }));
     } catch (err: unknown) {

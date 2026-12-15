@@ -25,7 +25,7 @@ import {
   type ActualImage, type ApplyTarget, type BeforeImage, type BulkFenced, type BulkHaltReason, type BulkLease, type BulkLedger, type BulkRunForApply,
   type BulkTargetError,
 } from './bulk-ledger.js';
-import { BULK_MAX_TARGET_BYTES, BulkForeignFile, BulkLinkOnTheWay, bulkKeyRel, heldWorkspace, readBulkKey, resolveBulkFilePath } from './bulk-plan.js';
+import { BULK_MAX_TARGET_BYTES, BulkForeignFile, BulkLinkOnTheWay, bulkKeyRel, dataStoreColumns, heldWorkspace, readBulkKey, resolveBulkFilePath } from './bulk-plan.js';
 import { processUmask } from './workspace-rel.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, withinReadingBounds } from './html-tree.js';
@@ -431,7 +431,16 @@ async function applyRunEffect(
       return { status: 'refused', summary: summarize(ledger, runId, say.consentOutdated(blocked, nothingYet), say) };
     }
   }
-  const writer = deps.writerFor(run);
+  // A writer that cannot be built for a reason of its own (a data-store run whose collection is not
+  // the one it was planned on, `bulkWriterFor`) halts the run with it, before anything is read.
+  let writer: TargetWriter | null;
+  try {
+    writer = deps.writerFor(run);
+  } catch (err: unknown) {
+    if (!(err instanceof BulkWriterHalt)) throw err;
+    if (ledger.halt(runId, err.reason, lease) === 'lease') return displaced();
+    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', err.reason), say) };
+  }
   if (!writer) {
     if (ledger.halt(runId, BULK_HALT_REASONS.unavailable, lease) === 'lease') return displaced();
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
@@ -1039,18 +1048,29 @@ export function anchoredWorkspaceWriter(): TargetWriter {
  * read raw (subject cells as stored ids, like the before-images) and written whole with
  * {@link DataStore.putRowVerbatim}, which does not re-resolve subject cells. `untrusted` marks
  * every write as written from outside content (`_written_untrusted`); `markCreated` marks every
- * write that creates a row.
+ * write that creates a row. `collectionId` is the collection the run was planned on: before every
+ * read and every write the name must still hold it, so a collection removed and created again
+ * during a pass halts the run before a row of it is read or written.
  */
-export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean): TargetWriter | null {
+export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean, collectionId: string): TargetWriter | null {
   const info = store.getCollectionInfo(collection);
   if (!info || !info.uniqueKey || info.uniqueKey.length !== 1) return null;
   const keyCol = info.uniqueKey[0]!;
   const keyDef = info.columns.find((c) => c.name === keyCol);
   if (!keyDef) return null;
   const meta = SYSTEM_COLUMNS;
+  const sameCollection = (): void => {
+    const now = collectionIdNow(store, collection);
+    if (now === undefined) throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
+    if (now !== collectionId) throw new BulkWriterHalt(BULK_HALT_REASONS.targetCollectionChanged);
+  };
   const readRow = (key: string): BeforeImage => {
+    sameCollection();
     const stored = coercePlainColumnValue(key, keyDef);
     const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2 });
+    // Again after the read: another process on the same file may have created the collection again
+    // between the check and the query. What was read then is dropped, never used.
+    sameCollection();
     const row = rows[0];
     if (!row) return { absent: true };
     const clean: Record<string, unknown> = {};
@@ -1062,6 +1082,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
       return readRow(key);
     },
     async write(key, after, _onSend, _onRefused, grants) {
+      sameCollection();
       if (after.absent) {
         store.deleteRecords({ collection, filter: { [keyCol]: coercePlainColumnValue(key, keyDef) } }, BULK_APPLY_WRITER);
         return 'deleted';
@@ -1118,7 +1139,87 @@ export function bulkWriterFor(
   if (run.targetSystem === 'workspace') return workspaceWriter();
   if (run.targetSystem === 'data_store') {
     if (!store || run.targetCollection === null) return null;
-    return dataStoreWriter(store, run.targetCollection, run.plannerUntrusted, run.kind === 'undo');
+    const target = dataStoreTargetState(store, run.targetCollection, run.targetCollectionId);
+    // A collection that is gone, or whose id cannot be read now, has nothing to read: the run halts
+    // as unavailable, as before, and may go on once it can be read again.
+    if (target.kind === 'gone') return null;
+    if (target.kind === 'changed') throw new BulkWriterHalt(BULK_HALT_REASONS.targetCollectionChanged);
+    return dataStoreWriter(store, run.targetCollection, run.plannerUntrusted, run.kind === 'undo', target.id);
   }
   return null;
+}
+
+/**
+ * Whether a data-store run's target collection is still the one it was planned on, checked once per
+ * pass before anything of the collection is read (the writer, the judge's columns). `gone`: no
+ * collection under the name, or its id cannot be read now. `changed`: another id under the name is
+ * a collection removed and created again; a stamp (or one that cannot be read) is a store chat's
+ * data, which a clean table never takes later, so it too is a collection created again. A run planned
+ * before the id was kept (`plannedId` null) takes the id the collection holds now: the stamp covers
+ * what was created again before this pass, the id what is created again during it.
+ */
+export function dataStoreTargetState(
+  store: DataStore, collection: string, plannedId: string | null,
+): { kind: 'ok'; id: string } | { kind: 'gone' } | { kind: 'changed' } {
+  if (!store.getCollectionInfo(collection)) return { kind: 'gone' };
+  const now = collectionIdNow(store, collection);
+  if (now === undefined) return { kind: 'gone' };
+  if ((plannedId !== null && now !== plannedId) || stampOfTarget(store, collection) !== null) return { kind: 'changed' };
+  return { kind: 'ok', id: now };
+}
+
+/**
+ * A judged data-store run's collection as its judge reads it: key column and column types, read only
+ * once {@link dataStoreTargetState} found it the collection the run was planned on. Null when it is
+ * gone or cannot be read (the run halts as unavailable), `'changed'` when it is another one.
+ */
+export function dataStoreJudgeColumns(
+  store: DataStore, collection: string, plannedId: string | null,
+): ReturnType<typeof dataStoreColumns> | 'changed' | null {
+  let targetId: string;
+  try {
+    const target = dataStoreTargetState(store, collection, plannedId);
+    if (target.kind === 'gone') return null;
+    if (target.kind === 'changed') return 'changed';
+    targetId = target.id;
+  } catch {
+    return null;
+  }
+  let cols: ReturnType<typeof dataStoreColumns> | undefined;
+  try {
+    cols = dataStoreColumns(store, collection);
+  } catch {
+    // A read that fails is judged by the table it met: one created again in the meantime (without the
+    // key the plan read, say) is a changed table, not an unavailable one.
+    cols = undefined;
+  }
+  try {
+    // Again after the read: another process on the same file may have created the collection again
+    // between the check and the columns. What was read then is dropped, never used.
+    const after = dataStoreTargetState(store, collection, targetId);
+    if (after.kind === 'changed') return 'changed';
+    if (after.kind === 'gone') return null;
+  } catch {
+    return null;
+  }
+  return cols ?? null;
+}
+
+/** The id the collection holds now, or undefined when it has none or cannot be read: either way the
+ *  run reads nothing of it. */
+function collectionIdNow(store: DataStore, collection: string): string | undefined {
+  try {
+    return store.collectionIdOf(collection);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The collection's stamp, `'unreadable'` included, or null for a clean one. */
+function stampOfTarget(store: DataStore, collection: string): ReturnType<DataStore['stampOf']> {
+  try {
+    return store.stampOf(collection);
+  } catch {
+    return 'unreadable';
+  }
 }

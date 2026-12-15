@@ -319,6 +319,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   connectionErasing: 'The store connection is being erased. The run cannot go on.',
   // owner text: a contained run that may not write where it is planned to (`runTargetLock`).
   containedTarget: 'The run comes from a chat with store data and may write only to that store. Its target or connections do not allow that, so it ends.',
+  targetCollectionChanged: 'The table this run writes to was removed and created again since the run was planned. lynox reads and writes nothing more for this run.',
   // True for a run and for an undo alike, which go on differently: the page says how.
   shownFormOnly: 'WooCommerce returns a field of one target only in its display form, so lynox sends nothing for it. More on this is shown on the run page.',
   // True for a run and for an undo alike, which go on differently: the page says how (U-232).
@@ -413,6 +414,7 @@ function deHaltReason(reason: string): string | undefined {
     // owner text: a run halted because its store connection is being erased.
     [BULK_HALT_REASONS.connectionErasing]: 'Die Shop-Verbindung wird gerade gelöscht. Der Lauf kann nicht weitergehen.',
     [BULK_HALT_REASONS.containedTarget]: 'Der Lauf kommt aus einem Chat mit Shop-Daten und darf nur in diesen Shop schreiben. Ziel oder Verbindungen lassen das nicht zu, er endet.',
+    [BULK_HALT_REASONS.targetCollectionChanged]: 'Die Tabelle, in die dieser Lauf schreibt, wurde seit der Planung gelöscht und neu angelegt. lynox liest und schreibt für diesen Lauf nichts mehr.',
     [BULK_HALT_REASONS.storeRequestRefused]: 'lynox hat eine Anfrage dieses Laufs nicht an den Shop gesendet: Ihre Form lässt lynox nicht zu Shopify durch. Wie es weitergeht, steht auf der Laufseite.',
     // U-281, without the fields (the outcome's summary names them, `consentOutdated`).
     [BULK_HALT_REASONS.consentOutdated]: 'Diese Shopify-Verbindung lässt lynox diese Felder noch nicht ändern. Verbinde Shopify neu (Einstellungen → API-Verbindungen) und plane den Lauf im Chat neu.',
