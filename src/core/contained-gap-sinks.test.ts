@@ -450,7 +450,7 @@ describe('whether a chat made a plan or a workflow', () => {
     expect(madeFromChat('workflows', 'w-carried')).toBeNull();
   });
 
-  it('is the writer\'s own chat, and none within a plan\'s run', () => {
+  it('is whether the writer has its own chat, and within a plan\'s run the plan\'s own mark', () => {
     const none = { toolContext: {} } as never;
     expect(madeFromChatOf({ ...(none as object), currentThreadId: 't-x' } as never)).toBe(true);
     expect(madeFromChatOf({ ...(none as object), originThreadId: 't-origin' } as never)).toBe(true);
