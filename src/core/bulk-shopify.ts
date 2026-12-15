@@ -25,7 +25,7 @@ import {
 import { BULK_HALT_REASONS, type BulkMetafieldBinding } from './bulk-ledger.js';
 import { isFeatureEnabled } from './features.js';
 import { presetStoreHost, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
-import { shopifyLocaleStanding, shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer } from './shopify-translation-shape.js';
+import { shopifyLocaleStanding, shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer, type ShopifyTranslationReadAnswer } from './shopify-translation-shape.js';
 import { shopifyTranslationTargetKey, shopifyTranslationTargetOf } from './shopify-graphql.js';
 import type { ApiProfile } from './api-store.js';
 import { MANDATE_TAG_PREFIX, isMandateTag } from './request-principal.js';
@@ -810,7 +810,7 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
   // Targets whose removal found nothing left to remove, confirmed by a read: written as `already`.
   const removedAlready = new Set<string>();
   // The target's text as the store answers it now, for a write's answer that cannot say on its own.
-  const answerNow = async (w: Extract<ShopifyWrite, { form: 'shopify_product_translation' }>) => {
+  const answerNow = async (w: Extract<ShopifyWrite, { form: 'shopify_product_translation' }>): Promise<{ field: string; answer: ShopifyTranslationReadAnswer } | { halt: ExternalRead } | null> => {
     const field = Object.keys(w.after)[0];
     if (field === undefined) return null;
     const textKey = shopifyTranslationKeyOf(field);
