@@ -135,12 +135,6 @@ export class SecurityAudit {
     for (const [ch, fn] of this.subscriptions) ch.subscribe(fn);
   }
 
-  /**
-   * Stop listening and close the connection. Idempotent. Without it every engine that shut
-   * down left its listeners on the process-wide channels and its connection open, so the
-   * events of a later engine in the same process were recorded once per engine that came
-   * before it.
-   */
   /** Whether any row is still in a form the reduced rule no longer writes. A read, so an open with nothing to rewrite takes no write lock. */
   private hasOldForms(): boolean {
     return this.db.prepare(`SELECT 1 FROM security_events WHERE input_preview IS NOT NULL
@@ -172,6 +166,12 @@ export class SecurityAudit {
     })();
   }
 
+  /**
+   * Stop listening and close the connection. Idempotent. Without it every engine that shut
+   * down left its listeners on the process-wide channels and its connection open, so the
+   * events of a later engine in the same process were recorded once per engine that came
+   * before it.
+   */
   close(): void {
     for (const [ch, fn] of this.subscriptions) ch.unsubscribe(fn);
     this.subscriptions = [];

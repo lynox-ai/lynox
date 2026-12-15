@@ -308,9 +308,10 @@ describe('SecurityAudit', () => {
     it('cuts an old label to the same kind sourceKind gives, and empties what it cannot rewrite', () => {
       audit = createAudit();
       const labels = ['Mail:x', 'mail2:x', ':x', `${'a'.repeat(33)}:x`, `${'a'.repeat(32)}:x`];
-      for (const source of labels) {
-        audit.record({ event_type: 'injection_detected', decision: 'flagged', source, detail: `Injection patterns in ${source}: ignore_previous` });
-      }
+      // Each row carries its own pattern word, so each label is found by its own row.
+      labels.forEach((source, i) => {
+        audit.record({ event_type: 'injection_detected', decision: 'flagged', source, detail: `Injection patterns in ${source}: pattern_${i}` });
+      });
       // A detail that does not start with its own label, and a sensitive-read detail in a form
       // the rewrite does not know: neither can be brought to the new form, so both are emptied.
       audit.record({ event_type: 'injection_detected', decision: 'flagged', source: 'file:x', detail: 'Patterns "kunden.csv"' });
@@ -319,18 +320,42 @@ describe('SecurityAudit', () => {
       reduceErrorTextForProcess();
       audit = new SecurityAudit(join(tmpDir, 'test-history.db'));
       const rows = audit.getRecentEvents(1);
-      for (const source of labels) {
-        const kind = sourceKind(source);
-        const row = rows.find(e => e['event_type'] === 'injection_detected' && e['source'] === kind && e['detail'] !== null);
-        expect(row, source).toBeDefined();
-        expect(row!['detail']).toBe(`Injection patterns in ${kind}: ignore_previous`);
-      }
+      labels.forEach((source, i) => {
+        const row = rows.find(e => e['event_type'] === 'injection_detected' && String(e['detail']).endsWith(`: pattern_${i}`));
+        expect(row?.['source'], source).toBe(sourceKind(source));
+        expect(row!['detail']).toBe(`Injection patterns in ${sourceKind(source)}: pattern_${i}`);
+      });
       expect(labels.map(sourceKind)).toEqual(['data', 'data', 'data', 'data', 'a'.repeat(32)]);
       const unmatched = rows.find(e => e['event_type'] === 'injection_detected' && e['detail'] === null)!;
       expect(unmatched['source']).toBe('file');
       expect(rows.find(e => e['event_type'] === 'anomaly_google_then_sensitive_read')!['detail']).toBeNull();
       expect(JSON.stringify(rows)).not.toContain('kunden');
     });
+
+    // Each old form alone is enough to start the rewrite: a table that holds only that one form.
+    const loneOldForms: Array<[string, Parameters<SecurityAudit['record']>[0], (row: Record<string, unknown>) => void]> = [
+      ['a preview', { event_type: 'content_flagged', decision: 'flagged', input_preview: 'Bestellung Musterladen' },
+        row => expect(row['input_preview']).toBeNull()],
+      ['a quoted path after a read', { event_type: 'anomaly_read_then_exfil', decision: 'flagged', detail: 'read_file on "/workspace/musterladen/credentials.txt" followed by http_request' },
+        row => expect(row['detail']).toBe('read_file on a sensitive path followed by http_request')],
+      ['a quoted path after a Google read', { event_type: 'anomaly_google_then_sensitive_read', decision: 'flagged', detail: 'google_sheets followed by read_file on "/workspace/musterladen/credentials.txt"' },
+        row => expect(row['detail']).toBe('google_sheets followed by read_file on a sensitive path')],
+      ['a label with a path', { event_type: 'injection_detected', decision: 'flagged', source: 'file:musterladen-orders.csv', detail: 'Injection patterns in file:musterladen-orders.csv: ignore_previous' },
+        row => expect([row['source'], row['detail']]).toEqual(['file', 'Injection patterns in file: ignore_previous'])],
+    ];
+    for (const [name, event, check] of loneOldForms) {
+      it(`rewrites a table whose only old form is ${name}`, () => {
+        audit = createAudit();
+        audit.record(event);
+        audit.close();
+        reduceErrorTextForProcess();
+        audit = new SecurityAudit(join(tmpDir, 'test-history.db'));
+        const rows = audit.getRecentEvents(1);
+        expect(rows).toHaveLength(1);
+        check(rows[0]!);
+        expect(JSON.stringify(rows)).not.toContain('usterladen');
+      });
+    }
 
     it('still opens and records when the rewrite of old rows fails, and tries again on the next open', () => {
       audit = createAudit();
