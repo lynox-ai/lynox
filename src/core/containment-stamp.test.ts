@@ -2,9 +2,9 @@
  * The stamp of what a contained chat writes, the reader it contains, and the erasure's scrub of the
  * store host (`containment.ts`): a stamp is sorted, deduplicated and never empty; a writer's stamp
  * comes from both records and is withheld at the unknown host; a reader of stamped data is
- * contained for every connection of the stamp and keeps an unknown host it had; the scrub replaces
- * every real host of a connection with the unknown one, only while its erasure is open and no chat
- * run in it is live.
+ * contained for every connection of the stamp and keeps an unknown host it had; a container that
+ * holds a connection at two real hosts holds it at neither; the scrub closes every container of a
+ * connection at the erased host alone, only while its erasure is open and no chat run in it is live.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -164,6 +164,51 @@ describe('containThreadFromStamp', () => {
     markErasure(Y);
     expect(() => containThreadFromStamp({ containment: store, threadStore: t }, 'reader2', stamp)).toThrow(/being erased/);
     expect(hosts('thread', 'reader2', X)).toEqual([]);
+  });
+});
+
+describe('a connection held at two real hosts', () => {
+  // Connection X moved from ACME to OTHER: t-old read ACME, t-new reads OTHER.
+  const moved = (): void => {
+    store.contain({ kind: 'thread', id: 't-old' }, X, ACME);
+    store.contain({ kind: 'thread', id: 't-new' }, X, OTHER);
+    expect(store.attachRefusal({ kind: 'thread', id: 't-old' }, X, OTHER)).toBe('other_host');
+  };
+  const closed = (id: string): void => {
+    expect(hosts('thread', id)).toEqual([ACME, OTHER].sort());
+    for (const h of [ACME, OTHER]) {
+      expect(store.attachRefusal({ kind: 'thread', id }, X, h)).toBe('other_host');
+      expect(store.holds({ kind: 'thread', id }, X, h)).toBe(false);
+    }
+    expect(() => store.contain({ kind: 'thread', id }, X, OTHER)).toThrow(StoreAttachHostError);
+  };
+
+  it('a reader of the other side\'s stamp is refused at both hosts and holds neither', () => {
+    moved();
+    store.containFromStamp('t-old', [{ ...X, host: OTHER }]);
+    closed('t-old');
+  });
+
+  it('a reader of the other side\'s chat is refused at both hosts and holds neither', () => {
+    moved();
+    store.containFromThread('t-new', 't-old');
+    closed('t-old');
+  });
+
+  it('a chat at one real host, or at the unknown host beside it, still attaches and holds there', () => {
+    moved();
+    expect(store.attachRefusal({ kind: 'thread', id: 't-new' }, X, OTHER)).toBeNull();
+    expect(store.holds({ kind: 'thread', id: 't-new' }, X, OTHER)).toBe(true);
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't-new', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_UNKNOWN);
+    expect(store.attachRefusal({ kind: 'thread', id: 't-new' }, X, OTHER)).toBeNull();
+    expect(store.holds({ kind: 'thread', id: 't-new' }, X, OTHER)).toBe(true);
+  });
+
+  it('a run planned from such a chat is still refused for its two connections, at either host', () => {
+    moved();
+    store.containFromThread('t-new', 't-old');
+    containRunFromThread(db(), mirror, 't-old', 'r-moved');
+    for (const h of [ACME, OTHER]) expect(runTargetLock(db(), 'r-moved', `http:${h}`)).toEqual({ kind: 'refused', cause: 'connections' });
   });
 });
 

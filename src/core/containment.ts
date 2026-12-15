@@ -68,6 +68,13 @@ function notAStoreHost(host: string): boolean {
   return host === STORE_HOST_UNKNOWN || host === STORE_HOST_ERASED;
 }
 
+/** How many of a container's hosts for one connection are a store's address. */
+function realHosts(hosts: ReadonlySet<string>): number {
+  let n = 0;
+  for (const h of hosts) if (!notAStoreHost(h)) n += 1;
+  return n;
+}
+
 /**
  * A connection with the store host the credential funnel checked (`presetStoreHost`) when it
  * contained the container: one store connection, in the sense of the rule that a contained bulk run
@@ -273,13 +280,15 @@ export class Containment {
    * Whether the connection, at `host`, may not be attached for the container, read before anything
    * is written: the container holds the connection at another host (a chat that holds it at
    * {@link STORE_HOST_UNKNOWN} excepted, which reads on), the erasure closed it there
-   * ({@link STORE_HOST_ERASED}, whatever other host it holds), or a bulk run would get a second
-   * connection. Null when it may. Throws when the record cannot be read.
+   * ({@link STORE_HOST_ERASED}, whatever other host it holds), it holds the connection at two real
+   * hosts (a copy from a reader of each side of a moved connection: two hosts for one id are two
+   * connections, so it holds neither), or a bulk run would get a second connection. Null when it
+   * may. Throws when the record cannot be read.
    */
   attachRefusal(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): StoreAttachHostRefusal | null {
     const db = this.engine();
     const hosts = hostsOf(db, container.kind, container.id, connection);
-    if (hosts.has(STORE_HOST_ERASED)) return 'other_host';
+    if (hosts.has(STORE_HOST_ERASED) || realHosts(hosts) > 1) return 'other_host';
     if (hosts.size > 0 && !hosts.has(host) && !(container.kind === 'thread' && hosts.has(STORE_HOST_UNKNOWN))) return 'other_host';
     if (container.kind === 'bulk_run') {
       const other = db.prepare(
@@ -336,7 +345,8 @@ export class Containment {
    * reads this back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as
    * well. A chat holds it at {@link STORE_HOST_UNKNOWN} too, so a chat of before hosts were
    * recorded reads on; a run never does, and holds nothing while it has that host or none. Nobody
-   * holds it once the erasure closed it there ({@link STORE_HOST_ERASED}).
+   * holds it once the erasure closed it there ({@link STORE_HOST_ERASED}), nor while it holds the
+   * connection at two real hosts.
    */
   holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): boolean {
     const db = this.engine();
@@ -345,7 +355,7 @@ export class Containment {
     ).get(container.kind, container.id, connection.kind, connection.connectionId) !== undefined;
     if (!inEngine) return false;
     const hosts = hostsOf(db, container.kind, container.id, connection);
-    if (hosts.has(STORE_HOST_ERASED)) return false;
+    if (hosts.has(STORE_HOST_ERASED) || realHosts(hosts) > 1) return false;
     const atHost = container.kind === 'thread'
       ? hosts.has(host) || hosts.has(STORE_HOST_UNKNOWN)
       : hosts.has(host) && !hosts.has(STORE_HOST_UNKNOWN);
