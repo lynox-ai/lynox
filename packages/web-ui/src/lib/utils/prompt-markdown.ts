@@ -487,8 +487,11 @@ function escapeValueText(value: string, lone: boolean): string {
  * api.stripe.com` — so the forged label reads MORE like a label than the real
  * one. And because this path fires for every prompt at once when a parser eats
  * the slot, that would disable the release's anti-spoofing property fleet-wide
- * rather than in one prompt. So values go in `<code>`: still text nodes, still
- * incapable of opening a construct, but visibly not frame.
+ * rather than in one prompt. So each value goes in the same box the segments
+ * path draws (`VALUE_BOX_OPEN`, `boxedPieces`): still text nodes, still
+ * incapable of opening a construct, and marked exactly as on the regular path.
+ * A bare `<code>` was not enough: the question box has no rule for `code`, and
+ * `pre` and `code` share one monospace font, so the value looked like frame.
  *
  * The slot is stripped here too. `plainTextPrompt` receives the ORIGINAL
  * segments, not the cleaned values from the caller, so without this a value
@@ -498,8 +501,8 @@ function escapeValueText(value: string, lone: boolean): string {
 function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 	const body = segments
 		.map((s) => {
-			const text = escapeHtml(s.text.split(VALUE_SLOT).join(''));
-			return s.kind === 'value' ? `<code>${text}</code>` : text;
+			const text = s.text.split(VALUE_SLOT).join('');
+			return s.kind === 'value' ? VALUE_BOX_OPEN + boxedPieces(text, false) + VALUE_BOX_CLOSE : escapeHtml(text);
 		})
 		.join('');
 	return sanitizePromptHtml(`<pre>${body}</pre>`);

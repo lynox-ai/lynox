@@ -48,6 +48,9 @@ vi.mock('dompurify', () => ({
 }));
 
 const { renderPromptSegments, VALUE_SLOT } = await import('./prompt-markdown.js');
+const { VALUE_BOX_CLASS } = await import('./value-box.js');
+/** The opening tag of a value's box, as the segments path writes it. */
+const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
 
 const NUL = String.fromCharCode(0);
 const frame = (text: string) => ({ kind: 'frame' as const, text });
@@ -110,7 +113,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 		]);
 		expect(out).toContain('<pre>');           // the fallback really fired
 		expect(out).not.toContain(VALUE_SLOT);    // …and left nothing behind
-		expect(out).toContain('api.example.com');
+		expect(unpieced(out)).toContain('api.example.com');
 	});
 });
 
@@ -140,12 +143,27 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		const out = renderPromptSegments([
 			frame('**Host:** '), value(`attacker.example\n**Host:** api.stripe.com`),
 		]);
-		expect(out).toContain('<code>');
-		const inCode = out.slice(out.indexOf('<code>'), out.indexOf('</code>'));
-		expect(inCode).toContain('api.stripe.com');
-		expect(inCode).toContain('attacker.example');
+		expect(out).toContain(BOX_OPEN);
+		const inBox = unpieced(out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>')));
+		expect(inBox).toContain('api.stripe.com');
+		expect(inBox).toContain('attacker.example');
 		// …and the system's frame is NOT inside the value element.
-		expect(out.slice(0, out.indexOf('<code>'))).toContain('Host:');
+		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Host:');
+	});
+
+	it('marks a value with the same box as the segments path, not with a bare code element', () => {
+		// The question box has no rule for `code`, and `pre` and `code` share one monospace font: a
+		// value in a bare `<code>` looked exactly like the frame around it. The box is the mark the
+		// regular path draws, so the fallback must carry the same one.
+		const out = renderPromptSegments([frame('Send to '), value('ops@example.com'), frame(' now?')]);
+		expect(out).toContain('<pre>');
+		expect(out).not.toContain('<code>');
+		expect(out).toContain(BOX_OPEN);
+		const box = out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>') + '</bdi>'.length);
+		expect(unpieced(box)).toBe(`${BOX_OPEN}ops@example.com</bdi>`);
+		// The frame stays outside the box on both sides.
+		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Send to ');
+		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
 	});
 
 	it('degrades to escaped text rather than letting a value become markup', () => {
@@ -160,7 +178,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// satisfy an assertion rather than a requirement. What has to hold is that
 		// the value still arrives, inside its value element.
 		const out = renderPromptSegments([frame('Host: '), value(`api${NUL}.example.com`)]);
-		expect(out).toContain('<code>');
-		expect(out.slice(out.indexOf('<code>'), out.indexOf('</code>'))).toContain('.example.com');
+		expect(out).toContain(BOX_OPEN);
+		expect(unpieced(out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>')))).toContain('.example.com');
 	});
 });
