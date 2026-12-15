@@ -77,6 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -3477,6 +3478,14 @@ export class LynoxHTTPApi {
 
   private _principalOf(req: IncomingMessage): RequestPrincipal {
     return this._principalResolver(req);
+  }
+
+  /**
+   * Who reads stamped data over HTTP (`stamp-read-rule.ts`): the owner, or anyone else as a reader
+   * without a chat, so a helper sees no stamped table or report and is refused one by name.
+   */
+  private _stampReaderOf(req: IncomingMessage): StampReader {
+    return isOwnerPrincipal(this._principalOf(req)) ? { kind: 'owner' } : { kind: 'headless' };
   }
 
   /**
@@ -8933,7 +8942,7 @@ export class LynoxHTTPApi {
       if (!requireService(res, engine.getSubjectStore(), 'Subject graph')) return;
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
       const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit')) || 50, 200));
-      const footprint = engine.getSubjectFootprint(params['id']!, { limit });
+      const footprint = engine.getSubjectFootprint(params['id']!, { limit, reader: this._stampReaderOf(req) });
       // null = stale/purged/unknown id (or flag off, already 503'd above) → 404.
       if (!footprint) { errorResponse(res, 404, 'Subject not found'); return; }
       jsonResponse(res, 200, footprint);
@@ -16654,7 +16663,7 @@ export class LynoxHTTPApi {
 
     // ── DataStore ────────────────────────────────────────────────
 
-    this.addStatic('user', 'GET /api/datastore/collections', async (_req, res) => {
+    this.addStatic('user', 'GET /api/datastore/collections', async (req, res) => {
       const ds = engine.getDataStore();
       if (!ds) { jsonResponse(res, 200, { collections: [] }); return; }
       const { CRM_OVERLAP_NAMES } = await import('../core/data-store.js');
@@ -16662,7 +16671,7 @@ export class LynoxHTTPApi {
       // at startup, but if the agent re-creates one mid-session it must not
       // resurface in the UI alongside the dedicated Contacts tab. Hide only
       // when empty — a non-empty user-owned table is legitimate.
-      const collections = ds.listCollections().filter(c => !(CRM_OVERLAP_NAMES.has(c.name) && c.recordCount === 0));
+      const collections = ds.listCollections(this._stampReaderOf(req)).filter(c => !(CRM_OVERLAP_NAMES.has(c.name) && c.recordCount === 0));
       jsonResponse(res, 200, { collections });
     }, READS);
 
@@ -16673,9 +16682,10 @@ export class LynoxHTTPApi {
       const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') ?? '20', 10) || 20, 1), 500);
       const offset = Math.max(parseInt(url.searchParams.get('offset') ?? '0', 10) || 0, 0);
       try {
-        const result = ds.queryRecords({ collection: params['collection']!, limit, offset });
+        const result = ds.queryRecords({ collection: params['collection']!, limit, offset, reader: this._stampReaderOf(req) });
         jsonResponse(res, 200, result);
       } catch (err: unknown) {
+        if (err instanceof StampedReadRefused) { errorResponse(res, 403, err.message); return; }
         errorResponse(res, 400, err instanceof Error ? err.message : 'Query failed');
       }
     }, READS));
@@ -17112,7 +17122,13 @@ export class LynoxHTTPApi {
 
       const ds = engine.getDataStore();
       if (ds) {
-        const collections = ds.listCollections();
+        // A table holding data read through a store connection is left out (it goes with that
+        // connection), and the dump says how many were and why; one whose stamp cannot be read too.
+        const listed = ds.listCollections({ kind: 'owner' });
+        const collections = listed.filter((c) => ds.stampOf(c.name) === null);
+        if (collections.length < listed.length) {
+          exportData['datastore_left_out'] = { tables: listed.length - collections.length, reason: STAMPED_TABLES_EXPORT_NOTE };
+        }
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
         // not be read: the latter used to export as `[]`, an empty collection to
@@ -17121,7 +17137,7 @@ export class LynoxHTTPApi {
         for (const col of collections) {
           try {
             const walked = crmWalked.get(col.name)
-              ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit }));
+              ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
@@ -17710,7 +17726,7 @@ export class LynoxHTTPApi {
             // outer handler, no `failed` list, and the answer could not say which
             // store had failed. The same holds for the secret names below.
             let collections: ReturnType<typeof ds.listCollections> = [];
-            attempt('datastore#list', () => { collections = ds.listCollections(); });
+            attempt('datastore#list', () => { collections = ds.listCollections({ kind: 'owner' }); });
             attemptEach('datastore', collections, col => { ds.dropCollection(col.name, { kind: 'owner' }); }, col => col.name);
           } finally {
             // In a `finally`, and the position IS the fix rather than a detail of it:

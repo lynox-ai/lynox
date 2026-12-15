@@ -133,7 +133,7 @@ function harness(answer: (user: string, n: number) => Promise<{ data: Record<str
     budgetAllows: () => true,
     scanSecret: (t) => (t.includes('sk-live-') ? 'api_key' : null),
     maskVault: (t) => t,
-    columns: (c) => dataStoreColumns(store, c),
+    columns: (c) => dataStoreColumns(store, c, { kind: 'owner' }),
     captureError: (e) => { h.captured.push(e); },
     call,
     ...over,

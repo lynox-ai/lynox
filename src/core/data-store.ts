@@ -21,6 +21,7 @@ import { deriveTurnUntrusted, type UntrustedSignals } from './untrusted-signals.
 import type { IAgent } from '../types/agent.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
 import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate, type StampedWriteOp } from './stamp-write-rule.js';
+import { admitRead, listShows, type StampReader } from './stamp-read-rule.js';
 
 // === Constants ===
 
@@ -372,6 +373,14 @@ export class DataStore {
    */
   private _stampAfterWrite(name: string, writer: StampAccess, op: StampedWriteOp): Stamp | null {
     return stampAfterWrite(this._stampGate, 'table', op === 'create' ? null : this.stampOf(name), writer, op);
+  }
+
+  /**
+   * The read rule for stamped data (`stamp-read-rule.ts`) for a read of `name` by name, before
+   * anything of it is read: a chat is contained for its stamp here. Throws `StampedReadRefused`.
+   */
+  private _admitRead(name: string, reader: StampReader): void {
+    admitRead(this._stampGate, 'table', this.stampOf(name), reader);
   }
 
   /**
@@ -957,6 +966,9 @@ export class DataStore {
 
   queryRecords(params: {
     collection: string;
+    /** Who reads (`stamp-read-rule.ts`): a stamped collection is read by the owner, by a chat it
+     *  contains first; anyone else is refused. */
+    reader: StampReader;
     filter?: Record<string, unknown> | undefined;
     sort?: DataStoreSort[] | undefined;
     limit?: number | undefined;
@@ -979,6 +991,7 @@ export class DataStore {
     if (!info) {
       throw new Error(`Collection "${collection}" not found.`);
     }
+    this._admitRead(collection, params.reader);
 
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     const validColumns = new Set<string>([...columns.map(c => c.name), ...VISIBLE_META_COLUMNS]);
@@ -1051,11 +1064,12 @@ export class DataStore {
    * returns {@link SOURCE_COLUMNS}: the export is the owner's own copy. Pass the previous
    * page's last `_id` as `afterId`; omit it for the first page.
    */
-  listRecordsForExport(params: { collection: string; afterId?: number | undefined; limit: number }): Record<string, unknown>[] {
+  listRecordsForExport(params: { collection: string; afterId?: number | undefined; limit: number; reader: StampReader }): Record<string, unknown>[] {
     const info = this._getCollectionMeta(params.collection);
     if (!info) {
       throw new Error(`Collection "${params.collection}" not found.`);
     }
+    this._admitRead(params.collection, params.reader);
     const limit = Math.max(1, Math.min(params.limit, RECORD_EXPORT_PAGE_MAX));
     const tableName = `ds_${params.collection}`;
     const selectSql = `SELECT * FROM "${tableName}" WHERE _id > ? ORDER BY _id ASC LIMIT ?`;
@@ -1069,10 +1083,11 @@ export class DataStore {
    * least trusting one: untrusted if any is, a writer only when all name the same, and the
    * union of their grants.
    */
-  sourceOfRow(collection: string, keyColumn: string, value: string | number): RowSource | null {
+  sourceOfRow(collection: string, keyColumn: string, value: string | number, reader: StampReader): RowSource | null {
     if (!COLLECTION_NAME_RE.test(collection) || RESERVED_NAMES.has(collection)) return null;
     const info = this._getCollectionMeta(collection);
     if (!info) return null;
+    this._admitRead(collection, reader);
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     if (!columns.some(c => c.name === keyColumn) || !VALID_COLUMN_NAME_RE.test(keyColumn)) return null;
     this._assertSourceColumns(collection);
@@ -1104,11 +1119,12 @@ export class DataStore {
    * `unknown`, as {@link sourceOfRow} reads it. Read in chunks of `chunk` ids, so the bound
    * variables of one statement stay within SQLite's limit.
    */
-  sourceGrantsOfIds(collection: string, ids: readonly number[], chunk = 500): string[] {
+  sourceGrantsOfIds(collection: string, ids: readonly number[], reader: StampReader, chunk = 500): string[] {
     const grants = new Set<string>();
     if (ids.length === 0) return [];
     if (!COLLECTION_NAME_RE.test(collection) || RESERVED_NAMES.has(collection)) throw new Error(`Collection "${collection}" not found.`);
     if (!this._getCollectionMeta(collection)) throw new Error(`Collection "${collection}" not found.`);
+    this._admitRead(collection, reader);
     this._assertSourceColumns(collection);
     const size = Math.max(1, chunk);
     for (let i = 0; i < ids.length; i += size) {
@@ -1131,10 +1147,11 @@ export class DataStore {
    * (`_written_untrusted`) — what a bulk run that copies them carries forward. Read in chunks of
    * `chunk` ids, as {@link sourceGrantsOfIds}; the collection is checked as there.
    */
-  sourceUntrustedOfIds(collection: string, ids: readonly number[], chunk = 500): boolean {
+  sourceUntrustedOfIds(collection: string, ids: readonly number[], reader: StampReader, chunk = 500): boolean {
     if (ids.length === 0) return false;
     if (!COLLECTION_NAME_RE.test(collection) || RESERVED_NAMES.has(collection)) throw new Error(`Collection "${collection}" not found.`);
     if (!this._getCollectionMeta(collection)) throw new Error(`Collection "${collection}" not found.`);
+    this._admitRead(collection, reader);
     this._assertSourceColumns(collection);
     const size = Math.max(1, chunk);
     for (let i = 0; i < ids.length; i += size) {
@@ -1154,12 +1171,13 @@ export class DataStore {
    * no row has is not in the map. The caller passes a single-column unique key, so each value
    * names one row at most; the collection and column are checked as in {@link sourceOfRow}.
    */
-  sourceGrantsByKey(collection: string, keyColumn: string, values: readonly unknown[]): Map<string, string[] | null> {
+  sourceGrantsByKey(collection: string, keyColumn: string, values: readonly unknown[], reader: StampReader): Map<string, string[] | null> {
     const out = new Map<string, string[] | null>();
     if (values.length === 0) return out;
     if (!COLLECTION_NAME_RE.test(collection) || RESERVED_NAMES.has(collection)) throw new Error(`Collection "${collection}" not found.`);
     const info = this._getCollectionMeta(collection);
     if (!info) throw new Error(`Collection "${collection}" not found.`);
+    this._admitRead(collection, reader);
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     if (!columns.some(c => c.name === keyColumn) || !VALID_COLUMN_NAME_RE.test(keyColumn)) throw new Error(`Unknown column "${keyColumn}".`);
     this._assertSourceColumns(collection);
@@ -1219,12 +1237,14 @@ export class DataStore {
    */
   getRecordsForSubject(
     subjectId: string,
-    opts?: { limit?: number | undefined },
+    opts: { limit?: number | undefined; reader: StampReader },
   ): { occurrences: SubjectRecordOccurrence[]; truncated: boolean } {
-    const limit = Math.max(1, Math.min(opts?.limit ?? 50, 500));
-    const collections = this.db
+    const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
+    // It spans every collection: a stamped one is left out as in a list (`listShows`).
+    const collections = (this.db
       .prepare('SELECT name, schema_json FROM ds_collections')
-      .all() as Array<{ name: string; schema_json: string }>;
+      .all() as Array<{ name: string; schema_json: string }>)
+      .filter((c) => listShows(this._stampGate, this.stampOf(c.name), opts.reader));
 
     const out: SubjectRecordOccurrence[] = [];
     let perCollectionCapped = false;
@@ -1356,7 +1376,12 @@ export class DataStore {
 
   // === Collection Info ===
 
-  listCollections(): DataStoreCollectionInfo[] {
+  /**
+   * The collections `reader` may see: every one for the owner; for anyone else the clean ones and
+   * those whose stamp a reading chat holds already, since a stamped collection's name and columns
+   * are stamped too (`stamp-read-rule.ts`). Contains nobody.
+   */
+  listCollections(reader: StampReader): DataStoreCollectionInfo[] {
     const rows = this.db.prepare('SELECT * FROM ds_collections ORDER BY updated_at DESC').all() as Array<{
       name: string;
       scope_type: string;
@@ -1368,7 +1393,7 @@ export class DataStore {
       updated_at: string;
     }>;
 
-    return rows.map(r => ({
+    return rows.filter((r) => listShows(this._stampGate, this.stampOf(r.name), reader)).map(r => ({
       name: r.name,
       scopeType: r.scope_type,
       scopeId: r.scope_id,
@@ -1380,9 +1405,10 @@ export class DataStore {
     }));
   }
 
-  getCollectionInfo(name: string): DataStoreCollectionInfo | null {
+  getCollectionInfo(name: string, reader: StampReader): DataStoreCollectionInfo | null {
     const meta = this._getCollectionMeta(name);
     if (!meta) return null;
+    this._admitRead(name, reader);
 
     return {
       name: meta.name,
@@ -1599,11 +1625,12 @@ export class DataStore {
    * of it read (`SELECT 1`). False for a collection or a column that does not exist. For a reader
    * that may learn that such a record is there, never what it says (the owner's access log).
    */
-  holdsValue(collection: string, column: string, value: string): boolean {
+  holdsValue(collection: string, column: string, value: string, reader: StampReader): boolean {
     // Both go into the query's text: only names of the stored form, whatever the metadata holds.
     if (!COLLECTION_NAME_RE.test(collection) || !VALID_COLUMN_NAME_RE.test(column)) return false;
     const info = this._getCollectionMeta(collection);
     if (!info) return false;
+    this._admitRead(collection, reader);
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     if (!columns.some((c) => c.name === column)) return false;
     const sql = `SELECT 1 FROM "ds_${collection}" WHERE "${column}" = ? LIMIT 1`;

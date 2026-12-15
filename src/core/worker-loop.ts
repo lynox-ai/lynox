@@ -3361,7 +3361,8 @@ export class WorkerLoop {
         columns: (collection) => {
           if (!dataStore) return null;
           try {
-            return dataStoreColumns(dataStore, collection);
+            // The run itself reads, without a chat: a stamped target refuses, as its write would.
+            return dataStoreColumns(dataStore, collection, { kind: 'headless' });
           } catch {
             return null;
           }

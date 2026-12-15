@@ -107,7 +107,7 @@ describe('a contained chat', () => {
     expect(refusal(() => ds.putRowVerbatim('owner_kpis', { sku: 'a', price: 2 }, ROW, chat('shop-chat')))).toBe('clean_target');
     expect(count('owner_kpis')).toBe(1);
     expect(ds.stampOf('owner_kpis')).toBeNull();
-    expect(ds.getCollectionInfo('owner_kpis')?.columns.map((c) => c.name)).toEqual(['sku', 'price']);
+    expect(ds.getCollectionInfo('owner_kpis', { kind: 'owner' })?.columns.map((c) => c.name)).toEqual(['sku', 'price']);
   });
 
   it('creates no table under a CRM name and no subject column', () => {
@@ -115,7 +115,7 @@ describe('a contained chat', () => {
       expect(refusal(() => create(name, chat('shop-chat'))), name).toBe('shared_name');
     }
     expect(refusal(() => create('linked', chat('shop-chat'), [{ name: 'sku', type: 'string' }, { name: 'who', type: 'subject', subjectKind: 'person' } as never]))).toBe('subject_column');
-    expect(ds.listCollections()).toEqual([]);
+    expect(ds.listCollections({ kind: 'owner' })).toEqual([]);
     expect(stampRows()).toEqual([]);
   });
 
@@ -131,7 +131,7 @@ describe('a contained chat', () => {
     expect(refusal(() => create('old_report', chat('old-chat')))).toBe('host_unknown');
     create('owner_kpis', OWNER);
     expect(refusal(() => insert('owner_kpis', chat('old-chat')))).toBe('host_unknown');
-    expect(ds.listCollections().map((c) => c.name)).toEqual(['owner_kpis']);
+    expect(ds.listCollections({ kind: 'owner' }).map((c) => c.name)).toEqual(['owner_kpis']);
   });
 
   it('writes nothing stamped with a connection that is being erased', () => {
@@ -140,7 +140,7 @@ describe('a contained chat', () => {
     expect(refusal(() => insert('shop_report', chat('shop-chat')))).toBe('erasing');
     expect(refusal(() => create('shop_report_2', chat('shop-chat')))).toBe('erasing');
     expect(count('shop_report')).toBe(0);
-    expect(ds.getCollectionInfo('shop_report_2')).toBeNull();
+    expect(ds.getCollectionInfo('shop_report_2', { kind: 'owner' })).toBeNull();
   });
 });
 
@@ -197,7 +197,7 @@ describe('a writer without a chat', () => {
     expect(refusal(() => ds.putRowVerbatim('shop_report', { sku: 'a', price: 2 }, ROW, HEADLESS))).toBe('no_chat');
     expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, HEADLESS))).toBe('no_chat');
     expect(refusal(() => ds.dropCollection('shop_report', HEADLESS))).toBe('no_chat');
-    expect(ds.getCollectionInfo('shop_report')).not.toBeNull();
+    expect(ds.getCollectionInfo('shop_report', { kind: 'owner' })).not.toBeNull();
   });
 
   it('is what a tool run without a chat writes as', () => {
@@ -227,7 +227,7 @@ describe('the owner', () => {
     expect(ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, OWNER)).toBe(1);
     expect(ds.stampOf('shop_report')).toBe('unreadable');
     expect(ds.dropCollection('shop_report', OWNER)).toBe(true);
-    expect(ds.getCollectionInfo('shop_report')).toBeNull();
+    expect(ds.getCollectionInfo('shop_report', { kind: 'owner' })).toBeNull();
     expect(stampRows()).toEqual([]);
   });
 
@@ -248,7 +248,7 @@ describe('the stamp record', () => {
     raw().exec('ALTER TABLE collection_stamps RENAME TO collection_stamps_gone');
     expect(() => create('shop_report', chat('shop-chat'))).toThrow();
     raw().exec('ALTER TABLE collection_stamps_gone RENAME TO collection_stamps');
-    expect(ds.getCollectionInfo('shop_report')).toBeNull();
+    expect(ds.getCollectionInfo('shop_report', { kind: 'owner' })).toBeNull();
     expect(raw().prepare("SELECT name FROM sqlite_master WHERE name = 'ds_shop_report'").get()).toBeUndefined();
   });
 
@@ -294,7 +294,7 @@ describe('the stamp record', () => {
     create('contacts', OWNER);
     raw().prepare("INSERT INTO collection_stamps (collection, stamp_json) VALUES ('contacts', ?)").run(JSON.stringify([{ ...X, host: ACME }]));
     expect(ds.dropEmptyCrmOverlaps([])).toEqual([]);
-    expect(ds.getCollectionInfo('contacts')).not.toBeNull();
+    expect(ds.getCollectionInfo('contacts', { kind: 'owner' })).not.toBeNull();
   });
 });
 
@@ -319,7 +319,7 @@ describe('the erasure of a store connection', () => {
     const res = await erase('shop-x');
     expect(res.ok).toBe(true);
     expect(res.sinks).toEqual([expect.objectContaining({ name: 'datastore-stamped', state: 'done', count: 3 })]);
-    expect(ds.listCollections().map((c) => c.name).sort()).toEqual(['clean_kpis', 'other_report']);
+    expect(ds.listCollections({ kind: 'owner' }).map((c) => c.name).sort()).toEqual(['clean_kpis', 'other_report']);
     expect(raw().prepare("SELECT name FROM sqlite_master WHERE name IN ('ds_shop_report', 'ds_both_shops', 'ds_owner_kpis')").all()).toEqual([]);
     expect(stampRows().map((r) => r.collection)).toEqual(['other_report']);
     // Run again: nothing left to drop.
@@ -331,7 +331,7 @@ describe('the erasure of a store connection', () => {
     const res = await erase(null);
     expect(res.ok).toBe(true);
     expect(res.sinks).toEqual([]);
-    expect(ds.getCollectionInfo('shop_report')).not.toBeNull();
+    expect(ds.getCollectionInfo('shop_report', { kind: 'owner' })).not.toBeNull();
   });
 
   it('fails while the data store is not open, so the erasure runs again', async () => {

@@ -7,6 +7,7 @@ import { compose, engineText, renderFence } from '../../core/data-boundary.js';
 import { newCollectionId, rowStampOf } from '../../core/data-store.js';
 import { ifCounts, ifRemovedIds, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 import { stampWriterOf } from './private-thread.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
 
 // DataStore accessed via agent.toolContext.dataStore
 
@@ -318,6 +319,7 @@ export const dataStoreQueryTool: ToolEntry<QueryInput> = {
         offset: input.offset,
         aggregate,
         subjectsByName: true,
+        reader: stampWriterOf(agent),
       });
 
       if (rows.length === 0) {
@@ -348,6 +350,7 @@ export const dataStoreQueryTool: ToolEntry<QueryInput> = {
         engineText(meta), engineText(table), renderFence('raw_json', rawJson),
       ], '\n\n');
     } catch (err) {
+      if (err instanceof StampedReadRefused) return err.message;
       return `Error working with data table: ${getErrorMessage(err)}`;
     }
   },
@@ -379,7 +382,7 @@ export const dataStoreListTool: ToolEntry<ListInput> = {
     if (!storeRef) return 'DataStore not available.';
 
     try {
-      let collections = storeRef.listCollections();
+      let collections = storeRef.listCollections(stampWriterOf(agent));
 
       if (input.scope) {
         const scopeRef = parseScopeString(input.scope);
