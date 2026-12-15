@@ -211,6 +211,13 @@ describe('scrubStoreHost', () => {
     expect(hosts('thread', 'copy-only')).toEqual([STORE_HOST_ERASED]);
   });
 
+  it('closes a run without a host row, the row an engine of before hosts were recorded leaves', async () => {
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('bulk_run', 'hostless-run', 'api', 'shop-x', datetime('now'))").run();
+    markErasure();
+    await expect(idle().scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 1 });
+    expect(hosts('bulk_run', 'hostless-run')).toEqual([STORE_HOST_ERASED]);
+  });
+
   it('throws while the connection is not being erased, and once its mark is released', async () => {
     seed();
     await expect(idle().scrubStoreHost(X)).rejects.toThrow(/only while the connection is being erased/);
@@ -302,7 +309,9 @@ describe('scrubStoreHost', () => {
     // Another chat holds X at a new store; t1 reads a table it wrote.
     store.contain({ kind: 'thread', id: 'fresh' }, X, OTHER);
     store.containFromStamp('t1', normalizeStamp([{ ...X, host: OTHER }]));
-    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED, OTHER].sort());
+    // The unknown host is written first, as for any reader that cannot be shown a host; beside the
+    // erased one it changes nothing.
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED, STORE_HOST_UNKNOWN, OTHER].sort());
     expect(store.holds({ kind: 'thread', id: 't1' }, X, OTHER)).toBe(false);
     expect(store.attachRefusal({ kind: 'thread', id: 't1' }, X, OTHER)).toBe('other_host');
     expect(store.writerStamp('t1')).toBe(STAMP_HOST_UNKNOWN);
@@ -346,7 +355,7 @@ describe('scrubStoreHost', () => {
     expect(store.holds({ kind: 'thread', id: 'reader' }, X, OTHER)).toBe(false);
   });
 
-  it('a connection only history.db\'s copy holds, whose host rows cannot be read, is carried on as closed', () => {
+  it('a connection only history.db\'s copy holds, whose host rows cannot be read, is read as closed, and the copy is refused', () => {
     mirror.write('copy-only', X);
     const real = db();
     const failing = new Proxy(real, {
@@ -364,6 +373,26 @@ describe('scrubStoreHost', () => {
     // The copy would write the erased host, which the erasure never wrote for X: refused, nothing shown.
     expect(() => new Containment(failing, mirror).containFromThread('copy-only', 'reader')).toThrow(/only the erasure/);
     expect(hosts('thread', 'reader')).toEqual([]);
+  });
+
+  it('a reader only history.db\'s copy holds, whose host rows cannot be read, still gets the unknown host before a stamp\'s host', () => {
+    mirror.write('reader', X);
+    const real = db();
+    const failing = new Proxy(real, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.startsWith('SELECT host FROM contained_store_host')) throw new Error('disk I/O error');
+            return target.prepare(sql);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    new Containment(failing, mirror).containFromStamp('reader', normalizeStamp([{ ...X, host: ACME }]));
+    expect(hosts('thread', 'reader')).toEqual([STORE_HOST_UNKNOWN, ACME].sort());
+    expect(store.writerStamp('reader')).toBe(STAMP_HOST_UNKNOWN);
   });
 
   it('a run planned from a closed chat, an undo of a closed run and a chat that reads a closed one carry the erased host, and the run is refused', async () => {

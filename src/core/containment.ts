@@ -364,10 +364,11 @@ export class Containment {
     const db = this.engine();
     const connections = threadStoreConnections(db, this.mirror, sourceThreadId);
     // The reader's connections as they stand: one it holds without a host row, or in history.db's
-    // copy alone, reads as the unknown host. A real host copied beside it would end that reading,
-    // so the unknown host is written for it first, as `contain` does.
+    // copy alone, reads as the unknown host (or the erased one, when the erasure closed it or its host
+    // rows cannot be read). A real host copied beside it would end that reading, so the unknown host
+    // is written for it first, as `contain` does; beside a real erased host it changes nothing.
     const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
-      .filter((c) => c.host === STORE_HOST_UNKNOWN).map(connectionKey));
+      .filter((c) => notAStoreHost(c.host)).map(connectionKey));
     db.transaction(() => {
       for (const c of connections) {
         insertContained(db, 'thread', threadId, c, c.host);
@@ -398,7 +399,8 @@ export class Containment {
    * Contain a chat for every connection of a stamp it is about to read, each with the stamp's
    * host, in one engine.db transaction; the `contained` rows go to history.db's copy too, the host
    * rows do not. A connection the reader holds without a host row, or in the copy alone, gets the
-   * unknown host as well, before the stamp's host lands beside it (as {@link containFromThread}).
+   * unknown host as well, before the stamp's host lands beside it (as {@link containFromThread});
+   * so does one that reads as the erased host.
    * Throws for an empty stamp and when a row cannot be written; the caller then shows nothing.
    */
   containFromStamp(threadId: string, stamp: Stamp): void {
@@ -406,7 +408,7 @@ export class Containment {
     const connections = normalizeStamp(stamp);
     const db = this.engine();
     const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
-      .filter((c) => c.host === STORE_HOST_UNKNOWN).map(connectionKey));
+      .filter((c) => notAStoreHost(c.host)).map(connectionKey));
     db.transaction(() => {
       for (const c of connections) {
         insertContained(db, 'thread', threadId, c, c.host);
@@ -660,7 +662,7 @@ async function waitFor(done: () => boolean, boundMs: number): Promise<void> {
 export function containRunFromThread(db: Database.Database, mirror: ContainmentMirror | null, threadId: string | undefined, runId: string): void {
   if (threadId === undefined || threadId === '') return;
   // Both records: a thread whose engine.db row was lost is contained by history.db's copy alone,
-  // and its connection comes with the unknown host then.
+  // and its connection comes with the unknown host then, or the erased one (`storeConnectionsOf`).
   for (const c of threadStoreConnections(db, mirror, threadId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
@@ -743,7 +745,7 @@ export function assertRunTarget(db: Database.Database, runId: string, targetSyst
  * and engine.db does not (engine.db was set aside and started again, or came back older) is written
  * back to engine.db with {@link STORE_HOST_UNKNOWN}, so a host recorded later never stands alone for
  * a chat that read the store before. Idempotent. Never throws: a copy that cannot be read or a pair
- * that cannot be written is logged; such a pair still reads as unknown (`storeConnectionsOf`), and
+ * that cannot be written is logged; such a pair still reads as unknown, or as erased (`storeConnectionsOf`), and
  * {@link Containment.contain} records it unknown.
  */
 export function restoreUnknownHosts(mirror: ContainmentMirror | null, engineDb: Database.Database | null): number {
