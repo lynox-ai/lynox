@@ -269,6 +269,30 @@ describe('isWooProductKey', () => {
   });
 });
 
+describe('the approval\'s word for what a WooCommerce run writes', () => {
+  async function previewedAt(key: string): Promise<string> {
+    const restore = serve(new Map([[new URL(key).pathname, { id: 240, description: '<p>Alt.</p>', regular_price: '29.00', attributes: [{ name: 'Größe', option: 'M' }] }]]));
+    try {
+      // A price: a variation's description is a field the shop rewrites on display, refused at planning.
+      const runId = planRun([{ target: key, after: { regular_price: '31.00' } }]);
+      expect((await runBulkPreview(runId, deps(client([key])))).status).toBe('done');
+      return runId;
+    } finally {
+      restore();
+    }
+  }
+
+  it('says product data for a run over a product\'s variation', async () => {
+    const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations/240`);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: true, seen: 0 });
+  });
+
+  it('control: says data for a run over an address that is neither a product nor a variation', async () => {
+    const runId = await previewedAt(`https://${HOST}/wp-json/wc/v3/products/239/variations`);
+    expect(ledger.unsourcedCounts(runId)).toEqual({ targets: 0, of: 1, read: true, products: false, seen: 0 });
+  });
+});
+
 describe('a run of files, each one text: the preview and the approval count alike', () => {
   let ws: string;
   beforeEach(() => { ws = join(dir, 'workspace'); mkdirSync(ws); setTenantWorkspace(ws); });

@@ -1516,6 +1516,15 @@ export function isWooProductKey(key: string): boolean {
   try { return WOO_PRODUCT_PATH.test(new URL(key).pathname); } catch { return false; }
 }
 
+/** A WooCommerce product variation's address: `/wp-json/wc/v3/products/<id>/variations/<id>`, by the
+ *  same rule as {@link WOO_PRODUCT_PATH}: under a site in a subfolder too, with or without a closing slash. */
+const WOO_VARIATION_PATH = /\/wp-json\/wc\/v3\/products\/\d+\/variations\/\d+\/?$/;
+
+/** Whether a target's key is a WooCommerce product variation's address ({@link WOO_VARIATION_PATH}). */
+export function isWooVariationKey(key: string): boolean {
+  try { return WOO_VARIATION_PATH.test(new URL(key).pathname); } catch { return false; }
+}
+
 /** An external run's target system, `http:<host>`. */
 export function externalHostOf(targetSystem: string): string | null {
   return targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
@@ -2743,8 +2752,8 @@ export class BulkLedger {
    * the run kept what its preview read for any target; a run read before that was kept compares
    * with the before-image alone, and the page says so for the whole run. One pass, iterated, as
    * {@link hiddenCounts}; a judged target without its verdict counts in neither number. `products`:
-   * whether the run writes a shop's products (a Shopify run, or a WooCommerce product among its
-   * targets), so the page says "product data" there and "data" for a file or a data store.
+   * whether the run writes a shop's products (a Shopify run, or a WooCommerce product or variation
+   * among its targets), so the page says "product data" there and "data" for a file or a data store.
    */
   unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean; seen: number } {
     const { seqs, of, read, products, seen } = this.unsourcedTargets(runId);
@@ -2820,7 +2829,11 @@ export class BulkLedger {
       if (r.after_planned === null || (judged && r.judged_at === null)) continue;
       of++;
       if (r.source_numbers !== null) read = true;
-      if (!products && isWooProductKey(this.engineDb.dec(r.target_key))) products = true;
+      if (!products) {
+        // A variation's fields are product data as well: its price, stock and SKU are the product's.
+        const key = this.engineDb.dec(r.target_key);
+        if (isWooProductKey(key) || isWooVariationKey(key)) products = true;
+      }
       const before = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
       const prior = before !== null && !before.absent ? before.value : null;
       const after: unknown = JSON.parse(this.engineDb.dec(r.after_planned));
@@ -2897,10 +2910,11 @@ export class BulkLedger {
   }
 
   /**
-   * Whether every target of an external run that reads no list is a WooCommerce product
-   * ({@link isWooProductKey}), from the targets the run stores, never from what a page has loaded:
-   * the page names the rule's fields by the shop's word only then. All or none: one target that is
-   * no product, or whose key cannot be read, leaves every field raw; a run with no targets is none.
+   * Whether every target of an external run that reads no list is a WooCommerce product or a
+   * product's variation ({@link isWooProductKey}, {@link isWooVariationKey}), from the targets the run
+   * stores, never from what a page has loaded: the page names the rule's fields by the shop's word only
+   * then, and a variation's fields carry the same names as its product's. All or none: one target that
+   * is neither, or whose key cannot be read, leaves every field raw; a run with no targets is none.
    * A data-store run is none whatever its keys look like: its fields are the owner's columns. A list run says
    * this by its list form, so the route asks only for a run that reads no list; the targets of such
    * a run are fixed when it is planned, so the answer is kept for the few runs the page asks about.
@@ -2916,7 +2930,8 @@ export class BulkLedger {
       const rows = this.engineDb.getDb().prepare('SELECT target_key FROM bulk_targets WHERE run_id = ?').iterate(runId) as Iterable<{ target_key: string }>;
       for (const r of rows) {
         any = true;
-        if (!isWooProductKey(this.engineDb.dec(r.target_key))) { all = false; break; }
+        const key = this.engineDb.dec(r.target_key);
+        if (!isWooProductKey(key) && !isWooVariationKey(key)) { all = false; break; }
       }
     } catch {
       return false;
