@@ -37,7 +37,7 @@ import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
 import { chatContainedBeyond, Containment, CONTAINED_AFTER_ANSWER, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
 import { createToolContext, type ToolContext } from './tool-context.js';
-import { currentCallSignal, runInCallSlot, type CallSlot } from './call-connection.js';
+import { currentCallSignal, heldIfContainedSince, runInCallSlot, type CallSlot } from './call-connection.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { setDataDir } from './config.js';
 import { SubjectStore } from './subject-store.js';
@@ -512,6 +512,56 @@ describe('http_request in a contained chat, at the handler alone', () => {
     const r = await dispatch(agent, 'http_request', STORE_WRITE);
     expect(asked.filter((a) => a.inCall)).toHaveLength(1);
     expectHeld(r, events, 'http_request', STORE_WRITE);
+    expect(sent).toEqual([]);
+  });
+
+  /** Calls of one tool batch, each in its own slot as the agent builds it, with the agent's answer
+   *  wrapper: twins wait on one question, and a later call of the batch reads what it left. */
+  function batchOf(answer: string, containDuring: boolean): { send: (input: typeof OTHER_SERVICE_POST) => Promise<string> } {
+    const batch = {};
+    const base = owner() as unknown as Record<string, unknown>;
+    const ask = async (): Promise<string> => {
+      asked++;
+      if (containDuring) containChat();
+      return answer;
+    };
+    return {
+      send: async (input) => {
+        const slot: CallSlot = {};
+        const agent = {
+          ...base,
+          approvalBatch: () => batch,
+          promptUser: () => heldIfContainedSince(ask(), '__dismissed__'),
+        } as unknown as IAgent;
+        slot.containedBeyondOwn = () => chatContainedBeyond(agent, slot.ownContainment ?? []);
+        slot.containedNow = () => (slot.containedBeyondOwn!() ? containedCallRefusal('http_request', input) : null);
+        try {
+          return await runInCallSlot(slot, () => httpRequestTool.handler(input, agent));
+        } catch (err) {
+          if (err instanceof ToolSoftFailure) return err.agentVisibleResult;
+          return `thrown: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      },
+    };
+  }
+
+  it('answers both twins of a batch with the containment\'s refusal when the chat is contained during their one question, not as denied by the user', async () => {
+    const { send } = batchOf(GUARD_YES, true);
+    const refusal = containedCallRefusal('http_request', OTHER_SERVICE_POST)!.text;
+    const [a, b] = await Promise.all([send(OTHER_SERVICE_POST), send(OTHER_SERVICE_POST)]);
+    expect(asked).toBe(1);
+    expect([a, b]).toEqual([refusal, refusal]);
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps a real no in a clean chat as the user\'s denial for the twin and the rest of the batch (control)', async () => {
+    const { send } = batchOf(consentOptions('guard')[1]!, false);
+    const [a, b] = await Promise.all([send(OTHER_SERVICE_POST), send(OTHER_SERVICE_POST)]);
+    expect(asked).toBe(1);
+    for (const out of [a, b]) expect(out).toContain('denied by user');
+    const later = await send(OTHER_SERVICE_POST);
+    expect(asked).toBe(1);
+    expect(later).toContain('denied earlier in this batch');
     expect(sent).toEqual([]);
   });
 
