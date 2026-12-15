@@ -174,6 +174,10 @@ describe('bulkProbeTarget', () => {
 		expect(bulkProbeNameFloor('Kanne')).toBe('min(100%, 5ch)');
 		// A combining mark takes no width of its own.
 		expect(bulkProbeNameFloor(`Gro${String.fromCodePoint(0x308)}`)).toBe('min(100%, 3ch)');
+		// An emoji joined from seven code points draws as one character.
+		const family = [0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467, 0x200d, 0x1f466].map((c) => String.fromCodePoint(c)).join('');
+		expect(bulkProbeNameFloor(family)).toBe('min(100%, 1ch)');
+		expect(bulkProbeNameFloor(`Tee ${family}`)).toBe('min(100%, 5ch)');
 	});
 
 	it('leaves room on the name box\'s last line for an id of any length, a variation\'s ids and a bound mark', () => {

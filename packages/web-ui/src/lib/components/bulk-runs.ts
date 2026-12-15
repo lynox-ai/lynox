@@ -1575,9 +1575,9 @@ export function bulkProbeTarget(targetSystem: string, target: { key: string; tit
 	return { kind: 'key', key: bulkVisibleName(target.key) };
 }
 
-/** What follows the probe's name box, kept on its last line: a WooCommerce product's „(ID n)“,
- *  a variation's „(Variante v von Produkt p)“, the same words the target list puts below them; null:
- *  nothing, the name stands alone. */
+/** What follows the probe's name box: a WooCommerce product's „(ID n)“, a variation's
+ *  „(Variante v von Produkt p)“, the same words the target list puts below them; null: nothing, the
+ *  name stands alone. What of it stays on the box's last line, {@link bulkProbeNameAfterParts} says. */
 export function bulkProbeNameAfter(target: { id: string | null; variation?: { product: string; variation: string } | undefined }, i18n: Pick<BulkI18n, 'tf'>): string | null {
 	if (target.variation !== undefined) return i18n.tf('bulk.target.woo_variation_id', { v: target.variation.variation, p: target.variation.product });
 	return target.id !== null ? i18n.tf('bulk.target.woo_id', { n: target.id }) : null;
@@ -1591,9 +1591,10 @@ export function bulkNameWords(name: string): string[] {
 }
 
 /** The room the probe's name box leaves on its last line for what is bound to it (U-550): the no-break
- *  space, the text after the box ({@link bulkProbeNameAfter}) and one character more for its letters,
- *  some wider than a digit, and one punctuation mark. „(ID 11)“ takes nine, a variation's longer text
- *  its own length the same way. Null: none, the box may take the full width. */
+ *  space, the text glued to the box (`glued` of {@link bulkProbeNameAfterParts}, never the whole of a
+ *  variation's ids) and one character more for its letters, some wider than a digit, and one
+ *  punctuation mark. „(ID 11)“ takes nine, a variation's „(Variante“ eleven. Null: none, the box may
+ *  take the full width. */
 export function bulkProbeNameRoom(after: string | null, bound: boolean): string | null {
 	const chars = (after !== null ? after.length + 2 : 0) + (bound ? 1 : 0);
 	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
@@ -1615,10 +1616,11 @@ export function bulkProbeNameAfterParts(target: { id: string | null; variation?:
 
 /** The probe's name box's least width, whatever the text after it: never below twelve characters
  *  (nor the line), so no glued text, however long, leaves the name a few letters per line. Capped at
- *  the name's own length, counted without combining marks, so a short name's box is not padded out:
- *  the box sets its letters in a monospace face, a character to each `ch`. */
+ *  the name's own length, counted in graphemes, so a short name's box is not padded out: the box sets
+ *  its letters in a monospace face, a character to each `ch`, and an emoji joined from several code
+ *  points draws as one. Combining marks are dropped first, for a browser without `Intl.Segmenter`. */
 export function bulkProbeNameFloor(name: string): string {
-	const chars = Math.min(12, [...name.replace(/\p{M}/gu, '')].length);
+	const chars = Math.min(12, graphemes(name.replace(/\p{M}/gu, '')).length);
 	return `min(100%, ${String(chars)}ch)`;
 }
 
