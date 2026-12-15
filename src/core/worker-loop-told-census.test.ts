@@ -48,23 +48,35 @@ const JUDGED: readonly { call: string; why: string }[] = [
   { call: 'this.recordAndNotify(task, resultSummary, false)', why: '#refuseBeforeDispatch: its callers pass fixed notices (checked below)' },
 ];
 
+/** Whether a call tells text that is neither judged nor lynox's own sentence. */
+function isOpen(call: string): boolean {
+  if (JUDGED.some((j) => j.call === call)) return false;
+  // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
+  if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
+  const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
+  // Options that give a hidden reader its own body or the grants their own lines tell text the
+  // census does not read here: such a call is judged and listed.
+  if (/\b(?:resultNamed|refusedForGrants)\b/.test(args.slice(4).join(', '))) return true;
+  // No push text (absent, or passed as `undefined` before the options): the push tells the result.
+  const push = args[3]?.trim();
+  const toldText = push !== undefined && push !== 'undefined' ? push : args[1] ?? '';
+  return !told(toldText.trim());
+}
+
 describe('what a run\'s end tells a person with access who may not read its chat', () => {
   const found = calls(SOURCE, 'this.recordAndNotify').filter((c) => !c.startsWith('this.recordAndNotify(task: '));
 
   it('tells lynox\'s own sentences at every call but those passing the result without the plan\'s words', () => {
     // The census sees the calls: one that finds none would pass for the wrong reason.
     expect(found.length).toBeGreaterThanOrEqual(20);
-    const open = found.filter((call) => {
-      if (JUDGED.some((j) => j.call === call)) return false;
-      // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
-      if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
-      const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
-      // No push text (absent, or passed as `undefined` before the options): the push tells the result.
-      const push = args[3]?.trim();
-      const toldText = push !== undefined && push !== 'undefined' ? push : args[1] ?? '';
-      return !told(toldText.trim());
-    });
-    expect(open).toEqual([]);
+    expect(found.filter(isOpen)).toEqual([]);
+  });
+
+  it('keeps open a call whose options give a hidden reader or the grants text of their own', () => {
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { resultNamed: () => task.title })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { refusedForGrants: () => task.title })')).toBe(true);
+    // Control: the same call with only a halt reason tells the fixed sentence.
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason })')).toBe(false);
   });
 
   it('counts a notice with an argument as fixed only when it is listed', () => {
