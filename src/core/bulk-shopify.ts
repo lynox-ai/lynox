@@ -778,9 +778,10 @@ export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
   }
 }
 
-/** The answers to the read again of a translation target that halt the run, as they would on any read. */
+/** The answers to the read again of a translation target that halt the run, as they would on any read
+ *  (a refused credential aside, which `answerNow` halts on itself). */
 const READ_AGAIN_HALTS: ReadonlySet<ExternalRead['kind']> = new Set<ExternalRead['kind']>([
-  'unauthorized', 'no_credential', 'store_refused', 'reconnect', 'blocked', 'store_request_refused', 'not_granted',
+  'no_credential', 'store_refused', 'reconnect', 'blocked', 'store_request_refused', 'not_granted',
   'shown_form_only', 'unrecorded', 'secret', 'redirect', 'shop_inactive', 'form_cost',
 ]);
 
@@ -816,8 +817,12 @@ export function shopifyTranslationTargetIo(client: ExternalClient, endpoint: str
     if (textKey === null) return null;
     const got = await client.graphqlRead(endpoint, { form: 'shopify_translation_read', gid: w.gid, locale: w.locale });
     if (got.kind === 'ok') return { field, answer: shopifyTranslationReadAnswer(got.value, w.gid, textKey, w.locale) };
-    // An answer that halts the run on any read halts it here too, as the write's answer: the write
-    // was refused or is without a clear answer, and the run stops before its next target.
+    // A credential refused on this read halts the run as a refused read, as the locales read does:
+    // passed back as the write's answer, a 403 would read as a refused write, or fail the target alone.
+    if (got.kind === 'unauthorized') throw new BulkWriterHalt(got.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized);
+    // Any other answer that halts the run on any read halts it here too, as the write's answer: its
+    // halt does not depend on the request being a write. The write was refused or is without a clear
+    // answer, and the run stops before its next target.
     return READ_AGAIN_HALTS.has(got.kind) ? { halt: got } : null;
   };
   // The digest of the text translated, as the last read of each target answered it: kept with the

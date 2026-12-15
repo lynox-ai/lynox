@@ -212,10 +212,39 @@ describe('the apply of a translation run', () => {
       ['a register', T1, { tr_title: 'Titre' }, DIGEST_NOT_CURRENT],
       ['a removal', R, { tr_meta_title: null }, NOTHING_REMOVED],
     ])('halts on a read again that halts any read, after %s', async (_what, key, value, written) => {
-      for (const halt of [{ kind: 'unauthorized' }, { kind: 'reconnect', why: 'ended' }, { kind: 'not_granted' }] as ExternalRead[]) {
+      for (const halt of [{ kind: 'reconnect', why: 'ended' }, { kind: 'not_granted' }, { kind: 'no_credential' }] as ExternalRead[]) {
         const { io } = ioAnswering(written, halt);
         expect(await io.write(key, value)).toEqual(halt);
         expect(io.foundRemoved(key)).toBe(false);
+      }
+    });
+
+    it.each([
+      ['a register', T1, { tr_title: 'Titre' }, DIGEST_NOT_CURRENT],
+      ['a removal', R, { tr_meta_title: null }, NOTHING_REMOVED],
+    ])('halts as a refused read when the read again after %s refuses the credential', async (_what, key, value, written) => {
+      for (const [status, reason] of [[403, BULK_HALT_REASONS.forbiddenRead], [401, BULK_HALT_REASONS.unauthorized]] as const) {
+        const { io } = ioAnswering(written, { kind: 'unauthorized', status });
+        await expect(io.write(key, value)).rejects.toMatchObject({ name: 'BulkWriterHalt', reason });
+        expect(io.foundRemoved(key)).toBe(false);
+      }
+    });
+
+    it('halts the writer on a refused credential in the read again, before and after a write it accepted', async () => {
+      for (const [status, reason] of [[403, BULK_HALT_REASONS.forbiddenRead], [401, BULK_HALT_REASONS.unauthorized]] as const) {
+        // First the removal: no write accepted yet in the pass.
+        const first = ioAnswering(NOTHING_REMOVED, { kind: 'unauthorized', status });
+        const w = externalWriter({} as ExternalClient, { sleep: async () => {}, io: first.io, digestsOf: first.io.digestsOf, foundRemoved: first.io.foundRemoved });
+        await expect(w.write(R, { absent: false, value: { tr_meta_title: null } }, () => {}, () => {})).rejects.toMatchObject({ name: 'BulkWriterHalt', reason });
+        // Then a register taken, and the removal after it: a 403 is still the read's, never the target's alone.
+        let rereadAnswer: ExternalRead = resource([{ key: 'title', digest: D1 }]);
+        const graphqlWrite = vi.fn((_e: string, w2: { op: string }) => Promise.resolve(w2.op === 'register' ? ok({}) : NOTHING_REMOVED));
+        const graphqlRead = vi.fn((_e: string, read: { form: string }) => Promise.resolve(read.form === 'shopify_shop_locales' ? ok(LOCALES) : rereadAnswer));
+        const io = shopifyTranslationTargetIo({ graphqlWrite, graphqlRead } as unknown as ExternalClient, ENDPOINT, [register, remove]);
+        const v = externalWriter({} as ExternalClient, { sleep: async () => {}, io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved });
+        expect(await v.write(T1, { absent: false, value: { tr_title: 'Titre' } }, () => {}, () => {})).toMatchObject({ result: 'written' });
+        rereadAnswer = { kind: 'unauthorized', status };
+        await expect(v.write(R, { absent: false, value: { tr_meta_title: null } }, () => {}, () => {})).rejects.toMatchObject({ name: 'BulkWriterHalt', reason });
       }
     });
 
