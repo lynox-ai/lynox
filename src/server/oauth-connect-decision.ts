@@ -246,8 +246,9 @@ export function decideConnect(
 
   // Read from the preset of the link, so the page shows exactly the write access this link asks
   // for, and appears whenever it asks for any.
-  // A preset with a customer text whose texts together do not name a write scope this link asks
-  // for is refused: no page could show what the link asks for, and a link without one must not go.
+  // A preset with a customer text where no single text names every write scope this link asks for
+  // is refused: no page could show what the link asks for, and a link without one must not go.
+  // That every write scope is named by some text is held by the register test, not here.
   const notice = preset ? presetConsentNotice(preset, scope.scopes) : undefined;
   if (preset?.consentNotice !== undefined && notice === undefined) {
     return {

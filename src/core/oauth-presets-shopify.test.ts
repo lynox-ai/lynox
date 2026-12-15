@@ -221,9 +221,9 @@ describe('the Shopify customer text', () => {
   });
 
   // Paragraph 3 says lynox asks for no write access to orders, customers, stock or shipping. It
-  // holds while the preset's write scopes are exactly the two the line under the list names, and
-  // the page comes before every link that asks for either.
-  it('asks for no write scope besides write_products, write_files and write_translations, and shows the page for each', () => {
+  // holds while the preset's write scopes are exactly the three the wider text names. That a page
+  // comes before each is held by the tests of each scope; here only for write_files.
+  it('asks for no write scope besides write_products, write_files and write_translations', () => {
     expect(shopify.consentNotice?.paragraphs[2]).toContain('Für Bestellungen, Kunden, Lagerbestand und Versand fragt lynox bei Shopify keine Schreibrechte an.');
     const writing = shopify.allowedScopes.filter((s) => s.startsWith('write_'));
     expect(shopify.wideConsentNotices?.[0]?.paragraphs[2]).toBe(shopify.consentNotice?.paragraphs[2]);

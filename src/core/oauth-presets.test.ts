@@ -448,6 +448,27 @@ describe('a customer text with a frame names every write scope', () => {
     expect(consentFrameProblems(notice)).toEqual([]);
   });
 
+  // A preset's wider texts are held like its own: each without a frame problem, never without the
+  // own text before them (a link would then get no page), and together naming every write scope
+  // the preset allows (one no text names would go out without being shown). A write scope is
+  // read by its spelling at the two providers that have one: `write_…` and `…_edit`.
+  const presets = OAUTH_PRESETS.ids().flatMap((id) => {
+    const preset = OAUTH_PRESETS.get(id);
+    return preset && (preset.consentNotice !== undefined || (preset.wideConsentNotices?.length ?? 0) > 0) ? [[id, preset] as const] : [];
+  });
+
+  it.each(presets)('%s: has its own text before any wider one, each without a frame problem', (_id, preset) => {
+    expect(preset.consentNotice).toBeDefined();
+    for (const wide of preset.wideConsentNotices ?? []) expect(consentFrameProblems(wide)).toEqual([]);
+  });
+
+  it.each(presets)('%s: names every write scope it allows in one of its texts', (_id, preset) => {
+    const named = new Set([preset.consentNotice, ...(preset.wideConsentNotices ?? [])].flatMap((n) => n?.writeScopes ?? []));
+    const writing = preset.allowedScopes.filter((s) => s.startsWith('write_') || s.endsWith('_edit'));
+    expect(writing.filter((s) => !named.has(s))).toEqual([]);
+    expect([...named].filter((s) => !preset.allowedScopes.includes(s))).toEqual([]);
+  });
+
   // A preset without a frame passes the line above without being looked at, and only some
   // presets carry one: these hold the check itself, on texts made to fail it.
   describe('the check, on made-up texts', () => {

@@ -134,9 +134,12 @@ export function consentFrameProblems(notice: ConsentNotice): string[] {
 
 /**
  * The customer text a link that asks for `scopes` is shown: the preset's own text when it names
- * every write scope the link asks for among its own, else the first wider text that names every
- * write scope the link asks for. Undefined when the preset has no text, or when no text names them
- * all: such a link must not be handed out, since no page could show what it asks for.
+ * every write scope the link asks for, else the first wider text that names them all. Undefined
+ * when the preset has no own text, or when the write scopes the link asks for are split over texts
+ * so that none names them all: such a link must not be handed out, since no page could show what
+ * it asks for. A write scope is one a text names. A scope no text names is not seen as one, and a
+ * preset with wider texts but no own text would get no page: the register test holds that every
+ * write scope of a preset with a text is named by one, and that no preset has wider texts alone.
  */
 export function presetConsentNotice(preset: OAuthPreset, scopes: readonly string[]): ConsentNotice | undefined {
   const base = preset.consentNotice;
