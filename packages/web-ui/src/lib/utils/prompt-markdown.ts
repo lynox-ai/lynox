@@ -514,10 +514,11 @@ function escapeLiteral(text: string): string {
  * share one monospace font, so the value looked like frame. What the fallback
  * does not take over from the segments path: a quoted value shows its escapes
  * (`quoted` is false, so no escape can read as a closing mark), the frame's
- * marks stay outside the box, and no closing punctuation joins it. Two things
+ * marks stay outside the box, and no closing punctuation joins it. Three things
  * differ on purpose: the box sets its own white space (`whitespace-normal`)
- * instead of the `<pre>`'s, and an entity in a value shows as written
- * (`escapeLiteral`), so neither can put part of a value on a line of its own.
+ * instead of the `<pre>`'s, the breaks CSS does not collapse become spaces
+ * (`UNCOLLAPSED_BREAKS`), and an entity in a value shows as written
+ * (`escapeLiteral`), so none of them can put part of a value on a line of its own.
  *
  * The slot is stripped here too. `plainTextPrompt` receives the ORIGINAL
  * segments, not the cleaned values from the caller, so without this a value

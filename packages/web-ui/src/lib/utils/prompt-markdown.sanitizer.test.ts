@@ -202,7 +202,7 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(PROMPT_ALLOWED_ATTR).not.toContain('dir');
 	});
 
-	it('keeps a boxed value on one line: its own white space, no raw separators, entities as literal text', () => {
+	it('keeps a boxed value on one line: its own white space, no uncollapsed separators, entities as literal text', () => {
 		// The `<pre>` keeps line breaks and runs of spaces, and the box would inherit that: a forged
 		// `**Host:**` line would stand on a line of its own, laid out like the frame's.
 		const forged = (sep: string) => renderPromptSegments([frame('**Host:** '), value(`attacker.example${sep}**Host:** api.stripe.com`)]);
