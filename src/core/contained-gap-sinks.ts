@@ -9,6 +9,7 @@ import type Database from 'better-sqlite3';
 import type { ContainedSink, ContainedSinkCtx, ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
 import { APPROVAL_CLAIM_STALE_MS } from './approval-store.js';
 import type { ContentChatKind } from './content-chats.js';
+import { erasedPlanIds } from './erased-plans.js';
 
 /** The names of these sinks, in the order they are registered. */
 export const CONTAINED_GAP_SINKS = ['approvals', 'contained-plans'] as const;
@@ -95,17 +96,20 @@ interface ApprovalRow {
 }
 
 /**
- * The approval entries a run or a chat among `ids` filed, or the run of a plan the erasure deletes
- * or of one that runs a workflow it deletes: that run's instruction is the erased row's words, and
- * its thread is not contained, so only the entry's plan names it. Only the entry's origin names
- * any of them (`Agent._fileApproval`), and it has no index: the table is read whole. It stays small
- * (an entry expires, and the sweep purges it 30 days on). An origin that does not parse names none.
+ * The approval entries a run or a chat among `ids` filed, or the run of a plan an erasure recorded
+ * before it deleted anything (`erasedPlanIds`): a plan it deletes, or one that runs a workflow it
+ * deletes. That run's instruction is the erased row's words, and its thread is not contained, so
+ * only the entry's plan names it. The record, not the plans still there, says which: a plan that
+ * is gone is still named by it, and the queue refuses any later mail that names one. Only the
+ * entry's origin names any of them (`Agent._fileApproval`), and it has no index: the table is read
+ * whole. It stays small (an entry expires, and the sweep purges it 30 days on). An origin that does
+ * not parse names none.
  */
 export function containedApprovals(db: Database.Database, ids: Pick<ContainedSinkIds, 'runs' | 'threads'>): Array<{ id: string; status: string; claimedAt: string | null }> {
-  if (ids.runs.length === 0 && ids.threads.length === 0) return [];
+  const plans = erasedPlanIds(db);
+  if (ids.runs.length === 0 && ids.threads.length === 0 && plans.size === 0) return [];
   const runs = new Set(ids.runs);
   const threads = new Set(ids.threads);
-  const plans = new Set(containedPlanRows(db, ids.threads).planIds);
   const isIn = (v: unknown, set: ReadonlySet<string>): boolean => typeof v === 'string' && set.has(v);
   const field = (path: string): string => `CASE WHEN json_valid(origin_json) THEN json_extract(origin_json, '${path}') END`;
   const rows = db.prepare(`SELECT id, status, claimed_at,
@@ -168,14 +172,18 @@ function containedGapSinks(stores: ContainedGapStores): ContainedSink[] {
       // erased chat wrote into stays (the erasure counts it as kept); its words stay hidden from
       // every reader but the owner, as a gone chat that wrote them hides them (`planChatUnreadable`).
       // The link rows never go on their own: that would show the words again. A trigger a run
-      // holds now is deleted all the same; the run's later writes to it find no row.
+      // holds now is deleted all the same; the run's later writes to it find no row, and the queue
+      // refuses its mails. Only plans the erasure recorded before (`erasedPlanIds`) go: one found
+      // here that it did not record fails the step, and the next attempt records it first.
       name: 'contained-plans',
       reads: ['threads'],
       connectionOnly: true,
       target: { kind: 'tx', db: 'engine' },
       erase(ctx: ContainedSinkCtx, tx: Database.Database): number {
-        const { only } = containedPlanRows(tx, ctx.containerIds.threads);
+        const { only, planIds } = containedPlanRows(tx, ctx.containerIds.threads);
         if (only.length === 0) return 0;
+        const recorded = erasedPlanIds(tx);
+        if (planIds.some((p) => !recorded.has(p))) throw new Error('a plan to erase was not recorded');
         const triggers = stores.triggers();
         const workflows = stores.workflows();
         if (triggers === null || workflows === null) throw new Error('the plans are not open');

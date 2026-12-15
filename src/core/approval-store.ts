@@ -42,6 +42,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isFeatureEnabled } from './features.js';
+import { planIsErased } from './erased-plans.js';
 
 /** Every kind of entry; the type is read from this list, so a new kind is listed wherever it is. */
 export const APPROVAL_KINDS = ['mail_reply', 'mail_send'] as const;
@@ -161,7 +162,9 @@ export type FileResult =
   | { ok: false; reason: 'flood'; pending: number }
   /** The body, or the payload as stored, is larger than an entry may hold
    *  ({@link APPROVAL_MAX_BODY_BYTES}, {@link APPROVAL_MAX_PAYLOAD_BYTES}). */
-  | { ok: false; reason: 'too_large' };
+  | { ok: false; reason: 'too_large' }
+  /** The trigger is a plan a store connection's erasure deletes (`erased-plans.ts`). */
+  | { ok: false; reason: 'plan_erased' };
 
 /**
  * An entry as read. `origin` is null and `executable` false when the stored origin is not one
@@ -451,7 +454,7 @@ export type DecideAction =
 
 export type DecideResult =
   | { ok: true }
-  | { ok: false; reason: 'not_found' | 'not_pending' | 'not_unknown' | 'expired' | 'checksum' | 'not_executable' };
+  | { ok: false; reason: 'not_found' | 'not_pending' | 'not_unknown' | 'expired' | 'checksum' | 'not_executable' | 'plan_erased' };
 
 export type ClaimResult =
   | { ok: true; entry: ApprovalEntry }
@@ -586,6 +589,8 @@ export class ApprovalStore {
     const now = input.now ?? Date.now();
     const { filing, origin } = input;
     if (!originIsComplete(origin)) return { ok: false, reason: 'invalid_origin' };
+    // A run of a plan an erasure deletes may still be going: what it queues names that plan alone.
+    if (planIsErased(this.db, origin.triggerId)) return { ok: false, reason: 'plan_erased' };
     if (Buffer.byteLength(filing.payload.bodyText, 'utf8') > APPROVAL_MAX_BODY_BYTES) return { ok: false, reason: 'too_large' };
     const payloadJson = JSON.stringify(filing.payload);
     if (Buffer.byteLength(payloadJson, 'utf8') > APPROVAL_MAX_PAYLOAD_BYTES) return { ok: false, reason: 'too_large' };
@@ -778,7 +783,9 @@ export class ApprovalStore {
         return res.changes === 1 ? { ok: true } : { ok: false, reason: 'not_pending' };
       }
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
-      if (!this.toEntry(r).executable) return { ok: false, reason: 'not_executable' };
+      const entry = this.toEntry(r);
+      if (planIsErased(this.db, entry.origin?.triggerId)) return { ok: false, reason: 'plan_erased' };
+      if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (decision.checksum !== r.checksum || !this.checksumMatches(id)) return { ok: false, reason: 'checksum' };
       const res = this.db.prepare(
         `UPDATE approval_entries SET status = 'approved', decided_at = ?, decided_by = ?, decided_reason = NULL

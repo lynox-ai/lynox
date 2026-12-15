@@ -3833,7 +3833,7 @@ export class RunHistory {
    *  `contentChat` is the chats the save comes from (`sourceChatsOf`), recorded with the row
    *  (`content-chats.ts`); a save from no chat leaves it out. `takenIn` is what that chat had read
    *  (`instructionTakenIn`); every start of the workflow seeds its run from it (`workflowTakenIn`). */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined, madeInChat?: string | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3884,8 +3884,8 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn);
-    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn, madeInChat);
+    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn, madeInChat);
   }
 
   /** What the chats that wrote the workflow with exactly this id had read (`WorkflowStore.takenIn`);
@@ -4108,6 +4108,8 @@ export class RunHistory {
     confirmedBy?: string | undefined;
     /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
     contentChat?: WritingChats;
+    /** The chat the trigger is made in (`TriggerStore.insert`). */
+    madeInChat?: string | undefined;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
     /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */

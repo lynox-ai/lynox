@@ -24,7 +24,11 @@ import { WorkflowStore } from './workflow-store.js';
 import { recordContentChat, readContentChats } from './content-chats.js';
 import { APPROVAL_CLAIM_STALE_MS } from './approval-store.js';
 import { CONTAINED_GAP_SINKS, registerContainedGapSinks } from './contained-gap-sinks.js';
-import { ContainmentErasure, setContainmentErasureForTests } from './containment-erasure.js';
+import { APPROVALS_WAIT, ContainmentErasure, setContainmentErasureForTests } from './containment-erasure.js';
+import { ApprovalStore } from './approval-store.js';
+import { ERASED_PLANS, erasedPlanIds } from './erased-plans.js';
+import { runAsRunOfPlan } from './plan-run-context.js';
+import { madeInChatOf } from '../tools/builtin/private-thread.js';
 import type { SecretStoreLike } from '../types/index.js';
 
 const X = 'shop-acme';
@@ -241,6 +245,59 @@ describe('the mails a contained chat\'s runs queued', () => {
     expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(1);
   });
 
+  it('a plan it deletes is recorded first; the queue then refuses a mail its run files or one it approves, after the plan is gone', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const store = new ApprovalStore(engine);
+    const fileFor = (triggerId: string, runId: string) => store.file({
+      filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },
+      origin: { source: 'task', triggerId, runId, rootRunId: runId, threadId: 'plan-run-thread' }, createdBy: 'owner', mandateId: null,
+    });
+    const before = fileFor('plan-x', 'run-before');
+    if (!before.ok) throw new Error('fixture: filing refused');
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('done');
+    expect(e.readSinks(id)[ERASED_PLANS]).toMatchObject({ held: ['plan-x'] });
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
+    expect(approvals()).toEqual([]);
+    // The plan's run is still going: what it files now names the erased plan.
+    expect(fileFor('plan-x', 'run-after')).toEqual({ ok: false, reason: 'plan_erased' });
+    expect(fileFor('plan-other', 'run-other').ok).toBe(true);
+    // One that got in some other way cannot be approved.
+    const late = rawMail('ap-late', JSON.stringify({ source: 'task', triggerId: 'plan-x', runId: 'run-late', rootRunId: 'run-late', threadId: 'plan-run-thread' }));
+    const shown = store.get(late);
+    expect(shown).not.toBeNull();
+    expect(store.decide(late, { action: 'approve', checksum: shown!.checksum }, 'owner')).toEqual({ ok: false, reason: 'plan_erased' });
+  });
+
+  it('the plans it records are the only ones whose mails it matches: a plan gone before is matched by the record', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('done');
+    expect([...erasedPlanIds(engine.getDb())]).toEqual(['plan-x']);
+    // A second erasure of another connection removes a mail of the first one's plan, by the record alone.
+    containedChat('t-y', Y);
+    const ofGone = queuedMail({ runId: 'run-of-gone', threadId: 'plan-run-thread', triggerId: 'plan-x' });
+    const begun = e.begin(Y);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    await e.runOnce(begun.id);
+    expect(state(begun.id)).toBe('done');
+    expect(approvals()).not.toContain(ofGone);
+  });
+
+  it('a plan the step would delete that no attempt recorded fails the step, and it stays', async () => {
+    const run = containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const result = await eraseThreads(registry(), { history: history.getDb(), engine: engine.getDb() }, {
+      kind: 'api', connectionId: X, containerIds: { threads: ['t-x'], bulkRuns: [], runs: [run], pipelines: [], workflows: [] },
+    });
+    expect(result.ok).toBe(false);
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(1);
+  });
+
   it('one claimed after the erasure checked fails the step and stays; the next attempt waits for it', async () => {
     const run = containedChat('t-x', X);
     const claimed = queuedMail({ runId: run }, 'executing', '2026-12-15T08:59:30.000Z');
@@ -250,6 +307,12 @@ describe('the mails a contained chat\'s runs queued', () => {
       kind: 'api', connectionId: X, containerIds: { threads: ['t-x'], bulkRuns: [], runs: [run], pipelines: [], workflows: [] },
     });
     expect(result.ok).toBe(false);
+    expect(approvals()).toEqual([claimed, other].sort());
+    // The erasure's next attempt finds it being sent and waits, recording it.
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('running');
+    expect(e.readSinks(id)[APPROVALS_WAIT]).toMatchObject({ state: 'pending', held: [claimed] });
     expect(approvals()).toEqual([claimed, other].sort());
   });
 
@@ -349,28 +412,43 @@ describe('whether a chat made a plan or a workflow', () => {
 
   it('is recorded when a chat creates it, and not when the owner does', () => {
     const triggers = new TriggerStore(engine);
-    triggers.insert({ id: 'p-chat', title: 'Plan', ...at, contentChat: 't-x' });
+    triggers.insert({ id: 'p-chat', title: 'Plan', ...at, contentChat: 't-x', madeInChat: 't-x' });
     triggers.insert({ id: 'p-owner', title: 'Plan', ...at });
-    triggers.insert({ id: 'p-empty', title: 'Plan', ...at, contentChat: [] });
+    triggers.insert({ id: 'p-empty', title: 'Plan', ...at, contentChat: [], madeInChat: '' });
+    // A plan's run carries its plan's chats along, but makes the row in none.
+    triggers.insert({ id: 'p-carried', title: 'Plan', ...at, contentChat: ['t-x'] });
     expect(madeFromChat('triggers', 'p-chat')).toBe(1);
     expect(madeFromChat('triggers', 'p-owner')).toBeNull();
     expect(madeFromChat('triggers', 'p-empty')).toBeNull();
+    expect(madeFromChat('triggers', 'p-carried')).toBeNull();
+    expect(readContentChats(engine.getDb(), 'trigger', 'p-carried')).toEqual(['t-x']);
     const workflows = new WorkflowStore(engine);
-    workflows.upsert({ id: 'w-chat', name: 'W', definitionJson: '{}', isTemplate: false }, null, undefined, 't-x');
+    workflows.upsert({ id: 'w-chat', name: 'W', definitionJson: '{}', isTemplate: false }, null, undefined, 't-x', undefined, 't-x');
     workflows.upsert({ id: 'w-owner', name: 'W', definitionJson: '{}', isTemplate: false }, null);
+    workflows.upsert({ id: 'w-carried', name: 'W', definitionJson: '{}', isTemplate: false }, null, undefined, ['t-x']);
     expect(madeFromChat('workflows', 'w-chat')).toBe(1);
     expect(madeFromChat('workflows', 'w-owner')).toBeNull();
+    expect(madeFromChat('workflows', 'w-carried')).toBeNull();
+  });
+
+  it('is the writer\'s own chat, and none within a plan\'s run', () => {
+    expect(madeInChatOf({ currentThreadId: 't-x' })).toBe('t-x');
+    expect(madeInChatOf({ originThreadId: 't-origin' })).toBe('t-origin');
+    expect(madeInChatOf({})).toBeUndefined();
+    expect(madeInChatOf({ currentThreadId: '' })).toBeUndefined();
+    expect(runAsRunOfPlan('plan-owner', () => madeInChatOf({ currentThreadId: 'plan-run-thread' }))).toBeUndefined();
   });
 
   it('is not recorded when a chat later edits one the owner made', () => {
     const triggers = new TriggerStore(engine);
     triggers.insert({ id: 'p-owner', title: 'Plan', ...at });
     expect(triggers.updateFields('p-owner', { title: 'Edited', contentChat: 't-x' })).toBe(true);
+    triggers.insert({ id: 'p-owner', title: 'Again', ...at, contentChat: 't-x', madeInChat: 't-x' });
     expect(madeFromChat('triggers', 'p-owner')).toBeNull();
     expect(readContentChats(engine.getDb(), 'trigger', 'p-owner')).toEqual(['t-x']);
     const workflows = new WorkflowStore(engine);
     workflows.upsert({ id: 'w-owner', name: 'W', definitionJson: '{}', isTemplate: false }, null);
-    workflows.upsert({ id: 'w-owner', name: 'Edited', definitionJson: '{}', isTemplate: false }, null, undefined, 't-x');
+    workflows.upsert({ id: 'w-owner', name: 'Edited', definitionJson: '{}', isTemplate: false }, null, undefined, 't-x', undefined, 't-x');
     expect(madeFromChat('workflows', 'w-owner')).toBeNull();
     expect(readContentChats(engine.getDb(), 'workflow', 'w-owner')).toEqual(['t-x']);
   });

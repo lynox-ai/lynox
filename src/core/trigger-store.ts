@@ -707,6 +707,9 @@ export class TriggerStore {
     /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
      *  transaction; absent for a create no chat makes. */
     contentChat?: WritingChats;
+    /** The chat the trigger is made in (`madeInChatOf`): marks it as made from a chat
+     *  (`created_from_chat`). Absent for the owner's page, the engine and a plan's run. */
+    madeInChat?: string | undefined;
     /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
      *  Absent when nothing wrote them (a workflow plan named by its workflow). */
     textBy?: string | undefined;
@@ -717,7 +720,7 @@ export class TriggerStore {
       const existed = this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined;
       this._insertRow(params);
       recordContentChat(this.db, 'trigger', params.id, params.contentChat);
-      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.contentChat);
+      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.madeInChat);
     })();
   }
 

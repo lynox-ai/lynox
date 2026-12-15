@@ -245,6 +245,8 @@ export interface TaskCreateParams {
   /** The chats the create comes from (`sourceChatsOf`): a trigger records them as chats that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
   contentChat?: WritingChats;
+  /** The chat the create is made in (`madeInChatOf`); a trigger is marked as made from a chat. */
+  madeInChat?: string | undefined;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
@@ -458,6 +460,7 @@ export class TaskManager {
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
         contentChat: params.contentChat,
+        madeInChat: params.madeInChat,
         textBy: params.textBy,
         textMandateId: params.textMandateId,
       });

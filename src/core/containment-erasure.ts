@@ -15,6 +15,7 @@ import type { ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
+import { ERASED_PLANS } from './erased-plans.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -835,6 +836,20 @@ export class ContainmentErasure {
     return flying.length > 0;
   }
 
+  /**
+   * Before anything is deleted: records the plans whose runs carry what the sinks erase (a plan
+   * they delete, or one that runs a workflow they delete) in `ERASED_PLANS`. From then on the queue
+   * refuses a mail that names one of them, filed or approved, and the sinks remove the ones queued,
+   * by this record. The record only grows; a plan it holds is never released.
+   */
+  private recordErasedPlans(id: string, ids: ContainedSinkIds): void {
+    const { planIds } = containedPlanRows(this.deps.db, ids.threads);
+    const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+    const held = [...new Set([...before, ...planIds])].sort();
+    if (held.length === before.length) return;
+    this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
+  }
+
   /** Records how many plans and workflows a contained chat wrote into the erasure keeps (`plansKept`). Read before the sinks delete. */
   private countKeptPlans(id: string, ids: ContainedSinkIds): void {
     const { kept } = containedPlanRows(this.deps.db, ids.threads);
@@ -881,6 +896,7 @@ export class ContainmentErasure {
     for (const [name, st] of Object.entries(sinks)) if (st.state === 'done' && st.covered !== undefined) covered[name] = st.covered;
     const allCovered = registry.all().every((s) => covers(s, covered[s.name], first));
     if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return { kind: 'done' };
+    this.recordErasedPlans(id, first);
     if (this.awaitApprovals(id, first)) return { kind: 'waiting', step: 'approvals' };
     this.countKeptPlans(id, first);
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {

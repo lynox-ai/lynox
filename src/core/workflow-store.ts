@@ -181,13 +181,16 @@ export class WorkflowStore {
    * trigger keeps its `created_untrusted`. A clean save stores 'none', so a row whose column is
    * NULL was saved before the mark existed (or by a write that knows no chat) and stays NULL
    * until a save brings a mark ({@link readsForeign}).
+   *
+   * `madeInChat` is the chat the workflow is made in (`madeInChatOf`): a save that creates the row
+   * marks it as made from a chat (`created_from_chat`); a later save never does.
    */
-  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
+  upsert(row: WorkflowRow, author: RequestPrincipal | null, ts?: { createdAt?: string | undefined; updatedAt?: string | undefined }, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined, madeInChat?: string | undefined): void {
     this.db.transaction(() => {
       const existed = this.db.prepare('SELECT 1 FROM workflows WHERE id = ?').get(row.id) !== undefined;
       this._upsertRow(row, author, ts, takenIn);
       recordContentChat(this.db, 'workflow', row.id, contentChat);
-      markCreatedFromChat(this.db, 'workflow', row.id, existed, contentChat);
+      markCreatedFromChat(this.db, 'workflow', row.id, existed, madeInChat);
     })();
   }
 
@@ -251,9 +254,9 @@ export class WorkflowStore {
    * pasted text can be edited or dropped by whoever pastes it, so a mark taken from there would
    * protect nothing. A copy that must carry another's mark needs a path on the server.
    */
-  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
+  upsertCopy(row: WorkflowRow, author: RequestPrincipal | null, sourceId: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined, madeInChat?: string | undefined): void {
     this.db.transaction(() => {
-      this.upsert(row, author, undefined, contentChat, takenIn);
+      this.upsert(row, author, undefined, contentChat, takenIn, madeInChat);
       // The copy holds the source's steps, so it keeps what the chat that wrote them had read: a
       // source's mark, and a source saved before the mark existed (NULL) as such.
       const source = this.db.prepare('SELECT created_untrusted FROM workflows WHERE id = ?').get(sourceId) as { created_untrusted: string | null } | undefined;

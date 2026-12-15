@@ -14,6 +14,19 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
 }
 
 /**
+ * The chat a plan or workflow an agent creates is made in: its own chat ({@link chatThreadOf}),
+ * and none within the run of a plan. Such a run writes for the plan, whoever made it, and carries
+ * the plan's chats only along ({@link sourceChatsOf}): a row it creates is the plan's, not a
+ * chat's. Marks the row as made from a chat (`created_from_chat`), which a store connection's
+ * erasure reads (`contained-gap-sinks.ts`).
+ */
+export function madeInChatOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId'>): string | undefined {
+  if (currentRunOfPlan() !== undefined) return undefined;
+  const own = chatThreadOf(agent);
+  return own !== undefined && own !== '' ? own : undefined;
+}
+
+/**
  * The chats a plan or workflow an agent writes comes from (`content-chats.ts`): its chat
  * ({@link chatThreadOf}), and within the run of a plan (`currentRunOfPlan`) every chat whose reader
  * decides whether that plan shows its words (`planReaderChats`). The run's own thread is not the
