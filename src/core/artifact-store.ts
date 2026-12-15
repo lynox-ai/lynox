@@ -13,7 +13,7 @@ import { getLynoxDir } from './config.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
-  closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, rmdirAt, statEntry, unlinkAt, walk, writeFileAt,
+  closeAnchor, ensureSubAnchor, listDir, lstatAt, onAnchorMount, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, rmdirAt, statEntry, unlinkAt, walk, writeFileAt,
   STAGE_PREFIX, WorkspaceAccessError, type WorkspaceAnchor,
 } from './workspace-fd.js';
 import { creatingUmask } from './workspace-rel.js';
@@ -410,9 +410,24 @@ class ArtifactRoot {
     return this.index.some(a => a.id === id);
   }
 
-  /** As {@link has}, and a version file under the id counts too: what a fresh id must not meet. */
+  /**
+   * As {@link has}, and anything under a version name of the id counts too (a file, or a link or
+   * folder a store write would fail on): what a fresh id must not meet.
+   */
   holds(id: string): boolean {
-    return this.has(id) || this.listVersionNumbers(id).length > 0;
+    if (this.has(id)) return true;
+    if (!SAFE_ID.test(id)) return false;
+    const re = new RegExp(`^${id}\\.v\\d+\\.html$`);
+    try {
+      return this.atDir(
+        'versions',
+        anchor => listDir(anchor, 'versions').some(e => re.test(e.name)),
+        () => readdirSync(this.versionsDir()).some(n => re.test(n)),
+      );
+    } catch {
+      // As listVersionNumbers: a versions folder that cannot be listed holds no version here.
+      return false;
+    }
   }
 
   /** The index entry, as stored (with its stamp, in the stamped root). */
@@ -496,18 +511,22 @@ class ArtifactRoot {
   /**
    * Remove a folder below the directory with all it holds, through the store's handle: nothing
    * below it is followed (a link goes as a link), the deepest entries first. A folder on another
-   * mount, or a name that cannot be told exactly, is not reached: the removal fails and names it.
+   * mount (the folder itself or one in it), or a name that cannot be told exactly, is not reached:
+   * the removal fails and names it, before anything is removed. An entry gone meanwhile is passed.
    */
   private removeFolder(rel: string): void {
+    const passGone = (fn: () => void): void => {
+      try { fn(); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    };
     this.atDir(rel, anchor => {
+      if (!onAnchorMount(anchor, rel)) throw new Error(`${rel} is on another mount`);
       const tree = walk(anchor, rel);
       if (tree.mountBoundaries.length > 0) throw new Error(`${rel} holds a folder on another mount: ${tree.mountBoundaries.join(', ')}`);
       const odd = tree.entries.find(e => !e.exactName);
       if (odd !== undefined) throw new Error(`an entry whose name cannot be read exactly is in ${rel}: ${JSON.stringify(odd.rel)}`);
       // Pre-order: reversed, every entry comes before the folder it is in.
       for (const e of [...tree.entries].reverse()) {
-        if (e.type === 'dir') rmdirAt(anchor, `${rel}/${e.rel}`);
-        else unlinkAt(anchor, `${rel}/${e.rel}`);
+        passGone(() => { if (e.type === 'dir') rmdirAt(anchor, `${rel}/${e.rel}`); else unlinkAt(anchor, `${rel}/${e.rel}`); });
       }
       rmdirAt(anchor, rel);
     }, () => rmSync(join(this.dir, rel), { recursive: true }));

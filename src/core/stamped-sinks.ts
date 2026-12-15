@@ -68,16 +68,18 @@ export function artifactsStampedSink(
 
 /**
  * Whether the data store's database may hold stamped collections: it is there and has a stamp
- * record, or it cannot be read to tell.
+ * record, or a drop of stamped collections whose freed pages are not yet wiped (`stamp_scrub_owed`,
+ * {@link DataStore.dropStampedFor}), or it cannot be read to tell.
  */
 function stampsMayBeOnDisk(dbPath: string): boolean {
   if (!present(dbPath)) return false;
   let db: Database.Database | null = null;
   try {
     db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collection_stamps'").get();
-    if (table === undefined) return false;
-    return db.prepare('SELECT 1 FROM collection_stamps LIMIT 1').get() !== undefined;
+    const has = (table: string): boolean =>
+      db!.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined
+      && db!.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get() !== undefined;
+    return has('collection_stamps') || has('stamp_scrub_owed');
   } catch {
     return true;
   } finally {

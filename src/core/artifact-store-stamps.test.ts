@@ -340,6 +340,17 @@ describe('the erasure of a store connection', () => {
     expect(res.sinks[0]).toMatchObject({ name: 'artifacts-stamped', state: 'done', count: 0 });
   });
 
+  it('lets the sinks after it run while the artifact store is not open and nothing stamped is on disk', async () => {
+    const after: string[] = [];
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => null, () => null, onDisk()));
+    r.register({ name: 'after', reads: ['threads'], target: { kind: 'own', store: 'engine' }, erase: () => { after.push('ran'); return 1; } } as never);
+    const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+    expect(res.ok).toBe(true);
+    expect(after).toEqual(['ran']);
+    expect(res.sinks.map((s) => [s.name, s.state])).toEqual([['artifacts-stamped', 'done'], ['after', 'done']]);
+  });
+
   it('fails while run history is not open and its database is there, and removes nothing', async () => {
     const a = save(chat('shop-chat'));
     writeFileSync(HISTORY_DB(), '');
@@ -402,8 +413,10 @@ describe('the stamped directory, against what is outside its index', () => {
     writeFileSync(join(STAMPED_DIR(), 'versions', 'aaaaaaaa.v1.html'), 'left by a save that ended early');
     mkdirSync(join(CLEAN_DIR(), 'versions'), { recursive: true });
     writeFileSync(join(CLEAN_DIR(), 'versions', 'bbbbbbbb.v1.html'), 'left by a save that ended early');
+    // Not a file: a folder under a version name, on which a save's version would fail.
+    mkdirSync(join(STAMPED_DIR(), 'versions', 'eeeeeeee.v1.html'));
     store = open();
-    uuids.push('aaaaaaaa-0000', 'bbbbbbbb-0000', 'cccccccc-0000', 'aaaaaaaa-0000', 'bbbbbbbb-0000', 'dddddddd-0000');
+    uuids.push('aaaaaaaa-0000', 'bbbbbbbb-0000', 'eeeeeeee-0000', 'cccccccc-0000', 'aaaaaaaa-0000', 'bbbbbbbb-0000', 'eeeeeeee-0000', 'dddddddd-0000');
     expect(save(OWNER, { type: 'html', content: '<p>clean</p>' }).id).toBe('cccccccc');
     expect(save(chat('shop-chat')).id).toBe('dddddddd');
     // A save under such an id by a caller is not new either.
@@ -566,7 +579,40 @@ describe('the erasure, against what the stamped directory holds besides its repo
     expect(store.listStamped().map((m) => m.id)).toEqual([a.id]);
   });
 
-  it('fails when the versions folder cannot be listed, and keeps the report it could not finish', async () => {
+  // As root, a folder with no permissions is still listed.
+  const asRoot = process.getuid?.() === 0;
+
+  it('fails when the versions folder is a link even with no report of the erased connection, and removes nothing behind it', async () => {
+    // The only report is the other connection's: the erasure of this one meets the link first in
+    // its passes over what the directory holds besides its reports, not in a report's own files.
+    const kept = save(chat('other-shop-chat'));
+    save(chat('other-shop-chat'), { id: kept.id, content: '# v2' });
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'feed1234.v1.html'), 'not the store\'s');
+    rmSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
+    symlinkSync(outside, join(STAMPED_DIR(), 'versions'));
+    store = open();
+    expect((await eraseX()).ok).toBe(false);
+    expect(readdirSync(outside)).toEqual(['feed1234.v1.html']);
+    expect(store.listStamped().map((m) => m.id)).toEqual([kept.id]);
+  });
+
+  it.skipIf(asRoot)('fails when the versions folder cannot be listed even with no report of the erased connection', async () => {
+    const kept = save(chat('other-shop-chat'));
+    save(chat('other-shop-chat'), { id: kept.id, content: '# v2' });
+    const versions = join(STAMPED_DIR(), 'versions');
+    chmodSync(versions, 0o000);
+    try {
+      store = open();
+      expect((await eraseX()).ok).toBe(false);
+    } finally {
+      chmodSync(versions, 0o755);
+    }
+    expect(readdirSync(versions)).toEqual([`${kept.id}.v1.html`]);
+  });
+
+  it.skipIf(asRoot)('fails when the versions folder cannot be listed, and keeps the report it could not finish', async () => {
     const a = save(chat('shop-chat'));
     save(chat('shop-chat'), { id: a.id, content: '# v2' });
     const versions = join(STAMPED_DIR(), 'versions');

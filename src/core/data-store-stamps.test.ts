@@ -388,6 +388,38 @@ describe('the erasure of a store connection', () => {
     expect((await eraseClosed(join(dir, 'broken.db'))).ok).toBe(false);
   });
 
+  it('fails while a scrub after a drop is owed, and goes on once a later scrub went through', async () => {
+    const path = join(dir, 'datastore.db');
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    // A reader holding a snapshot blocks the checkpoint after the drop: the drop is committed, the
+    // scrub of the freed pages is not.
+    const reader = new Database(path, { readonly: true });
+    reader.prepare('BEGIN').run();
+    reader.prepare('SELECT count(*) FROM ds_collections').get();
+    expect(() => ds.dropStampedFor(X)).toThrow();
+    reader.prepare('COMMIT').run();
+    reader.close();
+    expect(ds.getCollectionInfo('shop_report')).toBeNull();
+    ds.close();
+    // The store does not open again for the next run: no stamp record is left, but the scrub is owed.
+    expect((await eraseClosed(path)).ok).toBe(false);
+    // The store opens again: its run scrubs, and the owed row goes.
+    ds = new DataStore(path);
+    const r = new ContainedSinkRegistry();
+    r.register(datastoreStampedSink(() => ds, () => path));
+    expect((await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS })).ok).toBe(true);
+    // Ordinary writes after it leave a WAL and free pages behind; the erasure still converges.
+    create('clean_kpis', OWNER);
+    insert('clean_kpis', OWNER);
+    ds.dropCollection('clean_kpis', OWNER);
+    create('clean_kpis', OWNER);
+    insert('clean_kpis', OWNER);
+    ds.close();
+    expect((await eraseClosed(path)).sinks[0]).toMatchObject({ name: 'datastore-stamped', state: 'done', count: 0 });
+    ds = new DataStore(path);
+  });
+
   it('goes on while the data store is not open and nothing stamped can be on disk', async () => {
     // No database at all.
     expect((await eraseClosed(join(dir, 'none.db'))).sinks[0]).toMatchObject({ name: 'datastore-stamped', state: 'done', count: 0 });
