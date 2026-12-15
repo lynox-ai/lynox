@@ -17,6 +17,7 @@ import { toWorkspaceRel, workspaceBase } from './workspace-rel.js';
 import { namesSidecarLabel } from './workspace-root.js';
 import { openRead, statEntry, WorkspaceAccessError } from './workspace-fd.js';
 import type { BeforeImage, BulkRejectedValue, PlannedTarget } from './bulk-ledger.js';
+import type { StampReader } from './stamp-read-rule.js';
 
 /** Most targets one plan may carry. */
 export const BULK_MAX_TARGETS = 5000;
@@ -367,12 +368,12 @@ export function planWorkspace(source: readonly SourceRow[], access: WorkspaceAcc
 }
 
 /** A data-store collection a bulk run can address: one single-column unique key, not a subject. */
-export function dataStoreColumns(store: DataStore, collection: string): {
+export function dataStoreColumns(store: DataStore, collection: string, reader: StampReader): {
   info: NonNullable<ReturnType<DataStore['getCollectionInfo']>>;
   keyCol: string;
   colDefs: Map<string, NonNullable<ReturnType<DataStore['getCollectionInfo']>>['columns'][number]>;
 } {
-  const info = store.getCollectionInfo(collection);
+  const info = store.getCollectionInfo(collection, reader);
   if (!info) throw new BulkSourceError('The target collection does not exist.');
   if (!info.uniqueKey || info.uniqueKey.length !== 1) {
     throw new BulkSourceError('The target collection needs a single-column unique key to address its rows.');
@@ -442,8 +443,11 @@ export function planDataStore(
   /** The secret check a refused value passes before it is kept for the owner's page: the one a
    *  judged plan's after-state passes (`detectSecretInContent`). */
   scanSecret: (text: string) => string | null,
+  /** Who reads the target's rows (`stamp-read-rule.ts`): the planning chat, contained for a
+   *  stamped target here. */
+  reader: StampReader,
 ): PlannedTarget[] {
-  const { info, keyCol, colDefs } = dataStoreColumns(store, collection);
+  const { info, keyCol, colDefs } = dataStoreColumns(store, collection, reader);
   const keyDef = colDefs.get(keyCol)!;
   // What a row is known by on the owner's page: its first text column other than the key, in the
   // schema's order. Read only from the row a target already has, which its before-image keeps and
@@ -476,13 +480,13 @@ export function planDataStore(
   const lookups = keyed.filter((k) => k.key !== null);
   for (let i = 0; i < lookups.length; i += BULK_QUERY_PAGE) {
     const batch = lookups.slice(i, i + BULK_QUERY_PAGE).map((k) => k.stored);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: { $in: batch } }, limit: BULK_QUERY_PAGE });
+    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: { $in: batch } }, limit: BULK_QUERY_PAGE, reader });
     for (const r of rows) {
       const clean: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(r)) if (!META_FIELDS.has(k)) clean[k] = v;
       beforeByKey.set(String(r[keyCol]), clean);
     }
-    for (const [k, g] of store.sourceGrantsByKey(collection, keyCol, batch)) grantsByKey.set(k, g);
+    for (const [k, g] of store.sourceGrantsByKey(collection, keyCol, batch, reader)) grantsByKey.set(k, g);
   }
 
   const budget = new ByteBudget();

@@ -3401,7 +3401,7 @@ export class Engine {
    */
   getSubjectFootprint(
     subjectId: string,
-    opts?: { limit?: number | undefined },
+    opts: { limit?: number | undefined; reader: import('./stamp-read-rule.js').StampReader },
   ): import('./subject-footprint-reader.js').SubjectFootprint | null {
     return this._subjectFootprintReader?.getFootprint(subjectId, opts) ?? null;
   }
@@ -3943,8 +3943,8 @@ export class Engine {
   hasCrmData(): boolean {
     if (!this._dataStore) return false;
     try {
-      const contacts = this._dataStore.getCollectionInfo('contacts');
-      const deals = this._dataStore.getCollectionInfo('deals');
+      const contacts = this._dataStore.getCollectionInfo('contacts', { kind: 'headless' });
+      const deals = this._dataStore.getCollectionInfo('deals', { kind: 'headless' });
       return (contacts?.recordCount ?? 0) > 0 || (deals?.recordCount ?? 0) > 0;
     } catch {
       return false;

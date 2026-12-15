@@ -142,7 +142,7 @@ describe('DataStore source stamp', () => {
     });
 
     it('queryRecords leaves both columns out', () => {
-      const { rows } = ds.queryRecords({ collection: 'deals' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals' });
       expect(rows).toHaveLength(1);
       for (const col of SOURCE_COLUMNS) expect(rows[0]).not.toHaveProperty(col);
       expect(rows[0]).toMatchObject({ title: 't', org: 'subj-1' });
@@ -150,21 +150,21 @@ describe('DataStore source stamp', () => {
     });
 
     it('getRecordsForSubject leaves both columns out', () => {
-      const { occurrences } = ds.getRecordsForSubject('subj-1');
+      const { occurrences } = ds.getRecordsForSubject('subj-1', { reader: { kind: 'owner' } });
       expect(occurrences).toHaveLength(1);
       for (const col of SOURCE_COLUMNS) expect(occurrences[0]!.row).not.toHaveProperty(col);
       expect(occurrences[0]!.row).toMatchObject({ title: 't' });
     });
 
     it('listRecordsForExport returns both columns', () => {
-      const rows = ds.listRecordsForExport({ collection: 'deals', limit: 10 });
+      const rows = ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'deals', limit: 10 });
       expect(rows[0]).toMatchObject({ title: 't', _source_grants: '["g-a"]', _source_run_id: 'run-1' });
     });
 
     it('a filter, a sort or an aggregate cannot name a source column', () => {
-      expect(() => ds.queryRecords({ collection: 'deals', filter: { _source_grants: '["g-a"]' } })).toThrow();
-      expect(() => ds.queryRecords({ collection: 'deals', sort: [{ field: '_source_run_id', order: 'asc' }] })).toThrow();
-      expect(() => ds.queryRecords({ collection: 'deals', aggregate: { groupBy: ['_source_grants'], metrics: [{ field: '_id', fn: 'count' }] } })).toThrow();
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals', filter: { _source_grants: '["g-a"]' } })).toThrow();
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals', sort: [{ field: '_source_run_id', order: 'asc' }] })).toThrow();
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deals', aggregate: { groupBy: ['_source_grants'], metrics: [{ field: '_id', fn: 'count' }] } })).toThrow();
       expect(() => ds.deleteRecords({ collection: 'deals', filter: { _source_run_id: 'run-1' } }, { kind: 'owner' })).toThrow();
     });
   });

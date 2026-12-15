@@ -17,7 +17,8 @@ import {
 import { htmlFieldsOfFormName } from '../../core/bulk-html.js';
 import { JUDGE_MAX_HTML, SHOPIFY_CONTEXT_FIELDS, contextFieldsOfListForm, judgeFields, judgesMetafieldsOfListForm, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
 import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
-import { chatThreadOf } from './private-thread.js';
+import { chatThreadOf, stampWriterOf } from './private-thread.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
 import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-names.js';
 import { scanToolResult } from '../../core/output-guard.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
@@ -187,7 +188,7 @@ function queryAllRows(agent: IAgent, collection: string, filter: Record<string, 
   const rows: Record<string, unknown>[] = [];
   let bytes = 0;
   for (let offset = 0; ; offset += BULK_QUERY_PAGE) {
-    const page = store.queryRecords({ collection, filter, limit: BULK_QUERY_PAGE, offset });
+    const page = store.queryRecords({ collection, filter, limit: BULK_QUERY_PAGE, offset, reader: stampWriterOf(agent) });
     for (const r of page.rows) bytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
     if (bytes > BULK_MAX_SOURCE_BYTES) {
       throw new BulkSourceError(`The source is larger than ${String(BULK_MAX_SOURCE_BYTES / 1024 / 1024)} MB.`);
@@ -214,7 +215,7 @@ function sourceGrantsOfRows(agent: IAgent, collection: string, rows: readonly Re
     if (typeof id === 'number' && Number.isInteger(id)) ids.push(id);
     else unknown = true;
   }
-  const grants = store.sourceGrantsOfIds(collection, ids, BULK_QUERY_PAGE);
+  const grants = store.sourceGrantsOfIds(collection, ids, stampWriterOf(agent), BULK_QUERY_PAGE);
   return unknown ? [...new Set([...grants, UNKNOWN_GRANT])].sort() : grants;
 }
 
@@ -232,7 +233,7 @@ function sourceUntrustedOfRows(agent: IAgent, collection: string, rows: readonly
     if (typeof id === 'number' && Number.isInteger(id)) ids.push(id);
     else return true;
   }
-  return store.sourceUntrustedOfIds(collection, ids, BULK_QUERY_PAGE);
+  return store.sourceUntrustedOfIds(collection, ids, stampWriterOf(agent), BULK_QUERY_PAGE);
 }
 
 /**
@@ -800,7 +801,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         if (!store) throw new BulkSourceError('The data store is not available.');
         if (!input.target_collection) throw new BulkSourceError('target_system "data_store" needs target_collection.');
         if (input.judge !== undefined) {
-          const { keyCol, colDefs } = dataStoreColumns(store, input.target_collection);
+          const { keyCol, colDefs } = dataStoreColumns(store, input.target_collection, stampWriterOf(agent));
           judge = normalizeJudgeRule(judgeInput, { idField: keyCol, source: ruleSource });
           for (const f of Object.keys(judge.schema.properties)) {
             const col = colDefs.get(f);
@@ -819,12 +820,12 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           }
           const template = judgeTemplate(judge);
           // A verdict replaces F on an existing row; a row that is not there has nothing to judge.
-          targets = planDataStore(source, store, input.target_collection, detectSecretInContent).map((t): PlannedTarget =>
+          targets = planDataStore(source, store, input.target_collection, detectSecretInContent, stampWriterOf(agent)).map((t): PlannedTarget =>
             // A judged run's refusals keep nothing beyond their reason: its page reads verdicts, not plans.
             'invalid' in t ? { key: t.key, invalid: t.invalid } : t.before.absent ? { key: t.key, invalid: 'not_found' }
               : { key: t.key, before: t.before, after: template, beforeGrants: t.beforeGrants, ...(t.title !== undefined ? { title: t.title } : {}) });
         } else {
-          targets = planDataStore(source, store, input.target_collection, detectSecretInContent);
+          targets = planDataStore(source, store, input.target_collection, detectSecretInContent, stampWriterOf(agent));
         }
         scope = `data_store:${input.target_collection}`;
       } else if (input.target_system === 'http') {
@@ -905,6 +906,9 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       // The cap refuses a planner who is not the owner, or a planning the owner does not watch; its
       // text is fixed and names no run.
       if (err instanceof BulkPreviewCapError) throw new BulkPlanRefusal(`Error: ${err.message}`);
+      // The read rule for stamped data refused a table the run reads: its text is fixed and alone,
+      // never with a form's rules or a host hint.
+      if (err instanceof StampedReadRefused) throw new BulkPlanRefusal(`Error: ${err.message}`);
       // Data-store errors name the collection or filter column the caller passed —
       // the caller's own strings, not a target's content. A failure no branch above foresaw may
       // quote anything, and a thrown refusal skips the scan a returned result gets: scanned here.

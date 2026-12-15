@@ -97,7 +97,7 @@ describe('DataStore source columns on a real engine', () => {
     const ds = dataStoreOf();
     expect(ds.hasCollectionIdColumn()).toBe(true);
     expect(ds.collectionIdOf('legacy')).toMatch(/^dsc_[0-9a-f]{16}$/);
-    const names = ds.listCollections().map(c => c.name);
+    const names = ds.listCollections({ kind: 'owner' }).map(c => c.name);
     expect(names).toEqual(expect.arrayContaining(['contacts', 'deals', 'interactions']));
     for (const n of ['contacts', 'deals', 'interactions']) expect(ds.collectionIdOf(n)).toMatch(/^dsc_[0-9a-f]{16}$/);
   });
@@ -111,7 +111,7 @@ describe('DataStore source columns on a real engine', () => {
     const ds = dataStoreOf();
     ds.createCollection({ name: 'from_chat', scope: { type: 'global', id: '' }, columns: [{ name: 'v', type: 'string' }] }, { kind: 'owner' });
     await dataStoreInsertTool.handler({ collection: 'from_chat', records: [{ v: 'x' }] }, agent);
-    expect(ds.listRecordsForExport({ collection: 'from_chat', limit: 10 })).toEqual([
+    expect(ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'from_chat', limit: 10 })).toEqual([
       expect.objectContaining({ v: 'x', _source_grants: '["g-session"]' }),
     ]);
   });

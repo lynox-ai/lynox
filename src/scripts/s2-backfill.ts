@@ -97,7 +97,7 @@ export function main(): void {
   const subjects = new SubjectStore(engineDb);
 
   const legacyRelations = memoryDb.getRelationCount();
-  const legacyContacts = dataStore.queryRecords({ collection: 'contacts', limit: 1 }).total;
+  const legacyContacts = dataStore.queryRecords({ collection: 'contacts', limit: 1, reader: { kind: 'owner' } }).total;
 
   if (!args.apply) {
     const legacyMappableEntities = countMappableEntities(memoryDb, args.pageSize);

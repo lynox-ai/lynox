@@ -402,7 +402,7 @@ describe('DataStore', () => {
       expect(result.updated).toBe(0);
       expect(result.errors).toHaveLength(0);
 
-      const info = ds.getCollectionInfo('ads');
+      const info = ds.getCollectionInfo('ads', { kind: 'owner' });
       expect(info?.recordCount).toBe(2);
     });
 
@@ -459,7 +459,7 @@ describe('DataStore', () => {
       }, { kind: 'owner' });
       expect(result.inserted).toBe(1);
 
-      const { rows } = ds.queryRecords({ collection: 'ads' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'ads' });
       expect(rows[0]!['clicks']).toBe(42);
     });
 
@@ -471,7 +471,7 @@ describe('DataStore', () => {
       }, { kind: 'owner' });
       expect(result.inserted).toBe(1);
 
-      const { rows } = ds.queryRecords({ collection: 'ads' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'ads' });
       expect(rows[0]!['active']).toBe(1);
     });
 
@@ -494,7 +494,7 @@ describe('DataStore', () => {
       }, { kind: 'owner' });
       expect(result.inserted).toBe(1);
 
-      const { rows } = ds.queryRecords({ collection: 'ads' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'ads' });
       expect(rows[0]!['clicks']).toBeNull();
     });
 
@@ -553,7 +553,7 @@ describe('DataStore', () => {
       expect(result.updated).toBe(1);
       expect(result.inserted).toBe(0);
 
-      const { rows } = ds.queryRecords({ collection: 'metrics' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'metrics' });
       expect(rows).toHaveLength(1);
       expect(rows[0]!['spend']).toBe(150);
     });
@@ -587,13 +587,13 @@ describe('DataStore', () => {
     });
 
     it('returns all records by default', () => {
-      const { rows, total } = ds.queryRecords({ collection: 'orders' });
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'orders' });
       expect(total).toBe(5);
       expect(rows).toHaveLength(5);
     });
 
     it('filters by equality', () => {
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { status: 'paid' },
       });
@@ -602,7 +602,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $gt', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { amount: { $gt: 100 } },
       });
@@ -610,7 +610,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $gte and $lte', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { amount: { $gte: 75, $lte: 200 } },
       });
@@ -618,7 +618,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $in', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { customer: { $in: ['Alice', 'Bob'] } },
       });
@@ -626,7 +626,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $nin', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { customer: { $nin: ['Alice', 'Bob'] } },
       });
@@ -634,7 +634,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $like', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { customer: { $like: '%li%' } },
       });
@@ -647,7 +647,7 @@ describe('DataStore', () => {
         records: [{ customer: 'Frank', amount: 0, status: 'draft' }],
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { region: { $is_null: true } },
       });
@@ -656,7 +656,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $or', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { $or: [{ status: 'pending' }, { amount: { $gt: 200 } }] },
       });
@@ -664,7 +664,7 @@ describe('DataStore', () => {
     });
 
     it('filters with $neq', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { status: { $neq: 'paid' } },
       });
@@ -672,7 +672,7 @@ describe('DataStore', () => {
     });
 
     it('sorts ascending', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         sort: [{ field: 'amount', order: 'asc' }],
       });
@@ -681,7 +681,7 @@ describe('DataStore', () => {
     });
 
     it('sorts descending', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         sort: [{ field: 'amount', order: 'desc' }],
       });
@@ -689,7 +689,7 @@ describe('DataStore', () => {
     });
 
     it('respects limit and offset', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         sort: [{ field: 'amount', order: 'asc' }],
         limit: 2,
@@ -700,7 +700,7 @@ describe('DataStore', () => {
     });
 
     it('caps limit at 500', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         limit: 1000,
       });
@@ -708,28 +708,28 @@ describe('DataStore', () => {
     });
 
     it('rejects unknown column in filter', () => {
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { nonexistent: 'x' },
       })).toThrow('No column named');
     });
 
     it('rejects unknown column in sort', () => {
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         sort: [{ field: 'nonexistent', order: 'asc' }],
       })).toThrow('no such column');
     });
 
     it('rejects unknown operator', () => {
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'orders',
         filter: { amount: { $badop: 5 } },
       })).toThrow('is not recognized');
     });
 
     it('rejects non-existent collection', () => {
-      expect(() => ds.queryRecords({ collection: 'nope' })).toThrow('not found');
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'nope' })).toThrow('not found');
     });
   });
 
@@ -761,7 +761,7 @@ describe('DataStore', () => {
     });
 
     it('aggregates with sum', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           groupBy: ['region'],
@@ -779,7 +779,7 @@ describe('DataStore', () => {
       // Pre-fix this threw `RangeError: Too many parameter values` — the
       // non-grouped branch built the paramless `SELECT 1 as cnt` yet still bound
       // the filter's WHERE params to it.
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         filter: { region: 'EU' },
         aggregate: {
@@ -792,7 +792,7 @@ describe('DataStore', () => {
     });
 
     it('aggregates with avg', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           groupBy: ['region'],
@@ -804,7 +804,7 @@ describe('DataStore', () => {
     });
 
     it('aggregates with count', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           groupBy: ['region'],
@@ -816,7 +816,7 @@ describe('DataStore', () => {
     });
 
     it('aggregates with count_distinct', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           groupBy: ['region'],
@@ -828,7 +828,7 @@ describe('DataStore', () => {
     });
 
     it('aggregates with min and max', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           metrics: [
@@ -843,7 +843,7 @@ describe('DataStore', () => {
     });
 
     it('aggregates with filter', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         filter: { region: 'EU' },
         aggregate: {
@@ -855,7 +855,7 @@ describe('DataStore', () => {
     });
 
     it('sorts aggregated results', () => {
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           groupBy: ['region'],
@@ -867,7 +867,7 @@ describe('DataStore', () => {
     });
 
     it('rejects unknown aggregation function', () => {
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           metrics: [{ field: 'revenue', fn: 'unknown' as never }],
@@ -880,7 +880,7 @@ describe('DataStore', () => {
       // validation it would close the identifier and inject arbitrary SELECT
       // structure. The builder must reject it before it reaches SQLite.
       const injection = 'x") AS y, (SELECT 1';
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: {
           metrics: [{ field: 'revenue', fn: 'sum', alias: injection }],
@@ -888,7 +888,7 @@ describe('DataStore', () => {
       })).toThrow('is not valid');
 
       // The collection is intact — the injection never mutated the DB / schema.
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: { metrics: [{ field: '*', fn: 'count', alias: 'n' }] },
       });
@@ -896,7 +896,7 @@ describe('DataStore', () => {
     });
 
     it('rejects an alias with a bare double-quote', () => {
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: { metrics: [{ field: 'revenue', fn: 'sum', alias: 'a"b' }] },
       })).toThrow('is not valid');
@@ -906,7 +906,7 @@ describe('DataStore', () => {
       // `count` with a non-`*` field is still interpolated raw into `COUNT("...")`.
       // The old guard skipped field validation for every `count`, letting an
       // unknown/injected field through; only `COUNT(*)` may skip a real column.
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sales',
         aggregate: { metrics: [{ field: 'no_such_col', fn: 'count' }] },
       })).toThrow('no such column');
@@ -927,7 +927,7 @@ describe('DataStore', () => {
       const seen: number[] = [];
       let afterId: number | undefined;
       for (;;) {
-        const page = ds.listRecordsForExport({ collection: 'walked', afterId, limit: 500 });
+        const page = ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'walked', afterId, limit: 500 });
         seen.push(...page.map(r => r['k'] as number));
         if (page.length < 500) return seen;
         afterId = page[page.length - 1]!['_id'] as number;
@@ -936,7 +936,7 @@ describe('DataStore', () => {
     };
 
     it('reaches every row past the 500 that queryRecords stops at', () => {
-      expect(ds.queryRecords({ collection: 'walked', limit: 10_000 }).rows, 'precondition: the listing caps').toHaveLength(500);
+      expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'walked', limit: 10_000 }).rows, 'precondition: the listing caps').toHaveLength(500);
       const seen = walk();
       expect(seen).toHaveLength(ROWS);
       expect(new Set(seen).size).toBe(ROWS);
@@ -955,18 +955,18 @@ describe('DataStore', () => {
         ds.insertRecords({ collection: 'walked', records: [{ k: 400 + round, v: 'b' }, { k: ROWS - 10 * round, v: 'b' }], stamp: TEST_STAMP }, { kind: 'owner' });
       });
       expect(round, 'precondition: the walk was written between pages').toBeGreaterThan(0);
-      expect(ds.queryRecords({ collection: 'walked' }).total, 'precondition: the deletes landed').toBe(ROWS - 2 * round);
+      expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'walked' }).total, 'precondition: the deletes landed').toBe(ROWS - 2 * round);
       expect(seen).toHaveLength(ROWS);
       expect(new Set(seen).size).toBe(ROWS);
     });
 
     it('clamps a page to RECORD_EXPORT_PAGE_MAX, and at least one row', () => {
-      expect(ds.listRecordsForExport({ collection: 'walked', limit: 10_000 })).toHaveLength(500);
-      expect(ds.listRecordsForExport({ collection: 'walked', limit: 0 })).toHaveLength(1);
+      expect(ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'walked', limit: 10_000 })).toHaveLength(500);
+      expect(ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'walked', limit: 0 })).toHaveLength(1);
     });
 
     it('throws for a collection that does not exist, rather than reading it as empty', () => {
-      expect(() => ds.listRecordsForExport({ collection: 'nope', limit: 10 })).toThrow(/not found/);
+      expect(() => ds.listRecordsForExport({ reader: { kind: 'owner' }, collection: 'nope', limit: 10 })).toThrow(/not found/);
     });
   });
 
@@ -976,7 +976,7 @@ describe('DataStore', () => {
     const seed = (): Array<{ _id: number; status: string }> => {
       ds.createCollection({ name: 'leads', scope, columns: [{ name: 'status', type: 'string' }] }, { kind: 'owner' });
       ds.insertRecords({ collection: 'leads', records: [{ status: 'open' }, { status: 'lost' }, { status: 'lost' }, { status: 'open' }], stamp: TEST_STAMP }, { kind: 'owner' });
-      return ds.queryRecords({ collection: 'leads' }).rows as Array<{ _id: number; status: string }>;
+      return ds.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows as Array<{ _id: number; status: string }>;
     };
 
     it('names exactly the records it removed, and the count matches', () => {
@@ -985,22 +985,22 @@ describe('DataStore', () => {
       const res = ds.deleteRecordsReturningIds({ collection: 'leads', filter: { status: 'lost' } }, { kind: 'owner' });
       expect([...res.ids].sort((a, b) => a - b)).toEqual(lost);
       expect(res.deleted).toBe(2);
-      const left = (ds.queryRecords({ collection: 'leads' }).rows as Array<{ _id: number }>).map(r => r._id);
+      const left = (ds.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' }).rows as Array<{ _id: number }>).map(r => r._id);
       expect(left.some(id => lost.includes(id))).toBe(false);
       expect(left).toHaveLength(2);
-      expect(ds.getCollectionInfo('leads')?.recordCount).toBe(2);
+      expect(ds.getCollectionInfo('leads', { kind: 'owner' })?.recordCount).toBe(2);
     });
 
     it('names nothing and keeps the count when nothing matches', () => {
       seed();
       expect(ds.deleteRecordsReturningIds({ collection: 'leads', filter: { status: 'won' } }, { kind: 'owner' })).toEqual({ deleted: 0, ids: [] });
-      expect(ds.getCollectionInfo('leads')?.recordCount).toBe(4);
+      expect(ds.getCollectionInfo('leads', { kind: 'owner' })?.recordCount).toBe(4);
     });
 
     it('deleteRecords still answers with the count alone', () => {
       seed();
       expect(ds.deleteRecords({ collection: 'leads', filter: { status: 'open' } }, { kind: 'owner' })).toBe(2);
-      expect(ds.getCollectionInfo('leads')?.recordCount).toBe(2);
+      expect(ds.getCollectionInfo('leads', { kind: 'owner' })?.recordCount).toBe(2);
     });
   });
 
@@ -1009,12 +1009,12 @@ describe('DataStore', () => {
       ds.createCollection({ name: 'a', scope, columns: [{ name: 'x', type: 'string' }] }, { kind: 'owner' });
       ds.createCollection({ name: 'b', scope, columns: [{ name: 'y', type: 'number' }] }, { kind: 'owner' });
 
-      const list = ds.listCollections();
+      const list = ds.listCollections({ kind: 'owner' });
       expect(list).toHaveLength(2);
     });
 
     it('returns null for non-existent collection', () => {
-      expect(ds.getCollectionInfo('nope')).toBeNull();
+      expect(ds.getCollectionInfo('nope', { kind: 'owner' })).toBeNull();
     });
 
     it('returns correct info', () => {
@@ -1026,7 +1026,7 @@ describe('DataStore', () => {
       }, { kind: 'owner' });
       ds.insertRecords({ collection: 'info_test', records: [{ val: 1 }, { val: 2 }], stamp: TEST_STAMP }, { kind: 'owner' });
 
-      const info = ds.getCollectionInfo('info_test');
+      const info = ds.getCollectionInfo('info_test', { kind: 'owner' });
       expect(info?.recordCount).toBe(2);
       expect(info?.uniqueKey).toEqual(['val']);
     });
@@ -1050,7 +1050,7 @@ describe('DataStore', () => {
       ds.insertRecords({ collection: 'evolve2', records: [{ x: 'hello' }], stamp: TEST_STAMP }, { kind: 'owner' });
       ds.alterCollection({ collection: 'evolve2', addColumns: [{ name: 'y', type: 'number' }] }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'evolve2' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'evolve2' });
       expect(rows[0]!['y']).toBeNull();
     });
 
@@ -1076,8 +1076,8 @@ describe('DataStore', () => {
     it('drops existing collection', () => {
       ds.createCollection({ name: 'drop_me', scope, columns: [{ name: 'x', type: 'string' }] }, { kind: 'owner' });
       expect(ds.dropCollection('drop_me', { kind: 'owner' })).toBe(true);
-      expect(ds.getCollectionInfo('drop_me')).toBeNull();
-      expect(ds.listCollections()).toHaveLength(0);
+      expect(ds.getCollectionInfo('drop_me', { kind: 'owner' })).toBeNull();
+      expect(ds.listCollections({ kind: 'owner' })).toHaveLength(0);
     });
 
     it('returns false for non-existent collection', () => {
@@ -1110,17 +1110,17 @@ describe('DataStore', () => {
 
       const dropped = ds.dropEmptyCrmOverlaps([]);
       expect(dropped.sort()).toEqual(['contacts', 'deals']);
-      expect(ds.getCollectionInfo('contacts')).toBeNull();
-      expect(ds.getCollectionInfo('deals')).toBeNull();
+      expect(ds.getCollectionInfo('contacts', { kind: 'owner' })).toBeNull();
+      expect(ds.getCollectionInfo('deals', { kind: 'owner' })).toBeNull();
       // Non-CRM-shaped name must survive even when empty.
-      expect(ds.getCollectionInfo('sales_data')).not.toBeNull();
+      expect(ds.getCollectionInfo('sales_data', { kind: 'owner' })).not.toBeNull();
     });
 
     it('preserves a CRM-shaped collection with data — the user may rely on it', () => {
       ds.createCollection({ name: 'contacts', scope, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
       ds.insertRecords({ collection: 'contacts', records: [{ email: 'alice@example.com' }], stamp: TEST_STAMP }, { kind: 'owner' });
       ds.dropEmptyCrmOverlaps([]);
-      expect(ds.getCollectionInfo('contacts')).not.toBeNull();
+      expect(ds.getCollectionInfo('contacts', { kind: 'owner' })).not.toBeNull();
     });
 
     it('returns empty array when nothing matches', () => {
@@ -1132,8 +1132,8 @@ describe('DataStore', () => {
       ds.createCollection(contactsNow, { kind: 'owner' });
       ds.createCollection(interactionsNow, { kind: 'owner' });
       expect(ds.dropEmptyCrmOverlaps([contactsNow, interactionsNow])).toEqual([]);
-      expect(ds.getCollectionInfo('contacts')).not.toBeNull();
-      expect(ds.getCollectionInfo('interactions')).not.toBeNull();
+      expect(ds.getCollectionInfo('contacts', { kind: 'owner' })).not.toBeNull();
+      expect(ds.getCollectionInfo('interactions', { kind: 'owner' })).not.toBeNull();
     });
 
     it('drops an empty collection that differs from the current shape in one part only', () => {
@@ -1147,7 +1147,7 @@ describe('DataStore', () => {
       for (const [what, stale] of variants) {
         ds.createCollection(stale, { kind: 'owner' });
         expect(ds.dropEmptyCrmOverlaps([contactsNow]), what).toEqual(['contacts']);
-        expect(ds.getCollectionInfo('contacts'), what).toBeNull();
+        expect(ds.getCollectionInfo('contacts', { kind: 'owner' }), what).toBeNull();
       }
     });
 
@@ -1196,7 +1196,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'json_test' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'json_test' });
       const parsed = JSON.parse(rows[0]!['metadata'] as string);
       expect(parsed.tags).toEqual(['a', 'b']);
       expect(parsed.score).toBe(42);
@@ -1225,7 +1225,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'and_test',
         filter: { $and: [{ a: 1 }, { b: 'x' }] },
       });
@@ -1275,7 +1275,7 @@ describe('DataStore', () => {
       ds.createCollection({ name: 'sys_test', scope, columns: [{ name: 'x', type: 'string' }] }, { kind: 'owner' });
       ds.insertRecords({ collection: 'sys_test', records: [{ x: 'a' }, { x: 'b' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'sys_test',
         filter: { _id: 1 },
       });
@@ -1308,7 +1308,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
       expect(rows[0]!['patient']).toBe('subj-1');
       expect(rows[1]!['patient']).toBe('subj-1'); // same name → same subject
       expect(rows[2]!['patient']).toBe('subj-2');
@@ -1336,7 +1336,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'tickets', sort: [{ field: '_id', order: 'asc' }] });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'tickets', sort: [{ field: '_id', order: 'asc' }] });
       expect(rows[0]!['client']).toBeNull();
       expect(rows[1]!['client']).toBeNull();
       // Empty/omitted never reaches the resolver.
@@ -1359,7 +1359,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'orders' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'orders' });
       // Raw name preserved — column still usable without the subject graph.
       expect(rows[0]!['buyer']).toBe('Clara Vogt');
     });
@@ -1382,7 +1382,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'deliverables' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'deliverables' });
       expect(rows[0]!['client']).toBe('subj-1');
     });
 
@@ -1422,8 +1422,8 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const clinic = ds.queryRecords({ collection: 'clinic_appointments' });
-      const agency = ds.queryRecords({ collection: 'agency_deliverables' });
+      const clinic = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'clinic_appointments' });
+      const agency = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'agency_deliverables' });
       expect(typeof clinic.rows[0]!['patient']).toBe('string');
       expect(typeof agency.rows[0]!['client']).toBe('string');
       // Distinct identities (different kind AND name) → distinct ids.
@@ -1450,7 +1450,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'leads' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'leads' });
       expect(rows[0]!['contact']).toBeNull();
     });
 
@@ -1471,7 +1471,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'visits' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'visits' });
       expect(rows[0]!['patient']).toBeNull();
       expect(calls).toHaveLength(0); // whitespace never reaches the resolver
     });
@@ -1495,7 +1495,7 @@ describe('DataStore', () => {
       const second = ds.insertRecords({ collection: 'subscriptions', records: [{ client: 'acme gmbh', plan: 'pro', seats: 9 }], stamp: TEST_STAMP }, { kind: 'owner' });
 
       expect(second.updated).toBe(1);
-      const { rows } = ds.queryRecords({ collection: 'subscriptions' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'subscriptions' });
       expect(rows).toHaveLength(1);
       expect(rows[0]!['client']).toBe('subj-1'); // both resolved to the one subject
       expect(rows[0]!['seats']).toBe(9); // upsert updated the row
@@ -1532,7 +1532,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'Anna Meier' },
         subjectsByName: true,
@@ -1552,9 +1552,9 @@ describe('DataStore', () => {
 
       // Default path (programmatic): stored value is the id, so a name filter
       // matches nothing and the returned cell is the raw id.
-      const byName = ds.queryRecords({ collection: 'appointments', filter: { patient: 'Anna Meier' } });
+      const byName = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', filter: { patient: 'Anna Meier' } });
       expect(byName.total).toBe(0);
-      const all = ds.queryRecords({ collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
+      const all = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', sort: [{ field: '_id', order: 'asc' }] });
       expect(all.rows[0]!['patient']).toBe('subj-1');
     });
 
@@ -1563,7 +1563,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $in: ['Anna Meier', 'Ben Roth'] } },
         subjectsByName: true,
@@ -1578,7 +1578,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'Ghost Name' },
         subjectsByName: true,
@@ -1592,7 +1592,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $neq: 'Anna Meier' } },
         subjectsByName: true,
@@ -1613,7 +1613,7 @@ describe('DataStore', () => {
       const ben = bridge.findAll('Ben Roth', 'person')[0]!;
       shareName('Meier', 'person', [anna, ben]);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $neq: 'Meier' } },
         subjectsByName: true,
@@ -1632,14 +1632,14 @@ describe('DataStore', () => {
       const ben = bridge.findAll('Ben Roth', 'person')[0]!;
       shareName('Meier', 'person', [anna, ben]);
 
-      const eq = ds.queryRecords({
+      const eq = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'Meier' },
         subjectsByName: true,
       });
       expect(eq.rows).toHaveLength(3);            // both patients' rows
 
-      const or = ds.queryRecords({
+      const or = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { $or: [{ patient: 'Meier' }, { note: 'nothing matches this' }] },
         subjectsByName: true,
@@ -1690,7 +1690,7 @@ describe('DataStore', () => {
       }
       expect(counted).toEqual([{ kind: 'person', candidateCount: 2 }]);
       expect(res.inserted).toBe(1);
-      const row = ds.queryRecords({ collection: 'appointments' })
+      const row = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments' })
         .rows.find(r => r['note'] === 'ambiguous patient');
       expect(row).toBeDefined();
       expect(row!['note']).toBe('ambiguous patient');   // the unrelated column survived
@@ -1727,7 +1727,7 @@ describe('DataStore', () => {
         { patient: { $eq: 'Meier', $in: ['Ben Roth'] } },
         { patient: { $in: ['Ben Roth'], $eq: 'Meier' } },
       ]) {
-        const both = ds.queryRecords({ collection: 'appointments', filter, subjectsByName: true });
+        const both = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', filter, subjectsByName: true });
         expect(both.rows, JSON.stringify(filter)).toHaveLength(1);
         expect(both.rows[0]!['patient']).toBe('Ben Roth');
       }
@@ -1743,7 +1743,7 @@ describe('DataStore', () => {
       const ben = bridge.findAll('Ben Roth', 'person')[0]!;
       shareName('Meier', 'person', [anna, ben]);
 
-      const out = ds.queryRecords({
+      const out = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $neq: 'Meier', $nin: ['Ben Roth'] } },
         subjectsByName: true,
@@ -1762,7 +1762,7 @@ describe('DataStore', () => {
       const ben = bridge.findAll('Ben Roth', 'person')[0]!;
       shareName('Meier', 'person', [anna, ben]);
 
-      const out = ds.queryRecords({
+      const out = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $eq: 'Meier', $in: ['Nobody At All'] } },
         subjectsByName: true,
@@ -1790,8 +1790,8 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const linked = ds.queryRecords({ collection: 'tickets', filter: { client: { $is_null: false } }, subjectsByName: true });
-      const unlinked = ds.queryRecords({ collection: 'tickets', filter: { client: { $is_null: true } }, subjectsByName: true });
+      const linked = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'tickets', filter: { client: { $is_null: false } }, subjectsByName: true });
+      const unlinked = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'tickets', filter: { client: { $is_null: true } }, subjectsByName: true });
       expect(linked.rows.map(r => r['title'])).toEqual(['linked']);
       expect(unlinked.rows.map(r => r['title'])).toEqual(['unlinked']);
     });
@@ -1801,9 +1801,9 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      expect(() => ds.queryRecords({ collection: 'appointments', filter: { patient: { $like: 'An%' } }, subjectsByName: true }))
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', filter: { patient: { $like: 'An%' } }, subjectsByName: true }))
         .toThrow(/links to a subject/);
-      expect(() => ds.queryRecords({ collection: 'appointments', filter: { patient: { $gt: 'A' } }, subjectsByName: true }))
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments', filter: { patient: { $gt: 'A' } }, subjectsByName: true }))
         .toThrow(/links to a subject/);
     });
 
@@ -1819,7 +1819,7 @@ describe('DataStore', () => {
       }, { kind: 'owner' });
       ds.insertRecords({ collection: 'orders', records: [{ buyer: 'Anyone' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({ collection: 'orders', subjectsByName: true });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'orders', subjectsByName: true });
       expect(rows[0]!['buyer']).toBe('subj-x');
     });
 
@@ -1834,7 +1834,7 @@ describe('DataStore', () => {
       }, { kind: 'owner' });
       ds.insertRecords({ collection: 'orders', records: [{ buyer: 'Clara Vogt' }, { buyer: 'Dan Ott' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
-      const { rows, total } = ds.queryRecords({ collection: 'orders', filter: { buyer: 'Clara Vogt' }, subjectsByName: true });
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'orders', filter: { buyer: 'Clara Vogt' }, subjectsByName: true });
       expect(total).toBe(1);
       expect(rows[0]!['buyer']).toBe('Clara Vogt');
     });
@@ -1844,7 +1844,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { $or: [{ patient: 'Ben Roth' }, { note: 'first visit' }] },
         subjectsByName: true,
@@ -1859,7 +1859,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { $and: [{ patient: 'Anna Meier' }, { note: 'first visit' }] },
         subjectsByName: true,
@@ -1873,7 +1873,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $nin: ['Anna Meier'] } },
         subjectsByName: true,
@@ -1887,7 +1887,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: { $in: ['Anna Meier', 'Ghost Name'] } },
         subjectsByName: true,
@@ -1904,7 +1904,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         filter: { patient: 'Anna Meier' },
         subjectsByName: true,
@@ -1919,7 +1919,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         sort: [{ field: 'patient', order: 'asc' }],
         subjectsByName: true,
@@ -1931,7 +1931,7 @@ describe('DataStore', () => {
       ds.setSubjectBridge(bridge);
       seedAppointments(ds);
 
-      const { rows, total } = ds.queryRecords({
+      const { rows, total } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         subjectsByName: true,
         aggregate: { groupBy: ['patient'], metrics: [{ field: '*', fn: 'count', alias: 'n' }] },
@@ -1952,7 +1952,7 @@ describe('DataStore', () => {
 
       // Group-by is lifted, but sorting those groups by the subject name is the
       // cross-DB case that can't respect LIMIT/OFFSET → still fenced.
-      expect(() => ds.queryRecords({
+      expect(() => ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         subjectsByName: true,
         aggregate: { groupBy: ['patient'], metrics: [{ field: '*', fn: 'count', alias: 'n' }] },
@@ -2029,7 +2029,7 @@ describe('DataStore', () => {
           { name: 'happened_on', type: 'date', role: 'occurred_at' },
         ],
       }, { kind: 'owner' });
-      const info = ds.getCollectionInfo('events');
+      const info = ds.getCollectionInfo('events', { kind: 'owner' });
       expect(info?.columns.find(c => c.name === 'happened_on')?.role).toBe('occurred_at');
     });
 
@@ -2072,7 +2072,7 @@ describe('DataStore', () => {
         collection: 'evt_pos',
         addColumns: [{ name: 'happened_on', type: 'date', role: 'occurred_at' }],
       }, { kind: 'owner' });
-      const info = ds.getCollectionInfo('evt_pos');
+      const info = ds.getCollectionInfo('evt_pos', { kind: 'owner' });
       expect(info?.columns.find(c => c.name === 'happened_on')?.role).toBe('occurred_at');
     });
 
@@ -2097,7 +2097,7 @@ describe('DataStore', () => {
         stamp: TEST_STAMP,
       }, { kind: 'owner' });
 
-      const { rows } = ds.queryRecords({
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' },
         collection: 'appointments',
         subjectsByName: true,
         aggregate: { groupBy: ['patient', 'note'], metrics: [{ field: '*', fn: 'count', alias: 'n' }] },
@@ -2147,7 +2147,7 @@ describe('DataStore', () => {
         { topic: 'kickoff', org: ACME, met_on: '2026-02-20' },
       ], stamp: TEST_STAMP }, { kind: 'owner' });
 
-      const { occurrences, truncated } = ds.getRecordsForSubject(ACME);
+      const { occurrences, truncated } = ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' } });
       expect(truncated).toBe(false);
       expect(occurrences.map(o => o.occurredAt)).toEqual(['2026-03-15', '2026-02-20', '2026-01-10']);
       expect(occurrences.map(o => o.collection)).toEqual(['invoices', 'meetings', 'invoices']);
@@ -2165,7 +2165,7 @@ describe('DataStore', () => {
         ],
       }, { kind: 'owner' });
       ds.insertRecords({ collection: 'notes', records: [{ body: 'hi', about: ACME }], stamp: TEST_STAMP }, { kind: 'owner' });
-      const { occurrences } = ds.getRecordsForSubject(ACME);
+      const { occurrences } = ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' } });
       expect(occurrences).toHaveLength(1);
       expect(occurrences[0]!.occurredAtIsEventTime).toBe(false);
       // the fallback is the insert timestamp (an ISO string), never null/empty
@@ -2186,7 +2186,7 @@ describe('DataStore', () => {
         { sender: ACME, receiver: ACME, moved_on: '2026-05-05' },   // intra-org — one row
         { sender: ACME, receiver: OTHER, moved_on: '2026-04-04' },
       ], stamp: TEST_STAMP }, { kind: 'owner' });
-      const { occurrences } = ds.getRecordsForSubject(ACME);
+      const { occurrences } = ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' } });
       expect(occurrences).toHaveLength(2); // NOT 3 — the both-columns row is one occurrence
       const both = occurrences.find(o => o.occurredAt === '2026-05-05')!;
       expect(both.matchedColumns.slice().sort()).toEqual(['receiver', 'sender']);
@@ -2201,8 +2201,8 @@ describe('DataStore', () => {
         { name: 'y', type: 'string' }, { name: 'who', type: 'subject', subjectKind: 'person' },
       ] }, { kind: 'owner' });
       ds.insertRecords({ collection: 'linked', records: [{ y: 'b', who: ACME }], stamp: TEST_STAMP }, { kind: 'owner' });
-      expect(ds.getRecordsForSubject(ACME).occurrences).toHaveLength(1);
-      expect(ds.getRecordsForSubject('subj-nobody').occurrences).toHaveLength(0);
+      expect(ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' } }).occurrences).toHaveLength(1);
+      expect(ds.getRecordsForSubject('subj-nobody', { reader: { kind: 'owner' } }).occurrences).toHaveLength(0);
     });
 
     it('caps at limit (newest kept) and reports truncated when more rows exist', () => {
@@ -2214,7 +2214,7 @@ describe('DataStore', () => {
       ds.insertRecords({ collection: 'events', records: Array.from({ length: 5 }, (_, i) => ({
         seq: i, org: ACME, on_date: `2026-01-0${String(i + 1)}`,
       })), stamp: TEST_STAMP }, { kind: 'owner' });
-      const { occurrences, truncated } = ds.getRecordsForSubject(ACME, { limit: 3 });
+      const { occurrences, truncated } = ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' }, limit: 3 });
       expect(occurrences).toHaveLength(3);
       expect(truncated).toBe(true);
       expect(occurrences.map(o => o.occurredAt)).toEqual(['2026-01-05', '2026-01-04', '2026-01-03']);
@@ -2236,7 +2236,7 @@ describe('DataStore', () => {
       ds.insertRecords({ collection: 'cb', records: [
         { org: ACME, d: '2026-01-02' }, { org: ACME, d: '2026-01-04' },
       ], stamp: TEST_STAMP }, { kind: 'owner' });
-      const { occurrences, truncated } = ds.getRecordsForSubject(ACME, { limit: 3 });
+      const { occurrences, truncated } = ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' }, limit: 3 });
       expect(occurrences).toHaveLength(3);
       expect(truncated).toBe(true); // the `out.length > limit` branch, not per-collection
       expect(occurrences.map(o => o.occurredAt)).toEqual(['2026-01-04', '2026-01-03', '2026-01-02']);
@@ -2256,7 +2256,7 @@ describe('DataStore', () => {
         { label: 'empty', client: ACME, happened: '' },              // '' → fallback, NOT epoch-old
         { label: 'absent', client: ACME },                            // null → fallback
       ], stamp: TEST_STAMP }, { kind: 'owner' });
-      const { occurrences } = ds.getRecordsForSubject(ACME);
+      const { occurrences } = ds.getRecordsForSubject(ACME, { reader: { kind: 'owner' } });
       expect(occurrences).toHaveLength(3);
       // the 2020 row is the genuine oldest → sorts LAST; empty/absent get the recent
       // insert timestamp (the SQL NULLIF + JS guard agree), so they are NOT below it.

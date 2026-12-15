@@ -360,7 +360,7 @@ describe('subjects_merge tool (PR-C3)', () => {
     agent.toolContext.dataStore = ds;
     const res = await subjectsMergeTool.handler({ duplicate: 'Ada', canonical: 'Dr. Ada Lovelace' }, agent);
     expect(res).toContain('1 record cell repointed');
-    expect(ds.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(canonId);
+    expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'invoices' }).rows[0]!['client']).toBe(canonId);
     ds.close();
   });
 
