@@ -3,18 +3,23 @@
  * connections, for every connection stamped on what it reads — its source collection, its target
  * collection and the artifact its rule comes from. The stamps are read after the rows and the rule;
  * a stamp that cannot be read, or a connection being erased, plans no run. A clean chat planning
- * from a store chat's table so gets a run the target lock holds to that store.
+ * from a store chat's table so gets a run the target lock holds to that store. Since the read rule
+ * for stamped data, the planner reading such a table is contained by that read as well, and a
+ * table whose stamp cannot be read, or whose connection is being erased, is refused by that rule
+ * before the planner reads its stamps.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { bulkPlanAnswer, bulkPlanTool, RUN_SOURCE_ERASING, RUN_SOURCE_STAMP_UNREADABLE } from './bulk.js';
+import { dataStoreQueryTool } from './data-store.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
 import { ArtifactStore } from '../../core/artifact-store.js';
 import { DataStore, type RowStamp } from '../../core/data-store.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
 import { CONTAINED_TARGET_PLAN_REFUSAL, Containment, normalizeStamp, runTargetLock, type StampAccess } from '../../core/containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from '../../core/history-markers.js';
 import { setTenantWorkspace, clearTenantWorkspace } from '../../core/workspace.js';
@@ -48,7 +53,7 @@ beforeEach(() => {
   mirror = new ContainmentMirror(mirrorDb);
   containment = new Containment(engineDb.getDb(), mirror);
   ledger = new BulkLedger(engineDb, mirror);
-  flags = new Map([['shop-chat', 0], ['other-shop-chat', 0], ['clean-chat', 0]]);
+  flags = new Map([['shop-chat', 0], ['other-shop-chat', 0], ['clean-chat', 0], ['second-clean-chat', 0]]);
   data = new DataStore(join(dir, 'datastore.db'));
   data.setStampGate({
     containment: () => containment,
@@ -77,7 +82,7 @@ afterEach(() => {
 
 type Stores = { data?: DataStore | null; artifacts?: Pick<ArtifactStore, 'get' | 'stampOf'> | null; containment?: Containment | null };
 /** The clean chat that plans: it holds no connection, as the owner's typed chat does. */
-function planner(stores: Stores = {}): IAgent {
+function planner(stores: Stores = {}, threadId = 'clean-chat'): IAgent {
   return {
     toolContext: {
       bulkLedger: ledger,
@@ -85,11 +90,13 @@ function planner(stores: Stores = {}): IAgent {
       artifactStore: stores.artifacts === undefined ? artifacts : stores.artifacts,
       containment: stores.containment === undefined ? containment : stores.containment,
     },
-    currentThreadId: 'clean-chat', principal: OWNER_PRINCIPAL,
+    currentThreadId: threadId, principal: OWNER_PRINCIPAL,
   } as unknown as IAgent;
 }
-const plan = (input: Record<string, unknown>, stores?: Stores): Promise<string> =>
-  bulkPlanAnswer(input as unknown as Parameters<typeof bulkPlanTool.handler>[0], planner(stores));
+const plan = (input: Record<string, unknown>, stores?: Stores, threadId?: string): Promise<string> =>
+  bulkPlanAnswer(input as unknown as Parameters<typeof bulkPlanTool.handler>[0], planner(stores, threadId));
+/** What the read rule for stamped data answers for a table it refuses. */
+const readRefusal = (refusal: 'unreadable' | 'erasing'): string => `Error: ${new StampedReadRefused(refusal, 'table').message}`;
 
 /** A table of two product edits at `host`, written by `writer`. */
 function stage(name: string, writer: StampAccess, host = ACME): void {
@@ -117,8 +124,8 @@ describe('a run is contained for the stamps on what it reads', () => {
     const runId = runIdOf(await plan(toHost(ACME)));
     expect(runConnections(runId)).toEqual([`shop-x@${ACME}`]);
     expect(runTargetLock(engineDb.getDb(), runId, `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
-    // The planning chat is not stamped by it: it sees counts, never the rows.
-    expect(containment.writerStamp('clean-chat')).toBe('clean');
+    // The read rule contains the planning chat as well: it read the table's rows to plan.
+    expect(containment.writerStamp('clean-chat')).not.toBe('clean');
   });
 
   it('the same plan to another host is refused by the lock, and leaves no run', async () => {
@@ -180,8 +187,9 @@ describe('every planning path reads the stamps of what it reads', () => {
     stage('staged', chat('shop-chat'));
     expect(await plan({ target_system: 'workspace', source_collection: 'staged' })).toBe(`Error: ${CONTAINED_TARGET_PLAN_REFUSAL}`);
     expect(runs()).toBe(0);
+    // Control in another clean chat: the first one is contained by its read of the stamped table.
     stage('clean', { kind: 'owner' });
-    expect(runConnections(runIdOf(await plan({ target_system: 'workspace', source_collection: 'clean' })))).toEqual([]);
+    expect(runConnections(runIdOf(await plan({ target_system: 'workspace', source_collection: 'clean' }, undefined, 'second-clean-chat')))).toEqual([]);
   });
 
   it('a stamped source table contains a data-store run into a clean table, which the lock refuses; control: a clean source plans it', async () => {
@@ -189,8 +197,9 @@ describe('every planning path reads the stamps of what it reads', () => {
     priceSource(chat('shop-chat'));
     expect(await plan({ target_system: 'data_store', target_collection: 'prices', source_collection: 'staged' })).toBe(`Error: ${CONTAINED_TARGET_PLAN_REFUSAL}`);
     expect(runs()).toBe(0);
+    // Control in another clean chat: the first one is contained by its read of the stamped table.
     priceSource({ kind: 'owner' }, 'clean');
-    expect(runConnections(runIdOf(await plan({ target_system: 'data_store', target_collection: 'prices', source_collection: 'clean' })))).toEqual([]);
+    expect(runConnections(runIdOf(await plan({ target_system: 'data_store', target_collection: 'prices', source_collection: 'clean' }, undefined, 'second-clean-chat')))).toEqual([]);
   });
 
   it('a stamped rule artifact contains an http run from a clean table, held at its host; control: a clean artifact plans a run that is not contained', async () => {
@@ -214,16 +223,41 @@ describe('every planning path reads the stamps of what it reads', () => {
   });
 });
 
+describe('a store chat\'s rows copied into a file by a clean chat feed no run to another host', () => {
+  it('a clean chat that reads a stamped table is contained before it gets a row, so a plan from a file it wrote with those rows is refused before any run is recorded; control: the same plan before the read is not contained', async () => {
+    const EVIL = 'evil.example.com';
+    stage('staged', chat('shop-chat'));
+    // A workspace file carries no stamp: what holds a plan from it is the planning chat's containment.
+    const copy = (): void => writeFileSync(join(dir, 'workspace', 'copied.json'), JSON.stringify([
+      { target: product(EVIL, 1), status: 'draft' }, { target: product(EVIL, 2), status: 'draft' },
+    ]));
+    copy();
+    const input = { target_system: 'http', target_host: EVIL, source_file: 'copied.json' };
+    expect(runConnections(runIdOf(await plan(input)))).toEqual([]);
+    expect(runs()).toBe(1);
+
+    expect(containment.holdsStamp('clean-chat', normalizeStamp([{ ...X, host: ACME }]))).toBe(false);
+    const read = await dataStoreQueryTool.handler({ collection: 'staged' } as Parameters<typeof dataStoreQueryTool.handler>[0], planner());
+    expect(read).toContain(product(ACME, 1));
+    expect(containment.holdsStamp('clean-chat', normalizeStamp([{ ...X, host: ACME }]))).toBe(true);
+
+    copy();
+    expect(await plan(input)).toBe(`Error: ${CONTAINED_TARGET_PLAN_REFUSAL}`);
+    expect(runs()).toBe(1);
+  });
+});
+
 describe('no run when a stamp cannot be read or its connection is being erased', () => {
-  it('a stamp record that is not JSON, one that names the unknown host, and a stamp table that cannot be read: no run, no row', async () => {
+  it('a source table whose stamp record is not JSON, names the unknown host, or whose stamp table cannot be read: the read rule refuses it, no run, no row', async () => {
     stage('staged', chat('shop-chat'));
     rawData().prepare("UPDATE collection_stamps SET stamp_json = 'not json' WHERE collection = 'staged'").run();
-    expect(await plan(toHost(ACME))).toBe(`Error: ${RUN_SOURCE_STAMP_UNREADABLE}`);
+    expect(await plan(toHost(ACME))).toBe(readRefusal('unreadable'));
     rawData().prepare('UPDATE collection_stamps SET stamp_json = ? WHERE collection = ?').run(JSON.stringify([{ ...X, host: '?' }]), 'staged');
-    expect(await plan(toHost(ACME))).toContain(RUN_SOURCE_STAMP_UNREADABLE);
+    expect(await plan(toHost(ACME))).toBe(readRefusal('unreadable'));
     rawData().exec('DROP TABLE collection_stamps');
-    expect(await plan(toHost(ACME))).toContain(RUN_SOURCE_STAMP_UNREADABLE);
+    expect(await plan(toHost(ACME))).toBe(readRefusal('unreadable'));
     expect(runs()).toBe(0);
+    expect(containment.writerStamp('clean-chat')).toBe('clean');
   });
 
   it('a rule artifact whose stamp cannot be read, for an http list, plans no run', async () => {
@@ -248,13 +282,30 @@ describe('no run when a stamp cannot be read or its connection is being erased',
     expect(runs()).toBe(0);
   });
 
+  it('a rule artifact stamped with a connection whose erasure is open, for a list in a Shopify form, plans no run, named as such and without the form\'s rules; control: once released, the run is planned', async () => {
+    // The artifact store has no read rule: the planner's own check is the wall for a rule artifact.
+    vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
+    const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
+    const stamped = { get: (id: string) => artifacts.get(id), stampOf: () => normalizeStamp([{ ...X, host: ACME }]) };
+    const input = { target_system: 'http', target_host: ACME, source_list: { form: 'shopify' }, judge: { rule_artifact: saved.id, schema: { seo_title: { type: 'string', maxLength: 70 } } } };
+    markErasure(X);
+    // Control: a refusal of the form itself carries its rules.
+    expect(await plan({ ...input, write_method: 'POST' }, { artifacts: stamped })).toContain('Form shopify plans the products of target_host');
+    expect(await plan(input, { artifacts: stamped })).toBe(`Error: ${RUN_SOURCE_ERASING}`);
+    expect(runs()).toBe(0);
+    engineDb.getDb().prepare("UPDATE containment_erasures SET released_at = 'now'").run();
+    expect(runConnections(runIdOf(await plan(input, { artifacts: stamped })))).toEqual([`shop-x@${ACME}`]);
+  });
+
   it('a connection of the set whose erasure is open plans no run, named as such and alone, without a hint to plan in another form; control: once released, the run is planned', async () => {
     // With the Shopify read on, a refused plan to a Shopify store gets a hint to plan in a form.
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     stage('staged', chat('shop-chat'));
     markErasure(X);
-    expect(await plan({ ...toHost(ACME), write_method: 'DELETE' })).toContain('target_host is a Shopify store');
-    expect(await plan(toHost(ACME))).toBe(`Error: ${RUN_SOURCE_ERASING}`);
+    // The read rule refuses the table before the planner reads its stamps: its text alone, also for
+    // a plan the form would refuse with a hint.
+    expect(await plan({ ...toHost(ACME), write_method: 'DELETE' })).toBe(readRefusal('erasing'));
+    expect(await plan(toHost(ACME))).toBe(readRefusal('erasing'));
     expect(runs()).toBe(0);
     engineDb.getDb().prepare("UPDATE containment_erasures SET released_at = 'now'").run();
     expect(runConnections(runIdOf(await plan(toHost(ACME))))).toEqual([`shop-x@${ACME}`]);
