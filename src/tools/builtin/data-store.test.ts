@@ -124,9 +124,14 @@ describe('DataStore tools', () => {
         columns: [{ name: 'y', type: 'number' }],
       }, mockAgent);
 
-      // A run without a chat is not told that the name exists: a stamped table answers it alike.
+      // A run without a chat is not told that the name exists (a stamped table answers it alike),
+      // but it is pointed at the table it can list, so a second run writes there, not to a copy.
       expect(result).toContain('Error');
-      expect(result).toContain('Choose another name');
+      expect(result).toContain('If the list of tables shows one with this name, write to it');
+      expect(await dataStoreListTool.handler({}, mockAgent)).toContain('dupe');
+      expect(await dataStoreInsertTool.handler({ collection: 'dupe', records: [{ x: 'second run' }] }, mockAgent)).not.toContain('Error');
+      expect(ds.listCollections({ kind: 'owner' }).map((c) => c.name)).toEqual(['dupe']);
+      expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'dupe' }).rows.map((r) => r['x'])).toEqual(['second run']);
     });
 
     it('returns unavailable when store is null', async () => {

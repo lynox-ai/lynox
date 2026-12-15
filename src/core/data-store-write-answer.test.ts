@@ -159,6 +159,16 @@ describe('the erasure of a connection and a stamp record without its collection 
     expect(records()).toEqual([]);
   });
 
+  it('holds its name: no table is made under it, and the answer is the one for a taken name', () => {
+    orphan('lost_y', 'shop-y');
+    const create = (writer: StampAccess) => () => ds.createCollection({ name: 'lost_y', scope: SCOPE, columns: COLS, uniqueKey: ['sku'] }, writer);
+    expect(outcome(create(HEADLESS))).toBe(outcome(() => ds.createCollection({ name: 'clean_list', scope: SCOPE, columns: COLS, uniqueKey: ['sku'] }, HEADLESS)));
+    expect(outcome(create(OWNER))).toBe(JSON.stringify({ refused: 'other', text: 'A table named "lost_y" already exists.' }));
+    expect(outcome(create(chat('shop-chat')))).toBe(JSON.stringify({ refused: 'other', text: 'A table named "lost_y" already exists.' }));
+    expect(ds.getCollectionInfo('lost_y', OWNER)).toBeNull();
+    expect(records()).toEqual(['lost_y', 'shop_report']);
+  });
+
   it('keeps the record, and with it the stamp of its table, when it names another connection', () => {
     orphan('lost_y', 'shop-y');
     expect(ds.dropStampedFor(X)).toBe(1);

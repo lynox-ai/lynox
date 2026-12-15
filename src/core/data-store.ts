@@ -712,7 +712,10 @@ export class DataStore {
     }
 
     // Check if collection already exists
-    const existingCol = this.db.prepare('SELECT name FROM ds_collections WHERE name = ?').get(name);
+    // A stamp record without its collection row (a damaged or restored file) holds the name too: a
+    // table made under it would carry that stamp, or fail on it.
+    const existingCol = this.db.prepare('SELECT name FROM ds_collections WHERE name = ?').get(name)
+      ?? this.db.prepare('SELECT collection FROM collection_stamps WHERE collection = ?').get(name);
     if (existingCol) {
       // A writer without a chat does not see stamped tables in a list; the answer for a taken
       // name is the same whether the table is stamped or not, and does not say it exists.
