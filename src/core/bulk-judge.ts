@@ -754,7 +754,9 @@ function translationTextRefusalOf(
 const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>> = Object.freeze({
   new_link: 'translation_new_mark', new_email: 'translation_new_mark', new_phone: 'translation_new_mark',
   character_reference: 'translation_new_mark', seo_link: 'translation_new_mark', seo_address: 'translation_new_mark',
-  new_script: 'translation_foreign_char', foreign_character: 'translation_foreign_char',
+  // A script scheme (`javascript:`, `data:text/html`) is a link the source does not state, not a character.
+  new_script: 'translation_new_mark',
+  foreign_character: 'translation_foreign_char',
   new_number: 'translation_new_number',
   seo_markup: 'translation_markup',
   too_long: 'translation_too_long',

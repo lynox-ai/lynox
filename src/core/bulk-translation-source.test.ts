@@ -29,6 +29,10 @@ describe('a translation checked against its source', () => {
     }
   });
 
+  it('refuses a script scheme the source does not state as the link it is, not as a character', () => {
+    expect(reason({ tr_meta_description: 'Huile d\'olive pressée à froid de Crète. javascript:void(0)' }, { tr_meta_description: 'Kaltgepresstes Olivenöl aus Kreta.' }, { tr_meta_description: null })).toBe('translation_new_mark');
+  });
+
   it('refuses a letter of another script that looks like a Latin one', () => {
     expect(reason({ tr_title: `Huil${String.fromCodePoint(0x435)} d'olive` }, { tr_title: 'Olivenöl' })).toBe('translation_foreign_char');
   });
