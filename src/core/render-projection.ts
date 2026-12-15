@@ -302,6 +302,20 @@ const UNTRUSTED_DATA_RE =
 const INNER_WARNING_RE =
   /^⚠ WARNING: This content contains text that resembles prompt injection[^\n]*\.\n/;
 
+// One attached file as the chat route stores it in the user's message (http-api.ts,
+// `wrapUntrustedData(…, 'file_upload')`): the envelope, the warning line when the scan flagged
+// the content, then `[File: <name>]` or `[Image: <name>]` and whatever the route put after it.
+// The whole block must match, so a block of another source, or text around one, is not read as
+// a file.
+const UPLOAD_BLOCK_RE =
+  /^<untrusted_data source="file_upload">\n(?:⚠ WARNING: This content contains text that resembles prompt injection[^\n]*\n)?\[(?:File|Image): ([^\n]*?)\](?: — [^\n]*)?(?:\n[\s\S]*)?\n<\/untrusted_data>$/;
+
+/** The file's name when `text` is one attached-file block, else null. */
+function uploadNameOf(text: string): string | null {
+  const m = UPLOAD_BLOCK_RE.exec(text);
+  return m === null ? null : m[1]!;
+}
+
 /**
  * Strip server-injected safety wrappers from tool-result text. The wrappers
  * are defense-in-depth for the model's context; they should not bleed into
@@ -497,10 +511,22 @@ export function projectMessages(
         continue;
       }
 
-      const text = typeof content === 'string'
-        ? content
-        : Array.isArray(content)
-          ? extractTextFromBlocks(content)
+      // In the chat's view an attached file shows as its name, on the line the chat writes when
+      // the message is sent (`\n📎 a.csv, b.png`), not as its content: the stored message keeps
+      // each file as a block of its own, before the words, for the model. The raw view keeps them.
+      const uploads: string[] = [];
+      const shown = mergeTurns && Array.isArray(content)
+        ? content.filter((b) => {
+            const name = b.type === 'text' && typeof b.text === 'string' ? uploadNameOf(b.text) : null;
+            if (name === null) return true;
+            uploads.push(name);
+            return false;
+          })
+        : content;
+      const text = typeof shown === 'string'
+        ? shown
+        : Array.isArray(shown)
+          ? extractTextFromBlocks(shown)
           : '';
       // The agent's own "please continue" turn: the model reads it, the user
       // never wrote it. The answer before and after it renders as one turn.
@@ -514,7 +540,7 @@ export function projectMessages(
       out.push({
         seq: r.seq,
         role: 'user',
-        content: text,
+        content: uploads.length > 0 ? `${text}\n📎 ${uploads.join(', ')}` : text,
         ...(typeof r.client_key === 'string' ? { client_key: r.client_key } : {}),
         created_at: r.created_at,
       });
