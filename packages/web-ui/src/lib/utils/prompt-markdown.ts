@@ -360,18 +360,18 @@ const unseenMark = (mark: string): string => `<span class="${VALUE_MARK_CLASS}">
  * quoted value shows as written, its escapes kept as hidden text (`pieceParts`). Inside a piece a
  * hyphen stays with the character after it (`gluedHtml`).
  */
-function boxedPieces(value: string, quoted: boolean): string {
+function boxedPieces(value: string, quoted: boolean, escape: (text: string) => string = escapeHtml): string {
 	return valueBoxRuns(value)
-		.map((run) => (run.kind === 'space' ? escapeHtml(run.text) : run.pieces
-			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : gluedHtml(p.text))).join('') + VALUE_PIECE_CLOSE)
+		.map((run) => (run.kind === 'space' ? escape(run.text) : run.pieces
+			.map((piece) => VALUE_PIECE_OPEN + pieceParts(piece, quoted).map((p) => (p.hidden ? unseenMark(p.text) : gluedHtml(p.text, escape))).join('') + VALUE_PIECE_CLOSE)
 			.join('<wbr>')))
 		.join('');
 }
 
 /** `text` escaped, each hyphen with the character after it in one element that does not wrap, as
  *  `HyphenGlue` draws it: no line of a value ends right after a hyphen. */
-function gluedHtml(text: string): string {
-	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escapeHtml(part.text)}</span>` : escapeHtml(part.text))).join('');
+function gluedHtml(text: string, escape: (text: string) => string = escapeHtml): string {
+	return hyphenGlued(text).map((part) => (part.glued ? `<span data-hyphen-glued class="whitespace-nowrap">${escape(part.text)}</span>` : escape(part.text))).join('');
 }
 
 /** A value's box with the closing punctuation the frame puts right after it (`part`, markup): the
@@ -477,6 +477,26 @@ function escapeValueText(value: string, lone: boolean): string {
 }
 
 /**
+ * The box of a value in the degraded rendering. It sets its own white space: the `<pre>` around it
+ * keeps line breaks and runs of spaces (`break-spaces`), and a box that inherited that would let a
+ * value put a forged line such as `**Host:** …` on a line of its own, laid out like the frame's.
+ * With `whitespace-normal` the browser collapses line feeds, tabs and runs of spaces itself.
+ */
+const FALLBACK_BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+
+/** The breaks CSS does not collapse under `whitespace-normal`: form feed and vertical tab are not
+ *  white space to CSS, and the line and paragraph separators and NEL each end a line wherever they
+ *  stand. They become a space. */
+const UNCOLLAPSED_BREAKS = /[\f\v\u0085\u2028\u2029]/g;
+
+/** `text` with every `&` escaped too, entities included: the parser then yields exactly `text`, as a
+ *  text node would. `escapeHtml` keeps an existing entity, which a value could use to have the parser
+ *  make a line break (`&#10;`) where the raw text has none. */
+function escapeLiteral(text: string): string {
+	return text.replace(/[&<>"']/g, (char) => ESCAPE_CHARS[char] ?? char);
+}
+
+/**
  * The degraded rendering: no markdown is parsed at all, so nothing a value
  * carries can become markup.
  *
@@ -501,10 +521,6 @@ function escapeValueText(value: string, lone: boolean): string {
  * carrying U+E000 — an attacker-controlled mail subject, say — would emit a raw
  * private-use code point into the DOM.
  */
-/** Every character that can end a line in a `<pre>`: line feed, carriage return, form feed,
- *  vertical tab, and the line and paragraph separators. */
-const VALUE_LINE_BREAKS = /[\n\r\f\v\u2028\u2029]/g;
-
 function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 	// A value that IS the whole question is its prose, as on the segments path: no frame to set it
 	// apart from, so no box.
@@ -515,12 +531,10 @@ function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 			// The boxes go in AFTER layer 2, as on the segments path: its allowlist carries neither `bdi`
 			// nor `span` nor `class`, so a box passed through it would be stripped in the browser and the
 			// value would stand bare in the `<pre>`. The box is built from our own literals around escaped
-			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: on escaped text, which holds
-			// no `<`, the layer-2 call returns its input unchanged.
-			// The `<pre>` keeps line breaks, and the box inherits that: a value's own line break would put
-			// a forged line such as `**Host:** …` on a line of its own, laid out like the frame's. So a
-			// boxed value stands on one line, as on the segments path (`escapeValueText`).
-			if (s.kind === 'value' && !lone) return VALUE_BOX_OPEN + boxedPieces(text.replace(VALUE_LINE_BREAKS, ' '), false) + VALUE_BOX_CLOSE;
+			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: escaped text holds no `<`, so
+			// the layer-2 call gives back the same text and no markup.
+			// A boxed value stands on one line and as literal text (`FALLBACK_BOX_OPEN`, `escapeLiteral`).
+			if (s.kind === 'value' && !lone) return FALLBACK_BOX_OPEN + boxedPieces(text.replace(UNCOLLAPSED_BREAKS, ' '), false, escapeLiteral) + VALUE_BOX_CLOSE;
 			return sanitizePromptHtml(escapeHtml(text));
 		})
 		.join('');

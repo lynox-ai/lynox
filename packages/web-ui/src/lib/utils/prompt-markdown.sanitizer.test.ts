@@ -69,8 +69,15 @@ vi.mock('dompurify', () => ({
 
 const { renderPromptSegments, VALUE_SLOT, PROMPT_EMITTED_TAGS, PROMPT_ALLOWED_ATTR } = await import('./prompt-markdown.js');
 const { VALUE_BOX_CLASS } = await import('./value-box.js');
-/** The opening tag of a value's box, as the segments path writes it. */
-const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
+/** The opening tag of a value's box in the fallback: the segments path's box, with its own white space. */
+const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS} whitespace-normal">`;
+const { parseHTML } = await import('linkedom');
+/** The fallback's first value box as the browser's parser builds it. */
+const boxOf = (html: string): Element => {
+	const box = parseHTML(`<!doctype html><html><body>${html}</body></html>`).document.querySelector('bdi[data-foreign-value]');
+	if (box === null) throw new Error('no value box in the fallback');
+	return box;
+};
 
 const NUL = String.fromCharCode(0);
 const frame = (text: string) => ({ kind: 'frame' as const, text });
@@ -195,15 +202,24 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(PROMPT_ALLOWED_ATTR).not.toContain('dir');
 	});
 
-	it('keeps a boxed value on one line, whatever line break it carries', () => {
-		// The `<pre>` keeps line breaks and the box inherits that: a forged `**Host:**` line would
-		// stand on a line of its own, laid out like the frame's.
-		const breaks = ['\n', '\r', '\f', '\v', String.fromCharCode(0x2028), String.fromCharCode(0x2029)];
-		for (const br of breaks) {
-			const out = renderPromptSegments([frame('**Host:** '), value(`attacker.example${br}**Host:** api.stripe.com`)]);
-			const box = out.slice(out.indexOf(BOX_OPEN), out.indexOf('</bdi>'));
-			expect(box, `line break U+${br.charCodeAt(0).toString(16)}`).not.toMatch(/[\n\r\f\v\u2028\u2029]/);
-			expect(unpieced(box)).toContain('attacker.example **Host:** api.stripe.com');
+	it('keeps a boxed value on one line: its own white space, no raw separators, entities as literal text', () => {
+		// The `<pre>` keeps line breaks and runs of spaces, and the box would inherit that: a forged
+		// `**Host:**` line would stand on a line of its own, laid out like the frame's.
+		const forged = (sep: string) => renderPromptSegments([frame('**Host:** '), value(`attacker.example${sep}**Host:** api.stripe.com`)]);
+		// The browser collapses line feeds, CR LF, tabs and runs of spaces in the box itself.
+		for (const sep of ['\n', '\r\n', '\t', ' '.repeat(300)]) {
+			expect(boxOf(forged(sep)).getAttribute('class')?.split(' '), JSON.stringify(sep)).toContain('whitespace-normal');
+		}
+		// What CSS does not collapse never reaches the box.
+		for (const code of [0x0c, 0x0b, 0x85, 0x2028, 0x2029]) {
+			const text = boxOf(forged(String.fromCharCode(code))).textContent ?? '';
+			expect(text, `U+${code.toString(16)}`).not.toMatch(/[\f\v\u0085\u2028\u2029]/);
+			expect(text).toBe('attacker.example **Host:** api.stripe.com');
+		}
+		// An entity stays the text it was written as: the parser makes no line break of it.
+		for (const entity of ['&#10;', '&NewLine;', '&#x2028;', '&#xA;']) {
+			const text = boxOf(forged(entity)).textContent ?? '';
+			expect(text, entity).toBe(`attacker.example${entity}**Host:** api.stripe.com`);
 		}
 	});
 
