@@ -12422,7 +12422,7 @@ export class LynoxHTTPApi {
       const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         artifact: (id) => {
-          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
+          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id, this._stampReaderOf(req)));
           return artifactTitles.get(id);
         },
         subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
@@ -12984,10 +12984,11 @@ export class LynoxHTTPApi {
     }, ownerOnly('take back a merge')));
 
     // ── Artifacts ──
-    this.addStatic('user', 'GET /api/artifacts', async (_req, res) => {
+    this.addStatic('user', 'GET /api/artifacts', async (req, res) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      jsonResponse(res, 200, { artifacts: store.list() });
+      // Stamped reports are listed to the owner alone (`stamp-read-rule.ts`).
+      jsonResponse(res, 200, { artifacts: store.list(this._stampReaderOf(req)) });
     }, free('re-syncs the artifact index with the files on disk before listing'));
 
     this.addStatic('user', 'POST /api/artifacts', async (_req, res, _params, body) => {
@@ -13045,10 +13046,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 201, artifact);
     }, ownerOnly('save an artifact'));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/artifacts/:id', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/artifacts/:id', async (req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const artifact = store.get(params['id']!);
+      // A stamped report is the owner's alone over HTTP; anyone else gets the answer a missing id
+      // gets, so no request tells which ids are stamped.
+      const artifact = store.get(params['id']!, this._stampReaderOf(req));
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
       // An artifact no chat made reads its links from the run with no chat that saved its current
       // version with its current text, as run history noted it (`recordArtifactRun`), only those its
@@ -13071,7 +13074,7 @@ export class LynoxHTTPApi {
     this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const deleted = store.delete(params['id']!);
+      const deleted = store.delete(params['id']!, { kind: 'owner' });
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
       // The notes of which run saved which version go with the artifact.
       try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }

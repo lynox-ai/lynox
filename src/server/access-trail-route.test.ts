@@ -289,7 +289,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner-v2.md');
       expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller-Brunner');
       // Gone: deleted, its file removed behind the index's back, the entry purged — the row stays, without a name.
-      artifacts.delete(art.id);
+      artifacts.delete(art.id, { kind: 'owner' });
       rmSync(artifacts.pathFor(kept.id), { force: true });
       subjectNames.delete('sub-anna');
       page = await byTarget();
