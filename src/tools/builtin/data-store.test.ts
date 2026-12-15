@@ -124,8 +124,9 @@ describe('DataStore tools', () => {
         columns: [{ name: 'y', type: 'number' }],
       }, mockAgent);
 
+      // A run without a chat is not told that the name exists: a stamped table answers it alike.
       expect(result).toContain('Error');
-      expect(result).toContain('already exists');
+      expect(result).toContain('Choose another name');
     });
 
     it('returns unavailable when store is null', async () => {
