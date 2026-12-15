@@ -1,7 +1,8 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { containsEvictionMarker } from '../../core/artifact-eviction.js';
-import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId } from '../../core/artifact-store.js';
+import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId, type ArtifactStore } from '../../core/artifact-store.js';
 import { artifactRefusal } from './fs.js';
+import { singleLine } from '../../core/prompt-value.js';
 import { chatThreadOf, stampWriterOf } from './private-thread.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 
@@ -37,22 +38,47 @@ function saveRefusal(err: ArtifactFileRefusedError): string {
  * The same refusal met by artifact_restore. The content to keep is the version, which the model
  * does not hold: it reads it at its path and saves it as a new artifact (ux U-138 b).
  */
-function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: number, versionPath: string | null): string {
+function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: number, versionPath: string): string {
   const cause = err.reason === 'link'
     ? `${err.path}: a link on the way to the file is not followed`
     : `${err.path} has more than one name (a hard link); artifact_restore does not write such a file, so`;
-  // A stamped report's versions lie where no file tool reads: there is nothing to read them with.
-  if (versionPath === null) {
-    const why = err.reason === 'link'
-      ? `${err.path}: a link on the way to the file is not followed.`
-      : `${err.path} has more than one name (a hard link), and artifact_restore does not write such a file.`;
-    return `${why} Nothing was restored, and the report is unchanged. ` +
-      `Tell the user, by the report's title, that it could not be restored to version ${version}.`;
-  }
   return `${cause}${err.reason === 'link' ? ';' : ''} nothing was restored, and artifact ${id} is unchanged. ` +
     `Tell the user that artifact ${id} could not be restored to v${version}, and that you are keeping v${version} as a new artifact instead. ` +
     `Read v${version} with read_file at ${versionPath}, then call artifact_save without an id, with that content: passing ${id} would write to the same file. ` +
     `In your reply, name the new artifact as the one that holds v${version}.`;
+}
+
+/** The longest title a refusal quotes back to the model. */
+const REFUSAL_TITLE_MAX = 120;
+
+/**
+ * The same refusal for a stamped report (U-717). Its file and versions lie where no file tool
+ * reads, so it names no path and offers no copy. It names the report by its title, which a later
+ * chat cannot look up: the title is the model's or the user's own text, so it is put on one line
+ * and cut before it goes back to the model.
+ */
+function stampedRestoreRefusal(err: ArtifactFileRefusedError, version: number, title: string | undefined): string {
+  const why = err.reason === 'link'
+    ? 'A link on the way to the report\'s file is not followed.'
+    : 'The report\'s file has more than one name (a hard link), and artifact_restore does not write such a file.';
+  const line = title === undefined ? '' : singleLine(title).trim();
+  const shown = line.length > REFUSAL_TITLE_MAX ? `${line.slice(0, REFUSAL_TITLE_MAX)}…` : line;
+  const tell = shown === ''
+    ? `Tell the user that the report could not be restored to version ${version}.`
+    : `Tell the user that the report "${shown}" could not be restored to version ${version}.`;
+  return `${why} Nothing was restored, and the report is unchanged. ${tell}`;
+}
+
+/**
+ * A stamped report's title for {@link stampedRestoreRefusal}, from the index only (the file is what
+ * was just refused), or undefined when it cannot be read.
+ */
+function stampedTitle(store: ArtifactStore, id: string): string | undefined {
+  try {
+    return store.listStamped().find((m) => m.id === id)?.title;
+  } catch {
+    return undefined;
+  }
 }
 
 export const artifactSaveTool: ToolEntry<ArtifactSaveInput> = {
@@ -300,8 +326,10 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
       }, (w) => w.run('restore', () => store.restore(input.id, input.version, stampWriterOf(agent)), ifNonNull));
     } catch (err) {
       if (err instanceof ArtifactFileRefusedError) {
-        const versionPath = store.stampOf(input.id) === null ? store.versionPathFor(input.id, input.version) : null;
-        throw new Error(restoreRefusal(err, input.id, input.version, versionPath), { cause: err });
+        const message = store.stampOf(input.id) === null
+          ? restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version))
+          : stampedRestoreRefusal(err, input.version, stampedTitle(store, input.id));
+        throw new Error(message, { cause: err });
       }
       if (err instanceof ArtifactVersionRefusedError) {
         return `v${String(input.version)} of artifact ${input.id} is a link or has more than one name, so it was not read; nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`;
