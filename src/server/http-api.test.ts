@@ -12243,7 +12243,7 @@ describe('LynoxHTTPApi', () => {
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual(footprint);
         expect(captured[0]![0]).toBe('s1');
-        expect(captured[0]![1]).toEqual({ limit: 10 });
+        expect(captured[0]![1]).toEqual({ limit: 10, reader: { kind: 'owner' } });
       });
     });
 
@@ -12271,8 +12271,8 @@ describe('LynoxHTTPApi', () => {
       }, async () => {
         await jsonFetch('/api/subjects/s1/footprint?limit=500');
         await jsonFetch('/api/subjects/s1/footprint?limit=abc');
-        expect(captured[0]![1]).toEqual({ limit: 200 }); // over-cap clamped
-        expect(captured[1]![1]).toEqual({ limit: 50 });   // NaN → default
+        expect(captured[0]![1]).toEqual({ limit: 200, reader: { kind: 'owner' } }); // over-cap clamped
+        expect(captured[1]![1]).toEqual({ limit: 50, reader: { kind: 'owner' } });   // NaN → default
       });
     });
 
@@ -24798,7 +24798,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'broken') throw new Error('disk I/O error');
           return (p as { afterId?: number }).afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null };
       };
       const huge = await exportWith<DsBody>({ getDataStore: () => dsOf(['small', 'huge']) });
       expect(huge.datastore_may_be_incomplete, 'a collection cut at the budget').toBe(true);
@@ -24826,7 +24826,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'contacts' || p.collection === 'deals') return again(p);
           return p.afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null };
       };
       const full = await exportWith<Body>({ getCRM: () => crmOf(BUDGET - 1, 0), getDataStore: dsWith() });
       expect(full.datastore['user_rows'], 'the user collection still fits').toHaveLength(1);
