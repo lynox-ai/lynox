@@ -46,7 +46,7 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatIsContained, containedCallRefusal } from './containment.js';
+import { chatIsContained, containedCallRefusal, type ContainedRefusal } from './containment.js';
 import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
@@ -5893,6 +5893,19 @@ export class Agent implements IAgent {
     return { origin: passed };
   }
 
+  /** Why a contained chat may not make this call, read from the record now; null when it may. */
+  private _containedRefusalOf(tc: BetaToolUseBlock, entry: ToolEntry | undefined): ContainedRefusal | null {
+    return chatIsContained(this) && !this._isStepFailTool(entry) ? containedCallRefusal(tc.name, tc.input) : null;
+  }
+
+  /** The answer to a call a contained chat may not make, streamed with its reason so the chat's view can offer the way out under it. */
+  private async _refuseContained(tc: BetaToolUseBlock, refusal: ContainedRefusal): Promise<BetaToolResultBlockParam> {
+    if (this.onStream) {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: refusal.reason });
+    }
+    return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
+  }
+
   private async _executeOneInner(tc: BetaToolUseBlock): Promise<BetaToolResultBlockParam> {
     // Defense-in-depth: even if a prompt-injected tool_use block names an
     // excluded tool, refuse here. The LLM-facing tool list already strips
@@ -5924,19 +5937,10 @@ export class Agent implements IAgent {
     // changes once, on the first call after the chat becomes contained.
     // The step's own fail_step (by identity) is exempt: it ends its own step and reaches nothing,
     // and refusing it would let a contained step that cannot do its task end `completed`.
-    const containedRefusal = chatIsContained(this) && !this._isStepFailTool(lockEntry) ? containedCallRefusal(tc.name, tc.input) : null;
-    if (containedRefusal !== null) {
-      // Streamed with its reason, so the chat's view can offer the way out under it.
-      if (this.onStream) {
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: containedRefusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: containedRefusal.reason });
-      }
-      return {
-        type: 'tool_result',
-        tool_use_id: tc.id,
-        content: annotateNonRetryable(containedRefusal.text),
-        is_error: true,
-      };
-    }
+    // Asked once more right before the handler (below), since the chat can become contained
+    // while this call waits for an answer.
+    const containedRefusal = this._containedRefusalOf(tc, lockEntry);
+    if (containedRefusal !== null) return this._refuseContained(tc, containedRefusal);
 
     // DK.1 (H4): record the dispatched tool name so a `remember` write later this turn can
     // derive `sourceUntrusted` from the capability denylist (over-marking is the SAFE
@@ -6316,6 +6320,13 @@ export class Agent implements IAgent {
         is_error: true,
       };
     }
+
+    // The chat may have become contained since dispatch: a call of the same turn, a child agent
+    // or a workflow step of this chat can contain it while this call waits for an answer above.
+    // Asked again here, after the last wait: from here to the handler nothing awaits, so the
+    // handler starts under the answer read now.
+    const containedNow = this._containedRefusalOf(tc, lockEntry);
+    if (containedNow !== null) return this._refuseContained(tc, containedNow);
 
     // Saved for the review after every gate above, so a write that is refused or denied leaves
     // nothing in it, and what is saved is the file as it was just before this write, not before
