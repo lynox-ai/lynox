@@ -31,6 +31,10 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { listReadContract, SHOPIFY_TRANSLATION_LIST_FORM, type BulkListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
+import { contextFieldsOfListForm, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { runBulkJudge } from './bulk-judge.js';
+import type { callForStructuredJson } from './llm-helper.js';
+import type Anthropic from '@anthropic-ai/sdk';
 import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -443,3 +447,47 @@ describe('applying a translation run, and taking it back', () => {
   });
 });
 
+describe('a judged translation run', () => {
+  const rule = normalizeJudgeRule(
+    { rule: 'Translate the title into French.', schema: { tr_title: { type: 'string', maxLength: 255 } } },
+    { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM) },
+  );
+
+  /** Listed, read, and judged with a model that answers `title` for every target. */
+  async function judgedWith(title: string): Promise<string> {
+    fill();
+    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(rule), locale: 'fr' };
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: rule });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const started = ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 });
+    if (!started.ok) throw new Error(started.reason);
+    const call = (async () => ({ data: { keep: false, after: { tr_title: title } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' })) as unknown as typeof callForStructuredJson;
+    await runBulkJudge(id, {
+      ledger,
+      readTargets: () => runBulkPreview(id, deps()),
+      resolveModel: (tier) => ({ tier, modelId: 'claude-haiku-4-5', client: {} as Anthropic }),
+      gate: async () => ({ runId: 'gate', blockedReason: null }),
+      report: () => {},
+      bookSpend: () => undefined, settleSpend: () => {},
+      budgetAllows: () => true,
+      scanSecret: () => null,
+      maskVault: (t) => t,
+      call,
+    });
+    return id;
+  }
+  const titles = (id: string) => decoded(id).filter((r) => r.key.endsWith('/title')).map((r) => [r.key, r.change, r.error]);
+
+  it('takes a verdict that states nothing the text it translates does not', async () => {
+    const id = await judgedWith('Huile');
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'update', null]]);
+  });
+
+  it('leaves out a verdict that states a number the text it translates does not', async () => {
+    const id = await judgedWith('Huile 750 ml');
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'invalid', 'translation_new_number'], [`${product(20)}#fr/title`, 'invalid', 'translation_new_number']]);
+  });
+});
