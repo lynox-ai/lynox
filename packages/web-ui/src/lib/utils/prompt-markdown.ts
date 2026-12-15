@@ -507,14 +507,17 @@ function escapeLiteral(text: string): string {
  * api.stripe.com` — so the forged label reads MORE like a label than the real
  * one. And because this path fires for every prompt at once when a parser eats
  * the slot, that would disable the release's anti-spoofing property fleet-wide
- * rather than in one prompt. So each value next to a frame goes in the box the
- * segments path draws (`VALUE_BOX_OPEN`, `boxedPieces`): still text nodes, still
- * incapable of opening a construct, and visibly not frame. A bare `<code>` was
+ * rather than in one prompt. So each value next to a frame goes in a box like the
+ * one the segments path draws (`FALLBACK_BOX_OPEN`, `boxedPieces`): still text
+ * nodes, still incapable of opening a construct, and visibly not frame. A bare `<code>` was
  * not enough: the question box has no rule for `code`, and `pre` and `code`
  * share one monospace font, so the value looked like frame. What the fallback
  * does not take over from the segments path: a quoted value shows its escapes
  * (`quoted` is false, so no escape can read as a closing mark), the frame's
- * marks stay outside the box, and no closing punctuation joins it.
+ * marks stay outside the box, and no closing punctuation joins it. Two things
+ * differ on purpose: the box sets its own white space (`whitespace-normal`)
+ * instead of the `<pre>`'s, and an entity in a value shows as written
+ * (`escapeLiteral`), so neither can put part of a value on a line of its own.
  *
  * The slot is stripped here too. `plainTextPrompt` receives the ORIGINAL
  * segments, not the cleaned values from the caller, so without this a value

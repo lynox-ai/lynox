@@ -178,10 +178,10 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Host:');
 	});
 
-	it('marks a value with the same box as the segments path, not with a bare code element', () => {
+	it('marks a value with the segments path\'s box (with its own white space), not with a bare code element', () => {
 		// The question box has no rule for `code`, and `pre` and `code` share one monospace font: a
 		// value in a bare `<code>` looked exactly like the frame around it. The box is the mark the
-		// regular path draws, so the fallback must carry the same one.
+		// regular path draws, so the fallback carries it too, with its own white space.
 		const out = renderPromptSegments([frame('Send to '), value('ops@example.com'), frame(' now?')]);
 		expect(out).toContain('<pre>');
 		expect(out).not.toContain('<code>');
@@ -206,9 +206,11 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// The `<pre>` keeps line breaks and runs of spaces, and the box would inherit that: a forged
 		// `**Host:**` line would stand on a line of its own, laid out like the frame's.
 		const forged = (sep: string) => renderPromptSegments([frame('**Host:** '), value(`attacker.example${sep}**Host:** api.stripe.com`)]);
-		// The browser collapses line feeds, CR LF, tabs and runs of spaces in the box itself.
-		for (const sep of ['\n', '\r\n', '\t', ' '.repeat(300)]) {
-			expect(boxOf(forged(sep)).getAttribute('class')?.split(' '), JSON.stringify(sep)).toContain('whitespace-normal');
+		// Line feeds, tabs and runs of spaces reach the box as they are; the box's own white space
+		// makes the browser collapse them (linkedom has no layout, so the class is what can be checked).
+		expect(boxOf(forged('\n')).getAttribute('class')?.split(' ')).toContain('whitespace-normal');
+		for (const sep of ['\n', '\t', ' '.repeat(300)]) {
+			expect(boxOf(forged(sep)).textContent, JSON.stringify(sep)).toBe(`attacker.example${sep}**Host:** api.stripe.com`);
 		}
 		// What CSS does not collapse never reaches the box.
 		for (const code of [0x0c, 0x0b, 0x85, 0x2028, 0x2029]) {
