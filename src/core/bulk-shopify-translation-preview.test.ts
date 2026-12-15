@@ -355,6 +355,9 @@ describe('applying a translation run, and taking it back', () => {
     expect(french(20)).toEqual({});
     expect(mutations().filter((m) => m.query.includes('translationsRemove'))).toHaveLength(1);
     expect(ledger.getStatus(undo)).toMatchObject({ haltReason: null, applied: 2, failed: 0, conflicts: 0 });
+    // Booked as found gone; its send may have landed, so it does not count as found as planned.
+    const rows = engineDb.getDb().prepare('SELECT target_key, result FROM bulk_targets WHERE run_id = ?').all(undo) as { target_key: string; result: string }[];
+    expect(Object.fromEntries(rows.map((r) => [engineDb.dec(r.target_key), engineDb.dec(r.result)]))).toEqual({ [`${product(10)}#fr/title`]: 'written', [`${product(20)}#fr/title`]: 'already' });
   });
 
   it('takes a text someone changed just before its register as a conflict, not a failure', async () => {

@@ -12,7 +12,7 @@ import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
 import { seoFieldsOfListForm } from './seo-text.js';
 import { htmlFieldsOfListForm } from './bulk-html.js';
-import { externalWriter, type ExternalClient, type ExternalRead } from './bulk-external.js';
+import { externalWriter, graphqlWriteAnswer, type ExternalClient, type ExternalRead } from './bulk-external.js';
 import { BulkWriteConflict } from './bulk-apply.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
 import { contractGrants, withShopifyApply, withShopifyRead } from '../tools/permission-guard.js';
@@ -129,6 +129,8 @@ describe('the apply of a translation run', () => {
     const R = `${P1}#fr/meta_title`;
     const LOCALES = { shopLocales: [{ locale: 'de', primary: true, published: true }, { locale: 'fr', primary: false, published: true }] };
     const ok = (value: unknown): ExternalRead => ({ kind: 'ok', value });
+    const DIGEST_NOT_CURRENT: ExternalRead = { kind: 'refused', digestNotCurrent: true };
+    const NOTHING_REMOVED: ExternalRead = { kind: 'graphql_error', nothingRemoved: true };
     const resource = (content: unknown[], translations: unknown[] = []): ExternalRead => ok({ translatableResource: { resourceId: P1, translatableContent: content, translations } });
     const frMeta = { key: 'meta_title', value: 'Titre SEO', locale: 'fr', outdated: false };
     const ioAnswering = (written: ExternalRead | ExternalRead[], reread: ExternalRead) => {
@@ -141,7 +143,7 @@ describe('the apply of a translation run', () => {
     };
 
     it('takes a refused register as a conflict only when a read again finds the text moved on from the digest sent', async () => {
-      const { io, rereads, graphqlRead } = ioAnswering({ kind: 'refused' }, resource([{ key: 'title', digest: D2 }]));
+      const { io, rereads, graphqlRead } = ioAnswering(DIGEST_NOT_CURRENT, resource([{ key: 'title', digest: D2 }]));
       expect(await io.write(T1, { tr_title: 'Titre' })).toEqual({ kind: 'stale' });
       expect(rereads()).toHaveLength(1);
       expect(graphqlRead).toHaveBeenCalledWith(ENDPOINT, { form: 'shopify_translation_read', gid: P1, locale: 'fr' });
@@ -155,14 +157,15 @@ describe('the apply of a translation run', () => {
       ['the read again has no clear answer', { kind: 'graphql_error' } as ExternalRead],
       ['the read again is refused', { kind: 'refused' } as ExternalRead],
     ])('keeps a refused register a refusal when %s', async (_what, reread) => {
-      const { io, rereads } = ioAnswering({ kind: 'refused' }, reread);
-      expect(await io.write(T1, { tr_title: 'Titre' })).toEqual({ kind: 'refused' });
+      const { io, rereads } = ioAnswering(DIGEST_NOT_CURRENT, reread);
+      expect(await io.write(T1, { tr_title: 'Titre' })).toEqual(DIGEST_NOT_CURRENT);
       expect(rereads()).toHaveLength(1);
     });
 
     it.each([
       ['taken', ok({}), ok({})],
       ['without a clear answer', { kind: 'graphql_error' } as ExternalRead, { kind: 'graphql_error' }],
+      ['refused for another cause', { kind: 'refused' } as ExternalRead, { kind: 'refused' }],
     ])('reads nothing again after a register the store has %s', async (_what, written, expected) => {
       const { io, rereads } = ioAnswering(written, resource([{ key: 'title', digest: D2 }]));
       expect(await io.write(T1, { tr_title: 'Titre' })).toEqual(expected);
@@ -173,7 +176,7 @@ describe('the apply of a translation run', () => {
       ['no translation at all', resource([{ key: 'meta_title', digest: D1 }])],
       ['only a translation of another text', resource([{ key: 'meta_title', digest: D1 }, { key: 'title', digest: D2 }], [{ key: 'title', value: 'Titre', locale: 'fr', outdated: false }])],
     ])('takes a removal that removed nothing as done, already gone, when a read again finds the product with %s', async (_what, reread) => {
-      const { io, rereads } = ioAnswering({ kind: 'graphql_error' }, reread);
+      const { io, rereads } = ioAnswering(NOTHING_REMOVED, reread);
       expect(await io.write(R, { tr_meta_title: null })).toEqual({ kind: 'ok', value: null });
       expect(rereads()).toHaveLength(1);
       expect(io.foundRemoved(R)).toBe(true);
@@ -188,8 +191,8 @@ describe('the apply of a translation run', () => {
       ['the read again has no clear answer', { kind: 'graphql_error' } as ExternalRead],
       ['the read again is refused', { kind: 'refused' } as ExternalRead],
     ])('keeps a removal that removed nothing without a clear answer when %s', async (_what, reread) => {
-      const { io, rereads } = ioAnswering({ kind: 'graphql_error' }, reread);
-      expect(await io.write(R, { tr_meta_title: null })).toEqual({ kind: 'graphql_error' });
+      const { io, rereads } = ioAnswering(NOTHING_REMOVED, reread);
+      expect(await io.write(R, { tr_meta_title: null })).toEqual(NOTHING_REMOVED);
       expect(rereads()).toHaveLength(1);
       expect(io.foundRemoved(R)).toBe(false);
     });
@@ -197,6 +200,7 @@ describe('the apply of a translation run', () => {
     it.each([
       ['refused (a product that is gone)', { kind: 'refused' } as ExternalRead],
       ['taken', ok({})],
+      ['answered without a clear answer of another kind', { kind: 'graphql_error' } as ExternalRead],
     ])('reads nothing again after a removal the store has %s', async (_what, written) => {
       const { io, rereads } = ioAnswering(written, resource([{ key: 'meta_title', digest: D1 }]));
       expect(await io.write(R, { tr_meta_title: null })).toEqual(written);
@@ -204,8 +208,19 @@ describe('the apply of a translation run', () => {
       expect(io.foundRemoved(R)).toBe(false);
     });
 
+    it.each([
+      ['a register', T1, { tr_title: 'Titre' }, DIGEST_NOT_CURRENT],
+      ['a removal', R, { tr_meta_title: null }, NOTHING_REMOVED],
+    ])('halts on a read again that halts any read, after %s', async (_what, key, value, written) => {
+      for (const halt of [{ kind: 'unauthorized' }, { kind: 'reconnect', why: 'ended' }, { kind: 'not_granted' }] as ExternalRead[]) {
+        const { io } = ioAnswering(written, halt);
+        expect(await io.write(key, value)).toEqual(halt);
+        expect(io.foundRemoved(key)).toBe(false);
+      }
+    });
+
     it('forgets a removal found done once the target is written again, a write it refuses included', async () => {
-      const { io } = ioAnswering([{ kind: 'graphql_error' }, ok({}), { kind: 'graphql_error' }], resource([{ key: 'meta_title', digest: D1 }]));
+      const { io } = ioAnswering([NOTHING_REMOVED, ok({}), NOTHING_REMOVED], resource([{ key: 'meta_title', digest: D1 }]));
       await io.write(R, { tr_meta_title: null });
       expect(io.foundRemoved(R)).toBe(true);
       await io.write(R, { tr_meta_title: null });
@@ -217,13 +232,40 @@ describe('the apply of a translation run', () => {
     });
 
     it('reaches the writer: a removal found done is booked as already, a moved text as a conflict', async () => {
-      const removing = ioAnswering({ kind: 'graphql_error' }, resource([{ key: 'meta_title', digest: D1 }]));
+      const removing = ioAnswering(NOTHING_REMOVED, resource([{ key: 'meta_title', digest: D1 }]));
       const w = externalWriter({} as ExternalClient, { sleep: async () => {}, io: removing.io, digestsOf: removing.io.digestsOf, foundRemoved: removing.io.foundRemoved });
       expect(await w.write(R, { absent: false, value: { tr_meta_title: null } }, () => {}, () => {})).toMatchObject({ result: 'already' });
-      const registering = ioAnswering({ kind: 'refused' }, resource([{ key: 'title', digest: D2 }]));
+      const registering = ioAnswering(DIGEST_NOT_CURRENT, resource([{ key: 'title', digest: D2 }]));
       const v = externalWriter({} as ExternalClient, { sleep: async () => {}, io: registering.io, digestsOf: registering.io.digestsOf, foundRemoved: registering.io.foundRemoved });
       await expect(v.write(T1, { absent: false, value: { tr_title: 'Titre' } }, () => {}, () => {})).rejects.toBeInstanceOf(BulkWriteConflict);
     });
+  });
+});
+
+describe('the store\'s answer to a translation write, as measured 2026-12-15', () => {
+  const answer = (data: unknown): ExternalRead => graphqlWriteAnswer({ kind: 'ok', value: data });
+  const error = (code: string): unknown => ({ field: ['translations', '0', 'x'], message: 'm', code });
+
+  it('marks a register refused for a digest that is not current, and only that', () => {
+    expect(answer({ translationsRegister: { translations: [], userErrors: [error('INVALID_TRANSLATABLE_CONTENT')] } })).toEqual({ kind: 'refused', digestNotCurrent: true });
+    for (const data of [
+      { translationsRegister: { translations: [], userErrors: [error('INVALID_TRANSLATABLE_CONTENT'), error('FAILS_RESOURCE_VALIDATION')] } },
+      { translationsRegister: { translations: [], userErrors: [error('INVALID_LOCALE_FOR_SHOP')] } },
+      { translationsRegister: { translations: null, userErrors: [error('RESOURCE_NOT_FOUND')] } },
+      { translationsRegister: { translations: [], userErrors: [{ message: 'no code' }] } },
+      { productUpdate: { product: null, userErrors: [error('INVALID_TRANSLATABLE_CONTENT')] } },
+    ]) expect(answer(data), JSON.stringify(data)).toEqual({ kind: 'refused' });
+  });
+
+  it('marks a removal answered with nothing at all, and only that', () => {
+    expect(answer({ translationsRemove: { translations: null, userErrors: [] } })).toEqual({ kind: 'graphql_error', nothingRemoved: true });
+    for (const data of [
+      { translationsRemove: { translations: [], userErrors: [] } },
+      { translationsRemove: { userErrors: [] , other: null } },
+      { translationsRemove: { translations: null, userErrors: [], other: 1 } },
+      { metafieldsDelete: { deletedMetafields: null, userErrors: [] } },
+    ]) expect(answer(data), JSON.stringify(data)).toEqual({ kind: 'graphql_error' });
+    expect(answer({ translationsRemove: { translations: null, userErrors: [error('RESOURCE_NOT_FOUND')] } })).toEqual({ kind: 'refused' });
   });
 });
 
