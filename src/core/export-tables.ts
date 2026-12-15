@@ -222,13 +222,14 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
 
 /**
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
- * Carried are the registry and every `ds_<name>` table whose `<name>` has a registry row; a
- * `ds_*` table without its row is an inconsistency the export refuses to guess at. The tables in
- * `name` are the store's own bookkeeping, named with why they are not carried. A table with a row
- * in `collection_stamps` (stamped, or a stamp that cannot be read) is not carried, and neither is
- * its registry row. They are counted in one `not_included` entry with `stamped` as why, since a
- * name can come from what its chat read; one of lynox's own CRM tables (`classifyStamp`) is named,
- * with `corrupt`.
+ * The stamp is read first: a `ds_<name>` table with a row in `collection_stamps` (stamped, or a
+ * stamp that cannot be read) is not carried, and neither is its registry row, whether or not that
+ * row is there. Such tables are counted in one `not_included` entry, with `stamped` as why for one
+ * and `stampedMany` for more, since a name can come from what its chat read; one of lynox's own
+ * CRM tables (`classifyStamp`) is named, with `corrupt`. Of the rest, carried are the registry and
+ * every `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
+ * inconsistency the export refuses to guess at. The tables in `name` are the store's own
+ * bookkeeping, named with why they are not carried.
  */
 export const DATASTORE_EXPORT = {
   registry: 'ds_collections',
