@@ -304,7 +304,8 @@ async function exportStore(
       // data, `stamp-read-rule.ts`): it goes with its store connection, and an export would outlast it.
       // Classified as the store does (`classifyStamp`): a CRM table with a stamp row is `corrupt`
       // and named with its own reason. Its rows are the owner's to read in lynox; the erasure of a
-      // store connection still drops it like any table it cannot rule out (`dropStampedFor`).
+      // store connection drops it when its stamp is unreadable or names that connection, as for any
+      // table (`dropStampedFor`).
       const stamped = new Map<string, 'stamped' | 'corrupt'>();
       if (names.includes('collection_stamps')) {
         for (const r of db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>) {
