@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { WorkerLoop } from './worker-loop.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
-import { BULK_NOTICES, bulkPushTitle } from './bulk-notices.js';
+import { BULK_NOTICES, bulkHaltForModel, bulkHaltOwnerOnly, bulkPushTitle } from './bulk-notices.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import type { Engine } from './engine.js';
 import type { NotificationMessage, NotificationRouter } from './notification-router.js';
 import type { TriggerRecord } from '../types/index.js';
 import { noteMemberConnection, runCollectingMemberNotes } from './member-connection-notes.js';
+import { HAND_TEST_EFFECTS } from './hand-run-door.js';
 
 // A halted bulk run's end goes to three readers: the run's history, which a mandate reads too;
 // the owner's devices; and the devices of every live grant, whoever planned the run (a mandate
@@ -196,4 +197,46 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
       ['all_mandates', undefined, WORKER_NOTICES.de.runEndForMandates('failed')],
     ]);
   });
+
+  // An owner-only halt's cause: the stored reason and every sentence of its notice in both
+  // languages and both steps, less the sentences its fixed sentence shares with it.
+  const causeOf = (reason: string): string[] => {
+    const fixed = (['de', 'en'] as const).map((lang) => bulkHaltForModel(reason, 'history', lang) ?? '').join(' ');
+    const sentences = (['de', 'en'] as const).flatMap((lang) => (['apply', 'judge'] as const)
+      .flatMap((phase) => BULK_NOTICES[lang].halted(phase, reason).split(/(?<=\.) /)));
+    return [reason, ...sentences].filter((part) => part.length > 0 && !fixed.includes(part));
+  };
+
+  it('records and tells every grant an owner-only halt in its fixed sentence, for every stored reason, also when the summary words it otherwise; the owner\'s push keeps the cause', () => {
+    const ownerOnly = bulkHaltOwnerOnly();
+    expect(ownerOnly.has(R.targetCollectionChanged)).toBe(true);
+    for (const reason of Object.values(R)) {
+      if (!ownerOnly.has(reason)) continue;
+      const fixed = bulkHaltForModel(reason, 'history', 'de')!;
+      const cause = causeOf(reason);
+      expect(cause.length, reason).toBeGreaterThan(0);
+      for (const summary of [`${BULK_NOTICES.de.halted('apply', reason)}${COUNTS}`, `${BULK_NOTICES.de.halted('judge', reason)}${COUNTS}`, `Halted: ${reason}.${COUNTS}`]) {
+        const h = harness({ reason, plannedBy: 'mandate' });
+        h.end(summary);
+        expect(h.recorded[0], `${reason} | ${summary}`).toContain(fixed);
+        const owner = h.sent.filter((m) => m.audience === 'owner');
+        const others = h.sent.filter((m) => m.audience !== 'owner');
+        expect(owner.map((m) => m.body), summary).toEqual([summary]);
+        expect(others.length, summary).toBeGreaterThan(0);
+        for (const part of cause) {
+          expect(h.recorded[0], `${reason} | ${part}`).not.toContain(part);
+          for (const m of others) expect(m.body, `${reason} | ${part}`).not.toContain(part);
+        }
+      }
+    }
+  });
+
+  it('has no test run by hand of a bulk run, whose push to a starting mandate would carry an owner-only halt\'s cause', () => {
+    // `recordAndNotify` pushes a test run's end to its starter as `told.result`, the owner's text.
+    // No bulk effect may be tested by hand; one that can must first send that push through
+    // `bulkHaltForReaders`, as every grant's push goes, before it is added here.
+    for (const effect of HAND_TEST_EFFECTS) expect(effect, effect).not.toMatch(/bulk/);
+    expect([...HAND_TEST_EFFECTS].sort()).toEqual(['run_agent', 'run_workflow']);
+  });
 });
+

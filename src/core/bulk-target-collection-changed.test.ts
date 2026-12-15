@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
-import { bulkPlanAnswer, bulkPlanTool, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { bulkPlanAnswer, bulkPlanTool, bulkStatusTool, formatStatus } from '../tools/builtin/bulk.js';
+import { BULK_NOTICES, bulkHaltForModel, bulkHaltOwnerOnly } from './bulk-notices.js';
 import { StampedReadRefused } from './stamp-read-rule.js';
 import { BulkWriterHalt, bulkWriterFor, dataStoreJudgeColumns, dataStoreWriter, runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { BULK_HALT_REASONS, BulkLedger } from './bulk-ledger.js';
@@ -74,6 +75,8 @@ afterEach(() => {
 function seed(writer: StampAccess = OWNER, price = 1): void {
   store.createCollection({ name: 'products', scope: SCOPE, columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }], uniqueKey: ['sku'] }, writer);
   store.insertRecords({ collection: 'products', records: [{ sku: 'A', price }, { sku: 'B', price }, { sku: 'C', price }], stamp: ROW }, writer);
+  // A store without the gate stamps nothing: a store chat's table here is stamped, or the test is void.
+  if (writer.kind === 'chat') expect(store.stampOf('products')).not.toBeNull();
 }
 /** The same table removed and created again by `writer`, its rows at price 99. */
 function recreate(writer: StampAccess): void {
@@ -339,11 +342,12 @@ describe('a data-store run halts on a table it may not write to', () => {
     expect(store.collectionIdOf('products')).toBe(id);
     expect(haltOf(runId)).toBe(BULK_HALT_REASONS.targetCollectionChanged);
     expect(BULK_HALT_REASONS.targetCollectionChanged).toContain('removed and created again since the run was planned, or it holds data a store chat read');
-    // A chat's model lists the run, one by id or all, and reads that it waits on the user, never why:
+    // A chat's model lists the run, one by id or all, and reads that it cannot go on, never why:
     // the reason would tell a chat that does not see the table that a store chat's data is in it.
     for (const input of [{ run_id: runId }, {}]) {
       const said = await bulkStatusTool.handler(input, planner());
-      expect(said).toContain('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+      expect(said).toContain('Halted: this run cannot go on. The user sees why on its run page, outside this chat.');
+      expect(said).not.toContain('continue');
       expect(said).not.toContain('store chat');
       expect(said).not.toContain(BULK_HALT_REASONS.targetCollectionChanged);
     }
@@ -352,6 +356,22 @@ describe('a data-store run halts on a table it may not write to', () => {
     const control = await planned(5);
     expect((await apply(control)).status).toBe('done');
     expect(prices()).toEqual([5, 5, 5]);
+  });
+
+  it('bulk_status names every owner-only halt in its fixed line and no part of its cause, for every stored reason; any other reason as stored', async () => {
+    seed();
+    const status = ledger.getStatus(await planned())!;
+    for (const reason of Object.values(BULK_HALT_REASONS)) {
+      const said = formatStatus({ ...status, haltReason: reason });
+      const line = bulkHaltForModel(reason, 'status', 'en');
+      if (!bulkHaltOwnerOnly().has(reason)) {
+        expect(line, reason).toBeNull();
+        continue;
+      }
+      expect(said, reason).toContain(line!);
+      const sentences = (['de', 'en'] as const).flatMap((lang) => BULK_NOTICES[lang].halted('apply', reason).split(/(?<=\.) /));
+      for (const part of [reason, ...sentences].filter((p) => !line!.includes(p))) expect(said, `${reason} | ${part}`).not.toContain(part);
+    }
   });
 
   it('the judge finds a stamped table under its planned id as changed although the read rule hides it from the run; control: another error in its column read on a clean table is unavailable, not changed', () => {

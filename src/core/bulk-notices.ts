@@ -319,7 +319,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   connectionErasing: 'The store connection is being erased. The run cannot go on.',
   // owner text: a contained run that may not write where it is planned to (`runTargetLock`).
   containedTarget: 'The run comes from a chat with store data and may write only to that store. Its target or connections do not allow that, so it ends.',
-  targetCollectionChanged: 'This run may not write to its table: the table was removed and created again since the run was planned, or it holds data a store chat read. lynox reads and writes nothing more for this run.',
+  targetCollectionChanged: 'This run may not write to its table: the table was removed and created again, or it holds data a store chat read. The run cannot go on.',
   // True for a run and for an undo alike, which go on differently: the page says how.
   shownFormOnly: 'WooCommerce returns a field of one target only in its display form, so lynox sends nothing for it. More on this is shown on the run page.',
   // True for a run and for an undo alike, which go on differently: the page says how (U-232).
@@ -414,7 +414,7 @@ function deHaltReason(reason: string): string | undefined {
     // owner text: a run halted because its store connection is being erased.
     [BULK_HALT_REASONS.connectionErasing]: 'Die Shop-Verbindung wird gerade gelöscht. Der Lauf kann nicht weitergehen.',
     [BULK_HALT_REASONS.containedTarget]: 'Der Lauf kommt aus einem Chat mit Shop-Daten und darf nur in diesen Shop schreiben. Ziel oder Verbindungen lassen das nicht zu, er endet.',
-    [BULK_HALT_REASONS.targetCollectionChanged]: 'Dieser Lauf darf nicht in seine Tabelle schreiben: Sie wurde seit der Planung gelöscht und neu angelegt, oder sie enthält Daten, die ein Shop-Chat gelesen hat. lynox liest und schreibt für diesen Lauf nichts mehr.',
+    [BULK_HALT_REASONS.targetCollectionChanged]: 'Der Lauf darf nicht in seine Tabelle schreiben: Sie wurde gelöscht und neu angelegt oder enthält Daten aus einem Shop-Chat. Er kann nicht weitergehen.',
     [BULK_HALT_REASONS.storeRequestRefused]: 'lynox hat eine Anfrage dieses Laufs nicht an den Shop gesendet: Ihre Form lässt lynox nicht zu Shopify durch. Wie es weitergeht, steht auf der Laufseite.',
     // U-281, without the fields (the outcome's summary names them, `consentOutdated`).
     [BULK_HALT_REASONS.consentOutdated]: 'Diese Shopify-Verbindung lässt lynox diese Felder noch nicht ändern. Verbinde Shopify neu (Einstellungen → API-Verbindungen) und plane den Lauf im Chat neu.',
@@ -644,6 +644,36 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
   },
 });
 
+/**
+ * Halt causes for the owner's surfaces alone: the run page and the owner's push. Every text a model
+ * or a mandate reads names such a halt only in a fixed sentence (`bulkHaltForModel`), never its
+ * cause: the write form lynox counts as unchecked, or a target table removed and created again or
+ * holding data a store chat read, which a chat that does not see the table must not learn. Built
+ * when asked, like `ownerContinues`, for the same import cycle.
+ */
+export const bulkHaltOwnerOnly = (): ReadonlySet<string> =>
+  new Set([BULK_HALT_REASONS.writeFormUnconfirmed, BULK_HALT_REASONS.targetCollectionChanged]);
+
+/**
+ * The fixed sentence a model or a mandate reads for an owner-only halt (`bulkHaltOwnerOnly`):
+ * `status`, the line of `bulk_status` (English, as the tool's other lines), or `history`, the
+ * run's recorded result and a mandate's push. Null for every other halt, whose cause any reader may
+ * read. The one place every model-facing text of such a halt comes from.
+ */
+export function bulkHaltForModel(reason: string | null, where: 'status' | 'history', lang: NoticeLanguage): string | null {
+  if (reason === null || !bulkHaltOwnerOnly().has(reason)) return null;
+  const R = BULK_HALT_REASONS;
+  if (where === 'status') {
+    return reason === R.writeFormUnconfirmed
+      ? 'Halted: the run waits for the user to continue it on its run page, outside this chat.'
+      : 'Halted: this run cannot go on. The user sees why on its run page, outside this chat.';
+  }
+  if (reason === R.writeFormUnconfirmed) return ownerContinues()[lang][reason] ?? ONLY_OWNER_RESOLVES[lang];
+  return lang === 'de'
+    ? 'Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.'
+    : 'This run cannot go on. Its run page shows why.';
+}
+
 /** A reason sentence's first sentence: its fact, without the way on that follows. */
 function firstSentence(text: string): string {
   const at = text.indexOf('. ');
@@ -670,13 +700,11 @@ function ownerWayParts(reason: string, lang: NoticeLanguage): readonly OwnerWayP
       const apply = say.halted('apply', reason);
       return [goingOn(judge, firstSentence(judge).length, `judge|${reason}`), goingOn(apply, firstSentence(apply).length, `apply|${reason}`)];
     }
-    case R.writeFormUnconfirmed: {
-      // The fact (which write form lynox counts as unchecked) is for the owner's surfaces only, as
-      // the run's status keeps it (`BulkRunStatus.writeForm`): the history and a mandate, which the
-      // model reads, get the way alone, never the fact. The owner's push keeps both.
-      const apply = say.halted('apply', reason);
-      const way = ownerContinues()[lang][reason] ?? '';
-      return [[apply, way, way]];
+    case R.writeFormUnconfirmed: case R.targetCollectionChanged: {
+      // The cause is for the owner's surfaces only (`bulkHaltOwnerOnly`): the history and a mandate,
+      // which the model reads, get the fixed sentence, never the cause. The owner's push keeps it.
+      const fixed = bulkHaltForModel(reason, 'history', lang) ?? '';
+      return [[say.halted('apply', reason), fixed, fixed], [say.halted('judge', reason), fixed, fixed]];
     }
     case R.shopifyNotSetUp: case R.shopifyNotCleared: case R.shopifyUnconfirmed: case R.containmentUnwritable: {
       // The way is the last sentence; what comes before it (who sets it up) holds for every reader.
@@ -722,5 +750,8 @@ export function bulkHaltForReaders(reason: string | null, text: string, lang: No
     const mandate = toMandate ?? (to === '' ? ` ${closing}` : `${to} ${closing}`);
     return { record: `${before}${to}${after}`, mandate: `${before}${mandate}${after}` };
   }
-  return null;
+  // An owner-only halt whose sentence is not in the text as written here: its fixed sentence alone,
+  // never the text, which may carry the cause in another wording.
+  const fixed = bulkHaltForModel(reason, 'history', lang);
+  return fixed === null ? null : { record: fixed, mandate: fixed };
 }

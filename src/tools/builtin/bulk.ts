@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
+import { bulkHaltForModel } from '../../core/bulk-notices.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, externalHostOf, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
@@ -163,14 +164,12 @@ export function formatStatus(s: BulkRunStatus): string {
     lines.push(`Unclear: ${String(s.sentUnknown)} ${s.sentUnknown === 1 ? 'target' : 'targets'} got a send without a clear answer; ` +
       'the change may have arrived, so the run does not send to them again. Only the provider can tell; a new plan reads them afresh.');
   }
+  // A cause for the owner's surfaces only (`bulkHaltOwnerOnly`): the model reads its fixed line.
+  const ownerOnlyLine = bulkHaltForModel(s.haltReason, 'status', 'en');
   if (s.haltReason === BULK_HALT_REASONS.listed) {
     lines.push('The list is read. Its targets are read only once the user starts the run again, outside this chat.');
-  } else if (s.haltReason === BULK_HALT_REASONS.writeFormUnconfirmed || s.haltReason === BULK_HALT_REASONS.targetCollectionChanged) {
-    // The write form is for the owner's surfaces only (`BulkRunStatus.writeForm`): the model reads
-    // that the run waits on the owner, not why. So for a target table created again or stamped
-    // since the plan: any chat lists the run, and its reason would tell a chat that does not see the
-    // table that a store chat's data is in it now.
-    lines.push('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+  } else if (ownerOnlyLine !== null) {
+    lines.push(ownerOnlyLine);
   } else if (s.haltReason) {
     lines.push(`Halted: ${s.haltReason}.`);
   }

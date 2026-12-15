@@ -789,6 +789,11 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
       de: ['Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.', 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.'],
       en: ['The run waits for the owner. What it takes to go on is shown on the run page.', 'The run waits for the owner. What it takes to go on is shown on the run page.'],
     },
+    // Its cause (a table created again, or holding data a store chat read) is the owner's alone.
+    targetCollectionChanged: {
+      de: ['Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.', 'Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.'],
+      en: ['This run cannot go on. Its run page shows why.', 'This run cannot go on. Its run page shows why.'],
+    },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as
   // "you" or name a step (awaitingStart, discarded, listTooLarge, markupAddedByShop, the rollbacks
@@ -799,7 +804,7 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     'atomicOffRolledBack', 'atomicOffRollbackIncomplete', 'bulkRunsOff',
     'blocked', 'contract', 'stoppedByOwner', 'mandateEnded', 'unrecorded', 'runUnrecorded', 'listed', 'listNotAList', 'listUnreadable', 'listTooLarge',
     'listNoProgress', 'listFormWithdrawn', 'listFilterWithdrawn', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'metafieldDefinitionRefused', 'metafieldJudgeType', 'shopifyReadOff',
-    'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
+    'shopifySelfHosted', 'storeRequestRefused', 'shownFormOnly', 'shopifyNoApiVersion', 'connectionErasing', 'containedTarget', 'markupAddedByShop', 'markupRuleChanged', 'superseded', 'discarded', 'costCap', 'spendLimit',
     'creditRefused', 'judgeModel', 'judgeProvider',
   ]);
 
