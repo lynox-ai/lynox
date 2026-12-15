@@ -55,7 +55,7 @@ beforeEach(() => {
       { name: 'sku', type: 'string' }, { name: 'title', type: 'string' },
       { name: 'brand', type: 'string' }, { name: 'note', type: 'string' }, { name: 'email', type: 'string' },
     ],
-  });
+  }, { kind: 'owner' });
   store.insertRecords({
     collection: 'products',
     records: [
@@ -63,7 +63,7 @@ beforeEach(() => {
       { sku: 'B', title: 'old b', brand: 'Bolt', note: 'key sk-live-abcdef', email: 'b@example.com' },
     ],
     stamp: TEST_STAMP,
-  });
+  }, { kind: 'owner' });
 });
 
 afterEach(() => {

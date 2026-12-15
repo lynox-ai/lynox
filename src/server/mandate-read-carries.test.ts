@@ -655,10 +655,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     crm.upsertDeal({ title: 'Offerte Brunner', contact_name: 'Anna Brunner', value: 100, stage: 'proposal', next_action: 'Anrufen' }, stamp);
 
     const data = need(e.getDataStore(), 'data store');
-    data.createCollection({ name: 'kunden', scope: { type: 'global', id: 'global' }, columns: [{ name: 'firma', type: 'string' }] });
-    data.insertRecords({ collection: 'kunden', records: [{ firma: 'Brunner AG' }], stamp });
+    data.createCollection({ name: 'kunden', scope: { type: 'global', id: 'global' }, columns: [{ name: 'firma', type: 'string' }] }, { kind: 'owner' });
+    data.insertRecords({ collection: 'kunden', records: [{ firma: 'Brunner AG' }], stamp }, { kind: 'owner' });
 
-    const artifact = need(e.getArtifactStore(), 'artifact store').save({ title: 'Angebot', content: '<p>Preis 100</p>', threadId: THREAD });
+    const artifact = need(e.getArtifactStore(), 'artifact store').save({ title: 'Angebot', content: '<p>Preis 100</p>', threadId: THREAD }, { kind: 'owner' });
     paths['GET /api/artifacts/:id'] = `/api/artifacts/${artifact.id}`;
 
     const tasks = need(e.getTaskManager(), 'task manager');
@@ -682,8 +682,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     threads.updateThread(THREAD, { primary_subject_id: kept });
     paths['GET /api/subjects/:id/footprint'] = `/api/subjects/${kept}/footprint`;
     // The footprint's other sections: a table row naming the entry, a memory about it, a task assigned to it.
-    data.createCollection({ name: 'auftraege', scope: { type: 'global', id: 'global' }, columns: [{ name: 'kunde', type: 'subject', subjectKind: 'organization' }, { name: 'betrag', type: 'number' }] });
-    data.insertRecords({ collection: 'auftraege', records: [{ kunde: 'Acme', betrag: 100 }], stamp });
+    data.createCollection({ name: 'auftraege', scope: { type: 'global', id: 'global' }, columns: [{ name: 'kunde', type: 'subject', subjectKind: 'organization' }, { name: 'betrag', type: 'number' }] }, { kind: 'owner' });
+    data.insertRecords({ collection: 'auftraege', records: [{ kunde: 'Acme', betrag: 100 }], stamp }, { kind: 'owner' });
     const engineDb = need((e as unknown as { engineDb: import('../core/engine-db.js').EngineDb | null }).engineDb, 'engine db');
     const { MemoryGraphStore } = await import('../core/memory-graph-store.js');
     const graph = new MemoryGraphStore(engineDb);

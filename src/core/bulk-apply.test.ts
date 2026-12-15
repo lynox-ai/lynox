@@ -3330,10 +3330,10 @@ describe('data-store runs', () => {
         { name: 'sku', type: 'string' }, { name: 'price', type: 'number' },
         { name: 'owner', type: 'subject', subjectKind: 'person' },
       ],
-    });
+    }, { kind: 'owner' });
     const records = [];
     for (let i = 0; i < 150; i++) records.push({ sku: `S${String(i)}`, price: i, owner: `subj-${String(i)}` });
-    store.insertRecords({ collection: 'products', records, stamp: TEST_STAMP });
+    store.insertRecords({ collection: 'products', records, stamp: TEST_STAMP }, { kind: 'owner' });
   }
 
   it('applies 210 rows, keeps subject cells verbatim, and the undo restores and removes', async () => {
@@ -3390,9 +3390,9 @@ describe('data-store runs', () => {
     /** Add rows to the collection `staged` (made on first use), stamped by a write with `stamp`. */
     const stage = (rows: { target: string; price: number }[], stamp: string[]): void => {
       if (!store.getCollectionInfo('staged')) {
-        store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] });
+        store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
       }
-      store.insertRecords({ collection: 'staged', records: rows, stamp: { grants: stamp, runId: null, writtenBy: null, untrusted: false } });
+      store.insertRecords({ collection: 'staged', records: rows, stamp: { grants: stamp, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
     };
     const planStaged = async (planner: IAgent, atomic = false): Promise<string> => applyPlanned(await bulkPlanTool.handler(
       { target_system: 'data_store', target_collection: 'products', source_collection: 'staged', atomic }, planner));
@@ -3447,7 +3447,7 @@ describe('data-store runs', () => {
       seedStore();
       await planAndApply([{ target: 'NEW1', price: 1 }], agentWith(null));
       expect(grantsOf('NEW1')).toEqual(['unknown']);
-      store.dropCollection('products');
+      store.dropCollection('products', { kind: 'owner' });
       seedStore();
       await planFromCollection([{ target: 'NEW2', price: 2 }], ['gX'], agentWith(null));
       expect(grantsOf('NEW2')).toEqual(['gX', 'unknown']);
@@ -3491,7 +3491,7 @@ describe('data-store runs', () => {
 
     it('a judged data-store plan records the stamp each existing row held', async () => {
       seedStore();
-      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false });
+      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false }, { kind: 'owner' });
       writeFileSync(join(ws, 'j.csv'), 'target\nS1\nS2');
       const out = await bulkPlanTool.handler(
         { target_system: 'data_store', target_collection: 'products', source_file: 'j.csv', judge: { rule: 'Set a price.', schema: { price: { type: 'number' } } } }, agentWith(['gA']));
@@ -3502,7 +3502,7 @@ describe('data-store runs', () => {
 
     it('the undo of an update records the row\'s earlier stamp and the run\'s per target, and the store keeps their union', async () => {
       seedStore();
-      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false });
+      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false }, { kind: 'owner' });
       expect(grantsOf('S1')).toEqual(['gB', 'unknown']);
       const runId = await planFromCollection([{ target: 'S1', price: 99 }], ['gA'], agentWith(['gA']));
       expect(grantsOf('S1')).toEqual(['gA', 'gB', 'unknown']);
@@ -3517,7 +3517,7 @@ describe('data-store runs', () => {
 
     it('the undo writes its source\'s title, handle and both stamps each into its own column', async () => {
       seedStore();
-      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false });
+      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false }, { kind: 'owner' });
       const runId = await planFromCollection([{ target: 'S1', price: 99 }], ['gA'], agentWith(['gA']));
       // Four different values, so a value written into a neighbouring column shows: all four are TEXT.
       engineDb.getDb().prepare("UPDATE bulk_targets SET target_title = 'title-of-S1', target_handle = 'handle-of-S1' WHERE run_id = ?").run(runId);
@@ -3538,9 +3538,9 @@ describe('data-store runs', () => {
     /** Add rows to the collection `staged` (made on first use), written with `untrusted`. */
     const stage = (rows: { target: string; price: number }[], untrusted: boolean): void => {
       if (!store.getCollectionInfo('staged')) {
-        store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] });
+        store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
       }
-      store.insertRecords({ collection: 'staged', records: rows, stamp: { grants: ['gS'], runId: null, writtenBy: null, untrusted } });
+      store.insertRecords({ collection: 'staged', records: rows, stamp: { grants: ['gS'], runId: null, writtenBy: null, untrusted } }, { kind: 'owner' });
     };
     const apply = async (out: string): Promise<string> => {
       const runId = runIdOf(out);
@@ -3577,7 +3577,7 @@ describe('data-store runs', () => {
 
     it('a run planned in a turn that read outside content marks the rows it updates, from an unmarked source', async () => {
       seedStore();
-      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false });
+      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false }, { kind: 'owner' });
       expect(markOf('S1')).toBe(false);
       stage([{ target: 'S1', price: 99 }], false);
       await planStaged(agentRead(true));
@@ -3616,8 +3616,8 @@ describe('data-store runs', () => {
       expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
       expect(markOf('NEW1')).toBe(true);
 
-      store.dropCollection('products');
-      store.dropCollection('staged');
+      store.dropCollection('products', { kind: 'owner' });
+      store.dropCollection('staged', { kind: 'owner' });
       seedStore();
       stage([{ target: 'NEW2', price: 2 }], false);
       const clean = await planStaged(agentRead(false));
@@ -3645,7 +3645,7 @@ describe('data-store runs', () => {
       expect(markOf('NEW1')).toBe(false);
       // A turn that read outside content writes the row again with the same values: it is marked,
       // and the undo still finds the values it expects.
-      store.putRowVerbatim('products', { sku: 'NEW1', price: 1, owner: null }, { grants: ['gO'], runId: null, writtenBy: null, untrusted: true });
+      store.putRowVerbatim('products', { sku: 'NEW1', price: 1, owner: null }, { grants: ['gO'], runId: null, writtenBy: null, untrusted: true }, { kind: 'owner' });
       expect(markOf('NEW1')).toBe(true);
       const undo = await undoOf(runId);
       expect(ledger.getRunForApply(undo)!.plannerUntrusted).toBe(false);
@@ -3666,7 +3666,7 @@ describe('data-store runs', () => {
 
     it('CONTROL: a clean undo of an update leaves an unmarked row unmarked', async () => {
       seedStore();
-      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false });
+      store.putRowVerbatim('products', { sku: 'S1', price: 1, owner: 'subj-1' }, { grants: ['gB'], runId: null, writtenBy: null, untrusted: false }, { kind: 'owner' });
       stage([{ target: 'S1', price: 99 }], false);
       const runId = await planStaged(agentRead(false));
       await undoOf(runId);
@@ -3697,7 +3697,7 @@ describe('data-store runs', () => {
     const runId = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'p.json' }, agent()));
     approve(runId);
-    store.dropCollection('products');
+    store.dropCollection('products', { kind: 'owner' });
     const out = await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor: (run) => bulkWriterFor(run, store) });
     expect(out.status).toBe('refused');
     expect(ledger.getStatus(runId)!.haltReason).toBe(BULK_HALT_REASONS.unavailable);

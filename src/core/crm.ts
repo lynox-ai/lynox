@@ -18,6 +18,15 @@ import { SubjectStore, ambiguityError } from './subject-store.js';
 import { reducedErrorText } from './error-egress.js';
 import { RelationshipStore } from './relationship-store.js';
 import { CRM_CONTACTS, CRM_DEALS, CRM_INTERACTIONS, createParamsOf } from './crm-schema.js';
+import type { StampAccess } from './containment.js';
+
+/**
+ * How the CRM writes its tables, for the DataStore's rule on stamped tables: as a writer without
+ * a chat, which writes clean tables only. The CRM's tables are never stamped: a chat contained
+ * for a store connection creates no table under a CRM name and writes no clean one, and it does
+ * not reach the CRM's tools (they are not among the tools such a chat may call).
+ */
+const CRM_WRITER: StampAccess = { kind: 'headless' };
 
 // ── Types ──
 
@@ -164,7 +173,7 @@ export class CRM {
     const existing = new Set(this.ds.listCollections().map(c => c.name));
 
     if (!existing.has('contacts')) {
-      this.ds.createCollection(createParamsOf(CRM_CONTACTS));
+      this.ds.createCollection(createParamsOf(CRM_CONTACTS), CRM_WRITER);
     } else {
       // A `contacts` collection already exists. An empty one in any other
       // shape than `CRM_CONTACTS` (an older unique key, older columns) is
@@ -189,11 +198,11 @@ export class CRM {
     }
 
     if (!existing.has('deals')) {
-      this.ds.createCollection(createParamsOf(CRM_DEALS));
+      this.ds.createCollection(createParamsOf(CRM_DEALS), CRM_WRITER);
     }
 
     if (!existing.has('interactions')) {
-      this.ds.createCollection(createParamsOf(CRM_INTERACTIONS));
+      this.ds.createCollection(createParamsOf(CRM_INTERACTIONS), CRM_WRITER);
     }
 
     this._initialized = true;
@@ -261,7 +270,7 @@ export class CRM {
       typeof data.email === 'string' && data.email.trim().length > 0
         ? { ...data, email: data.email.trim().toLowerCase() }
         : data;
-    const written = this.ds.insertRecords({ collection: 'contacts', records: [normalized as unknown as Record<string, unknown>], stamp });
+    const written = this.ds.insertRecords({ collection: 'contacts', records: [normalized as unknown as Record<string, unknown>], stamp }, CRM_WRITER);
 
     // Foundation Rework v2 (S1c): additively mirror the contact into the
     // engine.db subject-graph behind the flag. Fully isolated — the ds_contacts
@@ -366,7 +375,7 @@ export class CRM {
     return this.ds.deleteRecords({
       collection: 'contacts',
       filter: { source: 'knowledge_graph' },
-    });
+    }, CRM_WRITER);
   }
 
   /**
@@ -401,7 +410,7 @@ export class CRM {
     // Read the name BEFORE the row goes: interactions and deals are keyed by name, not by id.
     const result = this.ds.queryRecords({ collection: 'contacts', filter: { _id: id }, limit: 1 });
     const contact = (result.rows[0] as unknown as ContactRecord | undefined) ?? null;
-    if (this.ds.deleteRecords({ collection: 'contacts', filter: { _id: id } }) === 0) return false;
+    if (this.ds.deleteRecords({ collection: 'contacts', filter: { _id: id } }, CRM_WRITER) === 0) return false;
     if (contact?.name) {
       // Cascade ONLY when no other contact answers to this name.
       //
@@ -421,8 +430,8 @@ export class CRM {
         limit: 1,
       });
       if (namesakes.rows.length === 0) {
-        this.ds.deleteRecords({ collection: 'interactions', filter: { contact_name: contact.name } });
-        this.ds.deleteRecords({ collection: 'deals', filter: { contact_name: contact.name } });
+        this.ds.deleteRecords({ collection: 'interactions', filter: { contact_name: contact.name } }, CRM_WRITER);
+        this.ds.deleteRecords({ collection: 'deals', filter: { contact_name: contact.name } }, CRM_WRITER);
       }
     }
     return true;
@@ -453,7 +462,7 @@ export class CRM {
         date: data.date ?? new Date().toISOString(),
       }],
       stamp,
-    });
+    }, CRM_WRITER);
   }
 
   /**
@@ -491,7 +500,7 @@ export class CRM {
         stage: data.stage ?? 'lead',
       }],
       stamp,
-    });
+    }, CRM_WRITER);
   }
 
   /** Get all open deals (not won/lost). */

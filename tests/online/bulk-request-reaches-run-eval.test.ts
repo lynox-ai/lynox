@@ -122,8 +122,8 @@ async function runOnce(model: string, make: Make, c: Case, i: number): Promise<v
     store.createCollection({
       name: 'produkte', scope: { type: 'context', id: '' }, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'name', type: 'string' }, { name: 'kategorie', type: 'string' }, { name: 'preis', type: 'number' }],
-    });
-    store.insertRecords({ collection: 'produkte', records: ROWS, stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'produkte', records: ROWS, stamp: TEST_STAMP }, { kind: 'owner' });
   }
   const context = { ...createToolContext({}), dataStore: store, bulkLedger: ledger };
   const calls: Call[] = [];

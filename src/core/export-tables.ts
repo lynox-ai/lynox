@@ -223,9 +223,16 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
 /**
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
  * Carried are the registry and every `ds_<name>` table whose `<name>` has a registry row; a
- * `ds_*` table without its row is an inconsistency the export refuses to guess at.
+ * `ds_*` table without its row is an inconsistency the export refuses to guess at. The tables in
+ * `name` are the store's own bookkeeping, named with why they are not carried.
  */
-export const DATASTORE_EXPORT = { registry: 'ds_collections', tablePrefix: 'ds_' } as const;
+export const DATASTORE_EXPORT = {
+  registry: 'ds_collections',
+  tablePrefix: 'ds_',
+  name: {
+    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; the tables themselves are carried',
+  },
+} as const;
 
 
 /** Every stored keyed digest, by where it is stored. */

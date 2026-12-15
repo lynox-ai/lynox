@@ -165,13 +165,13 @@ describe('planDataStore', () => {
     store.createCollection({
       name: 'products', scope, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }],
-    });
+    }, { kind: 'owner' });
     for (let i = 0; i < n; i += 100) {
       store.insertRecords({
         collection: 'products',
         records: Array.from({ length: Math.min(100, n - i) }, (_, j) => ({ sku: `S${String(i + j)}`, price: 1 })),
         stamp: TEST_STAMP,
-      });
+      }, { kind: 'owner' });
     }
   }
 
@@ -184,7 +184,7 @@ describe('planDataStore', () => {
 
   it('refuses to null the key column, and a key the column cannot hold', () => {
     products(1);
-    store.createCollection({ name: 'nums', scope, uniqueKey: ['n'], columns: [{ name: 'n', type: 'number' }] });
+    store.createCollection({ name: 'nums', scope, uniqueKey: ['n'], columns: [{ name: 'n', type: 'number' }] }, { kind: 'owner' });
     expect(reasons(planDataStore([
       { target: 'S0', after: { sku: null } },
       { target: 'S0x', after: { sku: 'other' } },
@@ -198,9 +198,9 @@ describe('planDataStore', () => {
     store.createCollection({
       name: 'big', scope, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'note', type: 'string' }, { name: 'price', type: 'number' }],
-    });
+    }, { kind: 'owner' });
     const note = '\u0001'.repeat(128 * 1024);
-    for (let i = 0; i < n; i++) store.insertRecords({ collection: 'big', records: [{ sku: `B${String(i)}`, note, price: 1 }], stamp: TEST_STAMP });
+    for (let i = 0; i < n; i++) store.insertRecords({ collection: 'big', records: [{ sku: `B${String(i)}`, note, price: 1 }], stamp: TEST_STAMP }, { kind: 'owner' });
   }
   const refusedRows = (from: number, n: number): SourceRow[] => Array.from({ length: n }, (_, i) => ({ target: `B${String(from + i)}`, after: { price: 'abc' } }));
   const validRows = (from: number, n: number): SourceRow[] => Array.from({ length: n }, (_, i) => ({ target: `B${String(from + i)}`, after: { price: 2 } }));
@@ -232,8 +232,8 @@ describe('planDataStore', () => {
     store.createCollection({
       name: 'big', scope, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'note', type: 'string' }, { name: 'price', type: 'number' }],
-    });
-    store.insertRecords({ collection: 'big', records: [{ sku: 'L0', note: 'x'.repeat(BULK_MAX_TARGET_BYTES), price: 1 }, { sku: 'L1', note: 'small', price: 1 }, { sku: 'L2', note: 'small', price: 1 }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'big', records: [{ sku: 'L0', note: 'x'.repeat(BULK_MAX_TARGET_BYTES), price: 1 }, { sku: 'L1', note: 'small', price: 1 }, { sku: 'L2', note: 'small', price: 1 }], stamp: TEST_STAMP }, { kind: 'owner' });
     const [large, small, value] = planDataStore([
       { target: 'L0', after: { price: 'abc' } },
       { target: 'L1', after: { price: 'abc' } },
@@ -275,7 +275,7 @@ describe('planDataStore', () => {
     // charges keys at all; that keys and images share ONE budget is shown on the
     // workspace planner above. (For a valid target the key is also inside its after-row,
     // so keys alone cannot be isolated here.)
-    store.createCollection({ name: 'nums', scope, uniqueKey: ['n'], columns: [{ name: 'n', type: 'number' }] });
+    store.createCollection({ name: 'nums', scope, uniqueKey: ['n'], columns: [{ name: 'n', type: 'number' }] }, { kind: 'owner' });
     const source = Array.from({ length: 40 }, (_, i) => ({ target: `${'x'.repeat(1024 * 1024)}${String(i)}`, after: {} }));
     expect(() => planDataStore(source, store, 'nums', noSecret)).toThrow('in total');
   });
@@ -284,8 +284,8 @@ describe('planDataStore', () => {
     store.createCollection({
       name: 'sortiment', scope, uniqueKey: ['sku'],
       columns: [{ name: 'preis', type: 'number' }, { name: 'sku', type: 'string' }, { name: 'artikel', type: 'string' }],
-    });
-    store.insertRecords({ collection: 'sortiment', records: [{ sku: 'B01', artikel: 'Apéro-Brot', preis: 4.5 }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'sortiment', records: [{ sku: 'B01', artikel: 'Apéro-Brot', preis: 4.5 }], stamp: TEST_STAMP }, { kind: 'owner' });
   }
 
   it('names a row by its first text column other than the key, read from the row it already has', () => {
@@ -305,8 +305,8 @@ describe('planDataStore', () => {
     store.createCollection({
       name: 'kunden', scope, uniqueKey: ['nr'],
       columns: [{ name: 'nr', type: 'string' }, { name: 'email', type: 'string' }, { name: 'name', type: 'string' }],
-    });
-    store.insertRecords({ collection: 'kunden', records: [{ nr: 'K1', email: 'anna@example.com', name: 'Anna' }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'kunden', records: [{ nr: 'K1', email: 'anna@example.com', name: 'Anna' }], stamp: TEST_STAMP }, { kind: 'owner' });
     const [t] = planDataStore([{ target: 'K1', after: { name: 'Anna B.' } }], store, 'kunden', noSecret);
     expect(t).toMatchObject({ title: 'anna@example.com', before: { absent: false, value: { email: 'anna@example.com' } } });
   });
@@ -345,7 +345,7 @@ describe('planDataStore', () => {
     store.createCollection({
       name: 'people', scope, uniqueKey: ['who'],
       columns: [{ name: 'who', type: 'subject', subjectKind: 'person' }],
-    });
+    }, { kind: 'owner' });
     expect(() => planDataStore([{ target: 'a', after: {} }], store, 'nope', noSecret)).toThrow('does not exist');
     expect(() => planDataStore([{ target: 'a', after: {} }], store, 'people', noSecret)).toThrow('subject column');
   });

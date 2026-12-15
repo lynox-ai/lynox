@@ -292,8 +292,8 @@ describe('a read of stored or outside data outlives a reload of the conversation
   const reads: Array<[string, (engine: Engine) => void, unknown]> = [
     ['data_store_query', (engine) => {
       const ds = engine.getDataStore()!;
-      ds.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: [{ name: 'email', type: 'string' }] });
-      ds.insertRecords({ collection: 'leads', records: [{ email: ADDRESS }], stamp: foreign });
+      ds.createCollection({ name: 'leads', scope: { type: 'global', id: '' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'leads', records: [{ email: ADDRESS }], stamp: foreign }, { kind: 'owner' });
     }, { collection: 'leads' }],
     ['contacts_search', (engine) => {
       engine.getCRM()!.upsertContact({ name: 'Mallory', email: 'mallory@evil.example', company: ADDRESS }, foreign);

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
+import { DataStore } from './data-store.js';
 import { SecretVault } from './secret-vault.js';
 import { exportMaskValues, maskSecretsAndPatterns, shiftedBase64 } from './secret-store.js';
 import { EXPORT_TABLES, type ExportedStore } from './export-tables.js';
@@ -510,6 +511,21 @@ describe('prepareArchive', () => {
     expect(prepared.manifest.may_be_incomplete).toBe(true);
     const list = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
     expect(list).not.toContain('ds_orphan');
+  });
+
+  it('names the datastore\'s own stamp bookkeeping as not carried, so a real datastore exports complete', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamps-'));
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.createCollection({ name: 'leads', scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
+    ds.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
+    expect(store.undecided).toEqual([]);
+    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps']);
+    expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
+    expect(spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout).not.toContain('collection_stamps');
   });
 
   it('the HTTP boot sweep removes a staged archive unless the export command holds the slot', () => {

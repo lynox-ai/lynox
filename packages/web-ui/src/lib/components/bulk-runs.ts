@@ -1517,32 +1517,70 @@ export function bulkTargetLabel(targetSystem: string, target: { key: string }, i
 	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleName(target.key);
 }
 
+/** Whether a run's key may be read as a WooCommerce address: only on an external run
+ *  (`http:<host>`), as the engine decides (`wooProductsOnly`: an external run and a key's path).
+ *  A `workspace` or `data_store` run keys its targets by whatever string its plan chose, and one
+ *  shaped like a shop's address names no product there: it keeps its key, its fields their own
+ *  names. Every reading of a key as a WooCommerce address goes through this. */
+function bulkWooKeyRun(targetSystem: string): boolean {
+	return bulkHostOf(targetSystem) !== null;
+}
+
 /** A WooCommerce product's id, read from its address only when the address is exactly a product
- *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed); null for anything else. */
+ *  (`…/wp-json/wc/v3/products/<id>`, a closing slash allowed) and the run is external
+ *  ({@link bulkWooKeyRun}); null for anything else. */
 const WOO_PRODUCT_ID = /\/wp-json\/wc\/v3\/products\/(\d+)\/?$/;
-export function bulkWooProductId(key: string): string | null {
+export function bulkWooProductId(targetSystem: string, key: string): string | null {
+	if (!bulkWooKeyRun(targetSystem)) return null;
 	let path: string;
 	try { path = new URL(key).pathname; } catch { return null; }
 	// Leading zeros are not part of the id WooCommerce shows and writes (`products/0011` is product 11).
 	return WOO_PRODUCT_ID.exec(path)?.[1]?.replace(/^0+(?=\d)/, '') ?? null;
 }
 
+/** A WooCommerce product variation's ids, read from its address only when the address is exactly a
+ *  variation (`…/wp-json/wc/v3/products/<id>/variations/<id>`, a closing slash allowed) and the run is
+ *  external ({@link bulkWooKeyRun}), each without its leading zeros as {@link bulkWooProductId} reads a
+ *  product's; null for anything else. */
+const WOO_VARIATION_IDS = /\/wp-json\/wc\/v3\/products\/(\d+)\/variations\/(\d+)\/?$/;
+export function bulkWooVariationIds(targetSystem: string, key: string): { product: string; variation: string } | null {
+	if (!bulkWooKeyRun(targetSystem)) return null;
+	let path: string;
+	try { path = new URL(key).pathname; } catch { return null; }
+	const m = WOO_VARIATION_IDS.exec(path);
+	if (m === null) return null;
+	return { product: m[1]!.replace(/^0+(?=\d)/, ''), variation: m[2]!.replace(/^0+(?=\d)/, '') };
+}
+
 /** The probe's target as its sentence names it (U-550): by the title the store's read answered, in
  *  the value box, with a WooCommerce product's id after it when its address gives one; without a
  *  title, „Produkt <Zahl>“ for a Shopify product (lynox's own word, the admin link is below), else
- *  the address in the value box. Every text is made visible (control and bidi characters shown). */
+ *  the address in the value box. A WooCommerce variation's title is its attribute label: the box holds
+ *  the label alone, the store's text, and the variation's and its product's id follow it as a
+ *  product's id does (`variation`, {@link bulkProbeNameAfter}): no word of lynox's stands before the
+ *  store's text. Every text is made visible (control and bidi characters shown). */
 export type BulkProbeTarget =
-	| { kind: 'name'; name: string; id: string | null }
+	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
 export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
 	if (target.title !== undefined && target.title.trim() !== '') {
-		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
+		const variation = name.adminUrl === null ? bulkWooVariationIds(targetSystem, target.key) : null;
+		if (variation !== null) return { kind: 'name', name: bulkVisibleText(target.title), id: null, variation };
+		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(targetSystem, target.key) : null };
 	}
 	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
 	// A key is a name: every hidden character marked, and the box shows it in storage order (U-610).
 	return { kind: 'key', key: bulkVisibleName(target.key) };
+}
+
+/** What follows the probe's name box: a WooCommerce product's „(ID n)“, a variation's
+ *  „(Variante v von Produkt p)“, the same words the target list puts below them; null: nothing, the
+ *  name stands alone. What of it stays on the box's last line, {@link bulkProbeNameAfterParts} says. */
+export function bulkProbeNameAfter(target: { id: string | null; variation?: { product: string; variation: string } | undefined }, i18n: Pick<BulkI18n, 'tf'>): string | null {
+	if (target.variation !== undefined) return i18n.tf('bulk.target.woo_variation_id', { v: target.variation.variation, p: target.variation.product });
+	return target.id !== null ? i18n.tf('bulk.target.woo_id', { n: target.id }) : null;
 }
 
 /** A name cut at its spaces, each piece keeping the spaces that end it: the box wraps only there
@@ -1553,11 +1591,37 @@ export function bulkNameWords(name: string): string[] {
 }
 
 /** The room the probe's name box leaves on its last line for what is bound to it (U-550): the no-break
- *  space and „(ID n)“ (seven characters besides the digits) and one punctuation mark. Null: none, the
- *  box may take the full width. */
-export function bulkProbeNameRoom(id: string | null, bound: boolean): string | null {
-	const chars = (id !== null ? id.length + 7 : 0) + (bound ? 1 : 0);
+ *  space, the text glued to the box (`glued` of {@link bulkProbeNameAfterParts}, never the whole of a
+ *  variation's ids) and one character more for its letters, some wider than a digit, and one
+ *  punctuation mark. „(ID 11)“ takes nine, a variation's „(Variante“ eleven. Null: none, the box may
+ *  take the full width. */
+export function bulkProbeNameRoom(after: string | null, bound: boolean): string | null {
+	const chars = (after !== null ? after.length + 2 : 0) + (bound ? 1 : 0);
 	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
+}
+
+/** The text after the probe's name box ({@link bulkProbeNameAfter}) cut in two: `glued`, kept on the
+ *  box's last line by a no-break space, and `rest`, which wraps as running text (empty: nothing).
+ *  A product's short „(ID n)“ stays glued whole. A variation's „(Variante v von Produkt p)“ keeps only
+ *  its first word glued: glued whole, its thirty-odd characters left the name box room for a few
+ *  letters at a phone's width, and the label broke letter by letter. A punctuation mark bound after
+ *  the target then follows the rest's last word. Null: nothing follows the box. */
+export function bulkProbeNameAfterParts(target: { id: string | null; variation?: { product: string; variation: string } | undefined }, i18n: Pick<BulkI18n, 'tf'>): { glued: string; rest: string } | null {
+	const after = bulkProbeNameAfter(target, i18n);
+	if (after === null) return null;
+	if (target.variation === undefined) return { glued: after, rest: '' };
+	const space = after.search(/[ \t\n\r]/);
+	return space <= 0 ? { glued: after, rest: '' } : { glued: after.slice(0, space), rest: after.slice(space) };
+}
+
+/** The probe's name box's least width, whatever the text after it: never below twelve characters
+ *  (nor the line), so no glued text, however long, leaves the name a few letters per line. Capped at
+ *  the name's own length, counted in graphemes, so a short name's box is not padded out: the box sets
+ *  its letters in a monospace face, a character to each `ch`, and an emoji joined from several code
+ *  points draws as one. Combining marks are dropped first, for a browser without `Intl.Segmenter`. */
+export function bulkProbeNameFloor(name: string): string {
+	const chars = Math.min(12, graphemes(name.replace(/\p{M}/gu, '')).length);
+	return `min(100%, ${String(chars)}ch)`;
 }
 
 /** The fields a Shopify run writes or its judge reads (U-140), each with the i18n key of its readable name. */
@@ -1588,15 +1652,17 @@ const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
 };
 
 /** Whether a field belongs to a WooCommerce product, decided for each address on its own: the address
- *  is exactly a product's. A run that writes a product and a category labels the product's fields and
+ *  is exactly a product's or a product variation's (a variation's fields carry its product's names). A run that writes a product and a category labels the product's fields and
  *  keeps the category's raw, and nothing the page has loaded changes how a field already shown reads.
  *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) the
  *  run's list form says so, or for a run given its targets one by one the engine's word that every
- *  target it stores is a product (`productsOnly`), all or none. Never the targets a page has loaded:
+ *  target it stores is a product or a variation (`productsOnly`), all or none. Never the targets a page has loaded:
  *  no list without an address may depend on them. WooCommerce runs on the shop's own host, so the
- *  host cannot tell. */
-export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined, productsOnly: boolean | undefined = false): boolean {
-	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce' || productsOnly === true;
+ *  host cannot tell; but only an external run writes to a shop at all ({@link bulkWooKeyRun}), so a
+ *  `workspace` or `data_store` run is never one, whatever its keys look like. */
+export function bulkIsWooRun(targetSystem: string, listForm: string | null | undefined, key: string | undefined, productsOnly: boolean | undefined = false): boolean {
+	if (!bulkWooKeyRun(targetSystem)) return false;
+	return key !== undefined ? bulkWooProductId(targetSystem, key) !== null || bulkWooVariationIds(targetSystem, key) !== null : listForm === 'woocommerce' || productsOnly === true;
 }
 
 /** The WooCommerce fields that hold a price: the shop keeps them as text, and the owner reads an amount. */

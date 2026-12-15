@@ -171,11 +171,11 @@ describe('Engine boot — a fresh instance can create its first table', () => {
     freshDataDir();
     const first = await boot();
     const ds = first.getDataStore()!;
-    ds.dropCollection('contacts');
+    ds.dropCollection('contacts', { kind: 'owner' });
     ds.createCollection({
       name: 'contacts', scope: { type: 'global', id: '' },
       columns: [{ name: 'name', type: 'string' }, { name: 'email', type: 'string' }], uniqueKey: ['name'],
-    });
+    }, { kind: 'owner' });
     await first.shutdown();
     engines.splice(engines.indexOf(first), 1);
 

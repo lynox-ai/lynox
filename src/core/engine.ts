@@ -158,6 +158,7 @@ import {
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
+import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
@@ -2343,6 +2344,12 @@ export class Engine {
     try {
       this._dataStore = new DataStore();
       this._toolContext.dataStore = this._dataStore;
+      // The rule on stamped tables asks, at each write, whether the writing chat is contained.
+      this._dataStore.setStampGate({
+        containment: () => this._toolContext.containment ?? null,
+        threadStore: () => this._threadStore,
+        isolated: () => this._toolContext.shellIsolation.kind === 'sidecar',
+      });
       // Drop empty CRM-shaped collections (`contacts` / `deals` / `interactions`
       // …) that are not in the CRM's current shape: the ones older agent sessions
       // left behind, which duplicate the dedicated CRM tab in the UI, and empty CRM
@@ -2435,6 +2442,12 @@ export class Engine {
       const { ArtifactStore } = await import('./artifact-store.js');
       this._artifactStore = new ArtifactStore();
       this._toolContext.artifactStore = this._artifactStore;
+      // The rule on stamped reports asks, at each save, whether the saving chat is contained.
+      this._artifactStore.setStampGate({
+        containment: () => this._toolContext.containment ?? null,
+        threadStore: () => this._threadStore,
+        isolated: () => this._toolContext.shellIsolation.kind === 'sidecar',
+      });
       this.registry
         .register(artifactSaveTool)
         .register(artifactListTool)
@@ -3346,6 +3359,10 @@ export class Engine {
           return { removeExact: (id: string) => store.removeExact(id, reads) };
         },
       });
+      // Tables a contained chat wrote, stamped with its store connections.
+      this._containedSinks.register(datastoreStampedSink(() => this._dataStore));
+      // Reports a contained chat saved, with their versions and the notes of which run saved them.
+      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory));
     }
     return this._containedSinks;
   }

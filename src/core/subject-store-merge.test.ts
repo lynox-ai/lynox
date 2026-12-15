@@ -469,15 +469,15 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
         { name: 'vendor', type: 'subject', subjectKind: 'organization' },
         { name: 'amount', type: 'number' },
       ],
-    });
+    }, { kind: 'owner' });
     ds.insertRecords({ collection: 'invoices', records: [
       { client: 'old-id', vendor: 'x', amount: 10 },
       { client: 'other', vendor: 'old-id', amount: 20 },
       { client: 'other', vendor: 'other', amount: 30 },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     // A 2nd collection with NO subject column — exercises the skip branch + multi-collection walk.
-    ds.createCollection({ name: 'notes', scope: { type: 'global', id: 'g' }, columns: [{ name: 'body', type: 'string' }] });
-    ds.insertRecords({ collection: 'notes', records: [{ body: 'old-id' }], stamp: TEST_STAMP });   // literal string, NOT a subject cell
+    ds.createCollection({ name: 'notes', scope: { type: 'global', id: 'g' }, columns: [{ name: 'body', type: 'string' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'notes', records: [{ body: 'old-id' }], stamp: TEST_STAMP }, { kind: 'owner' });   // literal string, NOT a subject cell
 
     const rec = ds.repointSubjectId('old-id', 'new-id');
     expect(rec.every(r => r.collection === 'invoices')).toBe(true);   // notes untouched (no subject column)
@@ -496,8 +496,8 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
     ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [
       { name: 'client', type: 'subject', subjectKind: 'organization' },
       { name: 'note', type: 'string' },
-    ] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id', note: 'new-id' }], stamp: TEST_STAMP });
+    ] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id', note: 'new-id' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
     expect(ds.repointRecordState({ collection: 'invoices', column: 'client' })).toBe('ok');
     expect(ds.repointRecordState({ collection: 'invoices', column: 'note' })).toBe('foreign');
@@ -519,8 +519,8 @@ describe('DataStore.repointSubjectId (Record-on-spine merge follow-through)', ()
     const ds = makeDs();
     ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [
       { name: 'client', type: 'subject', subjectKind: 'organization' },
-    ] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id' }], stamp: TEST_STAMP });
+    ] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: 'new-id' }], stamp: TEST_STAMP }, { kind: 'owner' });
     ds.rollbackRepoint('old-id', 'new-id', [
       { collection: 'quotes', column: 'client', ids: [1] },      // collection dropped since
       { collection: 'invoices', column: 'vendor', ids: [1] },    // column no longer in the schema

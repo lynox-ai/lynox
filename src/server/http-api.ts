@@ -114,6 +114,7 @@ import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
 import { allowedTargetsOf, headlessRunTargets, targetsNamedIn, workflowRunOfSpawnChild } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
+import { StampedWriteRefused } from '../core/stamp-write-rule.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
@@ -13007,10 +13008,24 @@ export class LynoxHTTPApi {
           ...(rawType ? { type: rawType as typeof VALID_TYPES[number] } : {}),
           ...(typeof b['description'] === 'string' ? { description: b['description'] } : {}),
           ...(typeof b['id'] === 'string' ? { id: b['id'] } : {}),
-        });
+        }, { kind: 'owner' });
       } catch (err) {
         if (err instanceof ArtifactFileRefusedError) {
           errorResponse(res, 409, 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.', 'artifact_file_refused');
+          return;
+        }
+        // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these three
+        // reasons only; any other is not answered with a cause that would not be the case.
+        if (err instanceof StampedWriteRefused && err.refusal === 'unreadable') {
+          errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
+          return;
+        }
+        if (err instanceof StampedWriteRefused && err.refusal === 'no_isolation') {
+          errorResponse(res, 409, 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
+          return;
+        }
+        if (err instanceof StampedWriteRefused && err.refusal === 'type') {
+          errorResponse(res, 409, 'This artifact holds data read through a store connection, so it can only be saved as markdown or mermaid. Nothing was saved.', 'artifact_stamp_type');
           return;
         }
         if (!(err instanceof ArtifactPlaceholderError)) throw err;
@@ -17719,7 +17734,7 @@ export class LynoxHTTPApi {
             // store had failed. The same holds for the secret names below.
             let collections: ReturnType<typeof ds.listCollections> = [];
             attempt('datastore#list', () => { collections = ds.listCollections(); });
-            attemptEach('datastore', collections, col => { ds.dropCollection(col.name); }, col => col.name);
+            attemptEach('datastore', collections, col => { ds.dropCollection(col.name, { kind: 'owner' }); }, col => col.name);
           } finally {
             // In a `finally`, and the position IS the fix rather than a detail of it:
             // anything holding a cached view of those collections is now wrong, and

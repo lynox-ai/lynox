@@ -1045,6 +1045,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.target.host_rewrote': { de: 'Im Shop anders gespeichert', en: 'Stored differently in the shop' },
 	'bulk.target.product': { de: 'Produkt {n}', en: 'Product {n}' },
 	'bulk.target.woo_id': { de: '(ID {n})', en: '(ID {n})' },
+	'bulk.target.woo_variation_label': { de: 'Variante: {label}', en: 'Variant: {label}' },
+	'bulk.target.woo_variation_id': { de: '(Variante {v} von Produkt {p})', en: '(variant {v} of product {p})' },
 	'bulk.target.number': { de: 'Nr. {n}', en: 'No. {n}' },
 	'bulk.target.open_admin': { de: 'Im Shopify-Admin öffnen', en: 'Open in Shopify admin' },
 	'bulk.target.open_in_shop': { de: 'In Shopify öffnen', en: 'Open in Shopify' },

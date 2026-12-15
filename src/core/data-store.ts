@@ -19,6 +19,8 @@ import type { CollectionShape } from './crm-schema.js';
 import { UNKNOWN_GRANT } from './conversation-grants.js';
 import { deriveTurnUntrusted, type UntrustedSignals } from './untrusted-signals.js';
 import type { IAgent } from '../types/agent.js';
+import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
+import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate, type StampedWriteOp } from './stamp-write-rule.js';
 
 // === Constants ===
 
@@ -266,6 +268,8 @@ export function newCollectionId(): string {
   return `dsc_${randomBytes(8).toString('hex')}`;
 }
 
+export { StampedWriteRefused, type StampGate, type StampedWriteRefusal } from './stamp-write-rule.js';
+
 export class DataStore {
   private db: Database.Database;
 
@@ -280,6 +284,9 @@ export class DataStore {
 
   /** Collections whose table is known to carry every one of {@link SOURCE_COLUMNS}. */
   private readonly _sourceReady = new Set<string>();
+
+  /** What the write rule asks about a writing chat ({@link setStampGate}). */
+  private _stampGate: StampGate | null = null;
 
   constructor(dbPath?: string | undefined) {
     const path = dbPath ?? join(getLynoxDir(), 'datastore.db');
@@ -319,6 +326,98 @@ export class DataStore {
         collection_id TEXT
       )
     `);
+    // A collection a contained chat wrote carries the store connections it was written under
+    // (`Stamp`, JSON). No row is a clean collection. Written in the same transaction as the
+    // collection or the write that stamps it, and gone with the collection's row.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS collection_stamps (
+        collection TEXT PRIMARY KEY REFERENCES ds_collections(name) ON DELETE CASCADE,
+        stamp_json TEXT NOT NULL
+      )
+    `);
+  }
+
+  /**
+   * Inject (or clear) what the write rule needs to know about a writing chat: its containment
+   * and its thread. Without it a chat writes clean collections only, as a writer without a chat.
+   */
+  setStampGate(gate: StampGate | null): void {
+    this._stampGate = gate;
+  }
+
+  /**
+   * The stamp a collection carries: `null` for a clean one (no record), `unreadable` when the
+   * record cannot be read or is not a stamp. Unreadable is treated as stamped by a stamp nobody
+   * holds: no chat writes there, and no list shows it to a clean reader.
+   */
+  stampOf(name: string): Stamp | null | 'unreadable' {
+    let row: { stamp_json: unknown } | undefined;
+    try {
+      row = this.db.prepare('SELECT stamp_json FROM collection_stamps WHERE collection = ?').get(name) as { stamp_json: unknown } | undefined;
+    } catch {
+      return 'unreadable';
+    }
+    if (row === undefined) return null;
+    if (typeof row.stamp_json !== 'string') return 'unreadable';
+    try {
+      return readStamp(JSON.parse(row.stamp_json));
+    } catch {
+      return 'unreadable';
+    }
+  }
+
+  /**
+   * The write rule for stamped data (`stamp-write-rule.ts`), decided before anything is written or
+   * counted: what the collection carries after a write by `writer`, or `null` while it stays clean.
+   */
+  private _stampAfterWrite(name: string, writer: StampAccess, op: StampedWriteOp): Stamp | null {
+    return stampAfterWrite(this._stampGate, 'table', op === 'create' ? null : this.stampOf(name), writer, op);
+  }
+
+  /**
+   * Inside the write's transaction: the stamp is still what {@link _stampAfterWrite} decided
+   * on (another process may have stamped the collection since), and `next` is written when it
+   * adds to it.
+   */
+  private _writeStamp(name: string, before: Stamp | null | 'unreadable', next: Stamp | null): void {
+    const now = this.stampOf(name);
+    if (!sameStamp(now, before)) throw new StampedWriteRefused('changed', 'table');
+    if (next === null || sameStamp(now, next)) return;
+    this.db.prepare(
+      'INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?) ON CONFLICT(collection) DO UPDATE SET stamp_json = excluded.stamp_json',
+    ).run(name, JSON.stringify(next));
+  }
+
+  /**
+   * What a contained chat may not create: a table under a CRM name (shared with every chat), or
+   * a `subject` column (it creates subjects in the knowledge graph, outside the stamp).
+   */
+  private _assertStampableShape(name: string | null, columns: readonly DataStoreColumnDef[]): void {
+    if (name !== null && CRM_OVERLAP_NAMES.has(name)) throw new StampedWriteRefused('shared_name', 'table');
+    if (columns.some((c) => c.type === 'subject')) throw new StampedWriteRefused('subject_column', 'table');
+  }
+
+  /**
+   * Drop every collection whose stamp names the connection (at any host), and every collection
+   * whose stamp cannot be read: what is in it cannot be told apart from the connection's data.
+   * In one transaction, then the freed pages and the WAL are scrubbed. Returns how many went.
+   * Run by the erasure of a store connection (`datastoreStampedSink`); idempotent.
+   */
+  dropStampedFor(connection: ContainedConnection): number {
+    const rows = this.db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: string }>;
+    const names = rows.map((r) => r.collection).filter((name) => {
+      const stamp = this.stampOf(name);
+      return stamp === 'unreadable'
+        || (stamp !== null && stamp.some((c) => c.kind === connection.kind && c.connectionId === connection.connectionId));
+    });
+    this.db.transaction(() => {
+      for (const name of names) this._dropTable(name);
+      // A record whose collection row is gone already (written before the foreign key held).
+      this.db.prepare('DELETE FROM collection_stamps WHERE collection NOT IN (SELECT name FROM ds_collections)').run();
+    })();
+    for (const name of names) this._sourceReady.delete(name);
+    this.scrubFreedPages();
+    return names.length;
   }
 
   /**
@@ -529,7 +628,7 @@ export class DataStore {
      * must not fail on it; the next boot fills the id in.
      */
     collectionId?: string | undefined;
-  }): DataStoreCollectionInfo {
+  }, writer: StampAccess): DataStoreCollectionInfo {
     const { name, scope, columns, uniqueKey } = params;
 
     // Validate name
@@ -579,6 +678,10 @@ export class DataStore {
     }
 
     this._validateOccurredAtRole(columns);
+
+    // Decided before the table exists: a contained chat's table is stamped from its first row on.
+    const stamp = this._stampAfterWrite(name, writer, 'create');
+    if (stamp !== null) this._assertStampableShape(name, columns);
 
     // Validate unique key
     if (uniqueKey) {
@@ -642,6 +745,7 @@ export class DataStore {
           VALUES (?, ?, ?, ?, ?, 0, ?, ?)
         `).run(...values);
       }
+      this._writeStamp(name, null, stamp);
     });
 
     transaction();
@@ -666,7 +770,7 @@ export class DataStore {
     records: Record<string, unknown>[];
     /** Where these records come from. Every row gets it; an upsert unions the grants. */
     stamp: RowStamp;
-  }): { inserted: number; updated: number; errors: string[] } {
+  }, writer: StampAccess): { inserted: number; updated: number; errors: string[] } {
     const { collection, records } = params;
     // Before anything else and outside the per-record catch below, so a caller that
     // passes no stamp gets an error rather than a warning per skipped record.
@@ -683,8 +787,12 @@ export class DataStore {
     if (!info) {
       throw new Error(`Collection "${collection}" not found.`);
     }
+    // Before any count of the collection reaches the caller.
+    const stampBefore = this.stampOf(collection);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'write');
 
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
+    if (stampAfter !== null) this._assertStampableShape(null, columns);
     const colNames = new Set(columns.map(c => c.name));
     const colDefMap = new Map(columns.map(c => [c.name, c]));
     const tableName = `ds_${collection}`;
@@ -730,6 +838,7 @@ export class DataStore {
 
     let succeeded = 0;
     const transaction = this.db.transaction(() => {
+      this._writeStamp(collection, stampBefore, stampAfter);
       for (let i = 0; i < records.length; i++) {
         const record = records[i]!;
         try {
@@ -789,10 +898,12 @@ export class DataStore {
    * does — would create a subject named after an id. Throws instead of collecting
    * per-record errors: one row, one outcome.
    */
-  putRowVerbatim(collection: string, row: Record<string, unknown>, stamp: RowStamp): 'inserted' | 'updated' {
+  putRowVerbatim(collection: string, row: Record<string, unknown>, stamp: RowStamp, writer: StampAccess): 'inserted' | 'updated' {
     const stampCells = stampValues(stamp);
     const info = this._getCollectionMeta(collection);
     if (!info) throw new Error(`Collection "${collection}" not found.`);
+    const stampBefore = this.stampOf(collection);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'write');
     const uniqueKey = info.unique_key ? info.unique_key.split(',') : [];
     if (uniqueKey.length !== 1) throw new Error(`Collection "${collection}" has no single-column unique key.`);
     const keyCol = uniqueKey[0]!;
@@ -824,6 +935,7 @@ export class DataStore {
     const existsSql = `SELECT COUNT(*) as cnt FROM "${tableName}" WHERE "${keyCol}" = ?`;
     let outcome: 'inserted' | 'updated' = 'updated';
     this.db.transaction(() => {
+      this._writeStamp(collection, stampBefore, stampAfter);
       const exists = (this.db.prepare(existsSql).get(values[keyIdx]) as { cnt: number }).cnt > 0;
       if (!exists) {
         if (info.record_count + 1 > MAX_RECORDS) {
@@ -1287,13 +1399,17 @@ export class DataStore {
   alterCollection(params: {
     collection: string;
     addColumns: DataStoreColumnDef[];
-  }): DataStoreCollectionInfo {
+  }, writer: StampAccess): DataStoreCollectionInfo {
     const { collection, addColumns } = params;
 
     const info = this._getCollectionMeta(collection);
     if (!info) {
       throw new Error(`Collection "${collection}" not found.`);
     }
+    // Column names are written by the chat too: a contained one stamps the collection with them.
+    const stampBefore = this.stampOf(collection);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'write');
+    if (stampAfter !== null) this._assertStampableShape(null, addColumns);
     this._checkDbSize();
 
     const existing = JSON.parse(info.schema_json) as DataStoreColumnDef[];
@@ -1311,6 +1427,7 @@ export class DataStore {
     const now = new Date().toISOString();
 
     const transaction = this.db.transaction(() => {
+      this._writeStamp(collection, stampBefore, stampAfter);
       for (const col of addColumns) {
         if (!VALID_COLUMN_NAME_RE.test(col.name)) {
           throw new Error(`Column name "${col.name}" is not valid. Use lowercase letters, numbers, and underscores only.`);
@@ -1357,8 +1474,8 @@ export class DataStore {
   deleteRecords(params: {
     collection: string;
     filter: Record<string, unknown>;
-  }): number {
-    return this.deleteRecordsReturningIds(params).deleted;
+  }, writer: StampAccess): number {
+    return this.deleteRecordsReturningIds(params, writer).deleted;
   }
 
   /**
@@ -1368,13 +1485,18 @@ export class DataStore {
   deleteRecordsReturningIds(params: {
     collection: string;
     filter: Record<string, unknown>;
-  }): { deleted: number; ids: number[] } {
+  }, writer: StampAccess): { deleted: number; ids: number[] } {
     const { collection, filter } = params;
 
     const info = this._getCollectionMeta(collection);
     if (!info) {
       throw new Error(`Collection "${collection}" not found.`);
     }
+    // Before the filter is read against the columns and before the count: a contained chat
+    // deletes only in a stamped collection, a clean one in a stamped collection is contained first.
+    // What is left depends on the filter, so the deleting chat's connections join the stamp.
+    const stampBefore = this.stampOf(collection);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'delete');
 
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     const validColumns = new Set<string>([...columns.map(c => c.name), ...VISIBLE_META_COLUMNS]);
@@ -1385,35 +1507,45 @@ export class DataStore {
       throw new Error('A filter is required for delete operations. Use dropCollection() to remove all records.');
     }
 
-    const rows = this.db.prepare(`DELETE FROM "${tableName}"${whereClause} RETURNING "_id"`).all(...whereParams) as Array<{ _id: number }>;
-    const ids = rows.map(r => r._id);
-    const deleted = ids.length;
+    return this.db.transaction(() => {
+      this._writeStamp(collection, stampBefore, stampAfter);
+      const rows = this.db.prepare(`DELETE FROM "${tableName}"${whereClause} RETURNING "_id"`).all(...whereParams) as Array<{ _id: number }>;
+      const ids = rows.map(r => r._id);
+      const deleted = ids.length;
 
-    // Update meta
-    if (deleted > 0) {
-      const countAfter = (this.db.prepare(`SELECT COUNT(*) as cnt FROM "${tableName}"`).get() as { cnt: number }).cnt;
-      const now = new Date().toISOString();
-      this.db.prepare(
-        'UPDATE ds_collections SET record_count = ?, updated_at = ? WHERE name = ?',
-      ).run(countAfter, now, collection);
-    }
+      // Update meta
+      if (deleted > 0) {
+        const countAfter = (this.db.prepare(`SELECT COUNT(*) as cnt FROM "${tableName}"`).get() as { cnt: number }).cnt;
+        const now = new Date().toISOString();
+        this.db.prepare(
+          'UPDATE ds_collections SET record_count = ?, updated_at = ? WHERE name = ?',
+        ).run(countAfter, now, collection);
+      }
 
-    return { deleted, ids };
+      return { deleted, ids };
+    })();
   }
 
-  dropCollection(name: string): boolean {
+  dropCollection(name: string, writer: StampAccess): boolean {
     const info = this._getCollectionMeta(name);
     if (!info) return false;
+    const stampBefore = this.stampOf(name);
+    this._stampAfterWrite(name, writer, 'delete');
 
-    const tableName = `ds_${name}`;
-    const transaction = this.db.transaction(() => {
-      this.db.exec(`DROP TABLE IF EXISTS "${tableName}"`);
-      this.db.prepare('DELETE FROM ds_collections WHERE name = ?').run(name);
-    });
-
-    transaction();
+    this.db.transaction(() => {
+      if (!sameStamp(this.stampOf(name), stampBefore)) throw new StampedWriteRefused('changed', 'table');
+      this._dropTable(name);
+    })();
     this._sourceReady.delete(name);
     return true;
+  }
+
+  /** The table, its row in `ds_collections` and with it its stamp; inside the caller's transaction. */
+  private _dropTable(name: string): void {
+    // The name is interpolated below; every name here came through COLLECTION_NAME_RE at creation.
+    if (!COLLECTION_NAME_RE.test(name)) throw new Error(`Table name "${name}" is not valid.`);
+    this.db.exec(`DROP TABLE IF EXISTS "ds_${name}"`);
+    this.db.prepare('DELETE FROM ds_collections WHERE name = ?').run(name);
   }
 
   /**
@@ -1444,7 +1576,11 @@ export class DataStore {
         && JSON.stringify(c.columns) === r.schema_json
         && (c.uniqueKey ? c.uniqueKey.join(',') : null) === r.unique_key);
       if (isCurrent) continue;
-      if (this.dropCollection(r.name)) dropped.push(r.name);
+      // Never a stamped one: a contained chat creates no table under a CRM name.
+      if (this.stampOf(r.name) !== null) continue;
+      this.db.transaction(() => { this._dropTable(r.name); })();
+      this._sourceReady.delete(r.name);
+      dropped.push(r.name);
     }
     return dropped;
   }

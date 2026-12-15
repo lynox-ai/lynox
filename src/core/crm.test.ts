@@ -177,8 +177,8 @@ describe('CRM', () => {
         scope: { type: 'global', id: '' },
         columns: [{ name: 'name', type: 'string' }, { name: 'email', type: 'string' }],
         uniqueKey: ['name'],
-      });
-      ds.insertRecords({ collection: 'contacts', records: [{ name: 'Legacy', email: 'legacy@x.com' }], stamp: TEST_STAMP });
+      }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'contacts', records: [{ name: 'Legacy', email: 'legacy@x.com' }], stamp: TEST_STAMP }, { kind: 'owner' });
 
       expect(() => crm.ensureSchema()).not.toThrow();
       // The legacy key survives (degrades to name-dedup) rather than being
