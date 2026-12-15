@@ -2,6 +2,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
+import { classifyStamp } from './data-store.js';
 import { DATASTORE_EXPORT, DIR_JSON_STRIP, EXPORT_TABLES, type ExportedStore, type ExportTable } from './export-tables.js';
 import { readSlot, type HeldSlot } from './export-slot.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
@@ -301,16 +302,24 @@ async function exportStore(
         : new Set<string>();
       // Every table with a stamp row, readable or not, is left out (the read rule's owner-only
       // data, `stamp-read-rule.ts`): it goes with its store connection, and an export would outlast it.
-      const stamped = names.includes('collection_stamps')
-        ? new Set((db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>).map(r => String(r.collection)))
-        : new Set<string>();
+      // Classified as the store does (`classifyStamp`): a CRM table with a stamp row is `corrupt`,
+      // unread, not data of a store connection.
+      const stamped = new Map<string, 'stamped' | 'corrupt'>();
+      if (names.includes('collection_stamps')) {
+        for (const r of db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: unknown }>) {
+          const name = String(r.collection);
+          stamped.set(name, classifyStamp(name, 'stamped') === 'corrupt' ? 'corrupt' : 'stamped');
+        }
+      }
       leaveOut = (table, row) => table === DATASTORE_EXPORT.registry && stamped.has(String(row['name']));
       carry = (name) => {
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
         const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
         if (why !== undefined) return { why };
         if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) {
-          return stamped.has(name.slice(DATASTORE_EXPORT.tablePrefix.length)) ? { why: DATASTORE_EXPORT.stamped } : { decision: null };
+          const kind = stamped.get(name.slice(DATASTORE_EXPORT.tablePrefix.length));
+          if (kind === undefined) return { decision: null };
+          return { why: kind === 'corrupt' ? DATASTORE_EXPORT.corrupt : DATASTORE_EXPORT.stamped };
         }
         return null;
       };

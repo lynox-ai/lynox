@@ -531,13 +531,15 @@ describe('prepareArchive', () => {
   it('leaves out every table with a stamp row, readable or not, with its registry row, and names it with why', async () => {
     dir = mkdtempSync(join(tmpdir(), 'lynox-archive-ds-stamped-'));
     const ds = new DataStore(join(dir, 'datastore.db'));
-    for (const name of ['leads', 'shop_report', 'odd_report']) {
+    for (const name of ['leads', 'shop_report', 'odd_report', 'people']) {
       ds.createCollection({ name, scope: { type: 'global', id: 'global' }, columns: [{ name: 'email', type: 'string' }] }, { kind: 'owner' });
       ds.insertRecords({ collection: name, records: [{ email: `${name}@example.invalid` }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
     }
     const raw = (ds as unknown as { db: Database.Database }).db;
     raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }]));
     raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('odd_report', '{not json');
+    // One of lynox's own CRM table names with a stamp row: classified `corrupt`, as the store does.
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', '{not json');
     ds.close();
     const taken = acquireSlot(dir, 'export', 'http');
     if (!taken.ok) throw new Error('fixture');
@@ -545,11 +547,14 @@ describe('prepareArchive', () => {
     const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
     expect(store.undecided).toEqual([]);
     expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
-    expect(store.not_included.filter(n => n.table !== 'collection_stamps').map(n => n.table).sort()).toEqual(['ds_odd_report', 'ds_shop_report']);
-    for (const n of store.not_included) if (n.table !== 'collection_stamps') expect(n.why).toBe(DATASTORE_EXPORT.stamped);
+    expect(store.not_included.filter(n => n.table !== 'collection_stamps').map(n => n.table).sort()).toEqual(['ds_odd_report', 'ds_people', 'ds_shop_report']);
+    for (const n of store.not_included) {
+      if (n.table === 'collection_stamps') continue;
+      expect(n.why).toBe(n.table === 'ds_people' ? DATASTORE_EXPORT.corrupt : DATASTORE_EXPORT.stamped);
+    }
     const registry = spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_collections.jsonl'], { encoding: 'utf8' }).stdout;
     expect(registry).toContain('leads');
-    expect(registry).not.toMatch(/shop_report|odd_report/);
+    expect(registry).not.toMatch(/shop_report|odd_report|people/);
     expect(store.tables.find(t => t.table === 'ds_collections')!.rows).toBe(1);
   });
 

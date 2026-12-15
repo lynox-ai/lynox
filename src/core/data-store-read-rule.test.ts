@@ -16,6 +16,7 @@ import { Containment, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { DataStore, type RowStamp } from './data-store.js';
 import { StampedReadRefused, type StampedReadRefusal } from './stamp-read-rule.js';
+import { StampedWriteRefused } from './stamp-write-rule.js';
 import { dataStoreWriter } from './bulk-apply.js';
 import { CRM } from './crm.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
@@ -269,6 +270,22 @@ describe('a read across every table (getRecordsForSubject)', () => {
     expect(collectionsOf(HEADLESS)).toEqual(['clean_people']);
     expect(containment.isContained({ threadId: 'clean-chat' })).toBe(false);
   });
+
+  it.each([['a stamp row', 'stamped'], ['an unreadable stamp row', 'unreadable']] as const)(
+    'gives the rows of a CRM-named table with %s to the owner alone', (_label, kind) => {
+      // A user's own table under a CRM name, in a damaged or restored datastore.
+      const cols = [{ name: 'sku', type: 'string' as const }, { name: 'who', type: 'subject' as const }];
+      ds.createCollection({ name: 'people', scope: SCOPE, columns: cols, uniqueKey: ['sku'] }, OWNER);
+      ds.insertRecords({ collection: 'people', records: [{ sku: 'p3', who: 'subj-1' }], stamp: ROW }, OWNER);
+      if (kind === 'stamped') {
+        raw().prepare('INSERT INTO collection_stamps (collection, stamp_json) SELECT ?, stamp_json FROM collection_stamps WHERE collection = ?').run('people', 'shop_report');
+      } else {
+        raw().prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', '{not json');
+      }
+      expect(ds.readStampOf('people')).toBe('corrupt');
+      expect(collectionsOf(OWNER)).toContain('people');
+      for (const reader of [HEADLESS, chat('clean-chat'), chat('shop-chat')]) expect(collectionsOf(reader)).not.toContain('people');
+    });
 });
 
 describe('the read rule\'s own steps', () => {
@@ -345,6 +362,27 @@ describe('the read rule\'s own steps', () => {
       expect(targets.known({ kind: 'mail', value: 'ida@example.invalid' })).toBe(corrupt ? 'unreadable' : 'foreign');
     });
 
+    it('refuses every write but the owner\'s, in the rule\'s own words', () => {
+      const writeRefusal = (fn: () => unknown): string => {
+        try { fn(); return 'none'; } catch (err: unknown) { return err instanceof StampedWriteRefused ? err.refusal : `other: ${(err as Error).message}`; }
+      };
+      const writes: ReadonlyArray<readonly [string, (w: StampAccess) => unknown]> = [
+        ['insertRecords', (w) => ds.insertRecords({ collection: 'contacts', records: [{ name: 'Max', email: 'max@example.invalid' }], stamp: ROW }, w)],
+        ['deleteRecords', (w) => ds.deleteRecords({ collection: 'contacts', filter: { email: 'ida@example.invalid' } }, w)],
+        ['dropCollection', (w) => ds.dropCollection('contacts', w)],
+        ['CRM upsertContact', () => new CRM(ds).upsertContact({ name: 'Max', email: 'max@example.invalid' }, ROW)],
+      ];
+      for (const [, write] of writes) {
+        for (const writer of [HEADLESS, chat('clean-chat'), chat('shop-chat')]) {
+          const got = writeRefusal(() => write(writer));
+          if (corrupt) expect(got).toBe('corrupt_stamp');
+          else expect(got).not.toBe('corrupt_stamp');
+        }
+      }
+      expect(containment.isContained({ threadId: 'clean-chat' })).toBe(false);
+      if (corrupt) expect(writeRefusal(() => ds.deleteRecords({ collection: 'contacts', filter: { email: 'nobody@example.invalid' } }, OWNER))).not.toBe('corrupt_stamp');
+    });
+
     it('is read by the owner', () => {
       expect(refusal(() => ds.queryRecords({ collection: 'contacts', reader: OWNER }))).toBe('none');
     });
@@ -359,7 +397,7 @@ describe('the read rule\'s own steps', () => {
 
 describe('the DataStore source', () => {
   // Every public method that reads a `ds_*` table or the list of tables goes through the read rule:
-  // by name (`_admitRead`) or as a list (`listShows`). A new read that does neither fails here.
+  // by name (`_admitRead`), as a list (`listShows`) or across tables (`spanShows`). A new read that does neither fails here.
   it('puts every public read of a table behind the read rule', () => {
     const path = new URL('./data-store.ts', import.meta.url);
     const file = ts.createSourceFile('data-store.ts', readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
@@ -396,7 +434,7 @@ describe('the DataStore source', () => {
       visit(m.body);
       const callee = (c: ts.CallExpression): string => c.expression.getText(file);
       const admit = calls.find((c) => callee(c) === 'this._admitRead');
-      if (admit === undefined && !calls.some((c) => callee(c) === 'listShows')) { ungated.push(name); continue; }
+      if (admit === undefined && !calls.some((c) => callee(c) === 'listShows' || callee(c) === 'spanShows')) { ungated.push(name); continue; }
       gatedNames.push(name);
       if (admit === undefined) continue;
       // Before the rule admits a read by name, only the checks of the name may run: nothing that

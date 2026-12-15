@@ -21,7 +21,7 @@ import { deriveTurnUntrusted, type UntrustedSignals } from './untrusted-signals.
 import type { IAgent } from '../types/agent.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
 import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate, type StampedWriteOp } from './stamp-write-rule.js';
-import { admitRead, listShows, StampedReadRefused, type ReadStamp, type StampReader } from './stamp-read-rule.js';
+import { admitRead, listShows, spanShows, StampedReadRefused, type ReadStamp, type StampReader } from './stamp-read-rule.js';
 
 // === Constants ===
 
@@ -38,6 +38,15 @@ const RESERVED_NAMES = new Set(['meta', 'collections', 'schema_version', 'sqlite
  * and the web UI filters out any that survive (belt-and-suspenders). Non-empty
  * collections are preserved — a power user may have a legitimate "contacts" table.
  */
+/**
+ * The one classification of a table's stamp for the rules (`stamp-read-rule.ts`): a CRM table
+ * (`CRM_OVERLAP_NAMES`) with any stamp row is `corrupt`, since no write gives it one. Used by the
+ * store and by the archive export, which reads a snapshot without a store.
+ */
+export function classifyStamp<T>(name: string, stamp: T | null): T | 'corrupt' | null {
+  return stamp !== null && CRM_OVERLAP_NAMES.has(name) ? 'corrupt' : stamp;
+}
+
 export const CRM_OVERLAP_NAMES: ReadonlySet<string> = new Set([
   'contacts', 'companies', 'people', 'deals', 'interactions',
 ]);
@@ -372,6 +381,8 @@ export class DataStore {
    * counted: what the collection carries after a write by `writer`, or `null` while it stays clean.
    */
   private _stampAfterWrite(name: string, writer: StampAccess, op: StampedWriteOp): Stamp | null {
+    // The read rule's one classification holds for writes too: a `corrupt` CRM table is the owner's.
+    if (op !== 'create' && writer.kind !== 'owner' && this.readStampOf(name) === 'corrupt') throw new StampedWriteRefused('corrupt_stamp', 'table');
     return stampAfterWrite(this._stampGate, 'table', op === 'create' ? null : this.stampOf(name), writer, op);
   }
 
@@ -390,8 +401,7 @@ export class DataStore {
    * reads, the export, the origin lookup) reads that one answer the same way (`stamp-read-rule.ts`).
    */
   readStampOf(name: string): ReadStamp {
-    const stamp = this.stampOf(name);
-    return stamp !== null && CRM_OVERLAP_NAMES.has(name) ? 'corrupt' : stamp;
+    return classifyStamp(name, this.stampOf(name));
   }
 
   /**
@@ -1286,11 +1296,12 @@ export class DataStore {
     // One read transaction: the stamp the rule reads and the rows read are one snapshot.
     return this.db.transaction(() => {
       const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
-      // It spans every collection: a stamped one is left out as in a list (`listShows`).
+      // It spans every collection and reads rows: a stamped one is left out as in a list, and a
+      // `corrupt` one for everyone but the owner (`spanShows`).
       const collections = (this.db
         .prepare('SELECT name, schema_json FROM ds_collections')
         .all() as Array<{ name: string; schema_json: string }>)
-        .filter((c) => listShows(this._stampGate, this.readStampOf(c.name), opts.reader));
+        .filter((c) => spanShows(this._stampGate, this.readStampOf(c.name), opts.reader));
 
       const out: SubjectRecordOccurrence[] = [];
       let perCollectionCapped = false;

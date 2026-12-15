@@ -158,7 +158,7 @@ describe('stamped tables on the HTTP routes', () => {
       expect(Object.keys(dump.datastore ?? {})).toContain('clean_list');
       // Left out are the stamped tables (shop_report) only; the CRM table counts as unread.
       expect(dump.datastore_left_out?.tables).toBe(1);
-      expect(dump.datastore?.['contacts'] ?? []).toEqual([]);
+      expect(dump.datastore).toHaveProperty('contacts', []);
       expect(dump.datastore_may_be_incomplete).toBe(true);
     } finally {
       db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('contacts');

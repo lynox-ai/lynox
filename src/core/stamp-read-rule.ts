@@ -107,6 +107,16 @@ export function listShows(gate: StampGate | null, stamp: ReadStamp, reader: Stam
 }
 
 /**
+ * Whether a read that spans many tables and returns their rows (a subject's records) takes a
+ * table carrying `stamp`: as a list does ({@link listShows}), except that a `corrupt` CRM table's
+ * rows are the owner's alone. Contains nobody.
+ */
+export function spanShows(gate: StampGate | null, stamp: ReadStamp, reader: StampReader): boolean {
+  if (stamp === 'corrupt') return reader.kind === 'owner';
+  return listShows(gate, stamp, reader);
+}
+
+/**
  * Admit a read by name or id of data carrying `stamp`, before anything is read: a chat is
  * contained for the stamp here when it does not hold it yet. Throws {@link StampedReadRefused},
  * also when containing the chat fails.
