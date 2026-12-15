@@ -361,3 +361,26 @@ describe('artifact_save text for a stamped report', () => {
     expect(out).toContain(`artifact_save again with id ${id}`);
   });
 });
+
+describe('the erasure, against what a write left before its rename', () => {
+  it('removes staged files and any entry under a version name with no entry, a link included, and keeps the link target', async () => {
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => store, () => null));
+    const kept = save(chat('other-shop-chat'));
+    save(chat('other-shop-chat'), { id: kept.id, content: '# v2' });
+    const stage = `.lynox-stage-${'a'.repeat(24)}`;
+    writeFileSync(join(STAMPED_DIR(), stage), 'a copy of the index');
+    writeFileSync(join(STAMPED_DIR(), 'versions', stage), 'the content of a version');
+    writeFileSync(join(dir, 'target.html'), 'not the store\'s');
+    symlinkSync(join(dir, 'target.html'), join(STAMPED_DIR(), 'versions', 'cafe1234.v1.html'));
+    store = open();
+    const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+    expect(res.ok).toBe(true);
+    const left = readdirSync(STAMPED_DIR(), { recursive: true }).map(String);
+    expect(left.filter((f) => f.includes('.lynox-stage-') || f.includes('cafe1234'))).toEqual([]);
+    expect(existsSync(join(dir, 'target.html'))).toBe(true);
+    // The report the erasure does not reach keeps its versions.
+    expect(store.listStamped().map((m) => m.id)).toEqual([kept.id]);
+    expect(left.some((f) => f.includes(`${kept.id}.v1.html`))).toBe(true);
+  });
+});

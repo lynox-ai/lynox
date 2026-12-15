@@ -13,7 +13,7 @@ import { getLynoxDir } from './config.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
   closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
-  WorkspaceAccessError, type WorkspaceAnchor,
+  STAGE_PREFIX, WorkspaceAccessError, type WorkspaceAnchor,
 } from './workspace-fd.js';
 import { creatingUmask } from './workspace-rel.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
@@ -421,6 +421,24 @@ class ArtifactRoot {
     for (const f of read(this.dir)) { const m = /^([a-f0-9-]{8})\.html$/.exec(f); if (m) ids.add(m[1]!); }
     for (const f of read(this.versionsDir())) { const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(f); if (m) ids.add(m[1]!); }
     return [...ids].filter(id => !this.index.some(a => a.id === id));
+  }
+
+  /**
+   * After {@link strayIds} went: every entry that is still not the store's own — a staged file a
+   * write left before its rename (it holds a version's content or a copy of the index), and an
+   * entry of any type (a link, say) under a version name of an id the index does not hold. Each
+   * is unlinked (a link, not its target); one that cannot be fails the erasure, which runs again.
+   */
+  removeLeftovers(): void {
+    const read = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
+    const gone = (p: string): void => {
+      try { unlinkSync(p); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    };
+    for (const f of read(this.dir)) if (f.startsWith(STAGE_PREFIX)) gone(join(this.dir, f));
+    for (const f of read(this.versionsDir())) {
+      const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(f);
+      if (f.startsWith(STAGE_PREFIX) || (m && !this.index.some(a => a.id === m[1]))) gone(join(this.versionsDir(), f));
+    }
   }
 
   /**
@@ -937,7 +955,7 @@ export class ArtifactStore {
   /**
    * Remove every stamped report whose stamp names the connection (at any host), and every one
    * whose stamp cannot be read, with its versions; then every file of the stamped directory with
-   * no entry, whose stamp cannot be told either. `beforeEach` runs first for each, so the notes
+   * no entry, whose stamp cannot be told either, and what a write left there before its rename. `beforeEach` runs first for each, so the notes
    * of which run saved it go before it does. Returns how many went. Throws when the stamped index
    * cannot be read: what it holds cannot be told apart.
    */
@@ -957,6 +975,7 @@ export class ArtifactStore {
       this.contained.erase(id);
       n++;
     }
+    this.contained.removeLeftovers();
     return n;
   }
 

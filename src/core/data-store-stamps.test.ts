@@ -6,7 +6,8 @@
  * a connection drops every table stamped with it.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import ts from 'typescript';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -349,27 +350,85 @@ describe('a delete', () => {
     expect(ds.stampOf('shop_report')).toEqual(normalizeStamp([{ ...X, host: ACME }, { ...Y, host: OTHER }]));
   });
 
-  it('writes the stamp in its own transaction: when it cannot be written, nothing is deleted', () => {
+  it('writes the stamp and deletes in one transaction: when the delete fails, the stamp is not grown', () => {
     create('shop_report', chat('shop-chat'));
     insert('shop_report', chat('shop-chat'));
-    raw().exec("CREATE TRIGGER no_stamp_update BEFORE UPDATE ON collection_stamps BEGIN SELECT RAISE(ABORT, 'stamp update refused'); END");
-    expect(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, chat('other-shop-chat'))).toThrow(/stamp update refused/);
+    raw().exec("CREATE TRIGGER no_delete BEFORE DELETE ON ds_shop_report BEGIN SELECT RAISE(ABORT, 'delete refused'); END");
+    expect(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, chat('other-shop-chat'))).toThrow(/delete refused/);
+    expect(ds.stampOf('shop_report')).toEqual([{ ...X, host: ACME }]);
+    expect(count('shop_report')).toBe(1);
+  });
+
+  it('refuses a delete when the stamp changed between the check and the delete', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    const orig = ds.stampOf.bind(ds);
+    let calls = 0;
+    (ds as unknown as { stampOf: typeof ds.stampOf }).stampOf = (n: string) => (++calls >= 3 ? normalizeStamp([{ ...Y, host: OTHER }]) : orig(n));
+    expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, chat('shop-chat')))).toBe('changed');
+    (ds as unknown as { stampOf: typeof ds.stampOf }).stampOf = orig;
     expect(count('shop_report')).toBe(1);
   });
 
   it('is named by the store method that removes, never by its caller: only drop and delete pass it', () => {
-    const src = readFileSync(join(__dirname, 'data-store.ts'), 'utf-8');
-    const methods = new Set<string>();
-    const re = /_stampAfterWrite\([^)]*'delete'\)/g;
-    for (let m = re.exec(src); m !== null; m = re.exec(src)) {
-      const before = src.slice(0, m.index);
-      const head = [...before.matchAll(/^ {2}(?:private )?([A-Za-z_]+)\(/gm)].at(-1);
-      methods.add(head?.[1] ?? '?');
+    // Every call of the rule in src/, read with the compiler: which function it sits in, and
+    // what its operation argument can be. An operation passed through from a parameter would
+    // let a caller name it, so only the private helper forwards one.
+    const root = join(__dirname, '..');
+    const files = (readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'));
+    const deletes: string[] = [];
+    const callers = new Set<string>();
+    const passedThrough: string[] = [];
+    for (const rel of files) {
+      const text = readFileSync(join(root, rel), 'utf-8');
+      if (!text.includes('stampAfterWrite')) continue;
+      const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true);
+      const enclosing = (n: ts.Node): string => {
+        for (let p: ts.Node | undefined = n.parent; p; p = p.parent) {
+          if ((ts.isMethodDeclaration(p) || ts.isFunctionDeclaration(p)) && p.name) return p.name.getText(sf);
+        }
+        return '?';
+      };
+      const literals = (e: ts.Expression): string[] | null => {
+        if (ts.isStringLiteralLike(e)) return [e.text];
+        if (ts.isConditionalExpression(e)) {
+          const a = literals(e.whenTrue); const b = literals(e.whenFalse);
+          return a && b ? [...a, ...b] : null;
+        }
+        if (ts.isParenthesizedExpression(e)) return literals(e.expression);
+        return null;
+      };
+      const visit = (n: ts.Node): void => {
+        if (ts.isCallExpression(n)) {
+          const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : ts.isIdentifier(n.expression) ? n.expression.text : '';
+          if (callee === 'stampAfterWrite' || callee === '_stampAfterWrite') {
+            const where = `${rel.replace(/\\/g, '/')}#${enclosing(n)}`;
+            callers.add(`${callee}@${where}`);
+            const op = n.arguments.at(-1);
+            const ops = op ? literals(op) : null;
+            if (ops === null) passedThrough.push(where);
+            else if (ops.includes('delete')) deletes.push(where);
+          }
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
     }
-    expect([...methods].sort()).toEqual(['deleteRecordsReturningIds', 'dropCollection']);
-    // The private rule takes it from those methods only; no other store passes it at all.
-    for (const other of ['artifact-store.ts']) {
-      expect(readFileSync(join(__dirname, other), 'utf-8')).not.toMatch(/'delete'\)/);
-    }
+    expect(deletes.sort()).toEqual(['core/data-store.ts#deleteRecordsReturningIds', 'core/data-store.ts#dropCollection']);
+    expect(passedThrough).toEqual(['core/data-store.ts#_stampAfterWrite']);
+    expect([...callers].filter((c) => c.startsWith('stampAfterWrite@')).sort())
+      .toEqual(['stampAfterWrite@core/artifact-store.ts#restore', 'stampAfterWrite@core/artifact-store.ts#save', 'stampAfterWrite@core/data-store.ts#_stampAfterWrite']);
+    // The helper that forwards an operation is private: no caller outside the store names one.
+    const ds = ts.createSourceFile('d.ts', readFileSync(join(root, 'core/data-store.ts'), 'utf-8'), ts.ScriptTarget.Latest, true);
+    let helperPrivate = false;
+    const find = (n: ts.Node): void => {
+      if (ts.isMethodDeclaration(n) && n.name.getText(ds) === '_stampAfterWrite') {
+        helperPrivate = (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.PrivateKeyword);
+      }
+      ts.forEachChild(n, find);
+    };
+    find(ds);
+    expect(helperPrivate).toBe(true);
   });
 });
