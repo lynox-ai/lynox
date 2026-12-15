@@ -35,6 +35,7 @@ import { normalizeMailTarget } from './send-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AuditLog } from './audit-log.js';
 import type { RequestPrincipal } from './request-principal.js';
+import type { ContainedConnection, ContainedRefusal } from './containment.js';
 
 export interface CallConnection {
   /** `connections.id` of the resolved profile. */
@@ -136,6 +137,19 @@ export interface CallSlot {
   /** The agent's mask of stored values, the one its results pass: a text a handler builds from
    *  its input can hide a stored value in a form that mask does not see (`currentCallMask`). */
   mask?: ((text: string) => string) | undefined;
+  /** Why the chat may no longer make this call, read from the record when asked; null while it
+   *  may. Set by the agent with the slot. Asked after each answer to a question the handler
+   *  raises ({@link heldIfContainedSince}), since the chat can become contained while it waits. */
+  containedNow?: (() => ContainedRefusal | null) | undefined;
+  /** Set when an answer was turned into a no because the chat became contained while the
+   *  question was open; the agent then answers the call with this refusal. */
+  heldByContainment?: ContainedRefusal | undefined;
+  /** The store connections this call contained its own chat for ({@link noteOwnContainment}):
+   *  a containment the call caused itself does not hold it. */
+  ownContainment?: ContainedConnection[] | undefined;
+  /** Whether the chat is contained by something other than this call ({@link ownContainment}).
+   *  Set by the agent with the slot. */
+  containedBeyondOwn?: (() => boolean) | undefined;
 }
 
 /**
@@ -312,6 +326,44 @@ export function joinCallSignal(signal: AbortSignal): AbortSignal {
 
 /** Count `answer` as a question the current call waits on until it settles; outside a slot it
  *  is returned as is. */
+/**
+ * The answer to a question the current call raised, unless the chat became contained while it
+ * was open and may no longer make this call: then `no` instead, and the call is marked, so the
+ * agent answers it with the refusal and not with what the handler made of the no. The slot is
+ * read when the question is asked; outside a call, or for a call the chat may still make, the
+ * answer passes unchanged.
+ */
+export function heldIfContainedSince<T>(answer: Promise<T>, no: T): Promise<T> {
+  const slot = slotStorage.getStore();
+  const containedNow = slot?.containedNow;
+  if (slot === undefined || containedNow === undefined) return answer;
+  return answer.then((given) => {
+    const refusal = containedNow();
+    if (refusal === null) return given;
+    slot.heldByContainment ??= refusal;
+    return no;
+  });
+}
+
+/** Mark the current call as held because its chat became contained while it ran: the agent then
+ *  answers it with `refusal` and its reason. Outside a slot a no-op. */
+export function noteHeldByContainment(refusal: ContainedRefusal): void {
+  const slot = slotStorage.getStore();
+  if (slot) slot.heldByContainment ??= refusal;
+}
+
+/** Record that the current call contained its own chat for `connection`. Outside a slot a no-op. */
+export function noteOwnContainment(connection: ContainedConnection): void {
+  const slot = slotStorage.getStore();
+  if (slot) (slot.ownContainment ??= []).push({ kind: connection.kind, connectionId: connection.connectionId });
+}
+
+/** Whether the current call's chat is contained by something other than the call itself;
+ *  undefined outside a call the agent dispatched. */
+export function currentCallContainedBeyondOwn(): boolean | undefined {
+  return slotStorage.getStore()?.containedBeyondOwn?.();
+}
+
 export function trackCallAnswer<T>(answer: Promise<T>): Promise<T> {
   const slot = slotStorage.getStore();
   if (!slot) return answer;

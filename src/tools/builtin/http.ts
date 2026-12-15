@@ -44,7 +44,7 @@ import type { HtmlExtractResult } from '../../core/html-extract.js';
 import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
-import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, type CallApiCost } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
@@ -53,7 +53,7 @@ import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
-import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
+import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -201,6 +201,24 @@ function blockedFriendly(technical: string): never {
  */
 function blockedVerbatim(message: string): never {
   throw new ToolSoftFailure(message, message);
+}
+
+/**
+ * Refuse the request when its chat became contained while the call waited, by something other than
+ * the call's own store request, and may not make it: the call as the model made it (another
+ * service, a store write; `containedCallRefusal`), or the request as it goes out, with what the
+ * engine resolved into it and the body as it is sent (`containedStoreWrite`). The call is marked,
+ * so the agent answers it with the refusal's reason (`noteHeldByContainment`). Only for a call the
+ * agent dispatched, which knows what it contained itself; the check before the questions holds a
+ * chat contained before the call either way.
+ */
+function refuseIfContainedAtSend(input: HttpRequestInput, method: string, headers: Record<string, string>, body: string | undefined): void {
+  if (currentCallContainedBeyondOwn() !== true) return;
+  const refusal: ContainedRefusal | null = containedCallRefusal('http_request', input)
+    ?? (containedStoreWrite(method, headers, input.url, body, gateBodyReadings(body, headers)) ? { reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL_AT_SEND } : null);
+  if (refusal === null) return;
+  noteHeldByContainment(refusal);
+  blockedVerbatim(refusal.text);
 }
 
 /** The refusal when an HTTP request limit is set but the history database that counts it did not open. */
@@ -2285,6 +2303,8 @@ async function mintStorePassFor(
     containment.contain(target, connection, storeHost);
     // Read back in both records: `INSERT OR IGNORE` swallows a refused row as well.
     if (!containment.holds(target, connection, storeHost)) throw new Error('the containment row did not hold');
+    // This call contained its own chat: that alone does not hold it later (`refuseIfContainedAtSend`).
+    if (target.kind === 'thread') noteOwnContainment(connection);
     if (threads) {
       // Read back, not trusted: an UPDATE of a thread row that does not exist (the session's
       // insert is best-effort) changes nothing and throws nothing.
@@ -4265,6 +4285,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // chunked-transfer stall is invisible to the timeout below. Race below
     // is the wrap-around guarantee: no matter where in the pipeline things
     // hang, the fetch resolves within HARD_CAP plus HTTP_WALL_GRACE_MS of the timers starting.
+    // The containment of the chat again: it may have become contained while this call waited
+    // above, for an answer or for the engine's own sign-in, by a call of the same turn, a child
+    // agent or a workflow step. Asked with no await left before the request goes out.
+    refuseIfContainedAtSend(input, method, headers, outboundBody);
     // The session limit again, now with no await left before the count below: the check at the
     // top ran before the questions and readings above, and calls of the same turn run side by
     // side, so each of them could have passed it at 99. Checked and counted in one synchronous

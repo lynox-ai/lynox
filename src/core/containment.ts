@@ -440,6 +440,15 @@ export class Containment {
   }
 
   /**
+   * The store connections a chat is contained for, from both records, whatever their hosts.
+   * Throws when the record cannot be read.
+   */
+  threadConnections(threadId: string): ContainedConnection[] {
+    if (threadId === '') throw new Error('a container needs an id');
+    return threadStoreConnections(this.engine(), this.mirror, threadId).map((c) => ({ kind: c.kind, connectionId: c.connectionId }));
+  }
+
+  /**
    * The stamp a chat gives what it writes: every store connection it is contained for, with its
    * hosts, from both records. `clean` when it is contained for none; {@link STAMP_HOST_UNKNOWN}
    * when any connection has the unknown or the erased host, and then it writes nothing stamped. Throws when the
@@ -859,6 +868,26 @@ export function threadIsContained(store: Containment | null, threadId: string): 
   return store.isContained({ threadId });
 }
 
+/**
+ * Whether the chat holds a store connection other than `own`, the ones the asking call contained
+ * it for itself (a store request attaches its connection, and with it contains its chat, before it
+ * is sent). Read from the record; contained when the record cannot be read. Without `own` it is
+ * {@link chatIsContained}. A connection in `own` that something else contained the chat for as
+ * well cannot be told apart, and counts as the call's own.
+ */
+export function chatContainedBeyond(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>, own: readonly ContainedConnection[]): boolean {
+  if (own.length === 0) return chatIsContained(agent);
+  const threadId = containerThreadOf(agent);
+  if (threadId === undefined || threadId === '') return false;
+  const store = agent.toolContext?.containment ?? null;
+  if (store === null) return threadIsContained(null, threadId);
+  try {
+    return store.threadConnections(threadId).some((c) => !own.some((o) => sameConnection(o, c)));
+  } catch {
+    return true;
+  }
+}
+
 /** The contained threads among `threadIds`, with the no-store rule of {@link threadIsContained}. */
 export function containedThreads(store: Containment | null, threadIds: readonly string[]): Set<string> {
   if (store === null) return isProvisionedInstance() ? new Set(threadIds) : new Set();
@@ -1104,6 +1133,13 @@ export const CONTAINED_WRITE_REFUSAL =
   'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. '
   + 'Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
   + 'there it runs as a bulk run that reads the store itself and shows a preview before anything is written.';
+
+/**
+ * Put before the refusal when the chat became contained while a call waited for the user's
+ * answer: the user may have said yes, and nothing was done all the same.
+ */
+export const CONTAINED_AFTER_ANSWER =
+  'Not done, whatever the user answered: while the question was open, this chat read data through a store connection.';
 
 /**
  * The answer `tools/builtin/http.ts` gives when it refuses a contained store write the dispatch

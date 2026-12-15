@@ -46,7 +46,7 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatIsContained, containedCallRefusal, type ContainedRefusal } from './containment.js';
+import { chatContainedBeyond, chatIsContained, containedCallRefusal, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
 import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
@@ -144,7 +144,7 @@ import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-pr
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, heldIfContainedSince, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -528,6 +528,9 @@ export function raceRunAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<
 /** The input field the review saves before a write_file/edit_file and records after it. */
 const REVIEWED_PATH_FIELD = 'path';
 
+/** The answer a question gets that nobody answered (`decideConsent` reads it as dismissed). */
+const DISMISSED_ANSWER = '__dismissed__';
+
 /**
  * Whether `network_policy` leaves web search open, so the provider-side `web_search` may be
  * offered. That tool runs at the provider, past every egress check this instance makes, so it
@@ -616,9 +619,11 @@ export class Agent implements IAgent {
   private _promptUser: PromptUserFn | undefined;
   private _promptTabs: PromptTabsFn | undefined;
   private _promptSecret: PromptSecretFn | undefined;
+  // An answer given while the chat became contained, to a call the chat may no longer make, reads
+  // as dismissed (`heldIfContainedSince`): a handler that asks and then writes writes nothing.
   get promptUser(): PromptUserFn | undefined {
     const raw = this._promptUser;
-    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(raw(question, options, { ...meta, signal: this._promptSignal(meta) }))) : undefined;
+    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(heldIfContainedSince(raw(question, options, { ...meta, signal: this._promptSignal(meta) }), DISMISSED_ANSWER))) : undefined;
   }
   set promptUser(fn: PromptUserFn | undefined) { this._promptUser = fn; }
   // The question channel of `ask_user` alone, for a step of a scheduled workflow. A field of its
@@ -6382,6 +6387,11 @@ export class Agent implements IAgent {
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),
+      // Asked after each answer to a question the handler raises (`heldIfContainedSince`), and
+      // by a handler right before it sends. A containment the call caused itself (its own store
+      // request) does not hold it.
+      containedBeyondOwn: () => chatContainedBeyond(this, callSlot.ownContainment ?? []),
+      containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input) : null),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
@@ -6446,6 +6456,16 @@ export class Agent implements IAgent {
         if (!isToolSoftFailure(err)) throw err;
         result = err.agentVisibleResult;
         softFailureReason = err.reason;
+        thrownSoftFailure = true;
+      }
+      // The chat became contained while the handler waited for an answer, and the answer was
+      // turned into a no (`heldIfContainedSince`), or the handler refused for it itself: the call
+      // is answered with the refusal and its reason, so the user sees why nothing was done and
+      // not what the handler made of the no.
+      const held = callSlot.heldByContainment;
+      if (held !== undefined) {
+        result = annotateNonRetryable(`${CONTAINED_AFTER_ANSWER} ${held.text}`);
+        softFailureReason = held.text;
         thrownSoftFailure = true;
       }
       // A tool that answers a call it did not carry out with a plain string says so through
@@ -6582,7 +6602,7 @@ export class Agent implements IAgent {
         const connection = callSlot.connection;
         // The call is in the ledger above; a throw from delivering its event must not reach the
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(held !== undefined ? { isError: true, contained: held.reason } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
       // What the model reads of this result, now that nothing more is cut from it and nothing
       // between here and the return can throw it away: a handler that records what it showed
@@ -6592,6 +6612,7 @@ export class Agent implements IAgent {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: sanitizedResult,
+        ...(held !== undefined ? { is_error: true } : {}),
       };
     } catch (err: unknown) {
       // Reached with the trail still open only when the handler never started (it threw while

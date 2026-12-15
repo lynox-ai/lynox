@@ -49,7 +49,7 @@ vi.mock('./observability.js', () => ({
 
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
-import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL } from './containment.js';
+import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
 import { createToolContext } from './tool-context.js';
 import * as builtins from '../tools/builtin/index.js';
 import type { CRM } from './crm.js';
@@ -267,13 +267,14 @@ describe('a chat contained while a call waits for its answer', () => {
     expect(outside).toEqual(expect.arrayContaining(['contacts_save', 'memory_store', 'write_file', 'data_store_insert', 'artifact_save', 'bash']));
   });
 
-  it.each(outside)('holds %s: its handler does not run', async (name) => {
+  it.each(outside)('holds %s with the contained answer: its handler does not run', async (name) => {
     const entry = tool(name);
     const { agent, prompt } = agentWith([entry], { current: 'chat-late' });
     prompt.mockImplementation(async () => { containLate(); return 'allow'; });
     const r = await dispatch(agent, name, {});
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(containedCallRefusal(name, {})!.text);
     expect(entry.handler).not.toHaveBeenCalled();
   });
 

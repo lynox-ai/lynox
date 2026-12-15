@@ -1,0 +1,485 @@
+/**
+ * A chat that becomes contained while a call waits for the answer to its handler's own question
+ * (`agent.ts › promptUser`, `call-connection.ts › heldIfContainedSince`): the answer reads as
+ * dismissed, nothing is written, and the call is answered with the containment's refusal. Driven
+ * on a real `Agent` with real tools (`_executeOneInner`), and for `http_request` once more at its
+ * own handler, whose check right before the request goes out holds without the agent's slot.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createHmac } from 'node:crypto';
+import type { IAgent, PromptMeta, ToolEntry } from '../types/index.js';
+
+// A busy machine takes longer than the default 10 s to import and open these stores.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+vi.mock('@anthropic-ai/sdk', () => {
+  class MockAnthropic {
+    beta = { messages: { stream: vi.fn() } };
+  }
+  class APIError extends Error {}
+  return { default: MockAnthropic, APIError };
+});
+
+vi.mock('./stream.js', () => ({
+  StreamProcessor: vi.fn().mockImplementation(function (this: { process: unknown }) {
+    this.process = vi.fn();
+  }),
+}));
+
+// Every request resolves to a public address; the socket is the transport below.
+vi.mock('node:dns/promises', () => ({ default: { lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]) } }));
+
+import { Agent } from './agent.js';
+import { EngineDb } from './engine-db.js';
+import { chatContainedBeyond, Containment, CONTAINED_AFTER_ANSWER, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
+import { createToolContext, type ToolContext } from './tool-context.js';
+import { currentCallSignal, runInCallSlot, type CallSlot } from './call-connection.js';
+import { setPinnedTransportForTests } from './network-guard.js';
+import { setDataDir } from './config.js';
+import { SubjectStore } from './subject-store.js';
+import { KnowledgeStore } from './knowledge-store.js';
+import { ToolSoftFailure } from './tool-soft-failure.js';
+import { accessTokenKey, ApiStore, type ApiProfile } from './api-store.js';
+import { ExactClearance } from './exact-clearance.js';
+import { OWNER_PRINCIPAL } from './request-principal.js';
+import { flattenPrompt } from './prompt-value.js';
+import { consentOptions } from './consent-ask.js';
+import { httpRequestTool } from '../tools/builtin/http.js';
+import { subjectsMergeTool } from '../tools/builtin/subjects-merge.js';
+import { memoryRetireTool } from '../tools/builtin/knowledge.js';
+import { askUserTool } from '../tools/builtin/ask-user.js';
+import { createMailSendTool } from '../integrations/mail/tools/mail-send.js';
+import { InMemoryMailRegistry } from '../integrations/mail/tools/registry.js';
+import { resetMailRateLimits } from '../integrations/mail/tools/rate-limit.js';
+import type { MailEnvelope, MailMessage, MailProvider, MailSendInput, MailSendResult, MailWatchHandle } from '../integrations/mail/provider.js';
+import { createSheetsTool } from '../integrations/google/google-sheets.js';
+import { FULL_SCOPES, type GoogleAuth } from '../integrations/google/google-auth.js';
+import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
+
+const CHAT = 'chat-late';
+const STORE_HOST = 'acme.myshopify.com';
+const ORIGIN = `https://${STORE_HOST}`;
+const SHOP_READ = `${ORIGIN}/admin/api/2025-10/shop.json`;
+const OTHER_SERVICE_POST = { url: 'https://api.example.com/x', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"a":1}' };
+const STORE_WRITE = { url: `${ORIGIN}/admin/api/2025-10/products/1.json`, method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"product":{"title":"x"}}' };
+
+let dir: string;
+let engineDb: EngineDb;
+let containment: Containment;
+/** Every request that reached the socket. */
+let sent: { url: string; method: string }[];
+let answerOf: (url: string) => Response;
+let restoreTransport: () => void;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'lynox-contained-after-answer-'));
+  setDataDir(dir);
+  engineDb = new EngineDb(join(dir, 'engine.db'), '');
+  containment = new Containment(engineDb.getDb(), null);
+  sent = [];
+  answerOf = () => new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+  restoreTransport = setPinnedTransportForTests(async (input) => {
+    sent.push({ url: input.url, method: input.method });
+    return answerOf(input.url);
+  });
+  resetMailRateLimits();
+});
+afterEach(() => {
+  restoreTransport();
+  engineDb.close();
+  setDataDir(null);
+  rmSync(dir, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
+
+const containChat = (): void => {
+  containment.contain({ kind: 'thread', id: CHAT }, { kind: 'api', connectionId: 'shop-a' }, STORE_HOST);
+};
+
+interface Asked { inCall: boolean; consent: unknown; question: string }
+
+/**
+ * A real agent in the chat `CHAT`. Its prompt answers `yes` to every question, and records for
+ * each one whether it was raised inside the call (by the handler: the call's slot is set) or by
+ * the agent before it. With `containInCall`, the first question raised inside the call contains
+ * the chat before it is answered.
+ */
+function agentWith(entry: ToolEntry, yes: string, containInCall: boolean, ctx: ToolContext = createToolContext({})): { agent: Agent; asked: Asked[]; events: Array<Record<string, unknown>> } {
+  ctx.containment = containment;
+  const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools: [entry], toolContext: ctx });
+  agent.currentThreadId = CHAT;
+  const asked: Asked[] = [];
+  agent.promptUser = vi.fn(async (question: unknown, _options?: string[], meta?: PromptMeta) => {
+    const inCall = currentCallSignal() !== undefined;
+    asked.push({ inCall, consent: meta?.consent, question: flattenPrompt(question as never) });
+    if (inCall && containInCall && !containment.isContained({ threadId: CHAT })) containChat();
+    // The agent's own guard question is answered with its own yes; the handler's with the tool's.
+    return inCall ? yes : 'allow';
+  }) as never;
+  const events: Array<Record<string, unknown>> = [];
+  agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
+  return { agent, asked, events };
+}
+
+interface ToolResult { content: unknown; is_error?: boolean }
+const dispatch = (agent: Agent, name: string, input: unknown): Promise<ToolResult> =>
+  (agent as unknown as { _executeOneInner(tc: unknown): Promise<ToolResult> })._executeOneInner({ type: 'tool_use', id: `tu-${name}`, name, input });
+
+const resultEvents = (events: Array<Record<string, unknown>>): Array<Record<string, unknown>> => events.filter((e) => e['type'] === 'tool_result');
+
+/** The handler's question is the one that contained the chat: exactly one question was raised in the call, of the tool's own consent kind. */
+function expectContainedByHandlersQuestion(asked: Asked[], consent: string): void {
+  const inCall = asked.filter((a) => a.inCall);
+  expect(inCall).toHaveLength(1);
+  expect(inCall[0]!.consent).toBe(consent);
+}
+
+/**
+ * The call was answered with the containment's refusal after the answer (the model reads exactly
+ * that sentence and the refusal), recorded as a failed call, and streamed as an error with its
+ * reason.
+ */
+function expectHeld(r: ToolResult, events: Array<Record<string, unknown>>, name: string, input: unknown): void {
+  const refusal = containedCallRefusal(name, input)!;
+  expect(refusal).not.toBeNull();
+  expect(String(r.content)).toBe(`${CONTAINED_AFTER_ANSWER} ${refusal.text}`);
+  expect(r.is_error).toBe(true);
+  const settled = resultEvents(events);
+  expect(settled).toHaveLength(1);
+  expect(settled[0]!['result']).toBe(`${CONTAINED_AFTER_ANSWER} ${refusal.text}`);
+  expect(settled[0]!['contained']).toBe(refusal.reason);
+  expect(settled[0]!['isError']).toBe(true);
+  expect(settled[0]!['softFailure']).toBe(true);
+}
+
+// ── mail_send ────────────────────────────────────────────────────────────────
+
+class FakeProvider implements MailProvider {
+  readonly accountId = 'acct';
+  readonly address = 'acct@example.com';
+  readonly authType = 'imap' as const;
+  list = vi.fn(async (): Promise<ReadonlyArray<MailEnvelope>> => []);
+  fetch = vi.fn(async (): Promise<MailMessage> => { throw new Error('not configured'); });
+  search = vi.fn(async (): Promise<ReadonlyArray<MailEnvelope>> => []);
+  send = vi.fn(async (_input: MailSendInput): Promise<MailSendResult> => ({ messageId: '<sent@x>', accepted: ['ada@example.org'], rejected: [] }));
+  watch = vi.fn(async (): Promise<MailWatchHandle> => ({ stop: async () => {} }));
+  close = vi.fn(async () => {});
+}
+
+function mailSetup(): { entry: ToolEntry; provider: FakeProvider } {
+  const provider = new FakeProvider();
+  const registry = new InMemoryMailRegistry();
+  registry.add(provider);
+  registry.setDefault(provider.accountId);
+  return { entry: createMailSendTool(registry) as unknown as ToolEntry, provider };
+}
+
+const MAIL = { to: 'ada@example.org', subject: 'Offer', body: 'Here is the offer.' };
+const SEND_YES = consentOptions('send')[0]!;
+
+describe('mail_send: the chat is contained while its send question is open', () => {
+  it('sends nothing on the yes, and answers with the refusal after the answer, streamed with its reason', async () => {
+    const { entry, provider } = mailSetup();
+    const { agent, asked, events } = agentWith(entry, SEND_YES, true);
+    const r = await dispatch(agent, 'mail_send', MAIL);
+    expectContainedByHandlersQuestion(asked, 'send');
+    expect(provider.send).not.toHaveBeenCalled();
+    expectHeld(r, events, 'mail_send', MAIL);
+  });
+
+  it('sends the mail once on the same yes when the chat stays clean (control)', async () => {
+    const { entry, provider } = mailSetup();
+    const { agent, asked, events } = agentWith(entry, SEND_YES, false);
+    const r = await dispatch(agent, 'mail_send', MAIL);
+    expectContainedByHandlersQuestion(asked, 'send');
+    expect(r.is_error).not.toBe(true);
+    expect(provider.send).toHaveBeenCalledTimes(1);
+    expect(resultEvents(events).some((e) => 'contained' in e)).toBe(false);
+  });
+});
+
+// ── google_sheets ────────────────────────────────────────────────────────────
+
+function sheetsSetup(): ToolEntry {
+  const auth = {
+    getAccessToken: vi.fn().mockResolvedValue('mock-token'),
+    hasScope: vi.fn().mockImplementation((s: string) => (FULL_SCOPES as readonly string[]).includes(s)),
+    hasOwnClientPair: vi.fn().mockReturnValue(true),
+    usesServiceAccount: vi.fn().mockReturnValue(false),
+  } as unknown as GoogleAuth;
+  answerOf = () => new Response(JSON.stringify({ updatedRange: 'Sheet1!A1:B1', updatedRows: 1, updatedColumns: 2, updatedCells: 2 }), { status: 200, headers: { 'content-type': 'application/json' } });
+  return createSheetsTool(() => auth) as unknown as ToolEntry;
+}
+
+const SHEETS_WRITE = { action: 'write', spreadsheet_id: 'Sheet_id_0123456789', range: 'Sheet1!A1:B1', values: [['Name', 'Score']] };
+const GOOGLE_YES = consentOptions('google')[0]!;
+const sheetsWrites = (): { url: string; method: string }[] => sent.filter((s) => s.url.startsWith('https://sheets.googleapis.com/') && s.method !== 'GET');
+
+describe('google_sheets: the chat is contained while its write question is open', () => {
+  it('writes no cell on the yes, and answers with the refusal after the answer, streamed with its reason', async () => {
+    const { agent, asked, events } = agentWith(sheetsSetup(), GOOGLE_YES, true);
+    const r = await dispatch(agent, 'google_sheets', SHEETS_WRITE);
+    expectContainedByHandlersQuestion(asked, 'google');
+    expect(sheetsWrites()).toEqual([]);
+    expectHeld(r, events, 'google_sheets', SHEETS_WRITE);
+  });
+
+  it('writes the range once on the same yes when the chat stays clean (control)', async () => {
+    const { agent, asked } = agentWith(sheetsSetup(), GOOGLE_YES, false);
+    const r = await dispatch(agent, 'google_sheets', SHEETS_WRITE);
+    expectContainedByHandlersQuestion(asked, 'google');
+    expect(r.is_error).not.toBe(true);
+    expect(String(r.content)).toContain('Data written successfully');
+    expect(sheetsWrites()).toHaveLength(1);
+    expect(sheetsWrites()[0]!.method).toBe('PUT');
+  });
+});
+
+// ── subjects_merge ───────────────────────────────────────────────────────────
+
+function mergeSetup(): { entry: ToolEntry; ctx: ToolContext; subjects: SubjectStore; dupId: string; canonId: string; merge: ReturnType<typeof vi.spyOn> } {
+  const subjects = new SubjectStore(engineDb);
+  const dupId = subjects.createSubject({ kind: 'person', name: 'Ada' });
+  const canonId = subjects.createSubject({ kind: 'person', name: 'Dr. Ada Lovelace' });
+  const merge = vi.spyOn(subjects, 'executeMerge');
+  const ctx = createToolContext({});
+  ctx.subjectStore = subjects;
+  return { entry: subjectsMergeTool as unknown as ToolEntry, ctx, subjects, dupId, canonId, merge };
+}
+
+const MERGE = { duplicate: 'Ada', canonical: 'Dr. Ada Lovelace' };
+const MERGE_YES = consentOptions('merge')[0]!;
+const mergedInto = (subjects: SubjectStore, id: string): string | null => subjects.getSubject(id)?.merged_into ?? null;
+
+describe('subjects_merge: the chat is contained while its merge question is open', () => {
+  it('merges nothing on the yes, and answers with the refusal after the answer, streamed with its reason', async () => {
+    const { entry, ctx, subjects, dupId, canonId, merge } = mergeSetup();
+    const { agent, asked, events } = agentWith(entry, MERGE_YES, true, ctx);
+    const r = await dispatch(agent, 'subjects_merge', MERGE);
+    expectContainedByHandlersQuestion(asked, 'merge');
+    expect(merge).not.toHaveBeenCalled();
+    expect(mergedInto(subjects, dupId)).toBeNull();
+    expect(mergedInto(subjects, canonId)).toBeNull();
+    expectHeld(r, events, 'subjects_merge', MERGE);
+  });
+
+  it('merges the two once on the same yes when the chat stays clean (control)', async () => {
+    const { entry, ctx, subjects, dupId, canonId, merge } = mergeSetup();
+    const { agent, asked } = agentWith(entry, MERGE_YES, false, ctx);
+    const r = await dispatch(agent, 'subjects_merge', MERGE);
+    expectContainedByHandlersQuestion(asked, 'merge');
+    expect(r.is_error).not.toBe(true);
+    expect(String(r.content)).toContain('Merged the duplicate subject');
+    expect(merge).toHaveBeenCalledTimes(1);
+    expect(mergedInto(subjects, dupId)).toBe(canonId);
+  });
+});
+
+// ── memory_retire ────────────────────────────────────────────────────────────
+
+function retireSetup(): { entry: ToolEntry; ctx: ToolContext; ks: KnowledgeStore; id: string; retire: ReturnType<typeof vi.spyOn> } {
+  const ks = new KnowledgeStore(engineDb, new SubjectStore(engineDb));
+  const id = ks.write({ text: 'ACME uses the old portal', subjectName: 'ACME', sourceChannel: 'agent', sourceUntrusted: false }).id;
+  const retire = vi.spyOn(ks, 'retireEntry');
+  const ctx = createToolContext({});
+  ctx.knowledgeStore = ks;
+  return { entry: memoryRetireTool as unknown as ToolEntry, ctx, ks, id, retire };
+}
+
+const RETIRE_YES = consentOptions('retire')[0]!;
+
+describe('memory_retire: the chat is contained while its retire question is open', () => {
+  it('retires nothing on the yes, and answers with the refusal after the answer, streamed with its reason', async () => {
+    const { entry, ctx, ks, id, retire } = retireSetup();
+    const { agent, asked, events } = agentWith(entry, RETIRE_YES, true, ctx);
+    const input = { id: id.slice(0, 8) };
+    const r = await dispatch(agent, 'memory_retire', input);
+    expectContainedByHandlersQuestion(asked, 'retire');
+    expect(retire).not.toHaveBeenCalled();
+    expect(ks.getEntry(id)?.status).toBe('active');
+    expectHeld(r, events, 'memory_retire', input);
+  });
+
+  it('retires the entry once on the same yes when the chat stays clean (control)', async () => {
+    const { entry, ctx, ks, id, retire } = retireSetup();
+    const { agent, asked } = agentWith(entry, RETIRE_YES, false, ctx);
+    const r = await dispatch(agent, 'memory_retire', { id: id.slice(0, 8) });
+    expectContainedByHandlersQuestion(asked, 'retire');
+    expect(r.is_error).not.toBe(true);
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(ks.getEntry(id)?.status).toBe('superseded');
+  });
+});
+
+// ── http_request, through the agent ─────────────────────────────────────────
+
+const GUARD_YES = consentOptions('guard')[0]!;
+const otherServiceSends = (): { url: string; method: string }[] => sent.filter((s) => s.url.startsWith('https://api.example.com/'));
+
+describe('http_request: the chat is contained while its outbound question is open', () => {
+  it('sends nothing to the other service on the yes, and answers with the refusal after the answer, streamed with its reason', async () => {
+    const { agent, asked, events } = agentWith(httpRequestTool as unknown as ToolEntry, GUARD_YES, true);
+    const r = await dispatch(agent, 'http_request', OTHER_SERVICE_POST);
+    expectContainedByHandlersQuestion(asked, 'guard');
+    // The question raised in the call is the handler's outbound question, which names the host.
+    expect(asked.find((a) => a.inCall)!.question).toContain('api.example.com');
+    expect(otherServiceSends()).toEqual([]);
+    expectHeld(r, events, 'http_request', OTHER_SERVICE_POST);
+  });
+
+  it('sends the request once on the same yes when the chat stays clean (control)', async () => {
+    const { agent, asked } = agentWith(httpRequestTool as unknown as ToolEntry, GUARD_YES, false);
+    const r = await dispatch(agent, 'http_request', OTHER_SERVICE_POST);
+    expectContainedByHandlersQuestion(asked, 'guard');
+    expect(r.is_error).not.toBe(true);
+    expect(otherServiceSends()).toEqual([{ url: OTHER_SERVICE_POST.url, method: 'POST' }]);
+  });
+});
+
+// ── ask_user, a call on the list ─────────────────────────────────────────────
+
+describe('ask_user: the chat is contained while its question is open', () => {
+  it('passes the answer on unchanged, and the chat is contained after it', async () => {
+    const { agent, asked, events } = agentWith(askUserTool as unknown as ToolEntry, 'Blue', true);
+    const r = await dispatch(agent, 'ask_user', { question: 'Which colour?' });
+    expect(asked.filter((a) => a.inCall)).toHaveLength(1);
+    expect(containment.isContained({ threadId: CHAT })).toBe(true);
+    expect(r.is_error).not.toBe(true);
+    expect(r.content).toBe('Blue');
+    expect(resultEvents(events).some((e) => 'contained' in e)).toBe(false);
+  });
+});
+
+// ── http_request at its own handler, with no agent slot ─────────────────────
+
+describe('http_request in a contained chat, at the handler alone', () => {
+  const TOKEN = 'shpat-store-value';
+  const KEY = 'vault-key-of-this-instance';
+  const bind = (id: string, origin: string, value: string): string => createHmac('sha256', KEY).update(`${id}|${origin}|${value}`).digest('hex');
+  let ctx: ToolContext;
+  let asked: number;
+  /** The chat becomes contained while the handler's question is open, after every check before it. */
+  let containDuringQuestion: boolean;
+  /** Another store connection contains the chat while the handler's question is open. */
+  let containOtherDuringQuestion: boolean;
+
+  beforeEach(() => {
+    vi.stubEnv('LYNOX_MANAGED_CONTROL_PLANE_URL', 'https://cp.example.invalid');
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
+    vi.stubEnv('LYNOX_HTTP_SECRET', 's');
+    asked = 0;
+    containDuringQuestion = false;
+    containOtherDuringQuestion = false;
+    const store = new ApiStore();
+    store.register({
+      id: 'shop-a', name: 'Acme', base_url: ORIGIN, description: 'stub',
+      auth: { type: 'oauth2', oauth: { preset_id: 'shopify', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } },
+      custom_endpoint_ack: { accepted: true, hosts: [STORE_HOST], accepted_at: '2026-10-18T00:00:00.000Z' },
+      oauth_grant: { origin: 'callback', state: 'connected', store_binding: bind('shop-a', ORIGIN, TOKEN) },
+    } as ApiProfile);
+    ctx = createToolContext({});
+    ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
+    ctx.apiStore = store;
+    ctx.exactClearance = new ExactClearance(
+      { url: 'https://cp.example.invalid', instanceId: 'inst-1', secret: 's' },
+      { isSet: () => false, set: () => undefined },
+      { fetch: (async () => new Response('{"ok":true}', { status: 200 })) as unknown as typeof fetch },
+    );
+    ctx.storeBindingDigest = bind;
+    ctx.containment = containment;
+    ctx.vaultNameBindings = bindingsAsMigrated(store);
+    ctx.threadStore = { getThread: (id: string) => ({ id, skip_extraction: 1 }), updateThread: () => undefined } as never;
+    answerOf = (url) => (url.startsWith(ORIGIN)
+      ? new Response('{"shop":{"name":"Acme"}}', { status: 200, headers: { 'content-type': 'application/json' } })
+      : new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } }));
+  });
+
+  /** An owner who answers Allow to every question: a refusal below is the containment's, not a missing consent. */
+  function owner(): IAgent {
+    return {
+      toolContext: ctx,
+      sessionCounters: { httpRequests: 0, writeBytes: 0 },
+      principal: OWNER_PRINCIPAL,
+      currentThreadId: CHAT,
+      governingContract: () => ({ contract: undefined, withheld: 'none' }),
+      promptUser: async () => {
+        asked++;
+        if (containDuringQuestion) containChat();
+        if (containOtherDuringQuestion) containment.contain({ kind: 'thread', id: CHAT }, { kind: 'api', connectionId: 'shop-b' }, 'other.myshopify.com');
+        return GUARD_YES;
+      },
+      secretStore: {
+        resolve: (n: string) => (n === accessTokenKey('shop-a') ? TOKEN : null),
+        containsSecret: () => false,
+        maskSecrets: (t: string) => t,
+        listNames: () => [accessTokenKey('shop-a')],
+      },
+    } as unknown as IAgent;
+  }
+
+  /** The handler inside a slot as the agent builds it for a call it dispatched: it knows what the
+   *  call contained its own chat for, and nothing turns the stub's answers into a no. */
+  async function send(input: { url: string; method: string; headers?: Record<string, string>; body?: string }, inCall = true): Promise<string> {
+    const agent = owner();
+    const slot: CallSlot = {};
+    slot.containedBeyondOwn = () => chatContainedBeyond(agent, slot.ownContainment ?? []);
+    try {
+      return await (inCall ? runInCallSlot(slot, () => httpRequestTool.handler(input, agent)) : httpRequestTool.handler(input, agent));
+    } catch (err) {
+      if (err instanceof ToolSoftFailure) return err.agentVisibleResult;
+      return `thrown: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  it('refuses a POST to another service when the chat is contained during its question: the containment\'s own text, and nothing is sent', async () => {
+    containDuringQuestion = true;
+    const out = await send(OTHER_SERVICE_POST);
+    // The chat was clean through every check before the question, and the answer is a yes: the
+    // refusal comes from the check right before the request goes out.
+    expect(asked).toBe(1);
+    expect(containment.isContained({ threadId: CHAT })).toBe(true);
+    expect(out).toBe(containedCallRefusal('http_request', OTHER_SERVICE_POST)!.text);
+    expect(sent).toEqual([]);
+  });
+
+  it('sends a write to the store from a clean chat: the containment its own request causes does not hold it', async () => {
+    const out = await send(STORE_WRITE);
+    expect(asked).toBe(1);
+    expect(containment.isContained({ threadId: CHAT })).toBe(true);
+    expect(out).not.toContain(CONTAINED_WRITE_REFUSAL);
+    expect(sent.map((s) => [s.url, s.method]), out).toEqual([[STORE_WRITE.url, 'PUT']]);
+  });
+
+  it('refuses the same write when another store connection contains the chat during its question, and sends nothing', async () => {
+    containOtherDuringQuestion = true;
+    const out = await send(STORE_WRITE);
+    expect(asked).toBe(1);
+    expect(out).toBe(containedCallRefusal('http_request', STORE_WRITE)!.text);
+    expect(sent).toEqual([]);
+  });
+
+  it('sends the POST to another service outside a dispatched call, where the check before the send does not run (control)', async () => {
+    containDuringQuestion = true;
+    const out = await send(OTHER_SERVICE_POST, false);
+    expect(asked).toBe(1);
+    expect(otherServiceSends(), out).toEqual([{ url: OTHER_SERVICE_POST.url, method: 'POST' }]);
+  });
+
+  it('sends the same POST from a chat that is not contained (control)', async () => {
+    const out = await send(OTHER_SERVICE_POST);
+    expect(asked).toBe(1);
+    expect(out).not.toContain(containedCallRefusal('http_request', OTHER_SERVICE_POST)!.text);
+    expect(otherServiceSends()).toEqual([{ url: OTHER_SERVICE_POST.url, method: 'POST' }]);
+  });
+
+  it('sends a read of the store from the same contained chat (control)', async () => {
+    containChat();
+    const out = await send({ url: SHOP_READ, method: 'GET' });
+    expect(containedCallRefusal('http_request', { url: SHOP_READ, method: 'GET' })).toBeNull();
+    expect(sent.map((s) => [s.url, s.method]), out).toEqual([[SHOP_READ, 'GET']]);
+    expect(out).toContain('Acme');
+  });
+});
