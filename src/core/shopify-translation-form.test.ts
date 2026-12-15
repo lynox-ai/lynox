@@ -293,6 +293,7 @@ describe('the store\'s answer to a translation write, as measured 2026-12-15', (
       { translationsRemove: { userErrors: [] , other: null } },
       { translationsRemove: { translations: null, userErrors: [], other: 1 } },
       { metafieldsDelete: { deletedMetafields: null, userErrors: [] } },
+      { translationsRegister: { translations: null, userErrors: [] } },
     ]) expect(answer(data), JSON.stringify(data)).toEqual({ kind: 'graphql_error' });
     expect(answer({ translationsRemove: { translations: null, userErrors: [error('RESOURCE_NOT_FOUND')] } })).toEqual({ kind: 'refused' });
   });
