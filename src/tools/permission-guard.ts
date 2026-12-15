@@ -168,6 +168,10 @@ const LYNOX_SECRET_BASH: Array<{ pattern: RegExp; label: string; matches?: (segm
   // `.env` deliberately gets NO bare-name twin: a bare rule here lands in
   // CRITICAL_BASH, which would hard-block reading any project's own env file.
   { pattern: /\.access-token\b/i, label: 'access lynox secret store (secrets)' },
+  // The directory of reports kept apart for a store connection (`artifact-store.ts`). Only the
+  // store writes and reads there, under the rule for stamped data; its name is unique, so the
+  // bare name is flagged too, which covers a data dir of another name and the `cd` spelling.
+  { pattern: /\bartifacts-contained\b/i, label: 'access reports kept apart for a store connection (use the artifact tools instead)' },
   { pattern: /\.lynox\/(?!workspace\/)(?:(?!\.lynox\/(?!workspace\/))[^\s*?[])*[*?[]/i, label: 'glob into lynox data dir (secrets)' },
   // The shell can finish a database extension the rule above keys on:
   // `engine.d{b,}`, `engine.d${X}b` never spell `.db`. An expansion that follows
@@ -585,6 +589,22 @@ const SENSITIVE_PATHS: RegExp[] = [
 ];
 
 const AGENT_FILE_DIRS = ['artifacts', 'workspace'] as const;
+
+/**
+ * Directories of the data dir that hold stamped data: what a chat read through a store connection.
+ * Only their store reads and writes there, under the rule for stamped data, so no file tool may
+ * reach them, asked or not; without a workspace the file tools otherwise reach the whole data dir.
+ * Stamped tables live in `datastore.db`, which the database rule covers.
+ */
+const STAMPED_DIRS = ['artifacts-contained'] as const;
+
+/** Whether a path lies in a directory of {@link STAMPED_DIRS} (spelled as configured or resolved). */
+function inStampedDir(path: string): boolean {
+  if (path === '') return false;
+  const dataDir = getLynoxDir();
+  return [resolve(dataDir), resolveRealPath(dataDir)].some((dir) =>
+    STAMPED_DIRS.some((sub) => isPathWithin(path, join(dir, sub))));
+}
 
 /** Whether a path is one the guard asks about before it is read or written: a rule in
  *  `SENSITIVE_PATHS`, with `/root/` and `.config/` stepping aside in the data dir's
@@ -2177,6 +2197,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // link set after this judgement is refused by the read, never followed to a file judged by nobody.
     const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
+    for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
+      if (inStampedDir(judged)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+      }
+    }
     const shown = target !== null && isSensitivePath(target) ? target : filePath;
     if (isSensitivePath(rawPath) || isSensitivePath(filePath) || (target !== null && isSensitivePath(target))) {
       if (autonomy === 'autonomous') {
@@ -2200,6 +2225,11 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // The engine resolves it once for the call and hands the same file to the handler, which then
     // writes exactly it (`ToolCallContext`); a caller that hands none gets it resolved here.
     const target = writeTarget !== undefined ? writeTarget : entry?.writeTarget?.(rawPath) ?? null;
+    for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
+      if (inStampedDir(judged)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.writeSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
+      }
+    }
     for (const judged of target !== null && target !== filePath ? [filePath, target] : [filePath]) {
       if (isSensitivePath(judged)) {
         if (autonomy === 'autonomous') {
@@ -2231,6 +2261,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const dirPath = dirRaw ? resolveRealPath(dirRaw) : '';
 
     if (dirPath) {
+      if (inStampedDir(dirRaw) || inStampedDir(dirPath)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
+      }
       if (isSensitivePath(dirRaw) || isSensitivePath(dirPath) || LYNOX_DIR.test(dirRaw) || LYNOX_DIR.test(dirPath)) {
         if (autonomy === 'autonomous') {
           return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
@@ -2242,6 +2275,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (obj.operation === 'move' && typeof obj.destination === 'string') {
       const destRaw = resolveToolPath(asPath('destination', obj.destination));
       const destPath = resolveRealPath(destRaw);
+      if (inStampedDir(destRaw) || inStampedDir(destPath)) {
+        return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);
+      }
       if (isSensitivePath(destRaw) || isSensitivePath(destPath) || LYNOX_DIR.test(destRaw) || LYNOX_DIR.test(destPath)) {
         if (autonomy === 'autonomous') {
           return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);

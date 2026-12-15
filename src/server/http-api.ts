@@ -114,6 +114,7 @@ import type { ThreadRecord } from '../core/thread-store.js';
 import { EXPORT_PAGE_MAX, allowedTargetsKey } from '../core/thread-store.js';
 import { allowedTargetsOf, headlessRunTargets, targetsNamedIn, workflowRunOfSpawnChild } from '../core/allowed-targets.js';
 import { RECORD_EXPORT_PAGE_MAX } from '../core/data-store.js';
+import { StampedWriteRefused } from '../core/stamp-write-rule.js';
 import type { SecretStoreLike, EmittedStreamEvent, PromptMeta, PromptText, PromptSegment, CapabilityLocks, SecretOutcome, MailConnectPromptData, MailConnectOutcome, TabQuestion, TriggerRecord, PlannedPipeline, ChangesetDiff } from '../types/index.js';
 import { isTierSlot } from '../types/config.js';
 import { acquireSlot, readSlot, sweepSlot, type HeldSlot } from '../core/export-slot.js';
@@ -13010,6 +13011,10 @@ export class LynoxHTTPApi {
       } catch (err) {
         if (err instanceof ArtifactFileRefusedError) {
           errorResponse(res, 409, 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.', 'artifact_file_refused');
+          return;
+        }
+        if (err instanceof StampedWriteRefused) {
+          errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
           return;
         }
         if (!(err instanceof ArtifactPlaceholderError)) throw err;

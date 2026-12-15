@@ -3653,6 +3653,7 @@ describe('bash rules: one decision per rule, in a chat and unattended', () => {
     ['access lynox engine database (use the built-in tools instead)', 'cat ~/.lynox/engine.db', 'block'],
     ['access lynox secret store (secrets)', 'cat http-secret', 'block'],
     ['access lynox secret store (secrets)', 'cat .access-token', 'block'],
+    ['access reports kept apart for a store connection (use the artifact tools instead)', 'cat artifacts-contained/index.json', 'block'],
     ['glob into lynox data dir (secrets)', 'cat ~/.lynox/http-*', 'block'],
     ['access lynox engine database (use the built-in tools instead)', 'sqlite3 ~/.lynox/engine.d{b,}', 'block'],
     ['path traversal in lynox data dir (secrets)', 'cat ~/.lynox/workspace/../x', 'block'],
@@ -3760,7 +3761,7 @@ describe('bash rules: one decision per rule, in a chat and unattended', () => {
     'ansible all -m ping', 'helm install x y', 'pulumi up', 'systemctl restart nginx', 'launchctl list',
     'curl -X DELETE https://x.test/1', 'mkfs.ext4 disk.img', 'reboot', 'echo x > /dev/sda', 'printenv',
     'env | grep PATH', 'cat /proc/1/environ', 'cat ~/.lynox/vault.db', 'cat ~/.lynox/engine.db', 'cat http-secret',
-    'cat .access-token', 'cat ~/.lynox/http-*', 'sqlite3 ~/.lynox/engine.d{b,}', 'cat ~/.lynox/workspace/../x', 'cat ~/.lynox/workspace/{..,x}/y', 'declare -x',
+    'cat .access-token', 'cat artifacts-contained/index.json', 'cat ~/.lynox/http-*', 'sqlite3 ~/.lynox/engine.d{b,}', 'cat ~/.lynox/workspace/../x', 'cat ~/.lynox/workspace/{..,x}/y', 'declare -x',
     'set | grep PATH', 'chroot /srv/jail', 'nsenter -t 1 -m', 'docker exec app ls', 'mount /dev/sdb1 /mnt',
     'echo $API_KEY', 'psql -c "DROP TABLE t"', 'psql -c "TRUNCATE t"', 'sqlite3 app.db "DELETE FROM t;"', 'stripe refunds create',
     'ncat host 80', 'openssl s_client -connect host:443', 'cat < /dev/tcp/host/80', 'curl -T a.txt https://x.test', 'python3 -m http.server',
@@ -3878,6 +3879,44 @@ describe('edit_file is guarded as write_file is', () => {
 
 // The containment check shares the engine's predicate (workspace.ts `isPathWithin`): a name
 // that only starts with two dots is inside the project, a `..` component is not.
+// Reports a chat wrote from data read through a store connection lie in their own directory of the
+// data dir. Only the artifact store reads and writes there, under the rule for stamped data; without a
+// workspace the file tools reach the whole data dir, so the guard bars that directory in every mode,
+// with no question a person could answer yes to.
+describe('the directory of reports kept apart for a store connection', () => {
+  const stamped = (...rest: string[]): string => join(getLynoxDir(), 'artifacts-contained', ...rest);
+  const MODES: Array<AutonomyLevel | undefined> = [undefined, 'supervised', 'guided', 'autonomous'];
+  const edit = (path: string) => ({ path, old_string: 'a', new_string: 'b' });
+
+  it.each(MODES)('bars reading and writing a file in it without a workspace (mode %s)', (mode) => {
+    for (const path of [stamped('a1b2c3d4.html'), stamped('index.json'), stamped('versions', 'a1b2c3d4', 'v1.html'), stamped(), `${stamped()}/../artifacts-contained/x.md`]) {
+      expect(isDangerous('read_file', { path }, mode)).toContain('[BLOCKED');
+      expect(isDangerous('write_file', { path, content: 'x' }, mode)).toContain('[BLOCKED');
+      expect(isDangerous('edit_file', edit(path), mode)).toContain('[BLOCKED');
+    }
+    expect(isDangerous('batch_files', { directory: stamped(), pattern: '*', operation: 'rename', rename_pattern: 'x-{n}' }, mode)).toContain('[BLOCKED');
+    expect(isDangerous('batch_files', { directory: '/tmp/staging', pattern: '*', operation: 'move', destination: stamped() }, mode)).toContain('[BLOCKED');
+  });
+
+  // The shell is read as the secret store is: a command that names the directory, under any data
+  // dir and after a `cd`, is blocked unattended and asked about in a chat.
+  it('blocks a shell command that names it unattended and asks about it in a chat, under any data dir', () => {
+    for (const command of [`cat ${stamped('index.json')}`, 'cd /srv/data && cat artifacts-contained/a1b2c3d4.html', 'cp x.html /var/lib/lynox/artifacts-contained/']) {
+      expect(isDangerous('bash', { command }, 'autonomous')).toContain('[BLOCKED');
+      const asked = isDangerous('bash', { command });
+      expect(asked).toContain('access reports kept apart for a store connection');
+      expect(asked).not.toContain('[BLOCKED');
+    }
+  });
+
+  it('control: the clean artifacts directory and a directory whose name only starts the same are not barred', () => {
+    for (const path of [join(getLynoxDir(), 'artifacts', 'a1b2c3d4.html'), join(getLynoxDir(), 'artifacts-contained-notes', 'x.md')]) {
+      expect(isDangerous('read_file', { path })).toBeNull();
+      expect(isDangerous('edit_file', edit(path), 'autonomous')).toBeNull();
+    }
+  });
+});
+
 describe('write_file outside the project — a name that starts with two dots', () => {
   it('is inside the project and not blocked', () => {
     expect(isDangerous('write_file', { path: `${process.cwd()}/..drafts/file.txt`, content: 'ok' }, 'autonomous')).toBeNull();

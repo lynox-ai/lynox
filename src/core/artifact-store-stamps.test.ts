@@ -213,6 +213,26 @@ describe('one id space', () => {
     // A new clean report without a named id still saves.
     expect(save(OWNER).stamped).toBeUndefined();
   });
+
+  it('leaves a clean report clean while the stamped index cannot be read, and only an id of both roots unknown', () => {
+    const clean = save(OWNER, { type: 'html', content: '<p>v1</p>' });
+    save(OWNER, { id: clean.id, type: 'html', content: '<p>v2</p>' });
+    const stamped = save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'index.json'), '{ not json');
+    store = open();
+    // The clean report is written and restored as before, by the owner and by a clean chat.
+    expect(store.stampOf(clean.id)).toBeNull();
+    expect(save(OWNER, { id: clean.id, type: 'html', content: '<p>v3</p>' })).toMatchObject({ id: clean.id, version: 3 });
+    expect(store.restore(clean.id, 1, chat('clean-chat'))).toMatchObject({ id: clean.id, content: '<p>v1</p>' });
+    expect(store.get(clean.id)?.stamped).toBeUndefined();
+    // An id whose file lies in the stamped directory stays unknown, also when the first root holds it too.
+    expect(refusal(() => save(OWNER, { id: stamped.id }))).toBe('unreadable');
+    writeFileSync(join(dir, 'artifacts', `${stamped.id}.html`), '<p>planted</p>');
+    store = open();
+    expect(store.stampOf(stamped.id)).toBe('unreadable');
+    expect(refusal(() => save(OWNER, { id: stamped.id, type: 'html', content: '<p>x</p>' }))).toBe('unreadable');
+    expect(refusal(() => store.restore(stamped.id, 1, OWNER))).toBe('unreadable');
+  });
 });
 
 describe('the erasure of a store connection', () => {

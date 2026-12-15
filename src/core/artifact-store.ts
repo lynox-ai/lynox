@@ -825,7 +825,8 @@ export type StampedArtifactMeta = ArtifactMeta & { readonly stamp: Stamp | 'unre
  * The artifact store: two roots with one id space. Reports a chat contained for store connections
  * saves live in their own directory (`<data>/artifacts-contained/`, beside `<data>/artifacts/`)
  * with their own index, each entry carrying its stamp; the directory is outside every root the file
- * tools may reach, and only the store writes there. Every other report lives where it always did.
+ * tools may reach, the permission guard bars it to them also where no workspace confines them
+ * (`permission-guard.ts`, `STAMPED_DIRS`), and only the store writes there. Every other report lives where it always did.
  * A report is stamped from its first save on or never, so nothing moves between the two.
  *
  * `get`, `list`, `titleOf`, `history`, `pathFor`, `versionPathFor` and `delete` answer for the
@@ -864,7 +865,9 @@ export class ArtifactStore {
   private whereIs(id: string): 'clean' | 'stamped' | 'new' | 'unreadable' {
     const inClean = this.clean.has(id);
     if (this.contained === null) return inClean ? 'clean' : 'new';
-    if (this.contained.indexUnreadable) return 'unreadable';
+    // An unreadable stamped index leaves a clean report clean when no file of the stamped
+    // directory carries its id: only an id the two roots cannot tell apart is unknown.
+    if (this.contained.indexUnreadable) return inClean && !this.contained.has(id) ? 'clean' : 'unreadable';
     const inStamped = this.contained.has(id);
     if (inClean && inStamped) return 'unreadable';
     return inClean ? 'clean' : inStamped ? 'stamped' : 'new';

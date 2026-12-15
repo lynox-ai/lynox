@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { ArtifactStore } from '../core/artifact-store.js';
+import { StampedWriteRefused } from '../core/stamp-write-rule.js';
 
 /**
  * The gallery route (`POST /api/artifacts`, what "save to gallery" in the chat calls) refuses content
@@ -99,6 +100,22 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
       error: 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.',
     });
     expect(readFileSync(target, 'utf-8')).toBe('kept');
+  }, 60_000);
+
+  it('answers a refusal of the rule for stamped data with 409 and a code, not a server error', async () => {
+    const doc = store().save({ title: 'Kept apart', content: '<h1>v1</h1>' }, { kind: 'owner' });
+    const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused('unreadable', 'report'); });
+    try {
+      const refused = await post({ id: doc.id, title: 'Kept apart', content: '<h1>v2</h1>' });
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.text)).toMatchObject({
+        code: 'artifact_stamp_unreadable',
+        error: 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(store().get(doc.id)?.content).toBe('<h1>v1</h1>');
   }, 60_000);
 
   it('control: real content is saved', async () => {
