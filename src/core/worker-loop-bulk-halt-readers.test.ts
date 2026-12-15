@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WorkerLoop } from './worker-loop.js';
 import { BULK_HALT_REASONS } from './bulk-ledger.js';
 import { BULK_NOTICES, bulkHaltForModel, bulkHaltOwnerOnly, bulkPushTitle } from './bulk-notices.js';
@@ -14,9 +17,10 @@ import { HAND_TEST_EFFECTS } from './hand-run-door.js';
 // gets the notices the owner gets). Where the halt's way on is the owner's alone, each reads its
 // own sentence (U-383); every other halt stays one push to every device, as before.
 const R = BULK_HALT_REASONS;
+const HERE = dirname(fileURLToPath(import.meta.url));
 const CLOSING = 'Lösen kann das nur der Inhaber.';
 
-function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' | 'mandate-without-grant'; last?: Partial<TriggerRecord> }) {
+function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' | 'mandate-without-grant'; last?: Partial<TriggerRecord>; row?: 'throws' | 'gone' }) {
   const recorded: string[] = [];
   const recordedNotes: (readonly string[] | undefined)[] = [];
   const recordedStatus: string[] = [];
@@ -28,7 +32,10 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
     config: { language: 'de' },
     getTaskManager: vi.fn(() => ({ recordTaskRun: vi.fn((_id: string, result: string, status: string, o?: { memberNotes?: readonly string[] }) => { recorded.push(result); recordedNotes.push(o?.memberNotes); recordedStatus.push(status); return true; }) })),
     getBulkLedger: vi.fn(() => ({
-      getRunForApply: vi.fn(() => ({ phase: 'approved', haltReason: opts.reason, targetSystem: 'api:acme.myshopify.com', delegatedPlanner: planner })),
+      getRunForApply: vi.fn(() => {
+        if (opts.row === 'throws') throw new Error('SQLITE_BUSY');
+        return opts.row === 'gone' ? null : { phase: 'approved', haltReason: opts.reason, targetSystem: 'api:acme.myshopify.com', delegatedPlanner: planner };
+      }),
     })),
     // No chat wrote a bulk run's trigger: the people with access read it by its title (`planChatUnreadable`).
     getRunHistory: vi.fn(() => ({ getWorkflowExact: () => undefined, getWorkflowOriginChats: () => [], getPipelineRunOrigins: () => new Map(), getContentChats: () => [] })),
@@ -39,8 +46,8 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
   const task = { id: 't-1', title: 'Bulk apply run-1', effect: 'bulk_apply', bulk_run_id: 'run-1', ...opts.last } as unknown as TriggerRecord;
-  const end = (summary: string, said?: string, done: boolean | 'halted' | 'interrupted' = false): void => {
-    (loop as unknown as { recordAndNotify: (t: TriggerRecord, s: string, e: boolean | 'halted' | 'interrupted', said?: string) => void }).recordAndNotify(task, summary, done, said);
+  const end = (summary: string, said?: string, done: boolean | 'halted' | 'interrupted' = false, told?: { haltReason: string }): void => {
+    (loop as unknown as { recordAndNotify: (t: TriggerRecord, s: string, e: boolean | 'halted' | 'interrupted', said?: string, o?: { haltReason: string }) => void }).recordAndNotify(task, summary, done, said, told);
   };
   return { recorded, recordedNotes, recordedStatus, sent, end };
 }
@@ -237,6 +244,45 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     // `bulkHaltForReaders`, as every grant's push goes, before it is added here.
     for (const effect of HAND_TEST_EFFECTS) expect(effect, effect).not.toMatch(/bulk/);
     expect([...HAND_TEST_EFFECTS].sort()).toEqual(['run_agent', 'run_workflow']);
+  });
+
+  it('tells an owner-only halt by the reason it was said with, when the row cannot be read, is gone, or a resume cleared its reason; control: without that reason the text is recorded as it is', () => {
+    const reason = R.targetCollectionChanged;
+    const summary = `${BULK_NOTICES.de.halted('apply', reason)}${COUNTS}`;
+    const fixed = bulkHaltForModel(reason, 'history', 'de')!;
+    for (const race of [{ row: 'throws' as const, reason }, { row: 'gone' as const, reason }, { reason: null }]) {
+      const h = harness({ ...race, plannedBy: 'mandate' });
+      h.end(summary, undefined, false, { haltReason: reason });
+      expect(h.recorded, JSON.stringify(race)).toEqual([`${fixed}${COUNTS}`]);
+      for (const m of h.sent.filter((x) => x.audience !== 'owner')) for (const part of causeOf(reason)) expect(m.body, part).not.toContain(part);
+      // Control: the same race without the reason the end was said with records the text.
+      const bare = harness({ ...race, plannedBy: 'mandate' });
+      bare.end(summary);
+      expect(bare.recorded, JSON.stringify(race)).toEqual([summary]);
+    }
+  });
+
+  it('says every halt sentence of a bulk pass with its reason beside it, so its end is told by that reason', () => {
+    // A pass's outcome carries `haltReason` on the same line as the sentence it says; the worker
+    // hands it to `recordAndNotify`. A sentence without it would be told by the row's reason alone.
+    for (const file of ['bulk-apply.ts', 'bulk-judge.ts', 'bulk-preview.ts']) {
+      const lines = readFileSync(join(HERE, file), 'utf8').split('\n');
+      const said = lines.filter((l) => /say\.halted\(/.test(l));
+      expect(said.length, file).toBeGreaterThan(0);
+      for (const l of said) {
+        const m = /say\.halted\('(?:apply|judge|preview)', ([^)]+?)\)/.exec(l);
+        expect(m, `${file}: ${l.trim()}`).not.toBeNull();
+        expect(l, `${file}: ${l.trim()}`).toContain(`haltReason: ${m![1]}, `);
+      }
+    }
+    const worker = readFileSync(join(HERE, 'worker-loop.ts'), 'utf8').split('\n');
+    const told = worker.filter((l) => /\.halted\(/.test(l));
+    expect(told.length).toBeGreaterThan(0);
+    for (const l of told) {
+      // Either the call that says it passes the reason, or the sentence is passed on the next line.
+      const at = worker.indexOf(l);
+      expect(`${l}\n${worker[at + 1] ?? ''}`, l.trim()).toMatch(/haltReason/);
+    }
   });
 });
 

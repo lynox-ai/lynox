@@ -55,6 +55,10 @@ export interface BulkJudgeOutcome {
   /** `pending`: the judge waits (a provider's 429 or 5xx, a stopped tick) and is due again at
    *  `retryAt`. */
   status: 'done' | 'halted' | 'refused' | 'pending';
+  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
+   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
+   *  since (`bulkHaltForReaders`). */
+  haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
   retryAt?: number | undefined;
@@ -1144,7 +1148,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
     if (!leased(() => { ledger.haltPreview(runId, reason); })) return displaced();
     const held = ledger.getJudgeRun(runId);
     const gone = held === null || held.phase !== 'planned' || held.haltReason !== reason;
-    return { status: 'halted', ...(gone ? { gone: true as const } : {}), summary: summarize(ledger, runId, say.halted('judge', reason), say) };
+    return { status: 'halted', ...(gone ? { gone: true as const } : {}), haltReason: reason, summary: summarize(ledger, runId, say.halted('judge', reason), say) };
   }
   // A halt or a close under the trigger's run lease: a loop another engine process took the trigger
   // over from neither stops nor closes the run that loop judges.

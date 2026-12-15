@@ -484,6 +484,11 @@ interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
  * lynox wrote for it, never what it carries. Its record was refused, so this line is the one
  * local trace of it besides the error tracker.
  */
+/** A pass's halt reason for `recordAndNotify`, so its end is told by the reason it was said with. */
+function haltOf(outcome: { readonly haltReason?: string }): { readonly haltReason: string } | undefined {
+  return outcome.haltReason === undefined ? undefined : { haltReason: outcome.haltReason };
+}
+
 function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
   process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
 }
@@ -3182,7 +3187,7 @@ export class WorkerLoop {
     // not as the failure every other halt is.
     // A halt whose summary is too long for a push is pushed in its short version; the run result
     // keeps the summary with the way.
-    this.recordAndNotify(task, outcome.summary, outcome.status === 'done' ? true : outcome.planned === true ? 'halted' : false, outcome.pushSummary);
+    this.recordAndNotify(task, outcome.summary, outcome.status === 'done' ? true : outcome.planned === true ? 'halted' : false, outcome.pushSummary, haltOf(outcome));
   }
 
   /**
@@ -3234,7 +3239,7 @@ export class WorkerLoop {
       }
       if (displaced) { logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
-      this.recordAndNotify(task, reason ? say.halted('preview', reason) : say.previewEnded, false);
+      this.recordAndNotify(task, reason ? say.halted('preview', reason) : say.previewEnded, false, undefined, reason ? { haltReason: reason } : undefined);
       return;
     }
     if (outcome.status === 'pending') {
@@ -3297,8 +3302,8 @@ export class WorkerLoop {
     }
     // A halt the pass did not write: another engine process holds the trigger and reads the run on.
     if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff); return; }
-    this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff, outcome.haltReason); return; }
+    this.recordAndNotify(task, outcome.summary, outcome.status === 'done', undefined, haltOf(outcome));
   }
 
   /**
@@ -3380,7 +3385,7 @@ export class WorkerLoop {
       }
       if (displaced) { logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
-      this.recordAndNotify(task, reason ? say.halted('judge', reason) : say.judgeEnded, false);
+      this.recordAndNotify(task, reason ? say.halted('judge', reason) : say.judgeEnded, false, undefined, reason ? { haltReason: reason } : undefined);
       return;
     }
     if (outcome.status === 'pending') {
@@ -3413,8 +3418,8 @@ export class WorkerLoop {
       return;
     }
     if (outcome.displaced === true) { logDisplaced(task); return; }
-    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff); return; }
-    this.recordAndNotify(task, outcome.summary, outcome.status === 'done');
+    if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff, outcome.haltReason); return; }
+    this.recordAndNotify(task, outcome.summary, outcome.status === 'done', undefined, haltOf(outcome));
   }
 
   /**
@@ -4881,15 +4886,18 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly haltReason?: string; readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
     // resolves it (U-383).
+    // The reason the end was said with (`opts.haltReason`) before the row's: a resume clears the row's
+    // reason and a purge removes the row, while the text still carries the cause.
     const haltRow = this.#bulkRunRow(task);
     const lang = noticeLanguage(this.engine.config?.language);
-    const byReader = haltRow !== null;
-    const recordAs = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, resultSummary, lang);
+    const haltReason = opts?.haltReason ?? haltRow?.haltReason ?? null;
+    const byReader = haltRow !== null || opts?.haltReason !== undefined;
+    const recordAs = !byReader ? null : bulkHaltForReaders(haltReason, resultSummary, lang);
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
       // A bulk run whose lease this loop lost (`displaced`, see `#recordRun`) is not this loop's to
@@ -4942,7 +4950,7 @@ export class WorkerLoop {
       const grantsHidden = this.#planHiddenFrom(task, undefined);
       const grants = forReader(undefined, grantsHidden);
       const grantsTitle = grants.title;
-      const readers = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, told.result, lang);
+      const readers = !byReader ? null : bulkHaltForReaders(haltReason, told.result, lang);
       const withLines = notes.length > 0;
       const message = { title, body: told.result, taskId: task.id, priority: toldLook.priority };
       if (readers === null) {
@@ -4978,7 +4986,7 @@ export class WorkerLoop {
       // member's provider and profile and the owner's way to change it. The history keeps them apart
       // from the result, for the owner alone (`lastRunResultFor`). The sentence is where `told.result` starts, so this
       // finds a part only where `readers` found one too.
-      const forMandate = !byReader ? null : bulkHaltForReaders(haltRow.haltReason, said ?? resultSummary, lang);
+      const forMandate = !byReader ? null : bulkHaltForReaders(haltReason, said ?? resultSummary, lang);
       if (forMandate !== null) {
         void this.#notify({
           title: grantsTitle,
@@ -5071,10 +5079,11 @@ export class WorkerLoop {
    * recorded and not pushed: the pass that took it on reports for itself. lynox wrote nothing in any of them. A ledger that cannot
    * be read, or a run still planned and unhalted, says nothing of the kind: it is told as before.
    */
-  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string, teamOff: string): void {
+  #endGonePass(task: TriggerRecord, summary: string, phase: 'preview' | 'judge', stoppedByOwner: string, teamOff: string, haltReason?: string): void {
     const row = this.#readBulkRunRow(task);
+    const told = haltReason === undefined ? undefined : { haltReason };
     if (row === 'unreadable' || (row !== null && row.phase === 'planned' && row.haltReason === null)) {
-      this.recordAndNotify(task, summary, false);
+      this.recordAndNotify(task, summary, false, undefined, told);
       return;
     }
     // Halted because the lynox team turned bulk runs off, by a loop another engine process ran this
@@ -5100,11 +5109,13 @@ export class WorkerLoop {
     }
     if (row !== null && row.haltReason !== null && (row.phase === 'aborted' || row.phase === 'planned')) {
       const sentence = this.#bulkNotices().halted(phase, row.haltReason);
-      this.recordAndNotify(task, sentence, row.phase === 'aborted' ? 'stopped' : false);
+      this.recordAndNotify(task, sentence, row.phase === 'aborted' ? 'stopped' : false, undefined, { haltReason: row.haltReason });
       return;
     }
     const taskManager = this.engine.getTaskManager();
-    if (taskManager && this.#recordRun(taskManager, task.id, summary, 'failed').displaced) logDisplaced(task);
+    // The pass's own halt, told as every recorded halt is: an owner-only cause by its fixed sentence.
+    const recorded = bulkHaltForReaders(haltReason ?? null, summary, noticeLanguage(this.engine.config?.language))?.record ?? summary;
+    if (taskManager && this.#recordRun(taskManager, task.id, recorded, 'failed').displaced) logDisplaced(task);
   }
 
   /**

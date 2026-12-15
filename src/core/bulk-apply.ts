@@ -174,6 +174,10 @@ export interface BulkEffectOutcome {
    *  in this pass, and the probe's cap over a wider approval. A failure from an earlier pass
    *  was announced at that pass's halt; the run's summary still counts it. */
   planned?: true;
+  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
+   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
+   *  since (`bulkHaltForReaders`). */
+  haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
   /** Set where the push says the same shorter than `summary`, so that it fits the web-push cut;
@@ -350,11 +354,11 @@ async function applyRunEffect(
   }
   if (now() > expiryOf(run.expiresAt)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.expired, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.expired), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.expired, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.expired), say) };
   }
   if (run.approvalChecksum === null || ledger.computeChecksum(runId) !== run.approvalChecksum) {
     if (ledger.halt(runId, BULK_HALT_REASONS.checksum, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.checksum), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.checksum, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.checksum), say) };
   }
   // A form measured at the approval that an engine update has made unmeasured since: no approval
   // confirmed it (for an undo, neither its own nor its chain's apply run's), so nothing more is sent
@@ -362,12 +366,12 @@ async function applyRunEffect(
   // a restart is held before it sends anything.
   if (ledger.writeFormUnconfirmed(runId)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.writeFormUnconfirmed, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.writeFormUnconfirmed), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.writeFormUnconfirmed, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.writeFormUnconfirmed), say) };
   }
   // Approved before the store's bulk runs were switched off: it writes no further.
   if (ledger.isWriteSwitchedOff(runId)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.shopifyWriteOff, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.shopifyWriteOff, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
   }
   // A contained run writes only to the store of its one connection, at the host recorded when it
   // was contained (`runTargetLock`, containment.ts): asked once per pass, before its writer is
@@ -376,7 +380,7 @@ async function applyRunEffect(
   const lock = ledger.targetLock(runId, run.targetSystem);
   if (lock.kind === 'refused') {
     if (ledger.halt(runId, BULK_HALT_REASONS.containedTarget, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.containedTarget, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
   }
   const lockedHost = lock.kind === 'held' ? lock.host : null;
   // A run on a store host that is not a Shopify run by its rows (`shopifyApplyOf` null) writes
@@ -385,7 +389,7 @@ async function applyRunEffect(
   const apply = ledger.shopifyApplyOf(runId);
   if (apply === null && host !== null && isShopifyStoreHostName(host)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.contract, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
   }
   // A value the markup rule now refuses, in a run previewed under an older rule: halted before its
   // writer is built, so nothing of the run is sent, on the first call and on every resume. The
@@ -397,7 +401,7 @@ async function applyRunEffect(
       status: 'refused',
       summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say),
       // The push takes the reason's short form, which fits the web-push cut with the counts (U-516 N1).
-      pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
+      haltReason: BULK_HALT_REASONS.markupRuleChanged, pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
     };
   }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
@@ -439,11 +443,11 @@ async function applyRunEffect(
   } catch (err: unknown) {
     if (!(err instanceof BulkWriterHalt)) throw err;
     if (ledger.halt(runId, err.reason, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', err.reason), say) };
+    return { status: 'refused', haltReason: err.reason, summary: summarize(ledger, runId, say.halted('apply', err.reason), say) };
   }
   if (!writer) {
     if (ledger.halt(runId, BULK_HALT_REASONS.unavailable, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.unavailable, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
   }
   // A run stopped before its first write (the owner's stop, or bulk runs switched off while it
   // waited for its first tick) sends nothing to the host: it is halted here, before its row is
@@ -462,7 +466,7 @@ async function applyRunEffect(
       trail.begin();
     } catch {
       if (ledger.halt(runId, BULK_HALT_REASONS.runUnrecorded, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.runUnrecorded), say) };
+      return { status: 'halted', haltReason: BULK_HALT_REASONS.runUnrecorded, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.runUnrecorded), say) };
     }
     opened(trail, run);
   }
@@ -528,7 +532,7 @@ async function applyRunEffect(
       if (run.atomic && ledger.listAppliedDesc(runId).length > 0) return rollBack(ledger, writer, run, now, say, 'time', lease);
       const outOfTime = expiry < budgetEnd ? BULK_HALT_REASONS.expired : BULK_HALT_REASONS.timeBudget;
       if (ledger.halt(runId, outOfTime, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', outOfTime), say) };
+      return { status: 'halted', haltReason: outOfTime, summary: summarize(ledger, runId, say.halted('apply', outOfTime), say) };
     }
     const claimedAt = now();
     const claimed = asFenced(ledger.claimTarget(runId, seq, claimedAt, lease), 'claim');
@@ -581,7 +585,7 @@ async function applyRunEffect(
         if (halted !== true) return { status: 'halted', summary: summarize(ledger, runId, say.otherLoop, say) };
       }
       if (!taken && ledger.halt(runId, reason, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', reason), say) };
+      return { status: 'halted', haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
     };
     // The run lease went while the write ran: the loop that holds it now carries the run on, and
     // this one records nothing more, on this target or any other.
@@ -640,11 +644,11 @@ async function applyRunEffect(
     const failed = ledger.getRunForApply(runId)?.failed ?? 0;
     if (consecutive >= HALT_CONSECUTIVE) {
       if (ledger.halt(runId, BULK_HALT_REASONS.consecutiveFailures, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.consecutiveFailures), say) };
+      return { status: 'halted', haltReason: BULK_HALT_REASONS.consecutiveFailures, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.consecutiveFailures), say) };
     }
     if (failed > bulkFailureLimit(writingTotal)) {
       if (ledger.halt(runId, BULK_HALT_REASONS.failureRate, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.failureRate), say) };
+      return { status: 'halted', haltReason: BULK_HALT_REASONS.failureRate, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.failureRate), say) };
     }
   }
 
@@ -661,7 +665,7 @@ async function applyRunEffect(
       // The probe's cap over a wider approval (its probe stopped holding since) is not the
       // approval's bound either: something changed underneath the run.
       const planned = !cappedByProbe && (ledger.getRunForApply(runId)?.failed ?? 0) === 0;
-      return { status: 'halted', ...(planned ? { planned: true as const } : {}), summary: summarize(ledger, runId, say.halted('apply', reason), say) };
+      return { status: 'halted', ...(planned ? { planned: true as const } : {}), haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
     }
     // The stop that came during the loop's last write, with the rest held by another loop:
     // no pass between targets is left to read it, and `pending` would re-arm the trigger and
@@ -714,7 +718,7 @@ async function applyRunEffect(
   function haltStopped(): BulkEffectOutcome {
     const reason = byOperator ? BULK_HALT_REASONS.bulkRunsOff : BULK_HALT_REASONS.stoppedByOwner;
     if (ledger.halt(runId, reason, lease) === 'lease') return displaced();
-    return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', reason), say) };
+    return { status: 'stopped', haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
   }
 
   /** One claimed target: what to record for it. */

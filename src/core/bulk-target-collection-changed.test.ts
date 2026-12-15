@@ -366,6 +366,8 @@ describe('a data-store run halts on a table it may not write to', () => {
       const line = bulkHaltForModel(reason, 'status', 'en');
       if (!bulkHaltOwnerOnly().has(reason)) {
         expect(line, reason).toBeNull();
+        // `listed` has its own line; every other reason is shown as stored.
+        if (reason !== BULK_HALT_REASONS.listed) expect(said, reason).toContain(`Halted: ${reason}.`);
         continue;
       }
       expect(said, reason).toContain(line!);
