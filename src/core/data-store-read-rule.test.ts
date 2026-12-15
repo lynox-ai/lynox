@@ -281,6 +281,12 @@ describe('the read rule\'s own steps', () => {
     expect((err as Error).message).toMatch(/^This table holds data read through a store connection, and this chat could not be marked/);
   });
 
+  it.each(READS)('%s: a chat is refused in the rule\'s own sentence when there is no containment store', (_name, read) => {
+    ds.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
+    expect(refusal(() => read('shop_report', chat('clean-chat')))).toBe('not_stampable');
+    expect(refusal(() => read('clean_list', chat('clean-chat')))).toBe('none');
+  });
+
   it.each(READS)('%s: reads the stamp and the rows in one transaction', (_name, read) => {
     const seen: boolean[] = [];
     const real = ds.stampOf.bind(ds);
