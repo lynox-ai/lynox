@@ -244,6 +244,8 @@ export interface ContainedSinkOutcome {
   readonly failed?: readonly string[] | undefined;
   /** What a sink that is `done` ran over: the lists it reads, as they were. */
   readonly covered?: SinkCoverage | undefined;
+  /** What a sink that is `done` left in place for the owner to look at, by id (`ContainedSinkReport.kept`). */
+  readonly kept?: readonly string[] | undefined;
 }
 
 /** The ids a sink ran over, by list. */
@@ -392,8 +394,11 @@ export async function eraseThreads(
   for (const s of all) {
     if (s.target.kind !== 'afterCommit' || !due(s, ctx.containerIds)) continue;
     try {
-      (s as ContainedAfterCommitSink).afterCommit(ctx);
-      outcomes.push({ name: s.name, state: 'done', count: 0, covered: coverageOf(s, ctx.containerIds) });
+      const report = (s as ContainedAfterCommitSink).afterCommit(ctx);
+      outcomes.push({
+        name: s.name, state: 'done', count: report?.count ?? 0, covered: coverageOf(s, ctx.containerIds),
+        ...(report?.kept !== undefined ? { kept: report.kept } : {}),
+      });
     } catch (err: unknown) {
       outcomes.push({ name: s.name, state: 'failed', count: 0, failed: partsOf(err) });
     }
