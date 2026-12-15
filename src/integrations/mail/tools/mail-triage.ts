@@ -178,7 +178,8 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
           threadCount: number;
         }
         const reports: AccountReport[] = [];
-        const perAccountErrors: string[] = [];
+        // The account and the error text apart: the text is the server's, and stays wrapped.
+        const perAccountErrors: Array<{ readonly accountId: string; readonly text: string }> = [];
 
         await Promise.all(providers.map(async (provider: MailProvider) => {
           try {
@@ -210,7 +211,7 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
             });
           } catch (err) {
             const msg = err instanceof MailError ? `${err.code}: ${err.message}` : getErrorMessage(err);
-            perAccountErrors.push(`${provider.accountId}: ${msg}`);
+            perAccountErrors.push({ accountId: provider.accountId, text: msg });
           }
         }));
 
@@ -298,15 +299,18 @@ export function createMailTriageTool(registry: MailRegistry, hooks?: MailHooks):
 
         if (perAccountErrors.length > 0) {
           lines.push('Errors:');
-          for (const e of perAccountErrors) lines.push(`  - ${e}`);
+          for (const e of perAccountErrors) {
+            lines.push(`  - ${e.accountId}, the error text:`);
+            lines.push(wrapUntrustedData(oneBlockLine(e.text), `mail:${e.accountId}:error`));
+          }
         }
 
         const capped = reports.filter((r) => r.considered >= perAccountLimit).map((r) => r.accountId);
         const cappedNote = capped.length > 0 ? `\n${limitNote(capped, perAccountLimit)}` : '';
         return lines.join('\n').trimEnd() + scopeNote + cappedNote + leftOutNote;
       } catch (err: unknown) {
-        if (err instanceof MailError) return `mail_triage error (${err.code}): ${err.message}`;
-        return `mail_triage error: ${getErrorMessage(err)}`;
+        const head = err instanceof MailError ? `mail_triage error (${err.code}).` : 'mail_triage error.';
+        return `${head} The error text:\n${wrapUntrustedData(oneBlockLine(getErrorMessage(err)), 'mail_triage')}`;
       }
     },
   };
