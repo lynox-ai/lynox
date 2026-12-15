@@ -304,7 +304,7 @@ describe('no run when a stamp cannot be read or its connection is being erased',
   });
 
   it('a rule artifact stamped with a connection whose erasure is open, for a list in a Shopify form, plans no run, named as such and without the form\'s rules; control: once released, the run is planned', async () => {
-    // A double: the real store does not load a stamped report as a rule (see the test below). The
+    // A double: the real store does not load a stamped report as a rule (see the test above). The
     // planner's own check is the second wall behind that.
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
