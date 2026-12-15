@@ -12,7 +12,9 @@
  *   chat, or one contained for another store) is contained for the stamp first
  *   (`containThreadFromStamp`): a write answers with what is there (a count, a conflict, the size
  *   it replaced), so writing it is reading it.
- * - Nothing stamped by a connection that is being erased is written.
+ * - Nothing stamped by a connection that is being erased is written by a chat.
+ * - A stamp that cannot be read refuses every write, except the owner's delete: removing takes
+ *   nothing along, so the owner's erasure of everything still reaches such data.
  */
 import {
   STAMP_HOST_UNKNOWN,
@@ -56,6 +58,12 @@ export type StampedWriteRefusal =
 /** What is written: a DataStore table or a report (an artifact). */
 export type StampedWriteSubject = 'table' | 'report';
 
+/**
+ * What the write does to the data: makes it, changes it, or removes from it (records, or the
+ * whole table). Named by the store method that writes, never taken from its caller.
+ */
+export type StampedWriteOp = 'create' | 'write' | 'delete';
+
 const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => string>> = {
   unreadable: (s) => `This ${s} cannot be written: what it was written from cannot be read.`,
   no_chat: (s) => `This ${s} holds data read through a store connection; only a chat can write to it.`,
@@ -85,7 +93,8 @@ export function sameStamp(a: Stamp | null | 'unreadable', b: Stamp | null | 'unr
 
 /**
  * What the data carries after a write by `writer`, or `null` while it stays clean. `current` is its
- * stamp now (`null` for clean data or data that does not exist yet); `creating`: the write makes it.
+ * stamp now (`null` for clean data or data that does not exist yet); `op`: what the write does.
+ * For the owner's delete of data whose stamp cannot be read it is `null`: nothing is stamped.
  * Decided before anything is written or counted; a chat is contained here when the rule says so.
  * Throws {@link StampedWriteRefused}; containing the chat throws its own error.
  */
@@ -94,10 +103,14 @@ export function stampAfterWrite(
   subject: StampedWriteSubject,
   current: Stamp | null | 'unreadable',
   writer: StampAccess,
-  creating: boolean,
+  op: StampedWriteOp,
 ): Stamp | null {
   const refuse = (r: StampedWriteRefusal): never => { throw new StampedWriteRefused(r, subject); };
-  if (current === 'unreadable') return refuse('unreadable');
+  if (current === 'unreadable') {
+    // Removing takes nothing along: the owner may delete what cannot be told; no one else may.
+    if (writer.kind === 'owner' && op === 'delete') return null;
+    return refuse('unreadable');
+  }
   if (writer.kind === 'owner') return current;
   if (writer.kind === 'headless') return current !== null ? refuse('no_chat') : null;
   const containment = gate?.containment() ?? null;
@@ -116,7 +129,7 @@ export function stampAfterWrite(
   }
   if (own === 'clean') return null;
   if (own === STAMP_HOST_UNKNOWN) return refuse('host_unknown');
-  if (current === null && !creating) refuse('clean_target');
+  if (current === null && op !== 'create') refuse('clean_target');
   const next = current === null ? own : normalizeStamp([...current, ...own]);
   if (next.some((c) => containment.erasing(c))) refuse('erasing');
   return next;

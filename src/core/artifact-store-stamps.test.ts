@@ -7,14 +7,14 @@
  * removes every report stamped with it, with its versions and the notes of which run saved it.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { Containment, normalizeStamp, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
-import { ArtifactStore } from './artifact-store.js';
+import { ArtifactFileRefusedError, ArtifactStore } from './artifact-store.js';
 import { StampedWriteRefused, type StampedWriteRefusal } from './stamp-write-rule.js';
 import { artifactsStampedSink } from './stamped-sinks.js';
 import { ContainedSinkRegistry, NO_CONTAINED_IDS } from './contained-sinks.js';
@@ -128,7 +128,7 @@ describe('a contained chat', () => {
     expect(refusal(() => save(chat('old-chat')))).toBe('host_unknown');
   });
 
-  it('writes nothing stamped by a connection that is being erased', () => {
+  it('writes nothing stamped by a connection that is being erased; the owner still does', () => {
     const a = save(chat('shop-chat'));
     markErasure(X);
     expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('erasing');
@@ -203,7 +203,7 @@ describe('one id space', () => {
     expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
   });
 
-  it('refuses every stamped save and every named id while the stamped index cannot be read', () => {
+  it('refuses every stamped save and every named id of the stamped directory while its index cannot be read', () => {
     const a = save(chat('shop-chat'));
     writeFileSync(join(STAMPED_DIR(), 'index.json'), '{ not json');
     store = open();
@@ -291,5 +291,73 @@ describe('artifact_save on a stamped report', () => {
     // A clean report still names its file.
     const clean = await artifactSaveTool.handler({ title: 'KPIs', content: '<p>k</p>' } as never, { principal: OWNER_PRINCIPAL, toolContext: { artifactStore: store }, currentThreadId: 'clean-chat' } as never);
     expect(clean).toMatch(/^File: /m);
+  });
+});
+
+describe('the stamped directory, against what is outside its index', () => {
+  it('an id held in both directories is not known: neither is written', () => {
+    const a = save(chat('shop-chat'));
+    writeFileSync(join(CLEAN_DIR(), `${a.id}.html`), 'planted');
+    store = open();
+    expect(store.stampOf(a.id)).toBe('unreadable');
+    expect(refusal(() => save(OWNER, { id: a.id }))).toBe('unreadable');
+    expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('unreadable');
+    expect(refusal(() => store.restore(a.id, 1, OWNER))).toBe('unreadable');
+  });
+
+  it('a refusal at a file of the stamped directory names the file, not the directory', () => {
+    const a = save(chat('shop-chat'));
+    const file = join(STAMPED_DIR(), `${a.id}.html`);
+    unlinkSync(file);
+    writeFileSync(join(dir, 'elsewhere.html'), 'x');
+    symlinkSync(join(dir, 'elsewhere.html'), file);
+    let err: unknown;
+    try { save(chat('shop-chat'), { id: a.id, content: '# again' }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ArtifactFileRefusedError);
+    expect((err as ArtifactFileRefusedError).path).toBe(`${a.id}.html`);
+    expect((err as Error).message).not.toContain(STAMPED_DIR());
+  });
+
+  it('the erasure removes files of the stamped directory that have no entry, versions included', async () => {
+    const runs = { forgetArtifactRuns: vi.fn() };
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => store, () => runs));
+    save(chat('other-shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'feed1234.html'), 'left by a save that ended early');
+    mkdirSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
+    writeFileSync(join(STAMPED_DIR(), 'versions', 'beef5678.v1.html'), 'a version with no entry');
+    store = open();
+    const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+    expect(res.sinks[0]).toMatchObject({ state: 'done', count: 2 });
+    expect(runs.forgetArtifactRuns.mock.calls.map((c) => c[0]).sort()).toEqual(['beef5678', 'feed1234']);
+    const left = readdirSync(STAMPED_DIR(), { recursive: true }).map(String);
+    expect(left.filter((f) => f.includes('feed1234') || f.includes('beef5678'))).toEqual([]);
+    expect(store.listStamped()).toHaveLength(1);
+  });
+
+  it('the erasure removes every file when the stamped index is gone', async () => {
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => store, () => null));
+    const a = save(chat('other-shop-chat'));
+    save(chat('other-shop-chat'), { id: a.id, content: '# v2' });
+    unlinkSync(join(STAMPED_DIR(), 'index.json'));
+    store = open();
+    expect((await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS })).sinks[0]).toMatchObject({ state: 'done', count: 1 });
+    expect(readdirSync(STAMPED_DIR(), { recursive: true }).map(String).filter((f) => f.includes(a.id))).toEqual([]);
+  });
+});
+
+describe('artifact_save text for a stamped report', () => {
+  it('sends the model to no file: a revision is a new save with the id, a large rewrite is undone by a restore', async () => {
+    const { artifactSaveTool } = await import('../tools/builtin/artifact.js');
+    const { OWNER_PRINCIPAL } = await import('./request-principal.js');
+    const agent = { principal: OWNER_PRINCIPAL, toolContext: { artifactStore: store }, currentThreadId: 'shop-chat' } as never;
+    await artifactSaveTool.handler({ title: 'Sales', content: `# Sales\n\n${'row\n'.repeat(400)}`, type: 'markdown' } as never, agent);
+    const id = store.listStamped()[0]!.id;
+    const out = await artifactSaveTool.handler({ id, title: 'Sales', content: '# Sales', type: 'markdown' } as never, agent);
+    expect(out).toMatch(/Large rewrite/);
+    expect(out).not.toMatch(/read_file|backup/);
+    expect(out).toContain(`artifact_restore to v1`);
+    expect(out).toContain(`artifact_save again with id ${id}`);
   });
 });

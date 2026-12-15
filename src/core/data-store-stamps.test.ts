@@ -6,7 +6,7 @@
  * a connection drops every table stamped with it.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -211,8 +211,34 @@ describe('the owner', () => {
     create('shop_report', chat('shop-chat'));
     insert('shop_report', OWNER);
     expect(ds.stampOf('shop_report')).toEqual([{ ...X, host: ACME }]);
+    create('owner_kpis', OWNER);
+    insert('owner_kpis', OWNER);
+    expect(ds.stampOf('owner_kpis')).toBeNull();
     expect(ds.dropCollection('shop_report', OWNER)).toBe(true);
     expect(stampRows()).toEqual([]);
+  });
+
+  it('deletes from and drops a table whose stamp cannot be read, so the erasure of everything reaches it', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'), 'b');
+    raw().prepare("UPDATE collection_stamps SET stamp_json = 'not json' WHERE collection = 'shop_report'").run();
+    expect(ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, OWNER)).toBe(1);
+    expect(ds.stampOf('shop_report')).toBe('unreadable');
+    expect(ds.dropCollection('shop_report', OWNER)).toBe(true);
+    expect(ds.getCollectionInfo('shop_report')).toBeNull();
+    expect(stampRows()).toEqual([]);
+  });
+
+  it('is the only one who deletes there: a chat or a writer without one is refused', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    raw().prepare("UPDATE collection_stamps SET stamp_json = 'not json' WHERE collection = 'shop_report'").run();
+    for (const w of [chat('shop-chat'), chat('clean-chat'), HEADLESS]) {
+      expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, w))).toBe('unreadable');
+      expect(refusal(() => ds.dropCollection('shop_report', w))).toBe('unreadable');
+    }
+    expect(count('shop_report')).toBe(1);
   });
 });
 
@@ -245,7 +271,7 @@ describe('the stamp record', () => {
     expect(ds.stampOf('shop_report')).toEqual(before);
   });
 
-  it('reads unreadable for a broken value, and nothing but the owner writes such a table', () => {
+  it('reads unreadable for a broken value, and no one adds to such a table, the owner included', () => {
     create('shop_report', chat('shop-chat'));
     for (const bad of ['not json', '[]', '[{"kind":"api","connectionId":"shop-x","host":"?"}]', '[{"kind":"api","connectionId":"shop-x"}]']) {
       raw().prepare("UPDATE collection_stamps SET stamp_json = ? WHERE collection = 'shop_report'").run(bad);
@@ -312,5 +338,38 @@ describe('the erasure of a store connection', () => {
     r.register(datastoreStampedSink(() => null));
     const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
     expect(res.ok).toBe(false);
+  });
+});
+
+describe('a delete', () => {
+  it('joins the deleting chat\'s connections to the stamp: what is left depends on its filter', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, chat('other-shop-chat'));
+    expect(ds.stampOf('shop_report')).toEqual(normalizeStamp([{ ...X, host: ACME }, { ...Y, host: OTHER }]));
+  });
+
+  it('writes the stamp in its own transaction: when it cannot be written, nothing is deleted', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    raw().exec("CREATE TRIGGER no_stamp_update BEFORE UPDATE ON collection_stamps BEGIN SELECT RAISE(ABORT, 'stamp update refused'); END");
+    expect(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, chat('other-shop-chat'))).toThrow(/stamp update refused/);
+    expect(count('shop_report')).toBe(1);
+  });
+
+  it('is named by the store method that removes, never by its caller: only drop and delete pass it', () => {
+    const src = readFileSync(join(__dirname, 'data-store.ts'), 'utf-8');
+    const methods = new Set<string>();
+    const re = /_stampAfterWrite\([^)]*'delete'\)/g;
+    for (let m = re.exec(src); m !== null; m = re.exec(src)) {
+      const before = src.slice(0, m.index);
+      const head = [...before.matchAll(/^ {2}(?:private )?([A-Za-z_]+)\(/gm)].at(-1);
+      methods.add(head?.[1] ?? '?');
+    }
+    expect([...methods].sort()).toEqual(['deleteRecordsReturningIds', 'dropCollection']);
+    // The private rule takes it from those methods only; no other store passes it at all.
+    for (const other of ['artifact-store.ts']) {
+      expect(readFileSync(join(__dirname, other), 'utf-8')).not.toMatch(/'delete'\)/);
+    }
   });
 });

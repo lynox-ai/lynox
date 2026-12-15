@@ -37,10 +37,15 @@ function saveRefusal(err: ArtifactFileRefusedError): string {
  * The same refusal met by artifact_restore. The content to keep is the version, which the model
  * does not hold: it reads it at its path and saves it as a new artifact (ux U-138 b).
  */
-function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: number, versionPath: string): string {
+function restoreRefusal(err: ArtifactFileRefusedError, id: string, version: number, versionPath: string | null): string {
   const cause = err.reason === 'link'
     ? `${err.path}: a link on the way to the file is not followed`
     : `${err.path} has more than one name (a hard link); artifact_restore does not write such a file, so`;
+  // A stamped report's versions lie where no file tool reads: there is nothing to read them with.
+  if (versionPath === null) {
+    return `${cause}${err.reason === 'link' ? ';' : ''} nothing was restored, and artifact ${id} is unchanged. ` +
+      `Tell the user that artifact ${id} could not be restored to v${version}.`;
+  }
   return `${cause}${err.reason === 'link' ? ';' : ''} nothing was restored, and artifact ${id} is unchanged. ` +
     `Tell the user that artifact ${id} could not be restored to v${version}, and that you are keeping v${version} as a new artifact instead. ` +
     `Read v${version} with read_file at ${versionPath}, then call artifact_save without an id, with that content: passing ${id} would write to the same file. ` +
@@ -156,15 +161,17 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
           lines.push(
             `⚠ Large rewrite — the new content is less than half the previous size. ` +
             `If you meant to make a targeted change rather than replace the whole document, ` +
-            `recover from the backup above and apply a find/replace edit instead.`,
+            (stamped
+              ? `go back with artifact_restore to v${ow.previousVersion} and save the change again.`
+              : `recover from the backup above and apply a find/replace edit instead.`),
           );
         }
       }
 
-      lines.push(
-        `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
-        `re-sending the whole document — the gallery picks up the change automatically.`,
-      );
+      lines.push(stamped
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document — the gallery picks up the change automatically.`
+        : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
+          `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');
     });
 }
@@ -290,7 +297,8 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
       }, (w) => w.run('restore', () => store.restore(input.id, input.version, stampWriterOf(agent)), ifNonNull));
     } catch (err) {
       if (err instanceof ArtifactFileRefusedError) {
-        throw new Error(restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version)), { cause: err });
+        const versionPath = store.stampOf(input.id) === null ? store.versionPathFor(input.id, input.version) : null;
+        throw new Error(restoreRefusal(err, input.id, input.version, versionPath), { cause: err });
       }
       if (err instanceof ArtifactVersionRefusedError) {
         return `v${String(input.version)} of artifact ${input.id} is a link or has more than one name, so it was not read; nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`;

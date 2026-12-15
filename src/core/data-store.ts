@@ -20,7 +20,7 @@ import { UNKNOWN_GRANT } from './conversation-grants.js';
 import { deriveTurnUntrusted, type UntrustedSignals } from './untrusted-signals.js';
 import type { IAgent } from '../types/agent.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
-import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate } from './stamp-write-rule.js';
+import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate, type StampedWriteOp } from './stamp-write-rule.js';
 
 // === Constants ===
 
@@ -370,8 +370,8 @@ export class DataStore {
    * The write rule for stamped data (`stamp-write-rule.ts`), decided before anything is written or
    * counted: what the collection carries after a write by `writer`, or `null` while it stays clean.
    */
-  private _stampAfterWrite(name: string, writer: StampAccess, creating: boolean): Stamp | null {
-    return stampAfterWrite(this._stampGate, 'table', creating ? null : this.stampOf(name), writer, creating);
+  private _stampAfterWrite(name: string, writer: StampAccess, op: StampedWriteOp): Stamp | null {
+    return stampAfterWrite(this._stampGate, 'table', op === 'create' ? null : this.stampOf(name), writer, op);
   }
 
   /**
@@ -680,7 +680,7 @@ export class DataStore {
     this._validateOccurredAtRole(columns);
 
     // Decided before the table exists: a contained chat's table is stamped from its first row on.
-    const stamp = this._stampAfterWrite(name, writer, true);
+    const stamp = this._stampAfterWrite(name, writer, 'create');
     if (stamp !== null) this._assertStampableShape(name, columns);
 
     // Validate unique key
@@ -789,7 +789,7 @@ export class DataStore {
     }
     // Before any count of the collection reaches the caller.
     const stampBefore = this.stampOf(collection);
-    const stampAfter = this._stampAfterWrite(collection, writer, false);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'write');
 
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     if (stampAfter !== null) this._assertStampableShape(null, columns);
@@ -903,7 +903,7 @@ export class DataStore {
     const info = this._getCollectionMeta(collection);
     if (!info) throw new Error(`Collection "${collection}" not found.`);
     const stampBefore = this.stampOf(collection);
-    const stampAfter = this._stampAfterWrite(collection, writer, false);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'write');
     const uniqueKey = info.unique_key ? info.unique_key.split(',') : [];
     if (uniqueKey.length !== 1) throw new Error(`Collection "${collection}" has no single-column unique key.`);
     const keyCol = uniqueKey[0]!;
@@ -1408,7 +1408,7 @@ export class DataStore {
     }
     // Column names are written by the chat too: a contained one stamps the collection with them.
     const stampBefore = this.stampOf(collection);
-    const stampAfter = this._stampAfterWrite(collection, writer, false);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'write');
     if (stampAfter !== null) this._assertStampableShape(null, addColumns);
     this._checkDbSize();
 
@@ -1493,9 +1493,10 @@ export class DataStore {
       throw new Error(`Collection "${collection}" not found.`);
     }
     // Before the filter is read against the columns and before the count: a contained chat
-    // deletes only in a stamped collection, a clean one in a stamped collection is stamped first.
-    // A delete adds nothing to the collection, so its stamp stays as it is.
-    this._stampAfterWrite(collection, writer, false);
+    // deletes only in a stamped collection, a clean one in a stamped collection is contained first.
+    // What is left depends on the filter, so the deleting chat's connections join the stamp.
+    const stampBefore = this.stampOf(collection);
+    const stampAfter = this._stampAfterWrite(collection, writer, 'delete');
 
     const columns = JSON.parse(info.schema_json) as DataStoreColumnDef[];
     const validColumns = new Set<string>([...columns.map(c => c.name), ...VISIBLE_META_COLUMNS]);
@@ -1506,27 +1507,30 @@ export class DataStore {
       throw new Error('A filter is required for delete operations. Use dropCollection() to remove all records.');
     }
 
-    const rows = this.db.prepare(`DELETE FROM "${tableName}"${whereClause} RETURNING "_id"`).all(...whereParams) as Array<{ _id: number }>;
-    const ids = rows.map(r => r._id);
-    const deleted = ids.length;
+    return this.db.transaction(() => {
+      this._writeStamp(collection, stampBefore, stampAfter);
+      const rows = this.db.prepare(`DELETE FROM "${tableName}"${whereClause} RETURNING "_id"`).all(...whereParams) as Array<{ _id: number }>;
+      const ids = rows.map(r => r._id);
+      const deleted = ids.length;
 
-    // Update meta
-    if (deleted > 0) {
-      const countAfter = (this.db.prepare(`SELECT COUNT(*) as cnt FROM "${tableName}"`).get() as { cnt: number }).cnt;
-      const now = new Date().toISOString();
-      this.db.prepare(
-        'UPDATE ds_collections SET record_count = ?, updated_at = ? WHERE name = ?',
-      ).run(countAfter, now, collection);
-    }
+      // Update meta
+      if (deleted > 0) {
+        const countAfter = (this.db.prepare(`SELECT COUNT(*) as cnt FROM "${tableName}"`).get() as { cnt: number }).cnt;
+        const now = new Date().toISOString();
+        this.db.prepare(
+          'UPDATE ds_collections SET record_count = ?, updated_at = ? WHERE name = ?',
+        ).run(countAfter, now, collection);
+      }
 
-    return { deleted, ids };
+      return { deleted, ids };
+    })();
   }
 
   dropCollection(name: string, writer: StampAccess): boolean {
     const info = this._getCollectionMeta(name);
     if (!info) return false;
     const stampBefore = this.stampOf(name);
-    this._stampAfterWrite(name, writer, false);
+    this._stampAfterWrite(name, writer, 'delete');
 
     this.db.transaction(() => {
       if (!sameStamp(this.stampOf(name), stampBefore)) throw new StampedWriteRefused('changed', 'table');

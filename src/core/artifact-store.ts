@@ -412,6 +412,18 @@ class ArtifactRoot {
   }
 
   /**
+   * Ids with a content file or a version in the directory and no entry in the index: left by a
+   * save that ended between its file and its index, or by an index that is gone.
+   */
+  strayIds(): string[] {
+    const ids = new Set<string>();
+    const read = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
+    for (const f of read(this.dir)) { const m = /^([a-f0-9-]{8})\.html$/.exec(f); if (m) ids.add(m[1]!); }
+    for (const f of read(this.versionsDir())) { const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(f); if (m) ids.add(m[1]!); }
+    return [...ids].filter(id => !this.index.some(a => a.id === id));
+  }
+
+  /**
    * Remove an artifact for the erasure: its content file, every version, then its entry. Unlike
    * {@link delete}, a file that cannot be removed fails it (a file already gone does not), and the
    * entry stays until its files are gone, so running it again reaches them.
@@ -827,12 +839,27 @@ export class ArtifactStore {
     return this.contained;
   }
 
-  /** Where an id lives: the first root, the stamped one, neither, or not known (the stamped index is unreadable). */
+  /**
+   * Where an id lives: the first root, the stamped one, neither, or not known (the stamped index
+   * is unreadable, or both directories hold the id).
+   */
   private whereIs(id: string): 'clean' | 'stamped' | 'new' | 'unreadable' {
-    if (this.clean.has(id)) return 'clean';
-    if (this.contained === null) return 'new';
+    const inClean = this.clean.has(id);
+    if (this.contained === null) return inClean ? 'clean' : 'new';
     if (this.contained.indexUnreadable) return 'unreadable';
-    return this.contained.has(id) ? 'stamped' : 'new';
+    const inStamped = this.contained.has(id);
+    if (inClean && inStamped) return 'unreadable';
+    return inClean ? 'clean' : inStamped ? 'stamped' : 'new';
+  }
+
+  /** A refusal at a file of the stamped directory names the file, not where it lies. */
+  private inStampedRoot<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (err) {
+      if (err instanceof ArtifactFileRefusedError) throw new ArtifactFileRefusedError(err.reason, basename(err.path));
+      throw err;
+    }
   }
 
   /**
@@ -866,7 +893,7 @@ export class ArtifactStore {
     const where = opts.id !== undefined && opts.id !== '' ? this.whereIs(opts.id) : 'new';
     if (where === 'unreadable') throw new StampedWriteRefused('unreadable', 'report');
     const current = where === 'stamped' ? this.stampOf(opts.id!) : null;
-    const stamp = stampAfterWrite(this.gate, 'report', current, writer, where === 'new');
+    const stamp = stampAfterWrite(this.gate, 'report', current, writer, where === 'new' ? 'create' : 'write');
     if (stamp === null) {
       if (where === 'stamped') throw new StampedWriteRefused('unreadable', 'report');
       if (where === 'new' && (opts.id === undefined || !isArtifactId(opts.id))) return this.clean.save({ ...opts, id: this.freshId() });
@@ -877,7 +904,8 @@ export class ArtifactStore {
     const existing = where === 'stamped' ? this.contained?.entry(opts.id!) : undefined;
     if (!STAMPED_TYPES.has(opts.type ?? existing?.type ?? 'html')) throw new StampedWriteRefused('type', 'report');
     const id = where === 'stamped' || (opts.id !== undefined && isArtifactId(opts.id)) ? opts.id! : this.freshId();
-    return { ...this.containedRoot().save({ ...opts, id, stamp }), stamped: true };
+    const root = this.containedRoot();
+    return { ...this.inStampedRoot(() => root.save({ ...opts, id, stamp })), stamped: true };
   }
 
   /** Roll a report back to a prior version, as `writer`: a save, held to the same rule. */
@@ -885,10 +913,11 @@ export class ArtifactStore {
     const where = this.whereIs(id);
     if (where === 'unreadable') throw new StampedWriteRefused('unreadable', 'report');
     if (where === 'new') return null;
-    const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, false);
+    const stamp = stampAfterWrite(this.gate, 'report', where === 'stamped' ? this.stampOf(id) : null, writer, 'write');
     if (where === 'clean') return this.clean.restore(id, version);
     if (stamp === null) throw new StampedWriteRefused('unreadable', 'report');
-    const restored = this.containedRoot().restore(id, version, stamp);
+    const root = this.containedRoot();
+    const restored = this.inStampedRoot(() => root.restore(id, version, stamp));
     return restored === null ? null : { ...restored, stamped: true };
   }
 
@@ -907,7 +936,8 @@ export class ArtifactStore {
 
   /**
    * Remove every stamped report whose stamp names the connection (at any host), and every one
-   * whose stamp cannot be read, with its versions. `beforeEach` runs first for each, so the notes
+   * whose stamp cannot be read, with its versions; then every file of the stamped directory with
+   * no entry, whose stamp cannot be told either. `beforeEach` runs first for each, so the notes
    * of which run saved it go before it does. Returns how many went. Throws when the stamped index
    * cannot be read: what it holds cannot be told apart.
    */
@@ -920,6 +950,11 @@ export class ArtifactStore {
       if (stamp !== 'unreadable' && !stamp.some((c) => c.kind === connection.kind && c.connectionId === connection.connectionId)) continue;
       beforeEach(e.id);
       this.contained.erase(e.id);
+      n++;
+    }
+    for (const id of this.contained.strayIds()) {
+      beforeEach(id);
+      this.contained.erase(id);
       n++;
     }
     return n;
