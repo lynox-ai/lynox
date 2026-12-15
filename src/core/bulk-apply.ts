@@ -1059,10 +1059,12 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
   const keyDef = info.columns.find((c) => c.name === keyCol);
   if (!keyDef) return null;
   const meta = SYSTEM_COLUMNS;
+  // The id and the stamp, as at the start of the pass: a table a store chat writes into during the
+  // pass keeps its id, but now holds data a store chat read.
   const sameCollection = (): void => {
-    const now = collectionIdNow(store, collection);
-    if (now === undefined) throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
-    if (now !== collectionId) throw new BulkWriterHalt(BULK_HALT_REASONS.targetCollectionChanged);
+    const state = dataStoreTargetState(store, collection, collectionId);
+    if (state.kind === 'gone') throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
+    if (state.kind === 'changed') throw new BulkWriterHalt(BULK_HALT_REASONS.targetCollectionChanged);
   };
   const readRow = (key: string): BeforeImage => {
     sameCollection();

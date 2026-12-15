@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
-import { bulkPlanAnswer, bulkPlanTool } from '../tools/builtin/bulk.js';
+import { bulkPlanAnswer, bulkPlanTool, bulkStatusTool } from '../tools/builtin/bulk.js';
+import { StampedReadRefused } from './stamp-read-rule.js';
 import { BulkWriterHalt, bulkWriterFor, dataStoreJudgeColumns, dataStoreWriter, runBulkEffect, type TargetWriter } from './bulk-apply.js';
 import { BULK_HALT_REASONS, BulkLedger } from './bulk-ledger.js';
 import { EngineDb } from './engine-db.js';
@@ -198,20 +199,51 @@ describe('a data-store run halts on a table it may not write to', () => {
     expect(prices()).toEqual([99, 99, 99]);
   });
 
-  it('a read that finds the table created again under it, after its check, drops what it read; control: the same read on its own table returns the row', async () => {
+  it.each([
+    ['clean, so the query returns the new table\'s row', OWNER],
+    ['by a store chat, so the read rule refuses the query', SHOP_CHAT],
+  ] as const)('a read that finds the table created again under it, after its check, %s, halts and uses nothing of it; control: the same read on its own table returns the row', async (_how, by) => {
     seed();
     const writer = dataStoreWriter(store, 'products', false, false, store.collectionIdOf('products')!)!;
     expect(await writer.read('A', null)).toEqual({ absent: false, value: { sku: 'A', price: 1 } });
     // Another process on the same file creates the table again between the check and the query.
     const real = store.queryRecords.bind(store);
+    let got: unknown = 'not queried';
     const query = vi.spyOn(store, 'queryRecords').mockImplementation((q) => {
       query.mockRestore();
-      recreate(SHOP_CHAT);
-      return real(q);
+      recreate(by);
+      try {
+        const out = real(q);
+        got = out.rows;
+        return out;
+      } catch (err: unknown) {
+        got = err;
+        throw err;
+      }
     });
     const halt = await writer.read('A', null).then(() => null, (e: unknown) => e);
     expect(halt).toBeInstanceOf(BulkWriterHalt);
     expect((halt as BulkWriterHalt).reason).toBe(BULK_HALT_REASONS.targetCollectionChanged);
+    if (by === OWNER) expect(got).toEqual([expect.objectContaining({ sku: 'A', price: 99 })]);
+    else expect(got).toBeInstanceOf(StampedReadRefused);
+  });
+
+  it('a table that gets a stamp during a pass keeps its id and halts the run at the next read as one it may not write to; control: before that the read returns the row', async () => {
+    seed();
+    const writer = dataStoreWriter(store, 'products', false, false, store.collectionIdOf('products')!)!;
+    expect(await writer.read('A', null)).toEqual({ absent: false, value: { sku: 'A', price: 1 } });
+    const id = store.collectionIdOf('products');
+    // A store chat cannot write into a clean table (the write rule): the stamp comes from another
+    // process on the same file, or a restored one.
+    store.createCollection({ name: 'shop_copy', scope: SCOPE, columns: [{ name: 'sku', type: 'string' }], uniqueKey: ['sku'] }, SHOP_CHAT);
+    const raw = (store as unknown as { db: Database.Database }).db;
+    const stampJson = (raw.prepare('SELECT stamp_json FROM collection_stamps WHERE collection = ?').get('shop_copy') as { stamp_json: string }).stamp_json;
+    raw.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('products', stampJson);
+    expect(store.collectionIdOf('products')).toBe(id);
+    expect(store.stampOf('products')).not.toBeNull();
+    const halt = await writer.read('A', null).then(() => null, (e: unknown) => e);
+    expect((halt as BulkWriterHalt).reason).toBe(BULK_HALT_REASONS.targetCollectionChanged);
+    await expect(writer.write('A', { absent: false, value: { sku: 'A', price: 5 } })).rejects.toBeInstanceOf(BulkWriterHalt);
   });
 
   it('a table whose id cannot be read halts the run as unavailable, which it may go on from, not as created again; control: with the id readable it writes', async () => {
@@ -307,6 +339,14 @@ describe('a data-store run halts on a table it may not write to', () => {
     expect(store.collectionIdOf('products')).toBe(id);
     expect(haltOf(runId)).toBe(BULK_HALT_REASONS.targetCollectionChanged);
     expect(BULK_HALT_REASONS.targetCollectionChanged).toContain('removed and created again since the run was planned, or it holds data a store chat read');
+    // A chat's model lists the run, one by id or all, and reads that it waits on the user, never why:
+    // the reason would tell a chat that does not see the table that a store chat's data is in it.
+    for (const input of [{ run_id: runId }, {}]) {
+      const said = await bulkStatusTool.handler(input, planner());
+      expect(said).toContain('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+      expect(said).not.toContain('store chat');
+      expect(said).not.toContain(BULK_HALT_REASONS.targetCollectionChanged);
+    }
     expect(prices()).toEqual([1, 1, 1]);
     recreate(OWNER);
     const control = await planned(5);
