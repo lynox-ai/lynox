@@ -254,7 +254,7 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
       const h = harness({ ...race, plannedBy: 'mandate' });
       h.end(summary, undefined, false, { haltReason: reason });
       expect(h.recorded, JSON.stringify(race)).toEqual([`${fixed}${COUNTS}`]);
-      for (const m of h.sent.filter((x) => x.audience !== 'owner')) for (const part of causeOf(reason)) expect(m.body, part).not.toContain(part);
+      expect(h.sent.map((m) => [m.audience, m.body]), JSON.stringify(race)).toEqual([['owner', summary], ['all_mandates', `${fixed}${COUNTS}`]]);
       // Control: the same race without the reason the end was said with records the text.
       const bare = harness({ ...race, plannedBy: 'mandate' });
       bare.end(summary);
@@ -279,10 +279,15 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     const told = worker.filter((l) => /\.halted\(/.test(l));
     expect(told.length).toBeGreaterThan(0);
     for (const l of told) {
-      // Either the call that says it passes the reason, or the sentence is passed on the next line.
+      // The call that says it passes the reason, or the sentence is passed on the next line; the
+      // sentence's own arguments do not count.
       const at = worker.indexOf(l);
-      expect(`${l}\n${worker[at + 1] ?? ''}`, l.trim()).toMatch(/haltReason/);
+      expect(`${l}\n${worker[at + 1] ?? ''}`.replace(/\.halted\([^)]*\)/g, ''), l.trim()).toMatch(/haltReason/);
     }
+    // Every pass's end is handed on with the reason its outcome carries.
+    const ends = worker.filter((l) => /recordAndNotify\(task, outcome\.summary|#endGonePass\(task, outcome\.summary/.test(l));
+    expect(ends.length).toBe(5);
+    for (const l of ends) expect(l, l.trim()).toMatch(/haltOf\(outcome\)\);|outcome\.haltReason\); return; }/);
   });
 });
 

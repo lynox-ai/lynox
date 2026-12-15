@@ -478,17 +478,17 @@ export interface RunStarterSlot {
 /** What recording a run's end did (`WorkerLoop.#recordRun`). */
 interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
 
+/** A pass's halt reason for `recordAndNotify`, so its end is told by the reason it was said with. */
+function haltOf(outcome: { readonly haltReason?: string }): { readonly haltReason: string } | undefined {
+  return outcome.haltReason === undefined ? undefined : { haltReason: outcome.haltReason };
+}
+
 /**
  * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
  * error the loop ended on, reduced (`errorText`): its class and HTTP status, or the fixed text
  * lynox wrote for it, never what it carries. Its record was refused, so this line is the one
  * local trace of it besides the error tracker.
  */
-/** A pass's halt reason for `recordAndNotify`, so its end is told by the reason it was said with. */
-function haltOf(outcome: { readonly haltReason?: string }): { readonly haltReason: string } | undefined {
-  return outcome.haltReason === undefined ? undefined : { haltReason: outcome.haltReason };
-}
-
 function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
   process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
 }
