@@ -226,13 +226,13 @@ describe('no run when a stamp cannot be read or its connection is being erased',
     expect(runs()).toBe(0);
   });
 
-  it('an artifact store that is gone, for a rule named by an artifact, plans no run', async () => {
+  it('a rule artifact whose stamp cannot be read, for an http list, plans no run', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
-    const gone = { get: (id: string) => artifacts.get(id), stampOf: () => 'unreadable' as const };
+    const unreadable = { get: (id: string) => artifacts.get(id), stampOf: () => 'unreadable' as const };
     const out = await plan({
       target_system: 'http', target_host: 'shop.example.com', source_list: { path: '/wp-json/wc/v3/products' },
       judge: { rule_artifact: saved.id, schema: { description: { type: 'string', maxLength: 2000 } } },
-    }, { artifacts: gone });
+    }, { artifacts: unreadable });
     expect(out).toContain(RUN_SOURCE_STAMP_UNREADABLE);
     expect(runs()).toBe(0);
   });
@@ -240,11 +240,11 @@ describe('no run when a stamp cannot be read or its connection is being erased',
   it('a rule artifact whose stamp cannot be read, for a list in a Shopify form, plans no run, and the refusal stands without the form\'s rules', async () => {
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
-    const gone = { get: (id: string) => artifacts.get(id), stampOf: () => 'unreadable' as const };
+    const unreadable = { get: (id: string) => artifacts.get(id), stampOf: () => 'unreadable' as const };
     const input = { target_system: 'http', target_host: ACME, source_list: { form: 'shopify' }, judge: { rule_artifact: saved.id, schema: { seo_title: { type: 'string', maxLength: 70 } } } };
     // Control: a refusal of the form itself carries its rules.
-    expect(await plan({ ...input, write_method: 'POST' }, { artifacts: gone })).toContain('Form shopify plans the products of target_host');
-    expect(await plan(input, { artifacts: gone })).toBe(`Error: ${RUN_SOURCE_STAMP_UNREADABLE}`);
+    expect(await plan({ ...input, write_method: 'POST' }, { artifacts: unreadable })).toContain('Form shopify plans the products of target_host');
+    expect(await plan(input, { artifacts: unreadable })).toBe(`Error: ${RUN_SOURCE_STAMP_UNREADABLE}`);
     expect(runs()).toBe(0);
   });
 
