@@ -6,7 +6,7 @@
  * a connection drops every table stamped with it.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import ts from 'typescript';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -339,7 +339,7 @@ describe('the stamp record', () => {
 describe('the erasure of a store connection', () => {
   const registry = (): ContainedSinkRegistry => {
     const r = new ContainedSinkRegistry();
-    r.register(datastoreStampedSink(() => ds));
+    r.register(datastoreStampedSink(() => ds, () => join(dir, 'datastore.db')));
     return r;
   };
   const erase = (connectionId: string | null) => eraseThreads(registry(), { history: null, engine: null }, { kind: connectionId === null ? 'chat' : 'api', connectionId, containerIds: { ...NO_CONTAINED_IDS, threads: ['shop-chat'] } });
@@ -372,11 +372,33 @@ describe('the erasure of a store connection', () => {
     expect(ds.getCollectionInfo('shop_report')).not.toBeNull();
   });
 
-  it('fails while the data store is not open, so the erasure runs again', async () => {
+  const eraseClosed = (dbPath: string) => {
     const r = new ContainedSinkRegistry();
-    r.register(datastoreStampedSink(() => null));
-    const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
-    expect(res.ok).toBe(false);
+    r.register(datastoreStampedSink(() => null, () => dbPath));
+    return eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+  };
+
+  it('fails while the data store is not open and its database holds a stamped table, so the erasure runs again', async () => {
+    create('shop_report', chat('shop-chat'));
+    expect((await eraseClosed(join(dir, 'datastore.db'))).ok).toBe(false);
+  });
+
+  it('fails while the data store is not open and its database cannot be read', async () => {
+    writeFileSync(join(dir, 'broken.db'), 'not a database');
+    expect((await eraseClosed(join(dir, 'broken.db'))).ok).toBe(false);
+  });
+
+  it('goes on while the data store is not open and nothing stamped can be on disk', async () => {
+    // No database at all.
+    expect((await eraseClosed(join(dir, 'none.db'))).sinks[0]).toMatchObject({ name: 'datastore-stamped', state: 'done', count: 0 });
+    // A database with clean tables only.
+    create('clean_kpis', OWNER);
+    expect((await eraseClosed(join(dir, 'datastore.db'))).sinks[0]).toMatchObject({ state: 'done', count: 0 });
+    // A database without the stamp table.
+    const old = new Database(join(dir, 'old.db'));
+    old.exec('CREATE TABLE ds_collections (name TEXT)');
+    old.close();
+    expect((await eraseClosed(join(dir, 'old.db'))).sinks[0]).toMatchObject({ state: 'done', count: 0 });
   });
 });
 

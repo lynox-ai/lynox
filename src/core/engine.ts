@@ -3346,9 +3346,12 @@ export class Engine {
         bulkLedger: () => this._bulkLedgerIfOn,
       });
       // Tables a contained chat wrote, stamped with its store connections.
-      this._containedSinks.register(datastoreStampedSink(() => this._dataStore));
+      this._containedSinks.register(datastoreStampedSink(() => this._dataStore, () => join(getLynoxDir(), 'datastore.db')));
       // Reports a contained chat saved, with their versions and the notes of which run saved them.
-      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory));
+      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory, {
+        stampedDir: () => join(getLynoxDir(), 'artifacts-contained'),
+        historyDb: () => join(getLynoxDir(), 'history.db'),
+      }));
     }
     return this._containedSinks;
   }
