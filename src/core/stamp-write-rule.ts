@@ -30,6 +30,12 @@ import type { ThreadStore } from './thread-store.js';
 export interface StampGate {
   readonly containment: () => Containment | null;
   readonly threadStore: () => Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
+  /**
+   * Whether the shell runs apart from the engine (the shell sidecar), so no command reaches the data
+   * dir. Stamped data is kept only then: a shell in the engine's own container reaches every file
+   * of it, and matching command text is not a boundary. Required, so no store forgets to ask.
+   */
+  readonly isolated: () => boolean;
 }
 
 /** Why a write was refused by the rule for stamped data. */
@@ -53,7 +59,9 @@ export type StampedWriteRefusal =
   /** A contained chat, with a `subject` column. */
   | 'subject_column'
   /** A report that would be stamped, of a type other than markdown or mermaid. */
-  | 'type';
+  | 'type'
+  /** The write would leave stamped data on an instance whose shell is not isolated. */
+  | 'no_isolation';
 
 /** What is written: a DataStore table or a report (an artifact). */
 export type StampedWriteSubject = 'table' | 'report';
@@ -75,6 +83,7 @@ const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => str
   shared_name: () => 'This chat read data through a store connection, so it cannot use a contacts, companies, people, deals or interactions table. Choose another name.',
   subject_column: () => 'This chat read data through a store connection, so its tables cannot have a subject column. Use a string column.',
   type: () => 'A report with data read through a store connection is saved as markdown or mermaid only.',
+  no_isolation: (s) => `This ${s} would hold data read through a store connection, and this instance does not keep such data, because its shell does not run apart from lynox. Nothing was written. Tell the user that on this instance a chat that read store data cannot save tables or reports, and give them the result here in the chat instead.`,
 };
 
 /** Thrown by a write the rule for stamped data refuses; nothing was written. */
@@ -99,6 +108,21 @@ export function sameStamp(a: Stamp | null | 'unreadable', b: Stamp | null | 'unr
  * Throws {@link StampedWriteRefused}; containing the chat throws its own error.
  */
 export function stampAfterWrite(
+  gate: StampGate | null,
+  subject: StampedWriteSubject,
+  current: Stamp | null | 'unreadable',
+  writer: StampAccess,
+  op: StampedWriteOp,
+): Stamp | null {
+  const stamp = stampByRule(gate, subject, current, writer, op);
+  // Stamped data is kept only where the shell cannot reach it. A removal leaves less of it, so the
+  // owner can still clear what an instance kept before it lost its isolation.
+  if (stamp !== null && op !== 'delete' && gate?.isolated() !== true) throw new StampedWriteRefused('no_isolation', subject);
+  return stamp;
+}
+
+/** {@link stampAfterWrite} before the check that the instance may keep stamped data at all. */
+function stampByRule(
   gate: StampGate | null,
   subject: StampedWriteSubject,
   current: Stamp | null | 'unreadable',

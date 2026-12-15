@@ -2346,6 +2346,7 @@ export class Engine {
       this._dataStore.setStampGate({
         containment: () => this._toolContext.containment ?? null,
         threadStore: () => this._threadStore,
+        isolated: () => this._toolContext.shellIsolation.kind === 'sidecar',
       });
       // Drop empty CRM-shaped collections (`contacts` / `deals` / `interactions`
       // …) that are not in the CRM's current shape: the ones older agent sessions
@@ -2443,6 +2444,7 @@ export class Engine {
       this._artifactStore.setStampGate({
         containment: () => this._toolContext.containment ?? null,
         threadStore: () => this._threadStore,
+        isolated: () => this._toolContext.shellIsolation.kind === 'sidecar',
       });
       this.registry
         .register(artifactSaveTool)

@@ -61,8 +61,11 @@ function stampedRestoreRefusal(err: ArtifactFileRefusedError, version: number, t
   const why = err.reason === 'link'
     ? 'A link on the way to the report\'s file is not followed.'
     : 'The report\'s file has more than one name (a hard link), and artifact_restore does not write such a file.';
-  const line = title === undefined ? '' : singleLine(title).trim();
-  const shown = line.length > REFUSAL_TITLE_MAX ? `${line.slice(0, REFUSAL_TITLE_MAX)}…` : line;
+  // Cut by code point, so no half of a pair is left before the ellipsis; a quote in the title is
+  // escaped, and so is a backslash, so neither can end the quotation the sentence puts around it.
+  const points = [...(title === undefined ? '' : singleLine(title).trim())];
+  const cut = points.length > REFUSAL_TITLE_MAX ? `${points.slice(0, REFUSAL_TITLE_MAX).join('')}…` : points.join('');
+  const shown = cut.replace(/[\\"]/g, '\\$&');
   const tell = shown === ''
     ? `Tell the user that the report could not be restored to version ${version}.`
     : `Tell the user that the report "${shown}" could not be restored to version ${version}.`;
@@ -70,12 +73,12 @@ function stampedRestoreRefusal(err: ArtifactFileRefusedError, version: number, t
 }
 
 /**
- * A stamped report's title for {@link stampedRestoreRefusal}, from the index only (the file is what
- * was just refused), or undefined when it cannot be read.
+ * A stamped report's title for {@link stampedRestoreRefusal}, from its index entry only (the file
+ * is what was just refused, and nothing is written on the way), or undefined when it cannot be read.
  */
 function stampedTitle(store: ArtifactStore, id: string): string | undefined {
   try {
-    return store.listStamped().find((m) => m.id === id)?.title;
+    return store.stampedTitleOf(id);
   } catch {
     return undefined;
   }
