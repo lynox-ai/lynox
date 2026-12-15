@@ -68,7 +68,7 @@ beforeEach(() => {
   store.createCollection({
     name: 'products', scope, uniqueKey: ['sku'],
     columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }, { name: 'note', type: 'string' }],
-  });
+  }, { kind: 'owner' });
   store.insertRecords({
     collection: 'products',
     records: [
@@ -77,7 +77,7 @@ beforeEach(() => {
       { sku: 'C', title: 'old c', note: `${MARK}-c` },
     ],
     stamp: TEST_STAMP,
-  });
+  }, { kind: 'owner' });
 });
 
 afterEach(() => {
@@ -194,8 +194,8 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
     store.createCollection({
       name: 'stock', scope, uniqueKey: ['sku'],
       columns: [{ name: 'sku', type: 'string' }, { name: 'qty', type: 'number' }, { name: 'live', type: 'boolean' }],
-    });
-    store.insertRecords({ collection: 'stock', records: [{ sku: 'A', qty: 1, live: true }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    store.insertRecords({ collection: 'stock', records: [{ sku: 'A', qty: 1, live: true }], stamp: TEST_STAMP }, { kind: 'owner' });
     writeFileSync(join(dir, 'workspace', 's.csv'), 'target\nA');
     const planStock = (schema: Record<string, unknown>): Promise<string> => bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'stock', source_file: 's.csv', judge: { rule: 'x', schema } }, agent(),
@@ -276,7 +276,7 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
       collection: 'products',
       records: skus.map((sku, i) => ({ sku, title: `old ${sku.toLowerCase()} ${'tea '.repeat(i % 3)}`.trim(), note: `${MARK}-${sku}` })),
       stamp: TEST_STAMP,
-    });
+    }, { kind: 'owner' });
   };
 
   it('flags the one verdict among 30 that adds a link its row did not hold, by its seq, with the reason', async () => {
@@ -383,7 +383,7 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
       collection: 'products',
       records: many.map((sku) => ({ sku, title: `old ${sku.toLowerCase()} ${deep}`, note: `${MARK}-${sku}` })),
       stamp: TEST_STAMP,
-    });
+    }, { kind: 'owner' });
     const id = await plan(many);
     expect(start(id).ok).toBe(true);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
@@ -408,7 +408,7 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
       collection: 'products',
       records: many.map((sku) => ({ sku, title: `old ${sku.toLowerCase()} ${long}`, note: `${MARK}-${sku}` })),
       stamp: TEST_STAMP,
-    });
+    }, { kind: 'owner' });
     const id = await plan(many);
     expect(start(id).ok).toBe(true);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }));
@@ -431,7 +431,7 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
       collection: 'products',
       records: many.map((sku) => ({ sku, title: `old ${sku.toLowerCase()}`, note: `${MARK}-${sku}` })),
       stamp: TEST_STAMP,
-    });
+    }, { kind: 'owner' });
     const id = await plan(many);
     expect(start(id).ok).toBe(true);
     const h = harness((user) => ({
@@ -597,7 +597,7 @@ describe('runBulkJudge over data-store rows', () => {
       { sku: 'V', title: 'vaulted', note: 'n' },
       // A vault value with a quote: escaped in the JSON, so only the value itself matches.
       { sku: 'Q', title: 'pa"ss', note: 'n' },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     const id = await plan(['S', 'V', 'Q', 'A']);
     expect(start(id).ok).toBe(true);
     const h = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.01 }), {
@@ -612,7 +612,7 @@ describe('runBulkJudge over data-store rows', () => {
   it('a vault value inside a JSON column is found at any depth, a key included', async () => {
     store.createCollection({
       name: 'docs', scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'meta', type: 'json' }],
-    });
+    }, { kind: 'owner' });
     store.insertRecords({ collection: 'docs', records: [
       { sku: 'N', meta: { a: [{ b: 'pa"ss' }] } },
       { sku: 'K', meta: { 'pa"ss': 1 } },
@@ -622,7 +622,7 @@ describe('runBulkJudge over data-store rows', () => {
       { sku: 'B', meta: `\uFEFF${JSON.stringify({ a: 'pa"ss' })}` },
       // Nested past the depth the check follows: refused unread, and the run goes on.
       { sku: 'D', meta: '['.repeat(100) + ']'.repeat(100) },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
     writeFileSync(join(dir, 'workspace', 'd.csv'), 'target\nN\nK\nC\nS\nB\nD');
     const id = runIdOf(await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'docs', source_file: 'd.csv', judge: { rule: 'x', schema: { meta: { type: 'string', maxLength: 20 } } } }, agent(),
@@ -667,7 +667,7 @@ describe('runBulkJudge over data-store rows', () => {
   });
 
   it('an answer the rule refuses keeps the field, the rule and its bound, never the value, and the tracker reads the same once per refusal', async () => {
-    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: `${MARK}-d` }], stamp: TEST_STAMP });
+    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: `${MARK}-d` }], stamp: TEST_STAMP }, { kind: 'owner' });
     const id = await plan(['A', 'B', 'C', 'D']);
     expect(start(id).ok).toBe(true);
     // A credential-shaped value over the rule's bound: refused by the real validator, as the call would be.
@@ -1278,7 +1278,7 @@ describe('the second envelope: a field left out, a literal field (PRD shopify-pr
   });
 
   it('keeps a literal text field\'s value when the judge writes a digit into it, even one its note holds', async () => {
-    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }], stamp: TEST_STAMP });
+    store.insertRecords({ collection: 'products', records: [{ sku: 'D', title: 'old d', note: 'Kiste 12 Stueck' }], stamp: TEST_STAMP }, { kind: 'owner' });
     const id = await plan(['A', 'D'], { ...RULE, context: ['note'], literal: ['title'] });
     expect(start(id).ok).toBe(true);
     const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old d': 'Kiste 12 Stueck' };
@@ -1296,8 +1296,8 @@ describe('the second envelope: a field left out, a literal field (PRD shopify-pr
 
 describe('a column named keep', () => {
   beforeEach(() => {
-    store.createCollection({ name: 'flags', scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'keep', type: 'string' }] });
-    store.insertRecords({ collection: 'flags', records: [{ sku: 'A', keep: 'old' }], stamp: TEST_STAMP });
+    store.createCollection({ name: 'flags', scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'keep', type: 'string' }] }, { kind: 'owner' });
+    store.insertRecords({ collection: 'flags', records: [{ sku: 'A', keep: 'old' }], stamp: TEST_STAMP }, { kind: 'owner' });
   });
 
   it('is judged like any other field, inside after', async () => {
@@ -1316,7 +1316,7 @@ describe('a column named keep', () => {
 describe('a run lost mid-judging', () => {
   it('goes on after a restart: no judged target is paid again, and the one in flight at most once more', async () => {
     const extra = 'DEFGHIJ'.split('');
-    store.insertRecords({ collection: 'products', records: extra.map((sku) => ({ sku, title: `old ${sku.toLowerCase()}`, note: `${MARK}-${sku}` })), stamp: TEST_STAMP });
+    store.insertRecords({ collection: 'products', records: extra.map((sku) => ({ sku, title: `old ${sku.toLowerCase()}`, note: `${MARK}-${sku}` })), stamp: TEST_STAMP }, { kind: 'owner' });
     const skus = ['A', 'B', 'C', ...extra];
     const n = skus.length;
     const id = await plan(skus);
@@ -1559,7 +1559,7 @@ describe('against the real managed hook (PRD §6(e)): what reaches the control p
 
   it('debits every call: the cents of all flushes equal the sum of the calls, carried in micro-cents', async () => {
     const skus = Array.from({ length: 13 }, (_, i) => `K${String(i)}`);
-    store.insertRecords({ collection: 'products', records: skus.map((sku) => ({ sku, title: `t ${sku}`, note: 'n' })), stamp: TEST_STAMP });
+    store.insertRecords({ collection: 'products', records: skus.map((sku) => ({ sku, title: `t ${sku}`, note: 'n' })), stamp: TEST_STAMP }, { kind: 'owner' });
     const id = await plan(skus);
     expect(start(id, 5).ok).toBe(true);
     const { host, hook } = await hookHost();
@@ -1624,7 +1624,7 @@ describe('against the real managed hook (PRD §6(e)): what reaches the control p
     })));
     // A large title makes this call's worst case far above the balance.
     const big = 'w'.repeat(300_000);
-    store.insertRecords({ collection: 'products', records: [{ sku: 'Y', title: big, note: 'n' }, { sku: 'Z', title: big, note: 'n' }], stamp: TEST_STAMP });
+    store.insertRecords({ collection: 'products', records: [{ sku: 'Y', title: big, note: 'n' }, { sku: 'Z', title: big, note: 'n' }], stamp: TEST_STAMP }, { kind: 'owner' });
     async function judgeOnce(sku: string, supersedes?: string): Promise<{ asked: (number | undefined)[]; gates: MeteredGateResult[]; h: Harness; id: string }> {
       const id = await plan([sku]);
       expect(start(id, 5, supersedes).ok).toBe(true);

@@ -216,8 +216,8 @@ describe('runMerge — three-store repoint + crash-safe ledger', () => {
       ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [
         { name: 'client', type: 'subject', subjectKind: 'organization' },
         { name: 'amount', type: 'number' },
-      ] });
-      ds.insertRecords({ collection: 'invoices', records: [{ client: dup, amount: 100 }], stamp: TEST_STAMP });
+      ] }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'invoices', records: [{ client: dup, amount: 100 }], stamp: TEST_STAMP }, { kind: 'owner' });
 
       const r = runMerge(store, ds, threadStore, dir, dup, canon);
       expect(r.ok).toBe(true);
@@ -243,9 +243,9 @@ describe('runMerge — three-store repoint + crash-safe ledger', () => {
       ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [
         { name: 'client', type: 'subject', subjectKind: 'organization' },
         { name: 'note', type: 'string' },
-      ] });
+      ] }, { kind: 'owner' });
       // `note` holds the canonical's id as plain text: a reversal that wrote it would change it.
-      ds.insertRecords({ collection: 'invoices', records: [{ client: dup, note: canon }], stamp: TEST_STAMP });
+      ds.insertRecords({ collection: 'invoices', records: [{ client: dup, note: canon }], stamp: TEST_STAMP }, { kind: 'owner' });
       expect(runMerge(store, ds, threadStore, dir, dup, canon).ok).toBe(true);
       const led = readLedger(dir);
       const forged: MergeLedgerFile = { ...led, dataStore: [...led.dataStore, { collection: 'invoices', column: 'note', ids: [1] }] };
@@ -272,13 +272,13 @@ describe('runMerge — three-store repoint + crash-safe ledger', () => {
     const ds = new DataStore(join(dir, 'datastore.db'));
     try {
       const subjectCol = [{ name: 'client', type: 'subject' as const, subjectKind: 'organization' }];
-      ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: subjectCol });
-      ds.createCollection({ name: 'quotes', scope: { type: 'global', id: 'g' }, columns: subjectCol });
-      ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP });
-      ds.insertRecords({ collection: 'quotes', records: [{ client: dup }], stamp: TEST_STAMP });
+      ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: subjectCol }, { kind: 'owner' });
+      ds.createCollection({ name: 'quotes', scope: { type: 'global', id: 'g' }, columns: subjectCol }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'quotes', records: [{ client: dup }], stamp: TEST_STAMP }, { kind: 'owner' });
       expect(runMerge(store, ds, threadStore, dir, dup, canon).ok).toBe(true);
       expect(readLedger(dir).dataStore.map(r => r.collection).sort()).toEqual(['invoices', 'quotes']);
-      ds.dropCollection('quotes');
+      ds.dropCollection('quotes', { kind: 'owner' });
 
       expect(rollbackMergeRun(store, ds, threadStore, readLedger(dir))).toEqual({ ok: true });
       expect(ds.queryRecords({ collection: 'invoices' }).rows[0]!['client']).toBe(dup);
@@ -294,8 +294,8 @@ describe('runMerge — three-store repoint + crash-safe ledger', () => {
     anchor(threadStore, 't-z', dup);
     const ds = new DataStore(join(dir, 'datastore.db'));
     try {
-      ds.createCollection({ name: 'c', scope: { type: 'global', id: 'g' }, columns: [{ name: 'org', type: 'subject', subjectKind: 'organization' }] });
-      ds.insertRecords({ collection: 'c', records: [{ org: dup }], stamp: TEST_STAMP });
+      ds.createCollection({ name: 'c', scope: { type: 'global', id: 'g' }, columns: [{ name: 'org', type: 'subject', subjectKind: 'organization' }] }, { kind: 'owner' });
+      ds.insertRecords({ collection: 'c', records: [{ org: dup }], stamp: TEST_STAMP }, { kind: 'owner' });
       expect(runMerge(store, ds, threadStore, dir, dup, canon).ok).toBe(true);
       expect(ds.queryRecords({ collection: 'c' }).rows[0]!['org']).toBe(canon);          // satellites on canonical
       expect(threadStore.getThread('t-z')!.primary_subject_id).toBe(canon);

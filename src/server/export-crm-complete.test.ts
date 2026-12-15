@@ -36,7 +36,7 @@ describe('Art. 15 export carries every contact, deal and DataStore row (real eng
   /** Insert in batches the store accepts (its per-call maximum is 1 000). */
   const insertAll = (ds: DataStore, collection: string, records: Record<string, unknown>[]): void => {
     for (let i = 0; i < records.length; i += 1000) {
-      const res = ds.insertRecords({ collection, records: records.slice(i, i + 1000), stamp: TEST_STAMP });
+      const res = ds.insertRecords({ collection, records: records.slice(i, i + 1000), stamp: TEST_STAMP }, { kind: 'owner' });
       expect(res.errors, 'fixture: every row must land').toEqual([]);
     }
   };
@@ -79,7 +79,7 @@ describe('Art. 15 export carries every contact, deal and DataStore row (real eng
     crm.ensureSchema();
     insertAll(ds, 'contacts', Array.from({ length: CONTACTS }, (_, i) => ({ name: `Contact ${i}`, email: `c${i}@example.invalid` })));
     insertAll(ds, 'deals', Array.from({ length: DEALS }, (_, i) => ({ title: `Deal ${i}`, contact_name: `Contact ${i}`, stage: 'lead' })));
-    ds.createCollection({ name: 'many_rows', scope: { type: 'global', id: '' }, columns: [{ name: 'n', type: 'number' }] });
+    ds.createCollection({ name: 'many_rows', scope: { type: 'global', id: '' }, columns: [{ name: 'n', type: 'number' }] }, { kind: 'owner' });
     insertAll(ds, 'many_rows', Array.from({ length: ROWS }, (_, i) => ({ n: i })));
 
     const res = await fetch(`${baseUrl}/api/export`, { headers: { Authorization: `Bearer ${SECRET}` } });

@@ -263,8 +263,8 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const db = inner().engine.engineDb.getDb();
     const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
-    const art = artifacts.save({ title: 'angebot-brunner.md', content: '<p>x</p>' });
-    const kept = artifacts.save({ title: 'offerte-keller.md', content: '<p>y</p>' });
+    const art = artifacts.save({ title: 'angebot-brunner.md', content: '<p>x</p>' }, { kind: 'owner' });
+    const kept = artifacts.save({ title: 'offerte-keller.md', content: '<p>y</p>' }, { kind: 'owner' });
     // The subject graph is off on this engine; its store stands in for the lookup the route makes.
     const engineAny = inner().engine as unknown as { _subjectStore: unknown };
     const savedSubjects = engineAny._subjectStore;
@@ -283,7 +283,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       expect(page.get(`/api/artifacts/${kept.id}`)?.name).toBe('offerte-keller.md');
       expect(page.get('/api/subjects/sub-anna/footprint')?.name).toBe('Anna Keller');
       // Renamed: the name of today.
-      artifacts.save({ id: art.id, title: 'angebot-brunner-v2.md', content: '<p>x2</p>' });
+      artifacts.save({ id: art.id, title: 'angebot-brunner-v2.md', content: '<p>x2</p>' }, { kind: 'owner' });
       subjectNames.set('sub-anna', 'Anna Keller-Brunner');
       page = await byTarget();
       expect(page.get(`/api/artifacts/${art.id}`)?.name).toBe('angebot-brunner-v2.md');
@@ -312,7 +312,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     threads.createThread('th-esc', { title: 'Offerte Escaped' });
     const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
-    const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' });
+    const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' }, { kind: 'owner' });
     const engineAny = inner().engine as unknown as { _subjectStore: unknown };
     const savedSubjects = engineAny._subjectStore;
     engineAny._subjectStore = { getSubject: (id: string) => (id === 'sub-esc' ? { id, name: 'Brunner Esc AG' } : null) };

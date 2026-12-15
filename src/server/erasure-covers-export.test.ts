@@ -272,8 +272,8 @@ describe('Art. 17 erasure covers every surface the Art. 15 export reads (real en
       name: 'marked_rows',
       scope: { type: 'global', id: '' },
       columns: [{ name: 'note', type: 'string' }],
-    });
-    ds.insertRecords({ collection: 'marked_rows', records: [{ note: MARK.datastore }], stamp: TEST_STAMP });
+    }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'marked_rows', records: [{ note: MARK.datastore }], stamp: TEST_STAMP }, { kind: 'owner' });
 
     const ss = e.getSecretStore();
     if (ss === null) throw new Error('fixture: no secret store');
@@ -446,8 +446,8 @@ describe('Art. 17 erasure covers every surface the Art. 15 export reads (real en
     e.getSecretStore()!.set('ZZMARKER_RESEED_7F3A', 'v');
     e.getKnowledgeLayer()!.getDb().createEntity({ canonicalName: RESEED, entityType: 'person', scopeType: 'global', scopeId: '' });
     const dsAfter = e.getDataStore()!;
-    dsAfter.createCollection({ name: 'reseeded_rows', scope: { type: 'global', id: '' }, columns: [{ name: 'note', type: 'string' }] });
-    dsAfter.insertRecords({ collection: 'reseeded_rows', records: [{ note: RESEED }], stamp: TEST_STAMP });
+    dsAfter.createCollection({ name: 'reseeded_rows', scope: { type: 'global', id: '' }, columns: [{ name: 'note', type: 'string' }] }, { kind: 'owner' });
+    dsAfter.insertRecords({ collection: 'reseeded_rows', records: [{ note: RESEED }], stamp: TEST_STAMP }, { kind: 'owner' });
 
     const reRes = await get('/api/export');
     expect(reRes.status).toBe(200);

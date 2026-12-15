@@ -58,8 +58,8 @@ beforeEach(() => {
   store.createCollection({
     name: 'products', scope, uniqueKey: ['sku'],
     columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }],
-  });
-  store.insertRecords({ collection: 'products', records: [{ sku: 'S1', price: 10 }], stamp: TEST_STAMP });
+  }, { kind: 'owner' });
+  store.insertRecords({ collection: 'products', records: [{ sku: 'S1', price: 10 }], stamp: TEST_STAMP }, { kind: 'owner' });
 });
 
 afterEach(() => {

@@ -234,8 +234,8 @@ describe('subject-sweep — slice 2 (person subset merge, CONFIRM class)', () =>
     const canon = subs.createSubject({ kind: 'person', name: 'Dr. Ada Lovelace' });
     // A datastore.db carrying a subject cell = dup (the Record-on-spine follow-through target).
     const ds = new DataStore(join(dir, 'datastore.db'));
-    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] });
-    ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP });
+    ds.createCollection({ name: 'invoices', scope: { type: 'global', id: 'g' }, columns: [{ name: 'client', type: 'subject', subjectKind: 'person' }] }, { kind: 'owner' });
+    ds.insertRecords({ collection: 'invoices', records: [{ client: dup }], stamp: TEST_STAMP }, { kind: 'owner' });
     ds.close();
 
     const r = doMerge(engine, dir, dup, canon);

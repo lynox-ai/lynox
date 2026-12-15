@@ -173,6 +173,7 @@ export const RULE_LABELS_DE: Readonly<Record<string, string>> = {
   'SQL DELETE without WHERE (full table wipe)': 'SQL DELETE ohne WHERE (leert die ganze Tabelle)',
   'SQL DROP (irreversible data destruction)': 'SQL DROP (löscht Daten unwiderruflich)',
   'SQL TRUNCATE (irreversible data destruction)': 'SQL TRUNCATE (löscht Daten unwiderruflich)',
+  'access artifacts with store data that lynox keeps apart (use the artifact tools instead)': 'Zugriff auf Artefakte mit Shop-Daten, die lynox getrennt aufbewahrt (nutze stattdessen die Artefakt-Werkzeuge)',
   'access lynox engine database (use the built-in tools instead)': 'Zugriff auf die Datenbank von lynox (nutze stattdessen die eingebauten Werkzeuge)',
   'access lynox secret store (secrets)': 'Zugriff auf den Geheimnisspeicher von lynox (Geheimnisse)',
   'ansible (modifies remote systems)': 'ansible (ändert entfernte Systeme)',

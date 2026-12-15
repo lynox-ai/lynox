@@ -25041,7 +25041,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
         expect(res.status, 'a recorded failure must not read as success').toBe(500);
         expect(deleteAllData).toHaveBeenCalledTimes(1);
-        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1');
+        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1', { kind: 'owner' });
         expect(deleteSecret, 'and the last one too').toHaveBeenCalledWith('S1');
       });
     });
@@ -25157,7 +25157,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
         const body = await res.json() as { failed: string[] };
         // The store ONCE; `#scrub` is a different step (not run, the wipe failed).
         expect(body.failed.filter(k => k.startsWith('knowledge_graph'))).toEqual(['knowledge_graph', 'knowledge_graph#scrub']);
-        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1');
+        expect(dropCollection, 'a later store must still be wiped').toHaveBeenCalledWith('c1', { kind: 'owner' });
       });
     });
 
