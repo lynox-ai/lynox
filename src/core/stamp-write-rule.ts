@@ -115,9 +115,11 @@ export function stampAfterWrite(
   op: StampedWriteOp,
 ): Stamp | null {
   const stamp = stampByRule(gate, subject, current, writer, op);
-  // Stamped data is kept only where the shell cannot reach it. A removal leaves less of it, so the
-  // owner can still clear what an instance kept before it lost its isolation.
-  if (stamp !== null && op !== 'delete' && gate?.isolated() !== true) throw new StampedWriteRefused('no_isolation', subject);
+  // Stamped data is kept only where the shell cannot reach it. The owner's removal leaves less of
+  // it, so they can still clear what an instance kept before it lost its isolation. A chat's removal
+  // is refused too: what it removes and how much answers its filter with what is there.
+  const ownerRemoval = op === 'delete' && writer.kind === 'owner';
+  if (stamp !== null && !ownerRemoval && gate?.isolated() !== true) throw new StampedWriteRefused('no_isolation', subject);
   return stamp;
 }
 

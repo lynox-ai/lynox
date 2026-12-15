@@ -102,12 +102,16 @@ describe('an instance whose shell is not isolated', () => {
     expect(ds.stampOf('owner_kpis')).toBeNull();
   });
 
-  it('adds to no stamped table it kept before, the owner\'s write included, and lets the owner drop it', () => {
+  it('adds to no stamped table it kept before, the owner\'s write included, lets no chat remove from it, and lets the owner drop it', () => {
     create('shop_report', chat('shop-chat'));
     insert('shop_report', chat('shop-chat'));
     isolated = false;
     expect(refusal(() => insert('shop_report', chat('shop-chat'), 'b'))).toBe('no_isolation');
     expect(refusal(() => insert('shop_report', OWNER, 'b'))).toBe('no_isolation');
+    expect(count('shop_report')).toBe(1);
+    // A chat's removal answers its filter with what is there: refused, and nothing is removed.
+    expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, chat('shop-chat')))).toBe('no_isolation');
+    expect(refusal(() => ds.dropCollection('shop_report', chat('shop-chat')))).toBe('no_isolation');
     expect(count('shop_report')).toBe(1);
     expect(ds.dropCollection('shop_report', OWNER)).toBe(true);
     expect(stampRows()).toEqual([]);
