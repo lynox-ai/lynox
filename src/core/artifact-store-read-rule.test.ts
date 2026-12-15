@@ -68,8 +68,12 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const saveStamped = (content = '# Sales by product') =>
-  store.save({ title: 'Shop report', content, type: 'markdown' }, chat('shop-chat'));
+const saveStamped = (content = '# Sales by product') => {
+  const a = store.save({ title: 'Shop report', content, type: 'markdown' }, chat('shop-chat'));
+  // A store whose gate stamps nothing would make every case below a clean one.
+  expect(store.stampOf(a.id)).toEqual([expect.objectContaining(X)]);
+  return a;
+};
 const saveClean = () => store.save({ title: 'KPIs', content: '<p>KPIs</p>', type: 'html' }, OWNER);
 const readRefusal = (fn: () => unknown): StampedReadRefusal | 'none' | 'other' => {
   try { fn(); return 'none'; } catch (err: unknown) { return err instanceof StampedReadRefused ? err.refusal : 'other'; }

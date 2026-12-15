@@ -844,7 +844,11 @@ export class ArtifactStore {
   constructor(dir?: string, opts: { readonly containedDir?: string } = {}) {
     const cleanDir = dir ?? join(getLynoxDir(), 'artifacts');
     this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true });
-    this.containedDir = opts.containedDir ?? join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
+    // Beside the first directory; in the data dir by its own name, which the data-dir inventory
+    // declares (`data-dir-inventory.ts`).
+    this.containedDir = opts.containedDir ?? (dir === undefined
+      ? join(getLynoxDir(), 'artifacts-contained')
+      : join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`));
     // Made with the first stamped report, not before.
     if (existsSync(this.containedDir)) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
   }

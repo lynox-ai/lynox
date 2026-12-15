@@ -77,7 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
+import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -17165,14 +17165,13 @@ export class LynoxHTTPApi {
 
       const ds = engine.getDataStore();
       if (ds) {
-        // A table holding data read through a store connection is left out (it goes with that
-        // connection), and the dump says how many were and why; one whose stamp cannot be read too.
-        const listed = ds.listCollections({ kind: 'owner' });
-        // `corrupt` (a CRM table with a stamp row) is not stamped data: it stays in the block and is
-        // marked unread below, as the CRM block above marks it.
+        // A table holding data read through a store connection (or whose stamp cannot be read) is
+        // the owner's to read in lynox, so the owner's copy carries it, and the dump names it with
+        // what that means for the copy. `corrupt` (a CRM table with a stamp row) is not stamped
+        // data: it stays in the block and is marked unread below, as the CRM block above marks it.
+        const collections = ds.listCollections({ kind: 'owner' });
         const stamped = (name: string): boolean => { const st = ds.readStampOf(name); return st !== null && st !== 'corrupt'; };
-        const collections = listed.filter((c) => !stamped(c.name));
-        let leftOut = listed.length - collections.length;
+        const fromStore: string[] = [];
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
         // not be read: the latter used to export as `[]`, an empty collection to
@@ -17183,8 +17182,8 @@ export class LynoxHTTPApi {
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
-            // The walk reads in pages: a stamp that landed while it ran leaves the table out too.
-            if (stamped(col.name)) { leftOut++; continue; }
+            // Read after the walk: a stamp that landed while it ran names the table too.
+            if (stamped(col.name)) fromStore.push(col.name);
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
@@ -17192,7 +17191,7 @@ export class LynoxHTTPApi {
             incomplete.push(col.name);
           }
         }
-        if (leftOut > 0) exportData['datastore_left_out'] = { tables: leftOut, reason: STAMPED_TABLES_EXPORT_NOTE };
+        if (fromStore.length > 0) exportData['datastore_from_store_connections'] = { tables: fromStore, note: STORE_CONNECTION_EXPORT_NOTE };
         if (incomplete.length > 0) {
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${incomplete.join(', ')} truncated or unreadable — dump may be incomplete\n`);
         }

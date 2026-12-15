@@ -456,7 +456,8 @@ describe('a delete', () => {
     expect(deletes.sort()).toEqual(['core/data-store.ts#deleteRecordsReturningIds', 'core/data-store.ts#dropCollection']);
     expect(passedThrough).toEqual(['core/data-store.ts#_stampAfterWrite']);
     expect([...callers].filter((c) => c.startsWith('stampAfterWrite@')).sort())
-      .toEqual(['stampAfterWrite@core/artifact-store.ts#restore', 'stampAfterWrite@core/artifact-store.ts#save', 'stampAfterWrite@core/data-store.ts#_stampAfterWrite']);
+      // A report's delete by a chat is held to the write rule ('write'), not passed as a delete.
+      .toEqual(['stampAfterWrite@core/artifact-store.ts#delete', 'stampAfterWrite@core/artifact-store.ts#restore', 'stampAfterWrite@core/artifact-store.ts#save', 'stampAfterWrite@core/data-store.ts#_stampAfterWrite']);
     // The helper that forwards an operation is private: no caller outside the store names one.
     const ds = ts.createSourceFile('d.ts', readFileSync(join(root, 'core/data-store.ts'), 'utf-8'), ts.ScriptTarget.Latest, true);
     let helperPrivate = false;

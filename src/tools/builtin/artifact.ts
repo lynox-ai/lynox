@@ -203,7 +203,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       }
 
       lines.push(stamped
-        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. This report holds data read through a store connection, so it is kept apart and is not shown in the gallery yet. Tell the user that it is saved but cannot be opened yet, and give them its content here in the chat if they need it now.`
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. It has no file path, because it holds data read through a store connection. The user opens it in the gallery like any other report; it is deleted there when that store connection is removed.`
         : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
           `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');

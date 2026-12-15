@@ -408,7 +408,7 @@ describe('artifact_save text for a stamped report', () => {
     expect(out).toContain(`artifact_restore to v1`);
     expect(out).toContain(`artifact_save again with id ${id}`);
     expect(out).not.toMatch(/gallery picks up/);
-    expect(out).toContain('is not shown in the gallery yet');
+    expect(out).toContain('The user opens it in the gallery like any other report');
   });
 });
 
