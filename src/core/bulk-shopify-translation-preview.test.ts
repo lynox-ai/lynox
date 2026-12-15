@@ -50,6 +50,8 @@ interface Store {
   requests: { query: string; variables: Record<string, unknown> }[];
   /** An answer of the store's own to one request, in place of the usual one; null for the usual one. */
   answer?: (query: string) => Response | null;
+  /** Someone else's change to the store, made just before it takes the next write. */
+  beforeMutation?: () => void;
 }
 let s: Store;
 
@@ -97,16 +99,18 @@ const productOf = (gid: string) => s.products.get(Number(gid.slice(gid.lastIndex
 
 /** `translationsRegister` and `translationsRemove` as documented (their answers measured 2026-12-15). */
 function mutate(query: string, variables: Record<string, unknown>): unknown {
+  s.beforeMutation?.();
+  s.beforeMutation = undefined;
   const p = productOf(variables['id'] as string);
   const key = variables['k'] as string;
   const locale = variables['l'] as string;
   if (query.includes('translationsRemove')) {
     const had = p.translations[locale]?.[key];
     if (had !== undefined) delete p.translations[locale]![key];
-    return { translationsRemove: { translations: had === undefined ? [] : [{ key, value: had.value, locale }], userErrors: [] } };
+    return { translationsRemove: { translations: had === undefined ? null : [{ key, value: had.value, locale }], userErrors: [] } };
   }
   if (variables['d'] !== p.content[key]?.digest) {
-    return { translationsRegister: { translations: null, userErrors: [{ field: ['translations', '0'], message: 'Translatable content hash is invalid', code: 'INVALID_TRANSLATABLE_CONTENT' }] } };
+    return { translationsRegister: { translations: [], userErrors: [{ field: ['translations', '0', 'translatableContentDigest'], message: 'Translatable content hash is invalid', code: 'INVALID_TRANSLATABLE_CONTENT' }] } };
   }
   (p.translations[locale] ??= {})[key] = { value: variables['v'] as string, outdated: false };
   return { translationsRegister: { translations: [{ key, value: variables['v'], locale }], userErrors: [] } };
@@ -342,6 +346,25 @@ describe('applying a translation run, and taking it back', () => {
     expect(french(20)).toEqual({ title: 'Titre corrigé' });
     expect(mutations().filter((m) => m.query.includes('translationsRemove'))).toEqual([]);
     expect(ledger.getStatus(undo)).toMatchObject({ haltReason: null, conflicts: 1, applied: 1 });
+  });
+
+  it('takes a translation someone removed just before its removal as already gone, not as a write without an answer', async () => {
+    const undo = plannedUndo(await written());
+    s.beforeMutation = () => { delete s.products.get(20)!.translations['fr']!['title']; };
+    await apply(undo, 'bulk_undo');
+    expect(french(20)).toEqual({});
+    expect(mutations().filter((m) => m.query.includes('translationsRemove'))).toHaveLength(1);
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: null, applied: 2, failed: 0, conflicts: 0 });
+  });
+
+  it('takes a text someone changed just before its register as a conflict, not a failure', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Titre' });
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    s.beforeMutation = () => { s.products.get(10)!.content['title'] = { value: 'Neues Olivenöl', digest: digest('d') }; };
+    await apply(id);
+    expect(french(10)).toEqual({ title: 'Ancien titre' });
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 0, failed: 0, conflicts: 1 });
   });
 
   it('halts before its first write once the run\'s locale has become the store\'s primary one', async () => {
