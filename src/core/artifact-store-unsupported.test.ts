@@ -30,9 +30,9 @@ describe('ArtifactStore where handles are not available', () => {
     expect(readFileSync(join(dir, `${a.id}.html`), 'utf-8')).toBe('v13');
     expect(readdirSync(join(dir, 'versions'))).toHaveLength(10);
     expect(store.restore(a.id, 12, { kind: 'owner' })?.content).toBe('v12');
-    expect(new ArtifactStore(dir).get(a.id)?.content).toBe('v12');
+    expect(new ArtifactStore(dir).get(a.id, { kind: 'owner' })?.content).toBe('v12');
     expect(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf-8'))).toHaveLength(1);
-    expect(store.delete(a.id)).toBe(true);
+    expect(store.delete(a.id, { kind: 'owner' })).toBe(true);
     expect(readdirSync(join(dir, 'versions'))).toHaveLength(0);
   });
 });

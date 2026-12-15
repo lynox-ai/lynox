@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,8 @@ import type Database from 'better-sqlite3';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { DataStore } from '../core/data-store.js';
-import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE } from '../core/stamp-read-rule.js';
+import { ArtifactStore } from '../core/artifact-store.js';
+import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE } from '../core/stamp-read-rule.js';
 
 /**
  * The read rule for stamped tables on the routes (`stamp-read-rule.ts`): the owner reads a table
@@ -105,17 +106,57 @@ describe('stamped tables on the HTTP routes', () => {
     expect(body).not.toMatch(/shop_report|acme|shop-x/);
   });
 
-  it('the owner\'s export leaves the stamped table out and says why', async () => {
+  it('the owner\'s export carries the stamped table and names it, with what that means for the copy', async () => {
     const res = await get('/api/export');
     expect(res.status).toBe(200);
-    const dump = (await res.json()) as { datastore?: Record<string, unknown[]>; datastore_left_out?: { tables: number; reason: string } };
-    expect(Object.keys(dump.datastore ?? {})).toContain('clean_list');
-    expect(Object.keys(dump.datastore ?? {})).not.toContain('shop_report');
-    expect(dump.datastore_left_out).toEqual({ tables: 1, reason: STAMPED_TABLES_EXPORT_NOTE });
-    expect(JSON.stringify(dump)).not.toMatch(/shop_report-1/);
+    const dump = (await res.json()) as { datastore?: Record<string, unknown[]>; datastore_from_store_connections?: { tables: string[]; note: string } };
+    expect(Object.keys(dump.datastore ?? {})).toEqual(expect.arrayContaining(['clean_list', 'shop_report']));
+    expect(dump.datastore_from_store_connections).toEqual({ tables: ['shop_report'], note: STORE_CONNECTION_EXPORT_NOTE });
+    expect(JSON.stringify(dump.datastore?.['shop_report'])).toMatch(/shop_report-1/);
   });
 
-  it('the export leaves out a table stamped while it was being walked', async () => {
+  it('the owner\'s export carries no stamped table once its connection is erased', async () => {
+    const ds = dataStoreOf();
+    expect(ds.dropStampedFor({ kind: 'api', connectionId: 'shop-x' })).toBe(1);
+    try {
+      const dump = (await (await get('/api/export')).json()) as { datastore?: Record<string, unknown[]>; datastore_from_store_connections?: unknown };
+      expect(Object.keys(dump.datastore ?? {})).toContain('clean_list');
+      expect(Object.keys(dump.datastore ?? {})).not.toContain('shop_report');
+      expect(dump.datastore_from_store_connections).toBeUndefined();
+      expect(JSON.stringify(dump)).not.toMatch(/shop_report-1/);
+    } finally {
+      // The table the other tests read, as the fixture made it.
+      ds.createCollection({ name: 'shop_report', scope: { type: 'global', id: '' }, columns: COLS, uniqueKey: ['sku'] }, OWNER);
+      ds.insertRecords({ collection: 'shop_report', records: [{ sku: 'shop_report-1' }], stamp: ROW }, OWNER);
+      (ds as unknown as { db: Database.Database }).db
+        .prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)')
+        .run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }]));
+    }
+  });
+
+  it('the export log counts a stamped table it could not read, never names it', async () => {
+    const ds = dataStoreOf();
+    const realWalk = ds.listRecordsForExport.bind(ds);
+    const walk = vi.spyOn(ds, 'listRecordsForExport').mockImplementation((p) => {
+      if (p.collection === 'shop_report' || p.collection === 'clean_list') throw new Error('disk');
+      return realWalk(p);
+    });
+    const lines: string[] = [];
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; });
+    try {
+      const dump = (await (await get('/api/export')).json()) as { datastore_may_be_incomplete?: boolean };
+      expect(dump.datastore_may_be_incomplete).toBe(true);
+      const line = lines.find((l) => l.includes('truncated or unreadable')) ?? '';
+      expect(line).toContain('clean_list');
+      expect(line).toContain('1 with data read through a store connection or a stamp that could not be read');
+      expect(line).not.toContain('shop_report');
+    } finally {
+      err.mockRestore();
+      walk.mockRestore();
+    }
+  });
+
+  it('the export names a table stamped while it was being walked', async () => {
     const ds = dataStoreOf();
     const real = ds.stampOf.bind(ds);
     const realWalk = ds.listRecordsForExport.bind(ds);
@@ -129,11 +170,9 @@ describe('stamped tables on the HTTP routes', () => {
     const spy = vi.spyOn(ds, 'stampOf').mockImplementation((name: string) =>
       name === 'clean_list' && walked ? [{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }] : real(name));
     try {
-      const dump = (await (await get('/api/export')).json()) as { datastore?: Record<string, unknown[]>; datastore_left_out?: { tables: number } };
+      const dump = (await (await get('/api/export')).json()) as { datastore?: Record<string, unknown[]>; datastore_from_store_connections?: { tables: string[] } };
       expect(walked).toBe(true);
-      expect(Object.keys(dump.datastore ?? {})).not.toContain('clean_list');
-      expect(dump.datastore_left_out?.tables).toBe(2);
-      expect(JSON.stringify(dump)).not.toMatch(/clean_list-1/);
+      expect([...(dump.datastore_from_store_connections?.tables ?? [])].sort()).toEqual(['clean_list', 'shop_report']);
     } finally {
       spy.mockRestore();
       walk.mockRestore();
@@ -151,13 +190,13 @@ describe('stamped tables on the HTTP routes', () => {
       expect(res.status).toBe(200);
       const dump = (await res.json()) as {
         contacts?: unknown[]; contacts_may_be_incomplete?: boolean; datastore?: Record<string, unknown[]>;
-        datastore_may_be_incomplete?: boolean; datastore_left_out?: { tables: number };
+        datastore_may_be_incomplete?: boolean; datastore_from_store_connections?: { tables: string[] };
       };
       expect(dump.contacts).toEqual([]);
       expect(dump.contacts_may_be_incomplete).toBe(true);
       expect(Object.keys(dump.datastore ?? {})).toContain('clean_list');
-      // Left out are the stamped tables (shop_report) only; the CRM table counts as unread.
-      expect(dump.datastore_left_out?.tables).toBe(1);
+      // Named as store connection data is the stamped table (shop_report) only; the CRM table counts as unread.
+      expect(dump.datastore_from_store_connections?.tables).toEqual(['shop_report']);
       expect(dump.datastore).toHaveProperty('contacts', []);
       expect(dump.datastore_may_be_incomplete).toBe(true);
     } finally {
@@ -197,15 +236,50 @@ describe('stamped tables on the HTTP routes', () => {
     db.prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)').run('people', stampJson);
     try {
       const dump = (await (await get('/api/export')).json()) as {
-        datastore?: Record<string, unknown[]>; datastore_may_be_incomplete?: boolean; datastore_left_out?: { tables: number };
+        datastore?: Record<string, unknown[]>; datastore_may_be_incomplete?: boolean; datastore_from_store_connections?: { tables: string[] };
       };
       expect(dump.datastore).toHaveProperty('people', []);
       expect(dump.datastore_may_be_incomplete).toBe(true);
-      expect(dump.datastore_left_out?.tables).toBe(1);
+      expect(dump.datastore_from_store_connections?.tables).toEqual(['shop_report']);
       expect(JSON.stringify(dump)).not.toMatch(/people-1/);
     } finally {
       db.prepare('DELETE FROM collection_stamps WHERE collection = ?').run('people');
       ds.dropCollection('people', OWNER);
     }
+  });
+
+  describe('a stamped report on the artifact routes', () => {
+    type EngineWithStore = { _artifactStore: ArtifactStore | null };
+    let before: ArtifactStore | null = null;
+    beforeAll(() => {
+      // A stamped report as the stamped root holds it, read by a store opened on this data dir.
+      const contained = join(dir, 'artifacts-contained');
+      mkdirSync(contained, { recursive: true });
+      writeFileSync(join(contained, 'abcdef12.html'), '# Sales by product');
+      writeFileSync(join(contained, 'index.json'), JSON.stringify([{ id: 'abcdef12', title: 'Shop report', type: 'markdown', version: 1, createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z', threadId: 'shop-chat', stamp: [{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }] }]));
+      const engine = (api as unknown as { engine: EngineWithStore }).engine;
+      before = engine._artifactStore;
+      engine._artifactStore = new ArtifactStore();
+    });
+    afterAll(() => { (api as unknown as { engine: EngineWithStore }).engine._artifactStore = before; });
+
+    it('the owner lists and reads it, marked stamped', async () => {
+      const list = (await (await get('/api/artifacts')).json()) as { artifacts: Array<{ id: string; stamped?: boolean }> };
+      expect(list.artifacts.find((a) => a.id === 'abcdef12')?.stamped).toBe(true);
+      const res = await get('/api/artifacts/abcdef12');
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { content: string }).content).toBe('# Sales by product');
+    });
+
+    it('anyone else gets neither it in the list nor more than a missing id gets', async () => {
+      asMandate();
+      const list = (await (await get('/api/artifacts')).json()) as { artifacts: Array<{ id: string }> };
+      expect(list.artifacts.map((a) => a.id)).not.toContain('abcdef12');
+      const res = await get('/api/artifacts/abcdef12');
+      const missing = await get('/api/artifacts/00000000');
+      expect(res.status).toBe(404);
+      expect(missing.status).toBe(404);
+      expect(JSON.stringify(await res.json())).toBe(JSON.stringify(await missing.json()));
+    });
   });
 });
