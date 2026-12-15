@@ -2019,6 +2019,22 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
    WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
+  // v99: the erasure's last step closes the connection in every container that held it with the
+  // erased store host `!` (`Containment.scrubStoreHost`), while the connection's mark is open. The
+  // trigger of v98 refused that row too; it now refuses every host but `!` while the mark stands, the
+  // unknown host `?` included. A second trigger refuses `!` whenever no mark is open and the
+  // connection holds no `!` yet, so only the erasure writes it first; after that a copy (a run planned
+  // from a closed chat, a chat that reads one) carries it on. `contained` keeps its own trigger (v93):
+  // nothing new is contained for the connection meanwhile.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (99);
+   DROP TRIGGER IF EXISTS contained_store_host_not_while_erasing;
+   CREATE TRIGGER contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
+   WHEN NEW.host <> '!' AND EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
+   BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;
+   CREATE TRIGGER IF NOT EXISTS contained_store_host_erased_only_while_erasing BEFORE INSERT ON contained_store_host
+   WHEN NEW.host = '!' AND NOT EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
+     AND NOT EXISTS (SELECT 1 FROM contained_store_host h WHERE h.kind = NEW.kind AND h.connection_id = NEW.connection_id AND h.host = '!')
+   BEGIN SELECT RAISE(ABORT, 'only the erasure closes a connection'); END;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

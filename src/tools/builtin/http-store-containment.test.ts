@@ -292,13 +292,17 @@ describe('a request to the store under a thread', () => {
     expect(cpAsked).toBe(0);
   });
 
-  it('a chat that holds the connection at the unknown host reads on, and gets no real host beside it', async () => {
-    containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
-    // Without history.db's copy the first record is the unknown host.
-    expect(hostRows()).toEqual([{ container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: '?' }]);
+  it('a chat that holds the connection at the unknown host alone reads on, and is bound to the host it read at', async () => {
+    // A chat of before hosts were recorded: its row and the unknown host alone.
+    engineDb.getDb().prepare("INSERT INTO contained VALUES ('thread', 'thread-1', 'api', 'shop-acme', datetime('now'))").run();
+    engineDb.getDb().prepare("INSERT INTO contained_store_host VALUES ('thread', 'thread-1', 'api', 'shop-acme', '?', datetime('now'))").run();
     await request(agent({ current: 'thread-1' }));
     expect(atReceipt).toHaveLength(1);
-    expect(hostRows()).toEqual([{ container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: '?' }]);
+    expect(hostRows()).toEqual([
+      { container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: '?' },
+      { container_kind: 'thread', container_id: 'thread-1', connection_id: 'shop-acme', host: 'acme.myshopify.com' },
+    ]);
+    expect(containment.attachRefusal({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'other.myshopify.com')).toBe('other_host');
   });
 
   it('a request that fails at the store leaves the thread contained', async () => {

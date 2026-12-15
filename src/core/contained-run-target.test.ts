@@ -130,30 +130,31 @@ describe('a container gets the host the funnel checked, or the unknown host', ()
     expect(hosts('thread', 't1')).toEqual([ACME]);
   });
 
-  it('a chat whose row stood without a host, or whose copy holds it already, or cannot be read, gets the unknown host', () => {
+  it('a chat whose row stood without a host, or whose copy holds it already, or cannot be read, gets the unknown host beside the host it reads at', () => {
     db().prepare("INSERT INTO contained VALUES ('thread', 'rolled-back', 'api', 'shop-x', datetime('now'))").run();
     chats.contain({ kind: 'thread', id: 'rolled-back' }, X, ACME);
-    expect(hosts('thread', 'rolled-back')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(hosts('thread', 'rolled-back')).toEqual([STORE_HOST_UNKNOWN, ACME]);
 
     mirror.write('copied', X);
     chats.contain({ kind: 'thread', id: 'copied' }, X, ACME);
-    expect(hosts('thread', 'copied')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(hosts('thread', 'copied')).toEqual([STORE_HOST_UNKNOWN, ACME]);
 
     const broken = { connections: () => { throw new Error('disk I/O error'); }, write: () => undefined } as unknown as ContainmentMirror;
     new Containment(db(), broken).contain({ kind: 'thread', id: 'unreadable' }, X, ACME);
-    expect(hosts('thread', 'unreadable')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(hosts('thread', 'unreadable')).toEqual([STORE_HOST_UNKNOWN, ACME]);
 
     new Containment(db(), null).contain({ kind: 'thread', id: 'no-copy' }, X, ACME);
-    expect(hosts('thread', 'no-copy')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(hosts('thread', 'no-copy')).toEqual([STORE_HOST_UNKNOWN, ACME]);
   });
 
-  it('a chat at the unknown host reads on and gets no real host beside it; a run at it holds nothing, its real host beside it included', () => {
+  it('a chat at the unknown host is bound to the host it reads at, a second read adds nothing; a run at it holds nothing, its real host beside it included', () => {
     new Containment(db(), null).contain({ kind: 'thread', id: 't1' }, X, ACME);
     expect(chats.holds({ kind: 'thread', id: 't1' }, X, ACME)).toBe(false); // the copy does not hold it
     mirror.write('t1', X);
     expect(chats.holds({ kind: 'thread', id: 't1' }, X, ACME)).toBe(true);
     chats.contain({ kind: 'thread', id: 't1' }, X, ACME);
-    expect(hosts('thread', 't1')).toEqual([STORE_HOST_UNKNOWN]);
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_UNKNOWN, ACME]);
+    expect(chats.attachRefusal({ kind: 'thread', id: 't1' }, X, OTHER)).toBe('other_host');
 
     db().prepare("INSERT INTO contained VALUES ('bulk_run', 'r1', 'api', 'shop-x', datetime('now'))").run();
     db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', 'r1', 'api', 'shop-x', '?', datetime('now'))").run();
@@ -185,8 +186,9 @@ describe('a container gets the host the funnel checked, or the unknown host', ()
     expect(chats.attachRefusal({ kind: 'bulk_run', id: 'r1' }, X, OTHER)).toBe('other_host');
     expect(chats.attachRefusal({ kind: 'bulk_run', id: 'r1' }, Y, ACME)).toBe('second_connection');
     expect(() => chats.contain({ kind: 'bulk_run', id: 'r1' }, Y, ACME)).toThrow(StoreAttachHostError);
-    // A chat at the unknown host is not refused: it reads on.
-    new Containment(db(), null).contain({ kind: 'thread', id: 't-old' }, X, ACME);
+    // A chat at the unknown host alone is not refused: it reads on.
+    db().prepare("INSERT INTO contained VALUES ('thread', 't-old', 'api', 'shop-x', datetime('now'))").run();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't-old', 'api', 'shop-x', '?', datetime('now'))").run();
     expect(chats.attachRefusal({ kind: 'thread', id: 't-old' }, X, OTHER)).toBeNull();
   });
 });
@@ -194,9 +196,15 @@ describe('a container gets the host the funnel checked, or the unknown host', ()
 describe('the unknown host stays, on each way a chat comes to it', () => {
   const threads = { getThread: () => ({ skip_extraction: 1 }), updateThread: () => undefined } as never;
 
+  const atUnknownAlone = (id: string): void => {
+    db().prepare("INSERT INTO contained VALUES ('thread', ?, 'api', 'shop-x', datetime('now'))").run(id);
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', ?, 'api', 'shop-x', '?', datetime('now'))").run(id);
+    mirror.write(id, X);
+  };
+
   it('1: a chat at the unknown host that reads a chat at a real host holds both, and plans no run', () => {
-    new Containment(db(), null).contain({ kind: 'thread', id: 'old' }, X, ACME);
-    mirror.write('old', X);
+    atUnknownAlone('old');
+    expect(hosts('thread', 'old')).toEqual([STORE_HOST_UNKNOWN]);
     chats.contain({ kind: 'thread', id: 'src' }, X, ACME);
     containThreadFrom({ containment: chats, threadStore: threads }, 'src', 'old');
     expect(hosts('thread', 'old')).toEqual([STORE_HOST_UNKNOWN, ACME]);
@@ -205,7 +213,7 @@ describe('the unknown host stays, on each way a chat comes to it', () => {
 
   it('2: a chat at a real host that reads a chat at the unknown host holds both, and plans no run', () => {
     chats.contain({ kind: 'thread', id: 'new' }, X, ACME);
-    new Containment(db(), null).contain({ kind: 'thread', id: 'old' }, X, ACME);
+    atUnknownAlone('old');
     containThreadFrom({ containment: chats, threadStore: threads }, 'old', 'new');
     expect(hosts('thread', 'new')).toEqual([STORE_HOST_UNKNOWN, ACME]);
     expect(() => externalRun(ACME, 'new')).toThrow(expect.objectContaining({ targetCause: 'connections' }) as Error);
@@ -235,15 +243,15 @@ describe('the unknown host stays, on each way a chat comes to it', () => {
     expect(() => externalRun(ACME, 'reader')).not.toThrow();
   });
 
-  it('3: the boot writes a chat the copy holds and engine.db lost back at the unknown host, once; it then reads on and plans no run', () => {
+  it('3: the boot writes a chat the copy holds and engine.db lost back at the unknown host, once; its next read binds it there, and it plans no run', () => {
     mirror.write('lost', X);
     expect(restoreUnknownHosts(mirror, db())).toBe(1);
     expect(restoreUnknownHosts(mirror, db())).toBe(0);
     expect(hosts('thread', 'lost')).toEqual([STORE_HOST_UNKNOWN]);
     chats.contain({ kind: 'thread', id: 'lost' }, X, ACME);
     expect(chats.holds({ kind: 'thread', id: 'lost' }, X, ACME)).toBe(true);
-    expect(hosts('thread', 'lost')).toEqual([STORE_HOST_UNKNOWN]);
-    expect(() => externalRun(ACME, 'lost')).toThrow(expect.objectContaining({ targetCause: 'unknown_host' }) as Error);
+    expect(hosts('thread', 'lost')).toEqual([STORE_HOST_UNKNOWN, ACME]);
+    expect(() => externalRun(ACME, 'lost')).toThrow(expect.objectContaining({ targetCause: 'connections' }) as Error);
   });
 
   it('3: a boot whose copy cannot be read writes nothing and throws nothing; the chat it would have restored, once its copy reads again, plans no run', () => {

@@ -49,9 +49,51 @@ export interface ContainedConnection {
  * canonical host, and `?` ends the host in a URL.
  *
  * A container with this host for any connection writes to no store and feeds no bulk run; a chat
- * with it still reads its store ({@link Containment.holds}).
+ * with it alone still reads its store at every host until its first attach or copy writes a real
+ * host beside it, and from then on only at that host ({@link connectionStateOf}).
  */
 export const STORE_HOST_UNKNOWN = '?';
+
+/**
+ * The host the erasure leaves behind for a store connection it erased ({@link Containment.scrubStoreHost}):
+ * the shop's address is gone, and the connection is closed for good in every container that held it.
+ * No real host is spelled so, as with {@link STORE_HOST_UNKNOWN}. Unlike that host it never reads as
+ * held, for a chat or a run, whatever other host rows the container gets later: a chat that held it
+ * cannot be attached for the connection again (`other_host`), writes nothing stamped and feeds no run.
+ * Written only while the connection's erasure mark is open (engine.db's trigger, v99).
+ */
+export const STORE_HOST_ERASED = '!';
+
+/** Whether a recorded host is one of the two that are not a store's address. */
+function notAStoreHost(host: string): boolean {
+  return host === STORE_HOST_UNKNOWN || host === STORE_HOST_ERASED;
+}
+
+/**
+ * What a container's host rows for one connection say, as the only input of {@link
+ * Containment.attachRefusal} and {@link Containment.holds}, and of what {@link Containment.contain}
+ * writes (a chat at `none` or `unknown` is `bound` after it):
+ * - `erased`: the erasure closed it ({@link STORE_HOST_ERASED}), whatever else is there;
+ * - `conflict`: two real hosts, which a copy across a moved connection leaves (two hosts for one id
+ *   are two connections, so it holds neither);
+ * - `bound`: exactly one real host; `unknown` says whether {@link STORE_HOST_UNKNOWN} stands beside it;
+ * - `unknown`: only {@link STORE_HOST_UNKNOWN};
+ * - `none`: no host row.
+ */
+export type ConnectionState =
+  | { readonly kind: 'erased' }
+  | { readonly kind: 'conflict' }
+  | { readonly kind: 'bound'; readonly host: string; readonly unknown: boolean }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'none' };
+
+export function connectionStateOf(hosts: ReadonlySet<string>): ConnectionState {
+  if (hosts.has(STORE_HOST_ERASED)) return { kind: 'erased' };
+  const real = [...hosts].filter((h) => !notAStoreHost(h));
+  if (real.length > 1) return { kind: 'conflict' };
+  if (real.length === 1) return { kind: 'bound', host: real[0]!, unknown: hosts.has(STORE_HOST_UNKNOWN) };
+  return hosts.has(STORE_HOST_UNKNOWN) ? { kind: 'unknown' } : { kind: 'none' };
+}
 
 /**
  * A connection with the store host the credential funnel checked (`presetStoreHost`) when it
@@ -78,6 +120,89 @@ export class StoreAttachHostError extends Error {
       : 'the bulk run already holds another store connection');
   }
 }
+
+/**
+ * What a table or a report written in a contained chat carries: the store connections, with their
+ * hosts, that the writing chat was contained for. Sorted and without duplicates, so two stamps
+ * compare equal by their elements; never empty, since data without a stamp is clean data.
+ * No element carries {@link STORE_HOST_UNKNOWN} or {@link STORE_HOST_ERASED}: a chat with either
+ * host writes nothing stamped.
+ */
+export type Stamp = readonly StoreConnection[];
+
+/**
+ * Who reads stamped data: a chat (its thread is contained by what it reads), the owner through the
+ * owner's own routes, or a run without a chat (a task, a workflow step without one, a helper),
+ * which is refused stamped data since nothing would hold what it read.
+ */
+export type StampAccess =
+  | { readonly kind: 'chat'; readonly threadId: string }
+  | { readonly kind: 'owner' }
+  | { readonly kind: 'headless' };
+
+/** {@link Containment.writerStamp} of a chat that may not write stamped data: one of its connections has the unknown or the erased host. */
+export const STAMP_HOST_UNKNOWN = 'host_unknown';
+
+function compareConnections(a: StoreConnection, b: StoreConnection): number {
+  if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+  if (a.connectionId !== b.connectionId) return a.connectionId < b.connectionId ? -1 : 1;
+  if (a.host !== b.host) return a.host < b.host ? -1 : 1;
+  return 0;
+}
+
+/**
+ * The stamp of a set of store connections: deduplicated, sorted, each element a plain
+ * `{ kind, connectionId, host }`. Throws for an empty set, for an element with an empty field, and
+ * for {@link STORE_HOST_UNKNOWN} and {@link STORE_HOST_ERASED}: none of these is a stamp.
+ */
+export function normalizeStamp(connections: readonly StoreConnection[]): Stamp {
+  const seen = new Map<string, StoreConnection>();
+  for (const c of connections) {
+    if (c.kind === '' || c.connectionId === '' || c.host === '') throw new Error('a stamp element needs a kind, a connection id and a host');
+    if (notAStoreHost(c.host)) throw new Error('a stamp carries no unknown or erased store host');
+    seen.set(`${c.kind}\0${c.connectionId}\0${c.host}`, { kind: c.kind, connectionId: c.connectionId, host: c.host });
+  }
+  if (seen.size === 0) throw new Error('a stamp is never empty');
+  return Object.freeze([...seen.values()].sort(compareConnections));
+}
+
+/**
+ * A stored stamp read back: the stamp, or `unreadable` for anything that is not one (not an
+ * array, an empty one, an element that is not three non-empty strings, the unknown or the erased host).
+ * Stored data that reads `unreadable` is treated as stamped by a stamp nobody holds.
+ */
+export function readStamp(value: unknown): Stamp | 'unreadable' {
+  if (!Array.isArray(value) || value.length === 0) return 'unreadable';
+  const out: StoreConnection[] = [];
+  for (const v of value as unknown[]) {
+    if (typeof v !== 'object' || v === null) return 'unreadable';
+    const { kind, connectionId, host } = v as Record<string, unknown>;
+    if (typeof kind !== 'string' || typeof connectionId !== 'string' || typeof host !== 'string') return 'unreadable';
+    if (kind === '' || connectionId === '' || host === '' || notAStoreHost(host)) return 'unreadable';
+    out.push({ kind, connectionId, host });
+  }
+  return normalizeStamp(out);
+}
+
+/**
+ * What {@link Containment.scrubStoreHost} needs of the engine's chat runs: which run in a thread is
+ * live, and the abort the erasure itself uses (`RunExecutor`).
+ */
+export interface ScrubRunStopper {
+  activeIn(threadIds: readonly string[]): string[];
+  abortThreads(threadIds: readonly string[], reason: 'run_stopped'): string[];
+  isActive(runId: string): boolean;
+}
+
+/** The answer of {@link Containment.scrubStoreHost}. */
+export type ScrubStoreHostResult =
+  /** `containers` containers now hold the connection at {@link STORE_HOST_ERASED} alone. */
+  | { readonly scrubbed: true; readonly containers: number }
+  /** A chat run in a container is live, and `force` was not given: nothing was written. */
+  | { readonly scrubbed: false; readonly reason: 'agent_running' };
+
+/** How long {@link Containment.scrubStoreHost} with `force` waits for aborted runs to end. */
+export const SCRUB_WAIT_BOUND_MS = 10_000;
 
 /**
  * The thread an agent's requests are contained under: its own, or for a `spawn_agent` child or
@@ -107,6 +232,7 @@ export class Containment {
   constructor(
     private readonly db: Database.Database | null,
     private readonly mirror: ContainmentMirror | null,
+    private readonly runs: (() => ScrubRunStopper | null) | null = null,
   ) {}
 
   /**
@@ -172,14 +298,33 @@ export class Containment {
 
   /**
    * Whether the connection, at `host`, may not be attached for the container, read before anything
-   * is written: the container holds the connection at another host (a chat that holds it at
-   * {@link STORE_HOST_UNKNOWN} excepted, which reads on), or a bulk run would get a second
-   * connection. Null when it may. Throws when the record cannot be read.
+   * is written, by {@link connectionStateOf} alone: `erased` and `conflict` refuse at every host;
+   * `bound` refuses every host but its own, the unknown host beside it included; `unknown` refuses
+   * a run, while a chat may attach anywhere once (one of before hosts were recorded), and
+   * {@link contain} then binds it to that host; `none` refuses nothing. A
+   * bulk run is refused a second connection too. Null when it may. Throws when the record cannot
+   * be read.
    */
   attachRefusal(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): StoreAttachHostRefusal | null {
     const db = this.engine();
-    const hosts = hostsOf(db, container.kind, container.id, connection);
-    if (hosts.size > 0 && !hosts.has(host) && !(container.kind === 'thread' && hosts.has(STORE_HOST_UNKNOWN))) return 'other_host';
+    const state = connectionStateOf(hostsOf(db, container.kind, container.id, connection));
+    switch (state.kind) {
+      case 'erased':
+      case 'conflict':
+        return 'other_host';
+      case 'bound':
+        if (state.host !== host) return 'other_host';
+        break;
+      case 'unknown':
+        if (container.kind !== 'thread') return 'other_host';
+        break;
+      case 'none':
+        break;
+      default: {
+        const unhandled: never = state;
+        throw new Error(`unhandled host state ${JSON.stringify(unhandled)}`);
+      }
+    }
     if (container.kind === 'bulk_run') {
       const other = db.prepare(
         "SELECT 1 FROM contained WHERE container_kind = 'bulk_run' AND container_id = ? AND NOT (kind = ? AND connection_id = ?) LIMIT 1",
@@ -195,11 +340,13 @@ export class Containment {
    * first rows and their `first_at`. Throws when a row cannot be written, and for a pair
    * {@link attachRefusal} refuses: the caller then refuses the request it was about to send.
    *
-   * A chat gets `host` only when this call is the first record of the pair anywhere: its row is
-   * new in engine.db, and history.db's copy can be read and does not hold the pair. Otherwise the
-   * chat read the store before, at a host not recorded, and gets {@link STORE_HOST_UNKNOWN}: a row
-   * left without a host (an engine of before hosts were recorded), an engine.db set aside and
-   * started again, a copy that cannot be read. A run's host is always the one checked: a run is
+   * A chat gets `host` alone only when this call is the first record of the pair anywhere: its row
+   * is new in engine.db, and history.db's copy can be read and does not hold the pair. Otherwise the
+   * chat read the store before, at a host not recorded, and gets {@link STORE_HOST_UNKNOWN} beside
+   * `host`: a row left without a host (an engine of before hosts were recorded), an engine.db set
+   * aside and started again, a copy that cannot be read. A chat at the unknown host alone gets
+   * `host` beside it. Either way the chat is bound to `host` from its first attach on, as a copy
+   * binds it ({@link connectionStateOf}). A run's host is always the one checked: a run is
    * recorded in engine.db only, and one whose row is there without a host keeps none, so it is
    * not held.
    */
@@ -218,14 +365,15 @@ export class Containment {
     db.transaction(() => {
       const refusal = this.attachRefusal(container, connection, host);
       if (refusal !== null) throw new StoreAttachHostError(refusal);
-      const had = hostsOf(db, container.kind, container.id, connection).size > 0;
+      const state = connectionStateOf(hostsOf(db, container.kind, container.id, connection));
       const created = insertContained(db, container.kind, container.id, connection, null);
-      if (had) return;
       if (container.kind === 'bulk_run') {
-        if (created) insertHost(db, container.kind, container.id, connection, host);
+        if (state.kind === 'none' && created) insertHost(db, container.kind, container.id, connection, host);
         return;
       }
-      insertHost(db, container.kind, container.id, connection, created && copyKnew === false ? host : STORE_HOST_UNKNOWN);
+      if (state.kind === 'bound') return;
+      if (state.kind === 'none' && !(created && copyKnew === false)) insertHost(db, container.kind, container.id, connection, STORE_HOST_UNKNOWN);
+      insertHost(db, container.kind, container.id, connection, host);
     })();
     if (container.kind === 'thread') this.mirror?.write(container.id, connection);
   }
@@ -233,8 +381,10 @@ export class Containment {
   /**
    * Whether the pair is recorded in every place {@link contain} writes it, at `host`: the funnel
    * reads this back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as
-   * well. A chat holds it at {@link STORE_HOST_UNKNOWN} too, so a chat of before hosts were
-   * recorded reads on; a run never does, and holds nothing while it has that host or none.
+   * well. Decided by {@link connectionStateOf} alone: `bound` holds at its own host (a run only
+   * without the unknown host beside it); `unknown` holds a chat at every host, a chat of before
+   * hosts were recorded that has not attached since ({@link contain} binds it), and never a run;
+   * `erased`, `conflict` and `none` hold nothing.
    */
   holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): boolean {
     const db = this.engine();
@@ -242,10 +392,21 @@ export class Containment {
       'SELECT 1 FROM contained WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ?',
     ).get(container.kind, container.id, connection.kind, connection.connectionId) !== undefined;
     if (!inEngine) return false;
-    const hosts = hostsOf(db, container.kind, container.id, connection);
-    const atHost = container.kind === 'thread'
-      ? hosts.has(host) || hosts.has(STORE_HOST_UNKNOWN)
-      : hosts.has(host) && !hosts.has(STORE_HOST_UNKNOWN);
+    const state = connectionStateOf(hostsOf(db, container.kind, container.id, connection));
+    let atHost: boolean;
+    switch (state.kind) {
+      case 'bound':
+        atHost = state.host === host && (container.kind === 'thread' || !state.unknown);
+        break;
+      case 'unknown':
+        atHost = container.kind === 'thread';
+        break;
+      case 'erased':
+      case 'conflict':
+      case 'none':
+        atHost = false;
+        break;
+    }
     if (!atHost || container.kind !== 'thread' || this.mirror === null) return atHost;
     return this.mirror.connections(container.id).some((c) => sameConnection(c, connection));
   }
@@ -261,10 +422,11 @@ export class Containment {
     const db = this.engine();
     const connections = threadStoreConnections(db, this.mirror, sourceThreadId);
     // The reader's connections as they stand: one it holds without a host row, or in history.db's
-    // copy alone, reads as the unknown host. A real host copied beside it would end that reading,
-    // so the unknown host is written for it first, as `contain` does.
+    // copy alone, reads as the unknown host (or the erased one, when the erasure closed it or its host
+    // rows cannot be read). A real host copied beside it would end that reading, so the unknown host
+    // is written for it first, as `contain` does; beside a real erased host it changes nothing.
     const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
-      .filter((c) => c.host === STORE_HOST_UNKNOWN).map(connectionKey));
+      .filter((c) => notAStoreHost(c.host)).map(connectionKey));
     db.transaction(() => {
       for (const c of connections) {
         insertContained(db, 'thread', threadId, c, c.host);
@@ -275,6 +437,144 @@ export class Containment {
     for (const c of connections) once.set(connectionKey(c), c);
     for (const c of once.values()) this.mirror?.write(threadId, c);
     return once.size;
+  }
+
+  /**
+   * The stamp a chat gives what it writes: every store connection it is contained for, with its
+   * hosts, from both records. `clean` when it is contained for none; {@link STAMP_HOST_UNKNOWN}
+   * when any connection has the unknown or the erased host, and then it writes nothing stamped. Throws when the
+   * record cannot be read, or without engine.db: a writer whose stamp is not known writes nothing.
+   */
+  writerStamp(threadId: string): Stamp | 'clean' | typeof STAMP_HOST_UNKNOWN {
+    if (threadId === '') throw new Error('a container needs an id');
+    const connections = threadStoreConnections(this.engine(), this.mirror, threadId);
+    if (connections.length === 0) return 'clean';
+    if (connections.some((c) => notAStoreHost(c.host))) return STAMP_HOST_UNKNOWN;
+    return normalizeStamp(connections);
+  }
+
+  /**
+   * Contain a chat for every connection of a stamp it is about to read, each with the stamp's
+   * host, in one engine.db transaction; the `contained` rows go to history.db's copy too, the host
+   * rows do not. A connection the reader holds without a host row, or in the copy alone, gets the
+   * unknown host as well, before the stamp's host lands beside it (as {@link containFromThread});
+   * so does one that reads as the erased host.
+   * Throws for an empty stamp and when a row cannot be written; the caller then shows nothing.
+   */
+  containFromStamp(threadId: string, stamp: Stamp): void {
+    if (threadId === '') throw new Error('a container needs an id');
+    const connections = normalizeStamp(stamp);
+    const db = this.engine();
+    const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
+      .filter((c) => notAStoreHost(c.host)).map(connectionKey));
+    db.transaction(() => {
+      for (const c of connections) {
+        insertContained(db, 'thread', threadId, c, c.host);
+        if (unknownBefore.has(connectionKey(c))) insertHost(db, 'thread', threadId, c, STORE_HOST_UNKNOWN);
+      }
+    })();
+    const once = new Map<string, ContainedConnection>();
+    for (const c of connections) once.set(connectionKey(c), c);
+    for (const c of once.values()) this.mirror?.write(threadId, c);
+  }
+
+  /**
+   * Whether the chat holds every element of the stamp in every place {@link containFromStamp}
+   * writes it: the `contained` row in engine.db and the copy, and the element's host row. Read
+   * back after the write, since `INSERT OR IGNORE` swallows a refused row.
+   */
+  holdsStamp(threadId: string, stamp: Stamp): boolean {
+    const db = this.engine();
+    for (const c of stamp) {
+      const inEngine = db.prepare(
+        "SELECT 1 FROM contained WHERE container_kind = 'thread' AND container_id = ? AND kind = ? AND connection_id = ?",
+      ).get(threadId, c.kind, c.connectionId) !== undefined;
+      if (!inEngine || !hostsOf(db, 'thread', threadId, c).has(c.host)) return false;
+      if (this.mirror !== null && !this.mirror.connections(threadId).some((m) => sameConnection(m, c))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The erasure's last step for a store connection: every container that holds it — in engine.db,
+   * at any host or none, and every chat history.db's copy holds it for — keeps it at
+   * {@link STORE_HOST_ERASED} alone, so the shop's address does not outlive the shop's data and the
+   * connection can never be attached for those containers again. In one engine.db transaction per
+   * call: the erased host's row is written and every other host row of the connection is deleted,
+   * the unknown host's included. The `contained` rows and history.db's copy stay, as the erasure
+   * leaves them.
+   *
+   * Only while the connection's erasure mark is open (else it throws), and only once no chat run in
+   * a thread that holds the connection is live: without `force` such a run answers `agent_running`
+   * and nothing is written; with `force` those runs are aborted first and waited for
+   * ({@link SCRUB_WAIT_BOUND_MS}), and one still live after that throws. Without the engine's run
+   * stopper it cannot tell, so it answers `agent_running` (and throws with `force`).
+   *
+   * The erased host closes the connection whatever still runs: a workflow step or a spawned agent
+   * the run stopper does not see cannot be attached again, since the erased host never reads as
+   * held. With the run stopper present and no chat run live in a thread that holds the connection,
+   * a second call writes nothing and answers 0. The run check covers threads already closed at the erased host too: while
+   * a chat runs in one, a second call answers `agent_running`, and with `force` it aborts that run.
+   */
+  async scrubStoreHost(connection: ContainedConnection, opts: { readonly force?: boolean; readonly waitBoundMs?: number } = {}): Promise<ScrubStoreHostResult> {
+    if (connection.kind === '' || connection.connectionId === '') throw new Error('a store connection needs a kind and an id');
+    const db = this.engine();
+    if (!this.markOpen(db, connection)) throw new Error('the store host is scrubbed only while the connection is being erased');
+    const threads = new Set((db.prepare(
+      "SELECT DISTINCT container_id AS id FROM contained WHERE container_kind = 'thread' AND kind = ? AND connection_id = ?",
+    ).all(connection.kind, connection.connectionId) as { id: string }[]).map((r) => r.id));
+    // A chat held by history.db's copy alone (engine.db set aside) is closed as well: its host row
+    // waits there for the `contained` row the boot restores.
+    const copyOnly = this.mirror === null ? [] : this.mirror.threadsFor(connection.kind, connection.connectionId).filter((id) => !threads.has(id));
+    const threadIds = [...threads, ...copyOnly];
+    const runs = this.runs?.() ?? null;
+    if (runs === null && threadIds.length > 0) {
+      if (opts.force === true) throw new Error('no run stopper to tell whether a chat run that holds the connection is live');
+      return { scrubbed: false, reason: 'agent_running' };
+    }
+    if (runs !== null && threadIds.length > 0 && runs.activeIn(threadIds).length > 0) {
+      if (opts.force !== true) return { scrubbed: false, reason: 'agent_running' };
+      const aborted = runs.abortThreads(threadIds, 'run_stopped');
+      await waitFor(() => aborted.every((runId) => !runs.isActive(runId)), opts.waitBoundMs ?? SCRUB_WAIT_BOUND_MS);
+      if (runs.activeIn(threadIds).length > 0) throw new Error('a chat run that holds the connection is still live');
+    }
+    let containers = 0;
+    db.transaction(() => {
+      if (!this.markOpen(db, connection)) throw new Error('the store host is scrubbed only while the connection is being erased');
+      const open = db.prepare(
+        `SELECT container_kind AS kind, container_id AS id FROM contained WHERE kind = ? AND connection_id = ?
+         UNION SELECT container_kind, container_id FROM contained_store_host WHERE kind = ? AND connection_id = ?`,
+      ).all(connection.kind, connection.connectionId, connection.kind, connection.connectionId) as { kind: 'thread' | 'bulk_run'; id: string }[];
+      const all = [...open, ...copyOnly.map((id) => ({ kind: 'thread' as const, id }))];
+      const closed = db.prepare(
+        'SELECT 1 FROM contained_store_host WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ? AND host = ?',
+      );
+      const others = db.prepare(
+        'SELECT 1 FROM contained_store_host WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ? AND host <> ? LIMIT 1',
+      );
+      const drop = db.prepare(
+        'DELETE FROM contained_store_host WHERE container_kind = ? AND container_id = ? AND kind = ? AND connection_id = ? AND host <> ?',
+      );
+      const seen = new Set<string>();
+      for (const c of all) {
+        const key = `${c.kind}\0${c.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const had = closed.get(c.kind, c.id, connection.kind, connection.connectionId, STORE_HOST_ERASED) !== undefined;
+        const rest = others.get(c.kind, c.id, connection.kind, connection.connectionId, STORE_HOST_ERASED) !== undefined;
+        if (had && !rest) continue;
+        insertHost(db, c.kind, c.id, connection, STORE_HOST_ERASED);
+        drop.run(c.kind, c.id, connection.kind, connection.connectionId, STORE_HOST_ERASED);
+        containers += 1;
+      }
+    })();
+    return { scrubbed: true, containers };
+  }
+
+  private markOpen(db: Database.Database, connection: ContainedConnection): boolean {
+    return db.prepare(
+      'SELECT 1 FROM containment_erasures WHERE kind = ? AND connection_id = ? AND released_at IS NULL LIMIT 1',
+    ).get(connection.kind, connection.connectionId) !== undefined;
   }
 
   /**
@@ -343,7 +643,10 @@ function hostsOf(db: Database.Database, kind: 'thread' | 'bulk_run', id: string,
 /**
  * The connections a container is contained for, each with every host engine.db records for it
  * (one entry per host). A connection without a host row, and for a thread one held by history.db's
- * copy alone, comes with {@link STORE_HOST_UNKNOWN}. Throws when either record cannot be read.
+ * copy alone, comes with {@link STORE_HOST_UNKNOWN}; one held by the copy alone whose host rows name
+ * {@link STORE_HOST_ERASED} (the erasure closed it before engine.db had its `contained` row back)
+ * comes with that host instead, so a copy carries the closure on, and so does one whose host rows
+ * cannot be read. Throws when either record cannot be read otherwise.
  */
 function storeConnectionsOf(db: Database.Database, mirror: ContainmentMirror | null, kind: 'thread' | 'bulk_run', id: string): StoreConnection[] {
   const rows = db.prepare(
@@ -362,7 +665,15 @@ function storeConnectionsOf(db: Database.Database, mirror: ContainmentMirror | n
   }
   if (kind === 'thread') {
     for (const c of mirror?.connections(id) ?? []) {
-      if (!seen.has(connectionKey(c))) out.push({ ...c, host: STORE_HOST_UNKNOWN });
+      if (seen.has(connectionKey(c))) continue;
+      let erased: boolean;
+      try {
+        erased = hostsOf(db, 'thread', id, c).has(STORE_HOST_ERASED);
+      } catch {
+        // Fail closed: a closure that cannot be ruled out is carried on as one.
+        erased = true;
+      }
+      out.push({ ...c, host: erased ? STORE_HOST_ERASED : STORE_HOST_UNKNOWN });
     }
   }
   return out;
@@ -390,6 +701,18 @@ function insertHost(db: Database.Database, kind: 'thread' | 'bulk_run', id: stri
   ).run(kind, id, c.kind, c.connectionId, host);
 }
 
+/** Resolves once `done()` holds, or after `boundMs`, polling. */
+async function waitFor(done: () => boolean, boundMs: number): Promise<void> {
+  const until = Date.now() + boundMs;
+  while (!done() && Date.now() < until) {
+    await new Promise<void>((resolve) => {
+      // run-group-starter: a bounded wait inside the erasure's own scrub; it sends nothing and reports no spend.
+      const t = setTimeout(resolve, Math.min(50, Math.max(0, until - Date.now())));
+      t.unref?.();
+    });
+  }
+}
+
 /**
  * Contain a new bulk run for every connection its planning thread is contained for, with the
  * thread's hosts. Called inside the transaction that inserts the run, before the insert, so the
@@ -399,7 +722,7 @@ function insertHost(db: Database.Database, kind: 'thread' | 'bulk_run', id: stri
 export function containRunFromThread(db: Database.Database, mirror: ContainmentMirror | null, threadId: string | undefined, runId: string): void {
   if (threadId === undefined || threadId === '') return;
   // Both records: a thread whose engine.db row was lost is contained by history.db's copy alone,
-  // and its connection comes with the unknown host then.
+  // and its connection comes with the unknown host then, or the erased one (`storeConnectionsOf`).
   for (const c of threadStoreConnections(db, mirror, threadId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
@@ -416,7 +739,7 @@ export function containRunFromRun(db: Database.Database, sourceRunId: string, ru
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
   | 'connections'
-  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}). */
+  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}) or the erasure closed it ({@link STORE_HOST_ERASED}). */
   | 'unknown_host'
   /** Its target is not `http:` at its one connection's host. */
   | 'target'
@@ -445,7 +768,7 @@ export function runTargetLock(db: Database.Database, runId: string, targetSystem
   if (connections.length === 0) return { kind: 'clean' };
   if (connections.length > 1) return { kind: 'refused', cause: 'connections' };
   const host = connections[0]!.host;
-  if (host === STORE_HOST_UNKNOWN) return { kind: 'refused', cause: 'unknown_host' };
+  if (notAStoreHost(host)) return { kind: 'refused', cause: 'unknown_host' };
   const target = targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
   if (target === null || normalizeHostForMatch(target) !== normalizeHostForMatch(host)) return { kind: 'refused', cause: 'target' };
   return { kind: 'held', host };
@@ -482,7 +805,7 @@ export function assertRunTarget(db: Database.Database, runId: string, targetSyst
  * and engine.db does not (engine.db was set aside and started again, or came back older) is written
  * back to engine.db with {@link STORE_HOST_UNKNOWN}, so a host recorded later never stands alone for
  * a chat that read the store before. Idempotent. Never throws: a copy that cannot be read or a pair
- * that cannot be written is logged; such a pair still reads as unknown (`storeConnectionsOf`), and
+ * that cannot be written is logged; such a pair still reads as unknown, or as erased (`storeConnectionsOf`), and
  * {@link Containment.contain} records it unknown.
  */
 export function restoreUnknownHosts(mirror: ContainmentMirror | null, engineDb: Database.Database | null): number {
@@ -590,6 +913,35 @@ export function containThreadFrom(
   }
   // Read back, not trusted: an UPDATE of a thread row that does not exist changes nothing and
   // throws nothing.
+  if (threadStore.getThread(readerThreadId)?.skip_extraction !== 1) threadStore.updateThread(readerThreadId, { skip_extraction: true });
+  if (threadStore.getThread(readerThreadId)?.skip_extraction !== 1) throw new Error('the private flag did not hold');
+}
+
+/**
+ * Contain the chat that reads stamped data — a table or a report a contained chat wrote — for
+ * every connection of the stamp before anything of it is shown there, set its private flag, and
+ * read both back ({@link Containment.containFromStamp}, {@link Containment.holdsStamp}). A clean
+ * chat that writes into stamped data is stamped this way first.
+ *
+ * Throws when that cannot be established: no store, no thread store, no reading thread, an empty
+ * stamp, rows that do not hold, or a flag that does not hold. The caller then shows or writes
+ * nothing.
+ */
+export function containThreadFromStamp(
+  stores: {
+    readonly containment: Containment | null;
+    readonly threadStore: Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
+  },
+  readerThreadId: string | undefined,
+  stamp: Stamp,
+): void {
+  if (readerThreadId === undefined || readerThreadId === '') throw new Error('the reader has no thread to contain');
+  const { containment, threadStore } = stores;
+  if (!containment) throw new Error('no containment store');
+  if (!threadStore) throw new Error('no thread store');
+  const connections = normalizeStamp(stamp);
+  containment.containFromStamp(readerThreadId, connections);
+  if (!containment.holdsStamp(readerThreadId, connections)) throw new Error('the stamp did not hold');
   if (threadStore.getThread(readerThreadId)?.skip_extraction !== 1) threadStore.updateThread(readerThreadId, { skip_extraction: true });
   if (threadStore.getThread(readerThreadId)?.skip_extraction !== 1) throw new Error('the private flag did not hold');
 }
