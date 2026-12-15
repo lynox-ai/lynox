@@ -44,7 +44,7 @@ const JUDGED: readonly { call: string; why: string }[] = [
   { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\')', why: 'a bulk preview or judge: no workflow' },
   { call: 'this.recordAndNotify(task, summary, false)', why: '#endGonePass: a bulk preview or judge, no workflow' },
   { call: 'this.recordAndNotify(task, sentence, row.phase === \'aborted\' ? \'stopped\' : false)', why: '#endGonePass: the bulk ledger\'s halt sentence, no workflow' },
-  { call: 'this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true, runId: result.runId })', why: 'the run\'s error is recorded, the push tells `told` (`said`), a fixed notice by step number' },
+  { call: 'this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true })', why: 'the run\'s error is recorded, the push tells `told` (`said`), a fixed notice by step number' },
   { call: 'this.recordAndNotify(task, resultSummary, false)', why: '#refuseBeforeDispatch: its callers pass fixed notices (checked below)' },
 ];
 

@@ -1064,7 +1064,8 @@ export class WorkerLoop {
       // as it is, not the sentence for an end with lines.
       memberNotes = [];
       if (paused) {
-        opts = { keepSchedule: true };
+        // The workflow run's id stays: the run did start, and its trigger names it (`last_run_id`).
+        opts = { keepSchedule: true, ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) };
         slot.endedPaused = true;
       }
     }
@@ -4622,7 +4623,7 @@ export class WorkerLoop {
         ? this.#notices().workflowStepIdReserved(result.reservedIdStep)
         : this.#notices().workflowRefUnresolved(result.unresolvedRefStep!);
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: told, runId: result.runId });
-      this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true, runId: result.runId });
+      this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true });
       return;
     }
 
@@ -4636,11 +4637,11 @@ export class WorkerLoop {
     if (!result.ok && result.error === STAMPED_WORKFLOW_MOVED) {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: STAMPED_WORKFLOW_MOVED, runId: result.runId });
       if (task.schedule_cron || task.watch_config) {
-        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainScheduled, { toldOnLastAttempt: true, runId: result.runId });
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainScheduled, { toldOnLastAttempt: true });
       } else if (task.source === 'webhook') {
-        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainEvent, { toldOnLastAttempt: true, runId: result.runId });
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainEvent, { toldOnLastAttempt: true });
       } else {
-        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainOnce, { toldOnLastAttempt: true, runId: result.runId });
+        this.recordAndNotify(task, STAMPED_WORKFLOW_MOVED, false, this.#notices().workflowConfirmedAgainOnce, { toldOnLastAttempt: true });
       }
       return;
     }
