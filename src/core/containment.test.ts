@@ -353,8 +353,9 @@ describe('a bulk run is contained at its insert', () => {
     chats.contain({ kind: 'thread', id: 't2' }, X, ACME);
     chats.contain({ kind: 'thread', id: 't2' }, { kind: 'api', connectionId: 'shop-other' }, ACME);
     expect(() => external('t2')).toThrow(expect.objectContaining({ targetCause: 'connections' }) as Error);
-    // Without history.db's copy no chat gets a real host.
-    containment.contain({ kind: 'thread', id: 't3' }, X, ACME);
+    // A chat at the unknown host alone (one of before hosts were recorded) feeds no run.
+    engineDb.getDb().prepare("INSERT INTO contained VALUES ('thread', 't3', 'api', 'shop-acme', datetime('now'))").run();
+    engineDb.getDb().prepare("INSERT INTO contained_store_host VALUES ('thread', 't3', 'api', 'shop-acme', '?', datetime('now'))").run();
     expect(() => external('t3')).toThrow(expect.objectContaining({ targetCause: 'unknown_host' }) as Error);
     expect(runCount()).toEqual({ n: 0 });
   });

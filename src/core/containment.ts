@@ -49,7 +49,8 @@ export interface ContainedConnection {
  * canonical host, and `?` ends the host in a URL.
  *
  * A container with this host for any connection writes to no store and feeds no bulk run; a chat
- * with it still reads its store ({@link Containment.holds}).
+ * with it alone still reads its store at every host until its first attach or copy writes a real
+ * host beside it, and from then on only at that host ({@link connectionStateOf}).
  */
 export const STORE_HOST_UNKNOWN = '?';
 
@@ -70,7 +71,8 @@ function notAStoreHost(host: string): boolean {
 
 /**
  * What a container's host rows for one connection say, as the only input of {@link
- * Containment.attachRefusal} and {@link Containment.holds}:
+ * Containment.attachRefusal} and {@link Containment.holds}, and of what {@link Containment.contain}
+ * writes (a chat at `none` or `unknown` is `bound` after it):
  * - `erased`: the erasure closed it ({@link STORE_HOST_ERASED}), whatever else is there;
  * - `conflict`: two real hosts, which a copy across a moved connection leaves (two hosts for one id
  *   are two connections, so it holds neither);
@@ -317,6 +319,10 @@ export class Containment {
         break;
       case 'none':
         break;
+      default: {
+        const unhandled: never = state;
+        throw new Error(`unhandled host state ${JSON.stringify(unhandled)}`);
+      }
     }
     if (container.kind === 'bulk_run') {
       const other = db.prepare(
@@ -333,11 +339,13 @@ export class Containment {
    * first rows and their `first_at`. Throws when a row cannot be written, and for a pair
    * {@link attachRefusal} refuses: the caller then refuses the request it was about to send.
    *
-   * A chat gets `host` only when this call is the first record of the pair anywhere: its row is
-   * new in engine.db, and history.db's copy can be read and does not hold the pair. Otherwise the
-   * chat read the store before, at a host not recorded, and gets {@link STORE_HOST_UNKNOWN}: a row
-   * left without a host (an engine of before hosts were recorded), an engine.db set aside and
-   * started again, a copy that cannot be read. A run's host is always the one checked: a run is
+   * A chat gets `host` alone only when this call is the first record of the pair anywhere: its row
+   * is new in engine.db, and history.db's copy can be read and does not hold the pair. Otherwise the
+   * chat read the store before, at a host not recorded, and gets {@link STORE_HOST_UNKNOWN} beside
+   * `host`: a row left without a host (an engine of before hosts were recorded), an engine.db set
+   * aside and started again, a copy that cannot be read. A chat at the unknown host alone gets
+   * `host` beside it. Either way the chat is bound to `host` from its first attach on, as a copy
+   * binds it ({@link connectionStateOf}). A run's host is always the one checked: a run is
    * recorded in engine.db only, and one whose row is there without a host keeps none, so it is
    * not held.
    */
@@ -356,14 +364,15 @@ export class Containment {
     db.transaction(() => {
       const refusal = this.attachRefusal(container, connection, host);
       if (refusal !== null) throw new StoreAttachHostError(refusal);
-      const had = hostsOf(db, container.kind, container.id, connection).size > 0;
+      const state = connectionStateOf(hostsOf(db, container.kind, container.id, connection));
       const created = insertContained(db, container.kind, container.id, connection, null);
-      if (had) return;
       if (container.kind === 'bulk_run') {
-        if (created) insertHost(db, container.kind, container.id, connection, host);
+        if (state.kind === 'none' && created) insertHost(db, container.kind, container.id, connection, host);
         return;
       }
-      insertHost(db, container.kind, container.id, connection, created && copyKnew === false ? host : STORE_HOST_UNKNOWN);
+      if (state.kind === 'bound') return;
+      if (state.kind === 'none' && !(created && copyKnew === false)) insertHost(db, container.kind, container.id, connection, STORE_HOST_UNKNOWN);
+      insertHost(db, container.kind, container.id, connection, host);
     })();
     if (container.kind === 'thread') this.mirror?.write(container.id, connection);
   }
