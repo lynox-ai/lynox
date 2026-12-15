@@ -1146,6 +1146,8 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: WOO('orders', WOO_OR_NEW), fields: ['set_paid', 'payment_complete'], effect: 'money', says: 'WooCommerce completes the payment, reduces stock and emails the customer' },
   { path: WOO('orders', WOO_OR_NEW), fields: ['customer_id'], effect: 'data_to_third_party', says: 'WooCommerce moves the order, with its addresses, into another customer\'s account' },
   { path: WOO('customers', WOO_OR_NEW), fields: ['password', 'email'], effect: 'credential', says: 'WooCommerce changes how the customer signs in; a changed email address also receives the password reset' },
+  // Deleting a customer deletes the WordPress user behind it (`WC_Customer::delete`), as the users route does.
+  { path: WOO('customers'), fields: 'any', deleteOnly: true, effect: 'credential', says: 'WooCommerce deletes this customer\'s account, so they can no longer sign in, and hands their content to another user or deletes it' },
   // The order store keeps the order's customer, key and payment date under `_` keys of its own,
   // and the customer store keeps a user's role and sign-in sessions under keys with no mark at all.
   { path: WOO('orders', WOO_OR_NEW), fields: [], meta: 'reserved', effect: 'data_to_third_party', says: 'WooCommerce keeps this meta entry as the order\'s own data: its customer, its key or its payment' },
@@ -1215,9 +1217,9 @@ export const OUTBOUND_EFFECT_FIELDS: readonly OutboundEffectField[] = [
   { path: /\/wp\/v2\/settings$/, fields: ['url'], effect: 'credential', says: 'WordPress changes the address of the site\'s sign-in and admin pages and of the scripts its pages load, the payment pages included, so the shop\'s administrators sign in at the new address from then on' },
   { path: WOO('(?:wc_stripe|payments|wc_paypal|wc_square)(?:/.*)?', ''), fields: 'any', effect: 'money', says: 'a payment plugin\'s settings decide with which account and keys the shop takes its payments, and where they are paid out' },
   { path: WP_USERS, fields: ['email', 'password', 'roles'], effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
-  // Deleting a user ends their sign-in and hands their content to another user, with or
-  // without `reassign`, and the request carries no body the entry above could read.
-  { path: WP_USERS, fields: 'any', deleteOnly: true, effect: 'credential', says: 'WordPress changes how this user signs in and what they may do' },
+  // Deleting a user ends their sign-in and hands their content to another user or deletes it,
+  // with or without `reassign`, and the request carries no body the entry above could read.
+  { path: WP_USERS, fields: 'any', deleteOnly: true, effect: 'credential', says: 'WordPress deletes this user, who can no longer sign in, and hands their posts to another user or deletes them' },
   { path: WP_APPLICATION_PASSWORDS, fields: 'any', effect: 'credential', says: 'WordPress issues or changes a password that signs in as this user' },
   // Code that runs on the shop. WordPress's plugins route installs a plugin from the plugin
   // directory, activates it and deactivates or deletes one; WooCommerce's admin routes install and

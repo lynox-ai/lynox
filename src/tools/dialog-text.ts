@@ -478,6 +478,10 @@ export const EFFECT_SAYS_DE: Readonly<Record<string, string>> = {
     'Die Einstellungen eines Zahlungs-Plugins bestimmen, mit welchem Konto und welchen Schlüsseln der Shop seine Zahlungen annimmt und wohin sie ausgezahlt werden',
   ['WordPress changes how this user signs in and what they may do']:
     'WordPress ändert, wie sich dieser Benutzer anmeldet und was er darf',
+  ['WordPress deletes this user, who can no longer sign in, and hands their posts to another user or deletes them']:
+    'WordPress löscht diesen Benutzer, der sich danach nicht mehr anmelden kann, und übergibt seine Beiträge einem anderen Benutzer oder löscht sie',
+  ['WooCommerce deletes this customer\'s account, so they can no longer sign in, and hands their content to another user or deletes it']:
+    'WooCommerce löscht das Konto dieses Kunden, der sich danach nicht mehr anmelden kann, und übergibt seine Inhalte einem anderen Benutzer oder löscht sie',
   ['WordPress issues or changes a password that signs in as this user']:
     'WordPress stellt ein Passwort aus oder ändert eines, mit dem man sich als dieser Benutzer anmeldet',
   ['WordPress installs, activates, deactivates or deletes a plugin, and an active plugin\'s code runs on the shop with every right the site has']:
