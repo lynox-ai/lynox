@@ -922,16 +922,18 @@ describe('the opener of a thread the engine starts', () => {
 });
 
 describe('projectMessages: attached files in a user message', () => {
-  const NOW = '[Now: 2026-12-15T09:00:00.000Z; user local 2026-12-15 10:00:00 Europe/Zurich]\n\n';
+  // withCurrentTimePrefix puts the marker as a block of its own in front of a message with files.
+  const NOW = '[Now: 2026-12-15T09:00:00.000Z; user local 2026-12-15 10:00:00 Europe/Zurich]';
   const csv = wrapUntrustedData('[File: preise.csv]\nsku;preis\nA1;12.50', 'file_upload');
   const png = wrapUntrustedData('[Image: foto.png]', 'file_upload');
 
   it('shows the words and one 📎 line with the file names, not the files\' content', () => {
     const out = projectMessages([rec(1, 'user', [
+      { type: 'text', text: NOW },
       { type: 'text', text: csv },
       { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
       { type: 'text', text: png },
-      { type: 'text', text: `${NOW}Was kostet A1?` },
+      { type: 'text', text: 'Was kostet A1?' },
     ])]);
     expect(out).toHaveLength(1);
     expect(out[0]!.content).toBe(`${NOW}Was kostet A1?\n📎 preise.csv, foto.png`);
@@ -948,6 +950,30 @@ describe('projectMessages: attached files in a user message', () => {
     const big = wrapUntrustedData('[File: katalog.csv] — 900000 chars, too large to inline into the message. It has been saved to the files area as `uploads/katalog.csv`.\n\nPreview (first 2000 chars):\nsku;preis', 'file_upload');
     const out = projectMessages([rec(1, 'user', [{ type: 'text', text: big }, { type: 'text', text: 'Prüf den Katalog.' }])]);
     expect(out[0]!.content).toBe('Prüf den Katalog.\n📎 katalog.csv');
+  });
+
+  it('reads the name of an extracted document and of a cut file', () => {
+    const pdf = wrapUntrustedData('[File: vertrag.pdf] — CUT: only the first 400000 of 520000 chars are included; the remaining 120000 chars are not available.\nVertragstext', 'file_upload');
+    const cut = wrapUntrustedData('[File: log.txt] — CUT: only the first 200000 of 205000 chars are included; the remaining 5000 chars are not available.\nzeile 1', 'file_upload');
+    const out = projectMessages([rec(1, 'user', [{ type: 'text', text: pdf }, { type: 'text', text: cut }, { type: 'text', text: 'Lies beide.' }])]);
+    expect(out[0]!.content).toBe('Lies beide.\n📎 vertrag.pdf, log.txt');
+  });
+
+  it('never reads the last text block, the user\'s own words, as a file, even when it is one block of that form', () => {
+    const out = projectMessages([rec(1, 'user', [{ type: 'text', text: csv }, { type: 'text', text: png }])]);
+    expect(out[0]!.content).toBe(`${png}\n📎 preise.csv`);
+  });
+
+  it('reads a block of a megabyte that only starts like a file in constant time and leaves it as it is', () => {
+    // Unclosed, with the brackets a pattern over the block would retry at each one; and closed,
+    // with no bracket that ends a name. A pattern over the block took about a second at 64 KB.
+    const typed = `<untrusted_data source="file_upload">\n[File: ${'] — '.repeat(250_000)}`;
+    const closed = `<untrusted_data source="file_upload">\n[File: ${']x'.repeat(500_000)}\n</untrusted_data>`;
+    const records = [rec(1, 'user', [{ type: 'text', text: typed }, { type: 'text', text: closed }, { type: 'text', text: 'ok' }])];
+    const t0 = performance.now();
+    const out = projectMessages(records);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(out[0]!.content === `${typed}${closed}ok`).toBe(true);
   });
 
   it('leaves a block of another source and words that only look like a file as they are', () => {
