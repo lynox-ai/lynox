@@ -211,6 +211,13 @@ describe('scrubStoreHost', () => {
     expect(hosts('thread', 'copy-only')).toEqual([STORE_HOST_ERASED]);
   });
 
+  it('closes a run without a host row, the row an engine of before hosts were recorded leaves', async () => {
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('bulk_run', 'hostless-run', 'api', 'shop-x', datetime('now'))").run();
+    markErasure();
+    await expect(idle().scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 1 });
+    expect(hosts('bulk_run', 'hostless-run')).toEqual([STORE_HOST_ERASED]);
+  });
+
   it('throws while the connection is not being erased, and once its mark is released', async () => {
     seed();
     await expect(idle().scrubStoreHost(X)).rejects.toThrow(/only while the connection is being erased/);
