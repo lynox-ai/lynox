@@ -113,7 +113,7 @@ export type StampAccess =
   | { readonly kind: 'owner' }
   | { readonly kind: 'headless' };
 
-/** {@link Containment.writerStamp} of a chat that may not write stamped data: one of its connections has the unknown host. */
+/** {@link Containment.writerStamp} of a chat that may not write stamped data: one of its connections has the unknown or the erased host. */
 export const STAMP_HOST_UNKNOWN = 'host_unknown';
 
 function compareConnections(a: StoreConnection, b: StoreConnection): number {
@@ -141,7 +141,7 @@ export function normalizeStamp(connections: readonly StoreConnection[]): Stamp {
 
 /**
  * A stored stamp read back: the stamp, or `unreadable` for anything that is not one (not an
- * array, an empty one, an element that is not three non-empty strings, the unknown host).
+ * array, an empty one, an element that is not three non-empty strings, the unknown or the erased host).
  * Stored data that reads `unreadable` is treated as stamped by a stamp nobody holds.
  */
 export function readStamp(value: unknown): Stamp | 'unreadable' {
@@ -169,7 +169,7 @@ export interface ScrubRunStopper {
 
 /** The answer of {@link Containment.scrubStoreHost}. */
 export type ScrubStoreHostResult =
-  /** The real host rows of `containers` containers were replaced by the unknown host. */
+  /** `containers` containers now hold the connection at {@link STORE_HOST_ERASED} alone. */
   | { readonly scrubbed: true; readonly containers: number }
   /** A chat run in a container is live, and `force` was not given: nothing was written. */
   | { readonly scrubbed: false; readonly reason: 'agent_running' };
@@ -272,7 +272,8 @@ export class Containment {
   /**
    * Whether the connection, at `host`, may not be attached for the container, read before anything
    * is written: the container holds the connection at another host (a chat that holds it at
-   * {@link STORE_HOST_UNKNOWN} excepted, which reads on), or a bulk run would get a second
+   * {@link STORE_HOST_UNKNOWN} excepted, which reads on), the erasure closed it there
+   * ({@link STORE_HOST_ERASED}, whatever other host it holds), or a bulk run would get a second
    * connection. Null when it may. Throws when the record cannot be read.
    */
   attachRefusal(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): StoreAttachHostRefusal | null {
@@ -334,7 +335,8 @@ export class Containment {
    * Whether the pair is recorded in every place {@link contain} writes it, at `host`: the funnel
    * reads this back before it mints a pass, since `INSERT OR IGNORE` swallows a refused row as
    * well. A chat holds it at {@link STORE_HOST_UNKNOWN} too, so a chat of before hosts were
-   * recorded reads on; a run never does, and holds nothing while it has that host or none.
+   * recorded reads on; a run never does, and holds nothing while it has that host or none. Nobody
+   * holds it once the erasure closed it there ({@link STORE_HOST_ERASED}).
    */
   holds(container: { kind: 'thread' | 'bulk_run'; id: string }, connection: ContainedConnection, host: string): boolean {
     const db = this.engine();
@@ -381,7 +383,7 @@ export class Containment {
   /**
    * The stamp a chat gives what it writes: every store connection it is contained for, with its
    * hosts, from both records. `clean` when it is contained for none; {@link STAMP_HOST_UNKNOWN}
-   * when any connection has the unknown host, and then it writes nothing stamped. Throws when the
+   * when any connection has the unknown or the erased host, and then it writes nothing stamped. Throws when the
    * record cannot be read, or without engine.db: a writer whose stamp is not known writes nothing.
    */
   writerStamp(threadId: string): Stamp | 'clean' | typeof STAMP_HOST_UNKNOWN {
@@ -579,7 +581,10 @@ function hostsOf(db: Database.Database, kind: 'thread' | 'bulk_run', id: string,
 /**
  * The connections a container is contained for, each with every host engine.db records for it
  * (one entry per host). A connection without a host row, and for a thread one held by history.db's
- * copy alone, comes with {@link STORE_HOST_UNKNOWN}. Throws when either record cannot be read.
+ * copy alone, comes with {@link STORE_HOST_UNKNOWN}; one held by the copy alone whose host rows name
+ * {@link STORE_HOST_ERASED} (the erasure closed it before engine.db had its `contained` row back)
+ * comes with that host instead, so a copy carries the closure on, and so does one whose host rows
+ * cannot be read. Throws when either record cannot be read otherwise.
  */
 function storeConnectionsOf(db: Database.Database, mirror: ContainmentMirror | null, kind: 'thread' | 'bulk_run', id: string): StoreConnection[] {
   const rows = db.prepare(
@@ -598,7 +603,15 @@ function storeConnectionsOf(db: Database.Database, mirror: ContainmentMirror | n
   }
   if (kind === 'thread') {
     for (const c of mirror?.connections(id) ?? []) {
-      if (!seen.has(connectionKey(c))) out.push({ ...c, host: STORE_HOST_UNKNOWN });
+      if (seen.has(connectionKey(c))) continue;
+      let erased: boolean;
+      try {
+        erased = hostsOf(db, 'thread', id, c).has(STORE_HOST_ERASED);
+      } catch {
+        // Fail closed: a closure that cannot be ruled out is carried on as one.
+        erased = true;
+      }
+      out.push({ ...c, host: erased ? STORE_HOST_ERASED : STORE_HOST_UNKNOWN });
     }
   }
   return out;
@@ -664,7 +677,7 @@ export function containRunFromRun(db: Database.Database, sourceRunId: string, ru
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
   | 'connections'
-  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}). */
+  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}) or the erasure closed it ({@link STORE_HOST_ERASED}). */
   | 'unknown_host'
   /** Its target is not `http:` at its one connection's host. */
   | 'target'

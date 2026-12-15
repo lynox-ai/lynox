@@ -294,7 +294,7 @@ describe('scrubStoreHost', () => {
     expect(store.writerStamp('t1')).toBe(STAMP_HOST_UNKNOWN);
   });
 
-  it('the erased host dominates a real host that a copy adds later: the chat still holds nothing and writes nothing stamped', async () => {
+  it('the erased host dominates a real host that a copy adds later: the chat holds the connection at no host and writes nothing stamped, though it may read the new store\'s table', async () => {
     seed();
     markErasure();
     await idle().scrubStoreHost(X);
@@ -306,7 +306,64 @@ describe('scrubStoreHost', () => {
     expect(store.holds({ kind: 'thread', id: 't1' }, X, OTHER)).toBe(false);
     expect(store.attachRefusal({ kind: 'thread', id: 't1' }, X, OTHER)).toBe('other_host');
     expect(store.writerStamp('t1')).toBe(STAMP_HOST_UNKNOWN);
+    // Only the read-back of what the reader was contained for: it may be shown the table, and it
+    // still attaches nothing.
     expect(store.holdsStamp('t1', normalizeStamp([{ ...X, host: OTHER }]))).toBe(true);
+  });
+
+  it('a second erasure closes a closed container again once a copy added a host beside the erased one', async () => {
+    seed();
+    markErasure();
+    await idle().scrubStoreHost(X);
+    releaseErasure();
+    store.contain({ kind: 'thread', id: 'fresh' }, X, OTHER);
+    store.containFromStamp('t1', normalizeStamp([{ ...X, host: OTHER }]));
+    db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e-second', 'api', ?, 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run(X.connectionId);
+    await expect(idle().scrubStoreHost(X)).resolves.toEqual({ scrubbed: true, containers: 2 });
+    expect(hosts('thread', 't1')).toEqual([STORE_HOST_ERASED]);
+    expect(hosts('thread', 'fresh')).toEqual([STORE_HOST_ERASED]);
+  });
+
+  it('a live run in a chat that only history.db\'s copy holds answers agent_running, and with force it is aborted', async () => {
+    mirror.write('copy-only', X);
+    markErasure();
+    const runs = live(new Set(['copy-only']));
+    await expect(new Containment(db(), mirror, () => runs).scrubStoreHost(X)).resolves.toEqual({ scrubbed: false, reason: 'agent_running' });
+    expect(hosts('thread', 'copy-only')).toEqual([]);
+    await expect(new Containment(db(), mirror, () => runs).scrubStoreHost(X, { force: true })).resolves.toEqual({ scrubbed: true, containers: 1 });
+    expect(runs.aborted).toEqual([['copy-only']]);
+    expect(hosts('thread', 'copy-only')).toEqual([STORE_HOST_ERASED]);
+  });
+
+  it('a chat that reads one only history.db\'s copy holds, after the erasure closed it, is closed as well', async () => {
+    mirror.write('copy-only', X);
+    markErasure();
+    await idle().scrubStoreHost(X);
+    releaseErasure();
+    store.containFromThread('copy-only', 'reader');
+    expect(hosts('thread', 'reader')).toEqual([STORE_HOST_ERASED]);
+    expect(store.attachRefusal({ kind: 'thread', id: 'reader' }, X, OTHER)).toBe('other_host');
+    expect(store.holds({ kind: 'thread', id: 'reader' }, X, OTHER)).toBe(false);
+  });
+
+  it('a connection only history.db\'s copy holds, whose host rows cannot be read, is carried on as closed', () => {
+    mirror.write('copy-only', X);
+    const real = db();
+    const failing = new Proxy(real, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.startsWith('SELECT host FROM contained_store_host')) throw new Error('disk I/O error');
+            return target.prepare(sql);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    // The copy would write the erased host, which the erasure never wrote for X: refused, nothing shown.
+    expect(() => new Containment(failing, mirror).containFromThread('copy-only', 'reader')).toThrow(/only the erasure/);
+    expect(hosts('thread', 'reader')).toEqual([]);
   });
 
   it('a run planned from a closed chat, an undo of a closed run and a chat that reads a closed one carry the erased host, and the run is refused', async () => {
