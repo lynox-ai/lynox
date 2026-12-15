@@ -105,7 +105,7 @@ describe('the preset register is frozen, and the freeze is the boundary', () => 
       // `codeExchangeExtraParams` reads a preset's ask for an expiring token and what a profile holds; it adds no preset.
       // `RETIRED_PRESET_IDS` is a frozen list of ids no provider answers to; `retiredPresetIdOf` and `isRetiredPresetClientSecretName` read it.
       // `SHOPIFY_TRANSLATION_CONSENT_VERSIONS` is a frozen list of customer-text versions that cover writing translations; it adds no preset.
-      ['OAUTH_PRESETS', 'PRESET_ID_PATTERN', 'RETIRED_PRESET_IDS', 'SHOPIFY_CONSENT_VERSION', 'SHOPIFY_TRANSLATION_CONSENT_VERSIONS', 'askedScopes', 'builtInPresetOf', 'codeExchangeExtraParams', 'connectCallText', 'consentFrameProblems', 'consentNoticeVersion', 'derivePresetEndpoints', 'isPresetClientSecretName', 'isRetiredPresetClientSecretName', 'normalizedPresetParams', 'presetBaseOffApi', 'presetClientKeys', 'presetClientSecretGuidance', 'presetClientSecretGuidanceWith', 'presetConsentNotice', 'presetIds', 'presetNotFollowed', 'presetParamsForModel', 'presetRegisterOf', 'presetScopeNeedUnmet', 'presetScopeParam', 'presetScopeRequest', 'presetStoreHost', 'presetTokenBodyFormat', 'presetTokenHeaderName', 'retiredPresetIdOf', 'scopesBeyondAsked', 'scopesOfAnswer'].sort(),
+      ['OAUTH_PRESETS', 'PRESET_ID_PATTERN', 'RETIRED_PRESET_IDS', 'SHOPIFY_CONSENT_VERSION', 'SHOPIFY_TRANSLATION_CONSENT_VERSIONS', 'askedScopes', 'builtInPresetOf', 'codeExchangeExtraParams', 'connectCallText', 'consentFrameProblems', 'consentNoticeVersion', 'derivePresetEndpoints', 'isPresetClientSecretName', 'isRetiredPresetClientSecretName', 'normalizedPresetParams', 'presetBaseOffApi', 'presetClientKeys', 'presetClientSecretGuidance', 'presetClientSecretGuidanceWith', 'presetConsentNotice', 'presetHasConsentText', 'presetIds', 'presetNotFollowed', 'presetParamsForModel', 'presetRegisterOf', 'presetScopeNeedUnmet', 'presetScopeParam', 'presetScopeRequest', 'presetStoreHost', 'presetTokenBodyFormat', 'presetTokenHeaderName', 'retiredPresetIdOf', 'scopesBeyondAsked', 'scopesOfAnswer'].sort(),
     );
   });
 
@@ -450,7 +450,7 @@ describe('a customer text with a frame names every write scope', () => {
 
   // A preset's wider texts are held like its own: each without a frame problem, never without the
   // own text before them (a link would then get no page), and together naming every write scope
-  // the preset allows (one no text names would go out without being shown). A write scope is
+  // the preset may ask for (one no text names would go out without being shown). A write scope is
   // read by its spelling at the two providers that have one: `write_…` and `…_edit`.
   const presets = OAUTH_PRESETS.ids().flatMap((id) => {
     const preset = OAUTH_PRESETS.get(id);
@@ -464,7 +464,7 @@ describe('a customer text with a frame names every write scope', () => {
 
   it.each(presets)('%s: names every write scope it allows in one of its texts', (_id, preset) => {
     const named = new Set([preset.consentNotice, ...(preset.wideConsentNotices ?? [])].flatMap((n) => n?.writeScopes ?? []));
-    const writing = preset.allowedScopes.filter((s) => s.startsWith('write_') || s.endsWith('_edit'));
+    const writing = [...preset.requiredScopes, ...preset.allowedScopes].filter((s) => s.startsWith('write_') || s.endsWith('_edit'));
     expect(writing.filter((s) => !named.has(s))).toEqual([]);
     expect([...named].filter((s) => !preset.allowedScopes.includes(s))).toEqual([]);
   });

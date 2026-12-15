@@ -88,7 +88,7 @@ describe('a translation run in the ledger', () => {
     expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
   });
 
-  it('halts before a writer is built, with every scope granted and the current text confirmed', async () => {
+  it('halts before a writer is built, with every scope granted and the product text confirmed', async () => {
     const id = approved();
     const writerFor = vi.fn(() => null);
     const out = await runBulkEffect(id, 'bulk_apply', {

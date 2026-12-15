@@ -18,7 +18,7 @@
  * proves nothing, so the test iterates it.
  */
 import type { ApiProfile } from '../core/api-store.js';
-import { derivePresetEndpoints, presetIds, presetConsentNotice, presetScopeParam, presetScopeRequest, OAUTH_PRESETS, type ConsentNotice, type PresetRegister } from '../core/oauth-presets.js';
+import { derivePresetEndpoints, presetIds, presetConsentNotice, presetHasConsentText, presetScopeParam, presetScopeRequest, OAUTH_PRESETS, type ConsentNotice, type PresetRegister } from '../core/oauth-presets.js';
 import { checkRedirectTarget } from '../core/oauth-redirect-guard.js';
 import { shownProfileName } from './oauth-pages.js';
 
@@ -250,7 +250,7 @@ export function decideConnect(
   // is refused: no page could show what the link asks for, and a link without one must not go.
   // That every write scope is named by some text is held by the register test, not here.
   const notice = preset ? presetConsentNotice(preset, scope.scopes) : undefined;
-  if (preset?.consentNotice !== undefined && notice === undefined) {
+  if (preset !== undefined && presetHasConsentText(preset) && notice === undefined) {
     return {
       kind: 'broken-preset',
       status: 500,

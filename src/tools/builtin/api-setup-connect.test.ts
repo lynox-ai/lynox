@@ -54,8 +54,6 @@ vi.mock('../../core/oauth-presets.js', async (importOriginal) => {
     requiredScopes: [],
     allowedScopes: [],
   }, {
-    // Written wrongly on purpose: no leading slash, so the path would merge
-    // into the authority. The operator cannot fix this one.
     // A provider whose two customer texts each name one write scope: a link asking for both has
     // no page that shows them all, so the connect route would refuse it.
     id: 'split-shop',
@@ -69,6 +67,8 @@ vi.mock('../../core/oauth-presets.js', async (importOriginal) => {
     consentNotice: { lang: 'de', writeScopes: ['write_orders'], paragraphs: ['Bestellungen.'] },
     wideConsentNotices: [{ lang: 'de', writeScopes: ['write_files'], paragraphs: ['Dateien.'] }],
   }, {
+    // Written wrongly on purpose: no leading slash, so the path would merge
+    // into the authority. The operator cannot fix this one.
     id: 'broken-path',
     label: 'Broken Path',
     host: { kind: 'constant', host: 'shops.example.com' },
@@ -188,9 +188,11 @@ describe('connect hands out no link whose write scopes no single customer text n
     expect(result).toBe('Error: the built-in provider of profile "shop-api" has no customer text for every write scope the profile asks for, so the connect page would refuse this link. This is a defect in lynox, not in the profile.');
   });
 
-  it('lets each write scope through on its own', async () => {
+  it('hands out the link for each write scope on its own', async () => {
     for (const scope of ['write_orders', 'write_files', 'read_orders']) {
-      expect(await connect(agentWith(asking(scope))), scope).not.toContain('has no customer text');
+      const result = await connect(agentWith(asking(scope)));
+      expect(result, scope).not.toContain('has no customer text');
+      expect(result, scope).toContain('https://tenant.lynox.example/api/oauth/connect/shop-api');
     }
   });
 });

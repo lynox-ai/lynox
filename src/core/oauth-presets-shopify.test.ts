@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS, consentFrameProblems, consentNoticeVersion, derivePresetEndpoints, presetNotFollowed, presetConsentNotice, presetRegisterOf, presetScopeNeedUnmet, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
+import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS, consentFrameProblems, consentNoticeVersion, derivePresetEndpoints, presetNotFollowed, presetConsentNotice, presetHasConsentText, presetRegisterOf, presetScopeNeedUnmet, presetScopeRequest, presetStoreHost } from './oauth-presets.js';
 import { decideConnect, isRefusal } from '../server/oauth-connect-decision.js';
 import { SHOPIFY_MEDIA_WRITABLE_FIELDS, isShopifyStoreHostName, shopifyGraphqlEndpoint } from './shopify-graphql.js';
 
@@ -273,6 +273,48 @@ describe('the Shopify customer text', () => {
       scopesNote: 'Ein Schreibzugriff auf Produkte gilt bei Shopify für alle Produkte und Kollektionen, also etwa anlegen, ändern und löschen, auch Preise und Varianten. Ein Schreibzugriff auf Dateien gilt für alle Dateien des Stores, also Bilder, Videos, 3D-Modelle und andere Dateien, etwa hochladen, ersetzen, umbenennen, Alt-Texte ändern und löschen. Ein Schreibzugriff auf Übersetzungen gilt für alle Übersetzungen des Stores, also etwa anlegen, ändern und löschen. Das betrifft nicht nur Produkte und Kollektionen, sondern auch Seiten, Blogbeiträge, Navigation, Richtlinien, E-Mail-Vorlagen und Theme-Texte. Dazu gehören auch Texte nur für Käufer eines bestimmten Marktes, selbst in der Hauptsprache des Stores. Ist seine Sprache im Shop veröffentlicht, ist ein geschriebener Text sofort live. Ein Massenlauf ändert nur, was in seiner Liste steht. Jeder andere Schreibschritt geschieht erst nach einem Ja.',
     });
     expect(wide.scopeNames).toEqual({ write_products: 'Produkte: Schreibzugriff', write_files: 'Dateien: Schreibzugriff', write_translations: 'Übersetzungen: Schreibzugriff' });
+  });
+
+  // A consent to the wider text opens what one to the product text opens (`shopifyConsentBlock`),
+  // so the wider text must say every sentence the product text says: only the first sentence is
+  // its own, and the translation passage is added. Held sentence by sentence, so that a change to
+  // the product text fails here until the wider text, and its version, change with it.
+  it('says every sentence of the product text, only the first one widened', () => {
+    const base = shopify.consentNotice!;
+    const wide = shopify.wideConsentNotices![0]!;
+    const sentences = (text: string): string[] => text.split(/(?<=[.:;])\s+/);
+    const [first, ...rest] = sentences(base.paragraphs[0]!);
+    expect(wide.paragraphs[0]).not.toContain(first!);
+    expect(sentences(wide.paragraphs[0]!).slice(1)).toEqual(rest);
+    expect(wide.paragraphs.slice(1)).toEqual(base.paragraphs.slice(1));
+    const wideNote = sentences(wide.frame!.scopesNote);
+    for (const sentence of sentences(base.frame!.scopesNote)) expect(wideNote, sentence).toContain(sentence);
+    expect(wideNote.filter((s) => sentences(base.frame!.scopesNote).includes(s))).toEqual(sentences(base.frame!.scopesNote));
+    const { scopesNote: _wideNote, ...wideFrame } = wide.frame!;
+    const { scopesNote: _baseNote, ...baseFrame } = base.frame!;
+    void _wideNote; void _baseNote;
+    expect(wideFrame).toEqual(baseFrame);
+    expect(wide.scopeNames).toMatchObject(base.scopeNames!);
+    expect(wide.writeScopes).toEqual(expect.arrayContaining([...base.writeScopes]));
+  });
+
+  // Callers refuse a link no text covers only where the preset has a text; one with wider texts
+  // and no own text must count as having one, or its links would go out without a page.
+  it('refuses a link to a preset with wider texts and no own text', () => {
+    const { consentNotice, ...rest } = shopify;
+    void consentNotice;
+    expect(presetHasConsentText(rest)).toBe(true);
+    expect(presetHasConsentText({ ...rest, wideConsentNotices: [] })).toBe(false);
+    const wideOnly = presetRegisterOf([rest]);
+    const decision = decideConnect({
+      authenticated: true, fetchSite: 'same-origin', fetchDest: 'document', httpSecretSet: true,
+      profile: {
+        id: 'shop', name: 'Shop', base_url: 'https://my-store.myshopify.com', description: 'Shop',
+        auth: { type: 'oauth2', vault_keys: [], oauth: { preset_id: 'shopify', preset_params: { shop: 'my-store' }, scope: 'read_products write_products' } },
+        custom_endpoint_ack: { accepted: true, hosts: ['my-store.myshopify.com'], redirect_hosts: ['my-store.myshopify.com'], accepted_at: '2026-10-28T00:00:00.000Z' },
+      },
+    }, wideOnly);
+    expect(decision).toMatchObject({ kind: 'broken-preset', status: 500 });
   });
 
   it('holds the version of the wider text equal to the text, and apart from the product one', () => {

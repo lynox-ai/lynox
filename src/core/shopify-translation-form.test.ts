@@ -333,8 +333,9 @@ describe('the halt on writing translations', () => {
     }
   });
 
-  // The wider text repeats the product text word for word, so a connection confirmed under it
-  // may write what one confirmed under the product text may: its fields and its images.
+  // The wider text says every sentence the product text says, plus translations, so a connection
+  // confirmed under it may write what one confirmed under the product text may: its fields and its
+  // images.
   it('opens product and image fields under the text that names translations, as under the product text', () => {
     const wide = SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]!;
     const product = { form: 'shopify_product' as const, writes: [{ after: { descriptionHtml: '<p>a</p>', title: 'a' } }] };

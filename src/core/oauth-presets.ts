@@ -132,14 +132,21 @@ export function consentFrameProblems(notice: ConsentNotice): string[] {
   ];
 }
 
+/** Whether a preset has any customer text, its own or a wider one: a link to it that no text
+ *  covers is refused, never sent without a page. */
+export function presetHasConsentText(preset: OAuthPreset): boolean {
+  return preset.consentNotice !== undefined || (preset.wideConsentNotices?.length ?? 0) > 0;
+}
+
 /**
  * The customer text a link that asks for `scopes` is shown: the preset's own text when it names
  * every write scope the link asks for, else the first wider text that names them all. Undefined
  * when the preset has no own text, or when the write scopes the link asks for are split over texts
  * so that none names them all: such a link must not be handed out, since no page could show what
- * it asks for. A write scope is one a text names. A scope no text names is not seen as one, and a
- * preset with wider texts but no own text would get no page: the register test holds that every
- * write scope of a preset with a text is named by one, and that no preset has wider texts alone.
+ * it asks for. A write scope is one a text names; a scope no text names is not seen as one, and
+ * the register test holds that every write scope of a preset with a text is named by one. A
+ * preset with wider texts but no own text gets undefined too, and is refused like a split one
+ * ({@link presetHasConsentText}).
  */
 export function presetConsentNotice(preset: OAuthPreset, scopes: readonly string[]): ConsentNotice | undefined {
   const base = preset.consentNotice;
@@ -258,7 +265,8 @@ export interface OAuthPreset {
   readonly scopeNeeds?: readonly { readonly when: readonly string[]; readonly oneOf: readonly string[]; readonly why: string }[];
   /**
    * A customer text the person reads before being sent to the provider, when the link asks for
-   * any of `writeScopes`. It is binding, so it is shown from here, as approved, and nowhere
+   * any of `writeScopes` and for no write scope only a wider text names ({@link wideConsentNotices}
+   * then). It is binding, so it is shown from here, as approved, and nowhere
    * else: on a page of the connect route, which sends the person on only after they confirm it
    * there (`server/http-api.ts`). Not in the answer to the model, because the model retells.
    */
@@ -492,8 +500,8 @@ const REGISTER_ENTRIES: readonly OAuthPreset[] = Object.freeze<OAuthPreset[]>([
       { when: ['write_translations'], oneOf: ['read_locales'], why: 'a translation run reads which languages the store has' },
     ],
     // Customer text. A change to a word needs a new approval; the test that holds this text byte
-    // for byte is the reminder. Shown before every link that asks for a write scope, a new
-    // connection's or a reconnect's. The second paragraph names no fields: a bulk run changes
+    // for byte is the reminder. Shown before every link that asks for a write scope this text names
+    // and none beyond it (those get the wider text below), a new connection's or a reconnect's. The second paragraph names no fields: a bulk run changes
     // what its approved list holds, in any of its forms. The third says that the app, not the
     // request, decides what the token holds (Shopify grants the app's configured scopes).
     // The breadth of `write_files` under the list from shopify.dev, read 2026-11-10: the `File`
