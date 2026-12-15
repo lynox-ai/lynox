@@ -2,18 +2,19 @@
  * The stamp of what a contained chat writes, the reader it contains, and the erasure's scrub of the
  * store host (`containment.ts`): a stamp is sorted, deduplicated and never empty; a writer's stamp
  * comes from both records and is withheld at the unknown host; a reader of stamped data is
- * contained for every connection of the stamp and keeps an unknown host it had; the scrub replaces
- * every real host of a connection with the unknown one, only while its erasure is open and no chat
- * run in it is live.
+ * contained for every connection of the stamp and keeps an unknown host it had; a container that
+ * holds a connection at two real hosts holds it at neither; the scrub closes every container of a
+ * connection at the erased host alone, only while its erasure is open and no chat run in it is live.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import {
-  Containment, STAMP_HOST_UNKNOWN, STORE_HOST_ERASED, STORE_HOST_UNKNOWN, StoreAttachHostError, containRunFromRun, containRunFromThread,
+  Containment, STAMP_HOST_UNKNOWN, STORE_HOST_ERASED, STORE_HOST_UNKNOWN, StoreAttachHostError, connectionStateOf, containRunFromRun, containRunFromThread,
   containThreadFromStamp, normalizeStamp, readStamp, runTargetLock, type ScrubRunStopper, type Stamp,
 } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
@@ -164,6 +165,203 @@ describe('containThreadFromStamp', () => {
     markErasure(Y);
     expect(() => containThreadFromStamp({ containment: store, threadStore: t }, 'reader2', stamp)).toThrow(/being erased/);
     expect(hosts('thread', 'reader2', X)).toEqual([]);
+  });
+});
+
+describe('a connection held at two real hosts', () => {
+  // Connection X moved from ACME to OTHER: t-old read ACME, t-new reads OTHER.
+  const moved = (): void => {
+    store.contain({ kind: 'thread', id: 't-old' }, X, ACME);
+    store.contain({ kind: 'thread', id: 't-new' }, X, OTHER);
+    expect(store.attachRefusal({ kind: 'thread', id: 't-old' }, X, OTHER)).toBe('other_host');
+  };
+  const closed = (id: string): void => {
+    expect(hosts('thread', id)).toEqual([ACME, OTHER].sort());
+    for (const h of [ACME, OTHER]) {
+      expect(store.attachRefusal({ kind: 'thread', id }, X, h)).toBe('other_host');
+      expect(store.holds({ kind: 'thread', id }, X, h)).toBe(false);
+    }
+    expect(() => store.contain({ kind: 'thread', id }, X, OTHER)).toThrow(StoreAttachHostError);
+  };
+
+  it('a reader of the other side\'s stamp is refused at both hosts and holds neither', () => {
+    moved();
+    store.containFromStamp('t-old', [{ ...X, host: OTHER }]);
+    closed('t-old');
+  });
+
+  it('a reader of the other side\'s chat is refused at both hosts and holds neither', () => {
+    moved();
+    store.containFromThread('t-new', 't-old');
+    closed('t-old');
+  });
+
+  it('a chat at one real host, or at the unknown host beside it, still attaches and holds there', () => {
+    moved();
+    expect(store.attachRefusal({ kind: 'thread', id: 't-new' }, X, OTHER)).toBeNull();
+    expect(store.holds({ kind: 'thread', id: 't-new' }, X, OTHER)).toBe(true);
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't-new', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_UNKNOWN);
+    expect(store.attachRefusal({ kind: 'thread', id: 't-new' }, X, OTHER)).toBeNull();
+    expect(store.holds({ kind: 'thread', id: 't-new' }, X, OTHER)).toBe(true);
+  });
+
+  it('a run planned from such a chat is still refused for its two connections, at either host', () => {
+    moved();
+    store.containFromThread('t-new', 't-old');
+    containRunFromThread(db(), mirror, 't-old', 'r-moved');
+    for (const h of [ACME, OTHER]) expect(runTargetLock(db(), 'r-moved', `http:${h}`)).toEqual({ kind: 'refused', cause: 'connections' });
+  });
+
+  it('a chat at the unknown host that reads one side is bound to it: refused at the other host and holds it not, while a chat at the unknown host alone reads on', () => {
+    store.contain({ kind: 'thread', id: 't-src' }, X, ACME);
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 't-legacy', 'api', 'shop-x', datetime('now'))").run();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 't-legacy', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_UNKNOWN);
+    mirror.write('t-legacy', X);
+    expect(store.attachRefusal({ kind: 'thread', id: 't-legacy' }, X, OTHER)).toBeNull();
+    expect(store.holds({ kind: 'thread', id: 't-legacy' }, X, OTHER)).toBe(true);
+    store.containFromThread('t-src', 't-legacy');
+    expect(hosts('thread', 't-legacy')).toEqual([STORE_HOST_UNKNOWN, ACME].sort());
+    expect(store.attachRefusal({ kind: 'thread', id: 't-legacy' }, X, OTHER)).toBe('other_host');
+    expect(store.holds({ kind: 'thread', id: 't-legacy' }, X, OTHER)).toBe(false);
+    expect(store.attachRefusal({ kind: 'thread', id: 't-legacy' }, X, ACME)).toBeNull();
+    expect(store.holds({ kind: 'thread', id: 't-legacy' }, X, ACME)).toBe(true);
+  });
+});
+
+describe('the host state of a connection decides both gates', () => {
+  // A = ACME, B = OTHER. Per host set: [chat at A, chat at B, run at A, run at B].
+  // `attach+`: attachRefusal null and holds true · `attach-`: null and holds false · `refuse`: other_host and holds false.
+  type Cell = 'attach+' | 'attach-' | 'refuse';
+  const R: Cell = 'refuse';
+  const TABLE: ReadonlyArray<readonly [string, Cell, Cell, Cell, Cell]> = [
+    ['', 'attach-', 'attach-', 'attach-', 'attach-'],
+    ['?', 'attach+', 'attach+', R, R],
+    ['!', R, R, R, R],
+    ['A', 'attach+', R, 'attach+', R],
+    ['B', R, 'attach+', R, 'attach+'],
+    ['?!', R, R, R, R],
+    ['?A', 'attach+', R, 'attach-', R],
+    ['?B', R, 'attach+', R, 'attach-'],
+    ['!A', R, R, R, R],
+    ['!B', R, R, R, R],
+    ['AB', R, R, R, R],
+    ['?!A', R, R, R, R],
+    ['?!B', R, R, R, R],
+    ['?AB', R, R, R, R],
+    ['!AB', R, R, R, R],
+    ['?!AB', R, R, R, R],
+  ];
+  const HOST: Record<string, string> = { '?': STORE_HOST_UNKNOWN, '!': STORE_HOST_ERASED, A: ACME, B: OTHER };
+
+  it('covers every subset of the unknown, the erased and two real hosts once', () => {
+    const all = Array.from({ length: 16 }, (_, m) => [...'?!AB'].filter((_, b) => (m >> b) & 1).join(''));
+    expect(TABLE.map(([s]) => s).sort()).toEqual(all.sort());
+  });
+
+  it('answers attachRefusal and holds, for a chat and a run, at either host, as the table says', () => {
+    // The erasure writes the first erased host of the connection; every later one is a copy.
+    markErasure();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 'seed', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_ERASED);
+    releaseErasure();
+    TABLE.forEach(([set, ...cells], i) => {
+      for (const kind of ['thread', 'bulk_run'] as const) {
+        const id = `${kind}-${i}`;
+        db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES (?, ?, 'api', 'shop-x', datetime('now'))").run(kind, id);
+        for (const h of set) db().prepare("INSERT INTO contained_store_host VALUES (?, ?, 'api', 'shop-x', ?, datetime('now'))").run(kind, id, HOST[h]);
+        if (kind === 'thread') mirror.write(id, X);
+        const [atA, atB] = kind === 'thread' ? [cells[0], cells[1]] : [cells[2], cells[3]];
+        for (const [host, cell] of [[ACME, atA], [OTHER, atB]] as const) {
+          const got = `${String(store.attachRefusal({ kind, id }, X, host))}/${String(store.holds({ kind, id }, X, host))}`;
+          const want = cell === 'attach+' ? 'null/true' : cell === 'attach-' ? 'null/false' : 'other_host/false';
+          expect(`${kind} {${set}} at ${host}: ${got}`).toBe(`${kind} {${set}} at ${host}: ${want}`);
+        }
+      }
+    });
+  });
+
+  it('attachRefusal, holds and contain read the host rows only through connectionStateOf', () => {
+    const src = readFileSync(fileURLToPath(new URL('./containment.ts', import.meta.url)), 'utf-8');
+    for (const head of ['  attachRefusal(container', '  holds(container', '  contain(container']) {
+      const start = src.indexOf(head);
+      expect(start).toBeGreaterThan(0);
+      const end = src.indexOf('\n  }\n', start);
+      expect(end).toBeGreaterThan(start);
+      const body = src.slice(start, end);
+      expect(body.split('hostsOf(').length - 1).toBe(1);
+      expect(body.split('connectionStateOf(hostsOf(').length - 1).toBe(1);
+      expect(body).not.toMatch(/\.has\(|\.size\b|\.includes\(|contained_store_host|notAStoreHost|storeConnectionsOf\(|threadStoreConnections\(/);
+      if (head !== '  contain(container') expect(body).not.toMatch(/STORE_HOST_/);
+    }
+  });
+});
+
+describe('what an attach or a copy leaves, from each host state', () => {
+  // The state a chat's host rows for X read as after `contain` at A, and after a copy from a chat at A.
+  const label = (id: string): string => {
+    const s = connectionStateOf(new Set(hosts('thread', id)));
+    if (s.kind !== 'bound') return s.kind;
+    return `bound ${s.host === ACME ? 'A' : 'B'}${s.unknown ? '?' : ''}`;
+  };
+  const HOST: Record<string, string> = { '?': STORE_HOST_UNKNOWN, '!': STORE_HOST_ERASED, A: ACME, B: OTHER };
+  // start · after contain at A · after a copy from a chat at A
+  const TABLE: ReadonlyArray<readonly [string, string, string]> = [
+    ['fresh', 'bound A', 'bound A'],
+    ['copy only', 'bound A?', 'bound A?'],
+    ['', 'bound A?', 'bound A?'],
+    ['?', 'bound A?', 'bound A?'],
+    ['!', 'refused', 'erased'],
+    ['A', 'bound A', 'bound A'],
+    ['B', 'refused', 'conflict'],
+    ['?A', 'bound A?', 'bound A?'],
+    ['?B', 'refused', 'conflict'],
+    ['AB', 'refused', 'conflict'],
+  ];
+  const start = (id: string, set: string): void => {
+    if (set === 'fresh') return;
+    if (set === 'copy only') { mirror.write(id, X); return; }
+    db().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', ?, 'api', 'shop-x', datetime('now'))").run(id);
+    for (const h of set) db().prepare("INSERT INTO contained_store_host VALUES ('thread', ?, 'api', 'shop-x', ?, datetime('now'))").run(id, HOST[h]);
+    mirror.write(id, X);
+  };
+
+  it('binds a chat to the host it first attaches at or copies, and leaves erased, conflicting and foreign states closed, as the table says', () => {
+    markErasure();
+    db().prepare("INSERT INTO contained_store_host VALUES ('thread', 'seed', 'api', 'shop-x', ?, datetime('now'))").run(STORE_HOST_ERASED);
+    releaseErasure();
+    store.contain({ kind: 'thread', id: 'src' }, X, ACME);
+    TABLE.forEach(([set, afterAttach, afterCopy], i) => {
+      start(`a-${i}`, set);
+      let attached = 'refused';
+      try {
+        store.contain({ kind: 'thread', id: `a-${i}` }, X, ACME);
+        attached = label(`a-${i}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(StoreAttachHostError);
+      }
+      expect(`{${set}} contain at A: ${attached}`).toBe(`{${set}} contain at A: ${afterAttach}`);
+      start(`c-${i}`, set);
+      store.containFromThread('src', `c-${i}`);
+      expect(`{${set}} copy from A: ${label(`c-${i}`)}`).toBe(`{${set}} copy from A: ${afterCopy}`);
+    });
+  });
+
+  it('a chat at the unknown host alone that attaches at B is bound there: refused at another host, and a copy from A then conflicts', () => {
+    start('t', '?');
+    store.contain({ kind: 'thread', id: 't' }, X, OTHER);
+    expect(hosts('thread', 't')).toEqual([STORE_HOST_UNKNOWN, OTHER].sort());
+    expect(store.attachRefusal({ kind: 'thread', id: 't' }, X, 'third.myshopify.com')).toBe('other_host');
+    expect(store.holds({ kind: 'thread', id: 't' }, X, 'third.myshopify.com')).toBe(false);
+    expect(store.holds({ kind: 'thread', id: 't' }, X, OTHER)).toBe(true);
+    store.contain({ kind: 'thread', id: 'src' }, X, ACME);
+    store.containFromThread('src', 't');
+    expect(label('t')).toBe('conflict');
+  });
+
+  it('a first attach whose copy cannot be read binds the chat as well, beside the unknown host', () => {
+    const blind = new Containment(db(), { connections: () => { throw new Error('copy unreadable'); }, write: () => undefined } as unknown as ContainmentMirror);
+    blind.contain({ kind: 'thread', id: 't' }, X, OTHER);
+    expect(hosts('thread', 't')).toEqual([STORE_HOST_UNKNOWN, OTHER].sort());
+    expect(blind.attachRefusal({ kind: 'thread', id: 't' }, X, ACME)).toBe('other_host');
   });
 });
 

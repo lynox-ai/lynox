@@ -311,6 +311,12 @@ vi.mock('../core/shopify-graphql.js', async (importActual) => {
   return { ...actual, shopifyGraphqlEndpoint: (host: string) => (noApiVersion.on ? null : actual.shopifyGraphqlEndpoint(host)) };
 });
 
+const mockReportShopifyShop = vi.fn(async (..._a: unknown[]) => true);
+vi.mock('../core/shopify-shop-report.js', async (importActual) => ({
+  ...(await importActual<typeof import('../core/shopify-shop-report.js')>()),
+  reportShopifyShop: (...a: unknown[]) => mockReportShopifyShop(...a),
+}));
+
 const mockExchangeToken = vi.fn();
 vi.mock('../core/oauth-token-exchange.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/oauth-token-exchange.js')>()),
@@ -25341,6 +25347,56 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
       });
     });
 
+    // The control plane is told a connection is gone only when the erasure is complete: after a
+    // partial one the shop's data may still be here, and a released shop's uninstall would be
+    // routed to no instance.
+    function reportingApiStore() {
+      const gone = { id: 'acme-shop' } as ApiProfile;
+      const onProfileRemoved = vi.fn();
+      return { store: { forgetAll: () => [gone], onProfileRemoved }, onProfileRemoved, gone };
+    }
+
+    it('DELETE /api/data reports the forgotten connections as removed when nothing failed', async () => {
+      await withDataDir(async () => {
+        const r = reportingApiStore();
+        await swapEngine({ ...reachableExceptEngineDb, getApiStore: () => r.store }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect(res.status).toBe(200);
+          expect(r.onProfileRemoved).toHaveBeenCalledTimes(1);
+          expect(r.onProfileRemoved).toHaveBeenCalledWith(r.gone);
+        });
+      });
+    });
+
+    it('DELETE /api/data reports no removal when a store failed', async () => {
+      await withDataDir(async (dir) => {
+        writeFileSync(join(dir, 'engine.db'), 'stands in for a file a migration failed on');
+        const r = reportingApiStore();
+        await swapEngine({ ...reachableExceptEngineDb, getApiStore: () => r.store }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect((await res.json() as { failed: string[] }).failed).toContain('engine_db');
+          expect(r.onProfileRemoved).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    it('DELETE /api/data reports no removal when a store could not be reached', async () => {
+      await withDataDir(async () => {
+        const r = reportingApiStore();
+        await swapEngine({
+          getEngineDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }),
+          getKnowledgeLayer: () => ({ getDb: () => ({ scrubFreedPages: () => undefined, deleteAllData: () => undefined }) }),
+          getDataStore: () => ({ scrubFreedPages: () => undefined, listCollections: () => [], dropCollection: () => undefined }),
+          getMemory: () => null,
+          getApiStore: () => r.store,
+        }, async () => {
+          const res = await jsonFetch('/api/data', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+          expect((await res.json() as { skipped?: string[] }).skipped).toEqual(['memory']);
+          expect(r.onProfileRemoved).not.toHaveBeenCalled();
+        });
+      });
+    });
+
     // The threads live in history.db, and the run-history wipe empties every table of
     // that file; a ThreadStore that failed to start over a working RunHistory loses
     // nothing, so it must not turn the answer into a failure.
@@ -26688,6 +26744,23 @@ describe('GET /api/oauth/callback — a Shopify store', () => {
       const { cookie, store } = await arrange();
       expect((await call(signed(good()), cookie)).status).toBe(200);
       expect(store.storedProfile(PROFILE)?.oauth_grant?.bound_shop_host).toBe('acme.myshopify.com');
+    });
+
+    it('a completed store connect reports the bound shop to the control plane, once, under the connection id', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      mockReportShopifyShop.mockClear();
+      const { cookie } = await arrange();
+      expect((await call(signed(good()), cookie)).status).toBe(200);
+      expect(mockReportShopifyShop).toHaveBeenCalledTimes(1);
+      expect(mockReportShopifyShop).toHaveBeenCalledWith('acme.myshopify.com', PROFILE);
+    });
+
+    it('a callback refused for another shop reports nothing (kills: report before the bind check)', async () => {
+      repayRateWindow(); // this file shares one per-IP rate window
+      mockReportShopifyShop.mockClear();
+      const { cookie } = await arrange({ base: 'https://other.myshopify.com', oauthExtra: { preset_params: { shop: 'other' } }, grant: boundToAcme });
+      expect((await call(signed(good({ shop: 'other.myshopify.com' })), cookie)).status).toBe(409);
+      expect(mockReportShopifyShop).not.toHaveBeenCalled();
     });
 
     it('a callback for a shop other than the one the connection is bound to stores no token and leaves the profile as it is (kills: comparison removed)', async () => {
