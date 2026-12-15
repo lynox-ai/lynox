@@ -13776,8 +13776,11 @@ export class LynoxHTTPApi {
         try {
           const history = engine.getRunHistory();
           if (history) {
+            // The run has no chat, so no erasure keyed by chat reaches it. On an instance that
+            // holds an exact connection the text read aloud can quote a store; there the cost
+            // line keeps the character count and not the text.
             const runId = history.insertRun({
-              taskText: text,
+              taskText: isErrorTextReducedForProcess() ? '' : text,
               modelTier: 'voice',
               modelId: meta.model,
               kind: 'voice_tts',
@@ -13923,9 +13926,13 @@ export class LynoxHTTPApi {
         try {
           const history = engine.getRunHistory();
           if (history) {
+            // A run is reached by an erasure keyed by chat only when its session is a chat that
+            // exists; any other id the client sends reaches none. On an instance that holds an
+            // exact connection the transcript of such a run is not kept (as for read-aloud above).
+            const inChat = sessionId !== null && sessionId !== '' && engine.getThreadStore()?.getThread(sessionId) !== undefined;
             const runId = history.insertRun({
               sessionId: sessionId ?? '',
-              taskText: text,
+              taskText: inChat || !isErrorTextReducedForProcess() ? text : '',
               modelTier: 'voice',
               modelId: 'voxtral-mini-transcribe',
               kind: 'voice_stt',
