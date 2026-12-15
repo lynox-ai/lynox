@@ -128,7 +128,8 @@ export interface StoredTrigger {
  * `source`/`effect` are the clean typed axes carried through 1:1; `condition_json`
  * carries `schedule_cron` + the raw `watch_config`. `assignee` is dropped (constant
  * 'lynox' for fired rows). engine.db columns with no record source
- * (`source_connection_id`, `subject_id`, `last_run_id`) are left for S4.
+ * (`source_connection_id`, `subject_id`) are left for S4; `last_run_id` is written by a run's end
+ * ({@link TriggerStore.updateRunResult}), not by the mirror.
  * `targetWorkflowId` is the raw candidate; the FK-guard lives in {@link TriggerStore.upsert}.
  */
 export function triggerRecordToRow(rec: TriggerRecord): TriggerRow {
@@ -502,8 +503,8 @@ export class TriggerStore {
    * NOT `INSERT OR REPLACE` — so a re-projection (a) preserves `created_at` and
    * (b) does not delete+reinsert the row (which would trip the
    * `tasks.due_trigger_id` ON DELETE SET NULL on any child task). Columns the
-   * mirror does not own (`source_connection_id`/`subject_id`/`last_run_id`, filled
-   * by S4/later) are left untouched on conflict rather than clobbered.
+   * mirror does not own (`source_connection_id`/`subject_id`, filled by S4/later; `last_run_id`,
+   * written by a run's end) are left untouched on conflict rather than clobbered.
    *
    * FK-guards `target_workflow_id`: engine.db enforces `foreign_keys = ON`, so a
    * candidate pointing at a not-yet-mirrored workflow (a pre-flag orphan) is
@@ -1144,12 +1145,16 @@ export class TriggerStore {
     lastRunCause: string | null;
     /** The run's member-connection lines; none clears the last run's. */
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** `last_run_id`, ONE meaning: the `pipeline_runs` id of a `run_workflow` trigger's run, the id
+     *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run
+     *  refused before it started, record none, which clears the last one. */
+    lastRunId?: string | undefined;
     nextRunAt?: string | null | undefined;
     retryCount?: number | undefined;
   }): void {
     const notes = update.lastRunMemberNotes ?? [];
-    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?'];
-    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null];
+    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?'];
+    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null, update.lastRunId ?? null];
     if (update.nextRunAt !== undefined) { sets.push('next_run_at = ?'); values.push(update.nextRunAt); }
     if (update.retryCount !== undefined) { sets.push('retry_count = ?'); values.push(update.retryCount); }
     sets.push("updated_at = datetime('now')");

@@ -373,7 +373,7 @@ const MIGRATIONS: string[] = [
      enabled INTEGER NOT NULL DEFAULT 1,
      next_run_at TEXT,
      last_run_at TEXT,
-     last_run_id TEXT,                         -- soft ref → the history.db run it last minted
+     last_run_id TEXT,                         -- soft ref → history.db pipeline_runs: a run_workflow trigger's last run; NULL for every other effect and a run refused before it started
      last_run_result TEXT,
      last_run_status TEXT,
      notification_channel TEXT,
