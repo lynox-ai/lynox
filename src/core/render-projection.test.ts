@@ -1005,6 +1005,13 @@ describe('projectMessages: attached files in a user message', () => {
     expect(out[0]!.content).toBe(`${page}[File: y.csv] ist meine Liste`);
   });
 
+  it('leaves a block of another source with a name as long as the upload source as it is', () => {
+    // Same length as `file_upload`, so the body starts where an upload's would.
+    const mail = wrapUntrustedData('[File: x.csv]\nfrom a mail', 'mail_attach');
+    const out = projectMessages([rec(1, 'user', [{ type: 'text', text: mail }, { type: 'text', text: 'Was steht drin?' }])]);
+    expect(out[0]!.content).toBe(`${mail}Was steht drin?`);
+  });
+
   it('leaves a block with words before or after a file as it is', () => {
     const out = projectMessages([rec(1, 'user', [{ type: 'text', text: `${csv} und mehr` }, { type: 'text', text: `Vorne ${png}` }])]);
     expect(out[0]!.content).toBe(`${csv} und mehrVorne ${png}`);
