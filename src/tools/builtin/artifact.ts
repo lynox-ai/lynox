@@ -2,7 +2,7 @@ import type { ToolEntry, IAgent } from '../../types/index.js';
 import { containsEvictionMarker } from '../../core/artifact-eviction.js';
 import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefusedError, isArtifactId } from '../../core/artifact-store.js';
 import { artifactRefusal } from './fs.js';
-import { chatThreadOf } from './private-thread.js';
+import { chatThreadOf, stampWriterOf } from './private-thread.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 
 interface ArtifactSaveInput {
@@ -115,7 +115,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
         // or for a spawn_agent child or a workflow step the chat it runs for. The store keeps it on
         // later saves: an edit from another chat does not move where the artifact came from.
         ...(threadId ? { threadId } : {}),
-      }), ifReturned);
+      }, stampWriterOf(agent)), ifReturned);
       // A run with no chat names its own set of link targets instead (`AllowedTargets.runId`). Which
       // run saved this version is noted in run history; any other save clears the note for its
       // version. Best-effort: the save already holds, and a version with no note shows every
@@ -132,12 +132,13 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       // id from that line end, and the eviction its start.
       // Unless a file already stood under that id: the store kept it as a version and replaced
       // it, and that is reported as the update it is.
-      const path = store.pathFor(artifact.id);
+      // A stamped report lies where no file tool reads: no path is named for it, nor for its versions.
+      const stamped = artifact.stamped === true;
       const lines = artifact.overwrite
         ? [`Updated artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`]
         : [`Created a new artifact "${artifact.title}" (id: ${artifact.id}, v${artifact.version}).`];
       if (!artifact.overwrite && input.id) lines.push(`No artifact with id ${input.id} existed, so this is a new one.`);
-      lines.push(`File: ${path}`);
+      if (!stamped) lines.push(`File: ${store.pathFor(artifact.id)}`);
 
       // Make an overwrite VISIBLE (it replaced existing content) and recoverable,
       // instead of silently clobbering a good version (2026-06-04).
@@ -149,7 +150,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
           : '';
         lines.push(
           `Replaced v${ow.previousVersion}: ${kb(ow.previousBytes)} → ${kb(ow.newBytes)}${pct}.` +
-          (ow.backupPath ? ` Previous version backed up to ${ow.backupPath} — read_file it to recover.` : ''),
+          (ow.backupPath && !stamped ? ` Previous version backed up to ${ow.backupPath} — read_file it to recover.` : ''),
         );
         if (ow.significant) {
           lines.push(
@@ -286,7 +287,7 @@ export const artifactRestoreTool: ToolEntry<ArtifactRestoreInput> = {
         site: 'artifact_restore#change', kind: 'change', store: 'artifacts',
         target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined], ['version', Number.isInteger(input.version) ? input.version : undefined]],
         main: ['restore'],
-      }, (w) => w.run('restore', () => store.restore(input.id, input.version), ifNonNull));
+      }, (w) => w.run('restore', () => store.restore(input.id, input.version, stampWriterOf(agent)), ifNonNull));
     } catch (err) {
       if (err instanceof ArtifactFileRefusedError) {
         throw new Error(restoreRefusal(err, input.id, input.version, store.versionPathFor(input.id, input.version)), { cause: err });

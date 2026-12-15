@@ -13,10 +13,11 @@ import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { Containment, normalizeStamp, type StampAccess } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
-import { DataStore, StampedWriteRefused, datastoreStampedSink, type RowStamp, type StampedWriteRefusal } from './data-store.js';
+import { DataStore, StampedWriteRefused, type RowStamp, type StampedWriteRefusal } from './data-store.js';
+import { datastoreStampedSink } from './stamped-sinks.js';
 import { ContainedSinkRegistry, NO_CONTAINED_IDS } from './contained-sinks.js';
 import { eraseThreads } from './thread-erasure.js';
-import { dataStoreWriterOf } from '../tools/builtin/data-store.js';
+import { stampWriterOf } from '../tools/builtin/private-thread.js';
 
 const ACME = 'acme.myshopify.com';
 const OTHER = 'other.myshopify.com';
@@ -98,11 +99,11 @@ describe('a contained chat', () => {
   it('writes nothing into a clean table: no insert, no delete, no drop, no new column, and the table stays clean', () => {
     create('owner_kpis', chat('clean-chat'));
     insert('owner_kpis', OWNER);
-    expect(refusal(() => insert('owner_kpis', chat('shop-chat'), 'b'))).toBe('clean_collection');
-    expect(refusal(() => ds.deleteRecords({ collection: 'owner_kpis', filter: { sku: 'a' } }, chat('shop-chat')))).toBe('clean_collection');
-    expect(refusal(() => ds.dropCollection('owner_kpis', chat('shop-chat')))).toBe('clean_collection');
-    expect(refusal(() => ds.alterCollection({ collection: 'owner_kpis', addColumns: [{ name: 'note', type: 'string' }] }, chat('shop-chat')))).toBe('clean_collection');
-    expect(refusal(() => ds.putRowVerbatim('owner_kpis', { sku: 'a', price: 2 }, ROW, chat('shop-chat')))).toBe('clean_collection');
+    expect(refusal(() => insert('owner_kpis', chat('shop-chat'), 'b'))).toBe('clean_target');
+    expect(refusal(() => ds.deleteRecords({ collection: 'owner_kpis', filter: { sku: 'a' } }, chat('shop-chat')))).toBe('clean_target');
+    expect(refusal(() => ds.dropCollection('owner_kpis', chat('shop-chat')))).toBe('clean_target');
+    expect(refusal(() => ds.alterCollection({ collection: 'owner_kpis', addColumns: [{ name: 'note', type: 'string' }] }, chat('shop-chat')))).toBe('clean_target');
+    expect(refusal(() => ds.putRowVerbatim('owner_kpis', { sku: 'a', price: 2 }, ROW, chat('shop-chat')))).toBe('clean_target');
     expect(count('owner_kpis')).toBe(1);
     expect(ds.stampOf('owner_kpis')).toBeNull();
     expect(ds.getCollectionInfo('owner_kpis')?.columns.map((c) => c.name)).toEqual(['sku', 'price']);
@@ -199,9 +200,9 @@ describe('a writer without a chat', () => {
   });
 
   it('is what a tool run without a chat writes as', () => {
-    expect(dataStoreWriterOf({ currentThreadId: undefined, originThreadId: undefined } as never)).toEqual(HEADLESS);
-    expect(dataStoreWriterOf({ currentThreadId: 't1', originThreadId: undefined } as never)).toEqual(chat('t1'));
-    expect(dataStoreWriterOf({ currentThreadId: undefined, originThreadId: 'origin' } as never)).toEqual(chat('origin'));
+    expect(stampWriterOf({ currentThreadId: undefined, originThreadId: undefined } as never)).toEqual(HEADLESS);
+    expect(stampWriterOf({ currentThreadId: 't1', originThreadId: undefined } as never)).toEqual(chat('t1'));
+    expect(stampWriterOf({ currentThreadId: undefined, originThreadId: 'origin' } as never)).toEqual(chat('origin'));
   });
 });
 

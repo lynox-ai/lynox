@@ -67,7 +67,7 @@ afterEach(() => {
 
 describe('bulk_plan takes a judge rule from a saved artifact', () => {
   it('stores the artifact\'s text byte for byte, with the artifact, its version, the text\'s hash and its title', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const out = await plan({ rule_artifact: saved.id });
     const stored = ledger.getJudgeRuleForOwner(runId(out))!;
     expect(Buffer.from(stored.rule, 'utf8').equals(Buffer.from(RULE_TEXT, 'utf8'))).toBe(true);
@@ -78,15 +78,15 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
 
   it('keeps a rule\'s leading spaces and its exact length of 4000 characters', async () => {
     const indented = '  R1 eingerückt.\n';
-    const a = artifacts.save({ title: 'Eingerückt', content: indented, type: 'text' });
+    const a = artifacts.save({ title: 'Eingerückt', content: indented, type: 'text' }, { kind: 'owner' });
     expect(ledger.getJudgeRuleForOwner(runId(await plan({ rule_artifact: a.id })))!.rule).toBe(indented);
     const full = 'ä'.repeat(4_000);
-    const b = artifacts.save({ title: 'Voll', content: full, type: 'text' });
+    const b = artifacts.save({ title: 'Voll', content: full, type: 'text' }, { kind: 'owner' });
     expect(ledger.getJudgeRuleForOwner(runId(await plan({ rule_artifact: b.id })))!.rule).toBe(full);
   });
 
   it('carries the text and its source on every form that takes a judge: a data-store run and a run from a collection to a host', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const source = { artifact: saved.id, version: saved.version, sha256: sha(RULE_TEXT), title: 'Regeln' };
     data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
     data.insertRecords({ collection: 'products', records: [{ sku: 'A', title: 'old' }], stamp: TEST_STAMP }, { kind: 'owner' });
@@ -108,7 +108,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
   });
 
   it('a data-store run whose rule is read from an artifact records unknown in the run\'s stamp beside the conversation\'s grants; a typed rule does not', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
     data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] }, { kind: 'owner' });
     data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: { ...TEST_STAMP, grants: ['gS'] } }, { kind: 'owner' });
@@ -125,7 +125,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
   });
 
   it('a data-store run whose rule is read from an artifact is marked as carrying outside content; one with a typed rule, from a clean turn and clean rows, is not', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     data.createCollection({ name: 'products', scope, columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }], uniqueKey: ['sku'] }, { kind: 'owner' });
     data.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }], uniqueKey: ['target'] }, { kind: 'owner' });
     data.insertRecords({ collection: 'staged', records: [{ target: 'A' }], stamp: TEST_STAMP }, { kind: 'owner' });
@@ -141,7 +141,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
   });
 
   it('keeps no title for an artifact without one, and at most 200 characters of a long one', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const titled = (title: unknown): Pick<ArtifactStore, 'get'> => ({ get: (id: string) => ({ ...artifacts.get(saved.id)!, id, title: title as string }) });
     for (const none of ['', undefined]) {
       const stored = ledger.getJudgeRuleForOwner(runId(await plan({ rule_artifact: saved.id }, OWNER_PRINCIPAL, titled(none))))!;
@@ -168,13 +168,13 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
   });
 
   it('refuses a rule and an artifact together, and plans nothing', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     expect(await plan({ rule: 'x', rule_artifact: saved.id })).toContain('Give judge.rule or judge.rule_artifact, not both.');
     expect(ledger.listRuns(10)).toHaveLength(0);
   });
 
   it('under an access the rule is typed: an artifact\'s content is not read for a mandate, and nothing is planned', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const reads: string[] = [];
     const watched = { get: (id: string) => { reads.push(id); return artifacts.get(id); } };
     expect(await plan({ rule_artifact: saved.id }, MANDATE, watched)).toContain('judge.rule_artifact is for the owner: under an access, type the rule as judge.rule.');
@@ -184,18 +184,18 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
 
   it('refuses an id that names no artifact, one of another type, and one longer than a rule may be', async () => {
     expect(await plan({ rule_artifact: 'deadbeef' })).toContain('There is no saved artifact deadbeef.');
-    const page = artifacts.save({ title: 'Seite', content: '<p>R1</p>', type: 'html' });
+    const page = artifacts.save({ title: 'Seite', content: '<p>R1</p>', type: 'html' }, { kind: 'owner' });
     expect(await plan({ rule_artifact: page.id })).toContain(`Artifact ${page.id} is of type html; a rule is taken only from a markdown or text artifact.`);
-    const long = artifacts.save({ title: 'Lang', content: 'x'.repeat(4_001), type: 'text' });
+    const long = artifacts.save({ title: 'Lang', content: 'x'.repeat(4_001), type: 'text' }, { kind: 'owner' });
     expect(await plan({ rule_artifact: long.id })).toContain(`Artifact ${long.id} has 4001 characters; a rule may have at most 4000.`);
     expect(await plan({ rule_artifact: '../etc' })).toContain('judge.rule_artifact must be the id of a saved artifact, as artifact_list shows it.');
     expect(ledger.listRuns(10)).toHaveLength(0);
   });
 
   it('names the artifact when its text is empty, holds a hidden character or lost its document, and says when no store is there', async () => {
-    const empty = artifacts.save({ title: 'Leer', content: '  \n', type: 'text' });
+    const empty = artifacts.save({ title: 'Leer', content: '  \n', type: 'text' }, { kind: 'owner' });
     expect(await plan({ rule_artifact: empty.id })).toContain(`Artifact ${empty.id} is empty; a rule needs text.`);
-    const hidden = artifacts.save({ title: 'Versteckt', content: 'R1\u200Bsachlich', type: 'text' });
+    const hidden = artifacts.save({ title: 'Versteckt', content: 'R1\u200Bsachlich', type: 'text' }, { kind: 'owner' });
     expect(await plan({ rule_artifact: hidden.id })).toContain(`Artifact ${hidden.id} holds a character a reader does not see`);
     const lost = { get: (id: string) => ({ ...artifacts.get(empty.id)!, id, content: 'R1', lostOnSave: true as const }) };
     expect(await plan({ rule_artifact: 'a1b2c3d4' }, OWNER_PRINCIPAL, lost)).toContain('Artifact a1b2c3d4 lost its document on a save');
@@ -210,7 +210,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
 
 describe('what bulk_status tells about a run whose rule came from an artifact', () => {
   it('never the rule\'s text, to the owner or to an access: only the run and its counts', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const id = runId(await plan({ rule_artifact: saved.id }));
     for (const principal of [OWNER_PRINCIPAL, MANDATE]) {
       const out = await bulkStatusTool.handler({ run_id: id } as unknown as Parameters<typeof bulkStatusTool.handler>[0], agent(principal));
@@ -224,18 +224,18 @@ describe('what bulk_status tells about a run whose rule came from an artifact', 
 
 describe('a run whose rule came from an artifact starts only while the artifact holds the planned text', () => {
   it('reads unchanged while the artifact holds the same text, even after a save of the same text', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const stored = ledger.getJudgeRuleForOwner(runId(await plan({ rule_artifact: saved.id })))!;
     expect(judgeRuleSourceChanged(stored, artifacts)).toBeNull();
-    artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown', id: saved.id });
+    artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown', id: saved.id }, { kind: 'owner' });
     expect(judgeRuleSourceChanged(stored, artifacts)).toBeNull();
   });
 
   it('refuses once the artifact is edited after the plan, naming it by its planned title, and the run keeps the planned text', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const id = runId(await plan({ rule_artifact: saved.id }));
     // Renamed with the edit: the owner is told the title they planned with, not the new one.
-    artifacts.save({ title: 'Umbenannt', content: RULE_TEXT.replace('160', '150'), type: 'markdown', id: saved.id });
+    artifacts.save({ title: 'Umbenannt', content: RULE_TEXT.replace('160', '150'), type: 'markdown', id: saved.id }, { kind: 'owner' });
     const stored = ledger.getJudgeRuleForOwner(id)!;
     expect(judgeRuleSourceChanged(stored, artifacts)).toEqual({
       code: 'rule_source_changed', title: 'Regeln',
@@ -246,7 +246,7 @@ describe('a run whose rule came from an artifact starts only while the artifact 
   });
 
   it('refuses once the artifact is gone, naming it by its planned title, and without a store by its code alone', async () => {
-    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' });
+    const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const stored = ledger.getJudgeRuleForOwner(runId(await plan({ rule_artifact: saved.id })))!;
     expect(artifacts.delete(saved.id)).toBe(true);
     expect(judgeRuleSourceChanged(stored, artifacts)).toEqual({

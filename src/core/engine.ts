@@ -155,7 +155,8 @@ import {
   knowledgeMask,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
-import { DataStore, datastoreStampedSink } from './data-store.js';
+import { DataStore } from './data-store.js';
+import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
@@ -2438,6 +2439,11 @@ export class Engine {
       const { ArtifactStore } = await import('./artifact-store.js');
       this._artifactStore = new ArtifactStore();
       this._toolContext.artifactStore = this._artifactStore;
+      // The rule on stamped reports asks, at each save, whether the saving chat is contained.
+      this._artifactStore.setStampGate({
+        containment: () => this._toolContext.containment ?? null,
+        threadStore: () => this._threadStore,
+      });
       this.registry
         .register(artifactSaveTool)
         .register(artifactListTool)
@@ -3331,6 +3337,8 @@ export class Engine {
       });
       // Tables a contained chat wrote, stamped with its store connections.
       this._containedSinks.register(datastoreStampedSink(() => this._dataStore));
+      // Reports a contained chat saved, with their versions and the notes of which run saved them.
+      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory));
     }
     return this._containedSinks;
   }

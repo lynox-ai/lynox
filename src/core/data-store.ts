@@ -19,18 +19,8 @@ import type { CollectionShape } from './crm-schema.js';
 import { UNKNOWN_GRANT } from './conversation-grants.js';
 import { deriveTurnUntrusted, type UntrustedSignals } from './untrusted-signals.js';
 import type { IAgent } from '../types/agent.js';
-import {
-  STAMP_HOST_UNKNOWN,
-  containThreadFromStamp,
-  normalizeStamp,
-  readStamp,
-  type ContainedConnection,
-  type Containment,
-  type Stamp,
-  type StampAccess,
-} from './containment.js';
-import type { ThreadStore } from './thread-store.js';
-import type { ContainedOwnSink, ContainedSinkCtx } from './contained-sinks.js';
+import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
+import { StampedWriteRefused, sameStamp, stampAfterWrite, type StampGate } from './stamp-write-rule.js';
 
 // === Constants ===
 
@@ -278,78 +268,7 @@ export function newCollectionId(): string {
   return `dsc_${randomBytes(8).toString('hex')}`;
 }
 
-/** What the write rule for stamped collections reads of the engine, asked at each write. */
-export interface StampGate {
-  readonly containment: () => Containment | null;
-  readonly threadStore: () => Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
-}
-
-/** Why a write into the DataStore was refused by the rule for stamped collections. */
-export type StampedWriteRefusal =
-  /** The collection's stamp cannot be read. */
-  | 'unreadable'
-  /** A task, a workflow step or a helper without a chat, on a stamped collection. */
-  | 'no_chat'
-  /** The writing chat could not be contained for the collection's stamp. */
-  | 'not_stampable'
-  /** The writing chat holds a store connection whose host is not known, or was erased. */
-  | 'host_unknown'
-  /** A contained chat, on a collection that is not stamped. */
-  | 'clean_collection'
-  /** A connection of the stamp is being erased. */
-  | 'erasing'
-  /** The stamp changed between the check and the write. */
-  | 'changed'
-  /** A contained chat, on a CRM name. */
-  | 'shared_name'
-  /** A contained chat, with a `subject` column. */
-  | 'subject_column';
-
-const STAMPED_WRITE_TEXT: Readonly<Record<StampedWriteRefusal, string>> = {
-  unreadable: 'This table cannot be written: what it was written from cannot be read.',
-  no_chat: 'This table holds data read through a store connection; only a chat can write to it.',
-  not_stampable: 'This table holds data read through a store connection, and this chat could not be marked as reading it. Nothing was written.',
-  host_unknown: 'This chat is from before a change; start a new chat for tables and reports.',
-  clean_collection: 'This chat read data through a store connection, so it writes only to tables it creates itself. Create a new table for it.',
-  erasing: 'The data of a store connection this table holds is being deleted. Nothing was written.',
-  changed: 'The table changed while it was written. Nothing was written; try again.',
-  shared_name: 'This chat read data through a store connection, so it cannot use a contacts, companies, people, deals or interactions table. Choose another name.',
-  subject_column: 'This chat read data through a store connection, so its tables cannot have a subject column. Use a string column.',
-};
-
-/** Thrown by a DataStore write the rule for stamped collections refuses; nothing was written. */
-export class StampedWriteRefused extends Error {
-  constructor(readonly refusal: StampedWriteRefusal) {
-    super(STAMPED_WRITE_TEXT[refusal]);
-    this.name = 'StampedWriteRefused';
-  }
-}
-
-function sameStamp(a: Stamp | null | 'unreadable', b: Stamp | null | 'unreadable'): boolean {
-  if (a === null || b === null || a === 'unreadable' || b === 'unreadable') return a === b;
-  return a.length === b.length && a.every((c, i) => c.kind === b[i]!.kind && c.connectionId === b[i]!.connectionId && c.host === b[i]!.host);
-}
-
-/**
- * The erasure of a store connection reaches stamped collections here: every collection whose
- * stamp names the connection is dropped ({@link DataStore.dropStampedFor}). Stamped by connection,
- * so the delete of one chat by its user erases nothing here. Fails when the store is not open:
- * the collections may still be on disk.
- */
-export function datastoreStampedSink(store: () => DataStore | null): ContainedOwnSink {
-  return {
-    name: 'datastore-stamped',
-    reads: ['threads'],
-    connectionOnly: true,
-    target: { kind: 'own', store: 'datastore' },
-    erase(ctx: ContainedSinkCtx): number {
-      if (ctx.connectionId === null) return 0;
-      const ds = store();
-      if (ds === null) throw new Error('the data store is not open');
-      return ds.dropStampedFor({ kind: ctx.kind, connectionId: ctx.connectionId });
-    },
-  };
-}
+export { StampedWriteRefused, type StampGate, type StampedWriteRefusal } from './stamp-write-rule.js';
 
 export class DataStore {
   private db: Database.Database;
@@ -448,52 +367,11 @@ export class DataStore {
   }
 
   /**
-   * The write rule for stamped data, decided before anything is written or counted: what the
-   * collection carries after a write by `writer`, or `null` while it stays clean.
-   *
-   * - The owner writes anything; the stamp stays as it is.
-   * - A writer without a chat writes clean collections only.
-   * - A chat contained for store connections writes only into what it creates now or what is
-   *   stamped already, and its connections join the stamp. A chat with a connection whose host
-   *   is not known (or was erased) writes nothing.
-   * - A chat that writes into a stamped collection and is not contained for all of its stamp
-   *   (a clean chat, or one contained for another store) is contained for the stamp first
-   *   (`containThreadFromStamp`), so no count or error from that collection reaches it before.
-   * - Nothing stamped by a connection that is being erased is written.
-   *
-   * Throws {@link StampedWriteRefused}; containing the chat throws its own error.
+   * The write rule for stamped data (`stamp-write-rule.ts`), decided before anything is written or
+   * counted: what the collection carries after a write by `writer`, or `null` while it stays clean.
    */
   private _stampAfterWrite(name: string, writer: StampAccess, creating: boolean): Stamp | null {
-    const current = creating ? null : this.stampOf(name);
-    if (current === 'unreadable') throw new StampedWriteRefused('unreadable');
-    if (writer.kind === 'owner') return current;
-    if (writer.kind === 'headless') {
-      if (current !== null) throw new StampedWriteRefused('no_chat');
-      return null;
-    }
-    const containment = this._stampGate?.containment() ?? null;
-    if (containment === null) {
-      // Nothing can be contained without the store: a chat is clean, and cannot be stamped.
-      if (current !== null) throw new StampedWriteRefused('not_stampable');
-      return null;
-    }
-    if (current !== null && current.some((c) => containment.erasing(c))) throw new StampedWriteRefused('erasing');
-    let own = containment.writerStamp(writer.threadId);
-    if (own === STAMP_HOST_UNKNOWN) throw new StampedWriteRefused('host_unknown');
-    // A write answers with what is in the collection (a count, a conflict), so the writer reads
-    // it: a chat not contained for all of the stamp, clean or contained for another store, is
-    // contained for it first.
-    if (current !== null && (own === 'clean' || !containment.holdsStamp(writer.threadId, current))) {
-      containThreadFromStamp({ containment, threadStore: this._stampGate?.threadStore() ?? null }, writer.threadId, current);
-      own = containment.writerStamp(writer.threadId);
-      if (own === 'clean') throw new StampedWriteRefused('not_stampable');
-      if (own === STAMP_HOST_UNKNOWN) throw new StampedWriteRefused('host_unknown');
-    }
-    if (own === 'clean') return null;
-    if (current === null && !creating) throw new StampedWriteRefused('clean_collection');
-    const next = current === null ? own : normalizeStamp([...current, ...own]);
-    if (next.some((c) => containment.erasing(c))) throw new StampedWriteRefused('erasing');
-    return next;
+    return stampAfterWrite(this._stampGate, 'table', creating ? null : this.stampOf(name), writer, creating);
   }
 
   /**
@@ -503,7 +381,7 @@ export class DataStore {
    */
   private _writeStamp(name: string, before: Stamp | null | 'unreadable', next: Stamp | null): void {
     const now = this.stampOf(name);
-    if (!sameStamp(now, before)) throw new StampedWriteRefused('changed');
+    if (!sameStamp(now, before)) throw new StampedWriteRefused('changed', 'table');
     if (next === null || sameStamp(now, next)) return;
     this.db.prepare(
       'INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?) ON CONFLICT(collection) DO UPDATE SET stamp_json = excluded.stamp_json',
@@ -515,8 +393,8 @@ export class DataStore {
    * a `subject` column (it creates subjects in the knowledge graph, outside the stamp).
    */
   private _assertStampableShape(name: string | null, columns: readonly DataStoreColumnDef[]): void {
-    if (name !== null && CRM_OVERLAP_NAMES.has(name)) throw new StampedWriteRefused('shared_name');
-    if (columns.some((c) => c.type === 'subject')) throw new StampedWriteRefused('subject_column');
+    if (name !== null && CRM_OVERLAP_NAMES.has(name)) throw new StampedWriteRefused('shared_name', 'table');
+    if (columns.some((c) => c.type === 'subject')) throw new StampedWriteRefused('subject_column', 'table');
   }
 
   /**
@@ -1651,7 +1529,7 @@ export class DataStore {
     this._stampAfterWrite(name, writer, false);
 
     this.db.transaction(() => {
-      if (!sameStamp(this.stampOf(name), stampBefore)) throw new StampedWriteRefused('changed');
+      if (!sameStamp(this.stampOf(name), stampBefore)) throw new StampedWriteRefused('changed', 'table');
       this._dropTable(name);
     })();
     this._sourceReady.delete(name);

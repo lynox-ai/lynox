@@ -73,7 +73,7 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
     expect(JSON.parse(refused.text)).toMatchObject({ code: 'artifact_placeholder' });
     expect(store().list()).toHaveLength(before);
 
-    const doc = store().save({ title: 'Pitch', content: '<h1>Pitch</h1>' });
+    const doc = store().save({ title: 'Pitch', content: '<h1>Pitch</h1>' }, { kind: 'owner' });
     expect((await post({ id: doc.id, title: 'Pitch', content: PLACEHOLDER })).status).toBe(422);
     expect(store().get(doc.id)?.content).toBe('<h1>Pitch</h1>');
   }, 60_000);
@@ -86,7 +86,7 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
   }, 60_000);
 
   it('refuses an update whose file is a link with 409, and writes nothing through it', async () => {
-    const doc = store().save({ title: 'Linked', content: '<h1>Linked</h1>' });
+    const doc = store().save({ title: 'Linked', content: '<h1>Linked</h1>' }, { kind: 'owner' });
     const target = join(dir!, 'outside-target.txt');
     writeFileSync(target, 'kept');
     const file = join(dir!, 'artifacts', `${doc.id}.html`);

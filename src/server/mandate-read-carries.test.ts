@@ -658,7 +658,7 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     data.createCollection({ name: 'kunden', scope: { type: 'global', id: 'global' }, columns: [{ name: 'firma', type: 'string' }] }, { kind: 'owner' });
     data.insertRecords({ collection: 'kunden', records: [{ firma: 'Brunner AG' }], stamp }, { kind: 'owner' });
 
-    const artifact = need(e.getArtifactStore(), 'artifact store').save({ title: 'Angebot', content: '<p>Preis 100</p>', threadId: THREAD });
+    const artifact = need(e.getArtifactStore(), 'artifact store').save({ title: 'Angebot', content: '<p>Preis 100</p>', threadId: THREAD }, { kind: 'owner' });
     paths['GET /api/artifacts/:id'] = `/api/artifacts/${artifact.id}`;
 
     const tasks = need(e.getTaskManager(), 'task manager');

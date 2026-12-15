@@ -1,0 +1,123 @@
+/**
+ * The write rule for stamped data, one for the DataStore's tables and the artifact store's
+ * reports. A table or a report a chat contained for store connections writes carries those
+ * connections (its stamp); nothing written by any other chat is ever stamped afterwards.
+ *
+ * - The owner writes anything; the stamp stays as it is.
+ * - A writer without a chat (a task, a workflow step without one, a helper) writes clean data only.
+ * - A chat contained for store connections writes only into what it creates now or what is
+ *   stamped already, and its connections join the stamp (a union that only grows). A chat with a
+ *   connection whose host is not known, or was erased, writes nothing.
+ * - A chat that writes into stamped data and is not contained for all of its stamp (a clean
+ *   chat, or one contained for another store) is contained for the stamp first
+ *   (`containThreadFromStamp`): a write answers with what is there (a count, a conflict, the size
+ *   it replaced), so writing it is reading it.
+ * - Nothing stamped by a connection that is being erased is written.
+ */
+import {
+  STAMP_HOST_UNKNOWN,
+  containThreadFromStamp,
+  normalizeStamp,
+  type Containment,
+  type Stamp,
+  type StampAccess,
+} from './containment.js';
+import type { ThreadStore } from './thread-store.js';
+
+/** What the write rule reads of the engine, asked at each write. */
+export interface StampGate {
+  readonly containment: () => Containment | null;
+  readonly threadStore: () => Pick<ThreadStore, 'getThread' | 'updateThread'> | null;
+}
+
+/** Why a write was refused by the rule for stamped data. */
+export type StampedWriteRefusal =
+  /** The stamp cannot be read. */
+  | 'unreadable'
+  /** A task, a workflow step or a helper without a chat, on stamped data. */
+  | 'no_chat'
+  /** The writing chat could not be contained for the stamp. */
+  | 'not_stampable'
+  /** The writing chat holds a store connection whose host is not known, or was erased. */
+  | 'host_unknown'
+  /** A contained chat, on clean data. */
+  | 'clean_target'
+  /** A connection of the stamp is being erased. */
+  | 'erasing'
+  /** The stamp changed between the check and the write. */
+  | 'changed'
+  /** A contained chat, on a CRM table name. */
+  | 'shared_name'
+  /** A contained chat, with a `subject` column. */
+  | 'subject_column'
+  /** A report that would be stamped, of a type other than markdown or mermaid. */
+  | 'type';
+
+/** What is written: a DataStore table or a report (an artifact). */
+export type StampedWriteSubject = 'table' | 'report';
+
+const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => string>> = {
+  unreadable: (s) => `This ${s} cannot be written: what it was written from cannot be read.`,
+  no_chat: (s) => `This ${s} holds data read through a store connection; only a chat can write to it.`,
+  not_stampable: (s) => `This ${s} holds data read through a store connection, and this chat could not be marked as reading it. Nothing was written.`,
+  host_unknown: () => 'This chat is from before a change; start a new chat for tables and reports.',
+  clean_target: (s) => `This chat read data through a store connection, so it writes only to ${s}s it creates itself. Create a new ${s} for it.`,
+  erasing: (s) => `The data of a store connection this ${s} holds is being deleted. Nothing was written.`,
+  changed: (s) => `The ${s} changed while it was written. Nothing was written; try again.`,
+  shared_name: () => 'This chat read data through a store connection, so it cannot use a contacts, companies, people, deals or interactions table. Choose another name.',
+  subject_column: () => 'This chat read data through a store connection, so its tables cannot have a subject column. Use a string column.',
+  type: () => 'A report with data read through a store connection is saved as markdown or mermaid only.',
+};
+
+/** Thrown by a write the rule for stamped data refuses; nothing was written. */
+export class StampedWriteRefused extends Error {
+  constructor(readonly refusal: StampedWriteRefusal, subject: StampedWriteSubject) {
+    super(TEXT[refusal](subject));
+    this.name = 'StampedWriteRefused';
+  }
+}
+
+/** Whether two stored stamps are the same: both clean, both unreadable, or the same connections. */
+export function sameStamp(a: Stamp | null | 'unreadable', b: Stamp | null | 'unreadable'): boolean {
+  if (a === null || b === null || a === 'unreadable' || b === 'unreadable') return a === b;
+  return a.length === b.length && a.every((c, i) => c.kind === b[i]!.kind && c.connectionId === b[i]!.connectionId && c.host === b[i]!.host);
+}
+
+/**
+ * What the data carries after a write by `writer`, or `null` while it stays clean. `current` is its
+ * stamp now (`null` for clean data or data that does not exist yet); `creating`: the write makes it.
+ * Decided before anything is written or counted; a chat is contained here when the rule says so.
+ * Throws {@link StampedWriteRefused}; containing the chat throws its own error.
+ */
+export function stampAfterWrite(
+  gate: StampGate | null,
+  subject: StampedWriteSubject,
+  current: Stamp | null | 'unreadable',
+  writer: StampAccess,
+  creating: boolean,
+): Stamp | null {
+  const refuse = (r: StampedWriteRefusal): never => { throw new StampedWriteRefused(r, subject); };
+  if (current === 'unreadable') return refuse('unreadable');
+  if (writer.kind === 'owner') return current;
+  if (writer.kind === 'headless') return current !== null ? refuse('no_chat') : null;
+  const containment = gate?.containment() ?? null;
+  if (containment === null) {
+    // Nothing can be contained without the store: a chat is clean, and cannot be stamped.
+    return current !== null ? refuse('not_stampable') : null;
+  }
+  if (current !== null && current.some((c) => containment.erasing(c))) refuse('erasing');
+  let own = containment.writerStamp(writer.threadId);
+  if (own === STAMP_HOST_UNKNOWN) refuse('host_unknown');
+  if (current !== null && (own === 'clean' || !containment.holdsStamp(writer.threadId, current))) {
+    containThreadFromStamp({ containment, threadStore: gate?.threadStore() ?? null }, writer.threadId, current);
+    own = containment.writerStamp(writer.threadId);
+    if (own === 'clean') refuse('not_stampable');
+    if (own === STAMP_HOST_UNKNOWN) refuse('host_unknown');
+  }
+  if (own === 'clean') return null;
+  if (own === STAMP_HOST_UNKNOWN) return refuse('host_unknown');
+  if (current === null && !creating) refuse('clean_target');
+  const next = current === null ? own : normalizeStamp([...current, ...own]);
+  if (next.some((c) => containment.erasing(c))) refuse('erasing');
+  return next;
+}

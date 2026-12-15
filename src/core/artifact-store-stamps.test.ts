@@ -1,0 +1,295 @@
+/**
+ * The rule on stamped reports in the artifact store: a report a chat contained for a store
+ * connection saves lies in its own directory with its own index, carrying the connections it was
+ * saved under; one id space spans both directories; a contained chat saves only reports it creates
+ * or stamped ones, as markdown or mermaid; any other chat is contained for a report's stamp before
+ * it writes it; a writer without a chat writes clean reports only; and the erasure of a connection
+ * removes every report stamped with it, with its versions and the notes of which run saved it.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
+import { EngineDb } from './engine-db.js';
+import { Containment, normalizeStamp, type StampAccess } from './containment.js';
+import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
+import { ArtifactStore } from './artifact-store.js';
+import { StampedWriteRefused, type StampedWriteRefusal } from './stamp-write-rule.js';
+import { artifactsStampedSink } from './stamped-sinks.js';
+import { ContainedSinkRegistry, NO_CONTAINED_IDS } from './contained-sinks.js';
+import { eraseThreads } from './thread-erasure.js';
+
+const ACME = 'acme.myshopify.com';
+const OTHER = 'other.myshopify.com';
+const X = { kind: 'api', connectionId: 'shop-x' } as const;
+const Y = { kind: 'api', connectionId: 'shop-y' } as const;
+const chat = (threadId: string): StampAccess => ({ kind: 'chat', threadId });
+const OWNER: StampAccess = { kind: 'owner' };
+const HEADLESS: StampAccess = { kind: 'headless' };
+
+let dir: string;
+let engineDb: EngineDb;
+let mirrorDb: Database.Database;
+let containment: Containment;
+let store: ArtifactStore;
+let flags: Map<string, number>;
+
+const open = (): ArtifactStore => {
+  const s = new ArtifactStore(join(dir, 'artifacts'));
+  s.setStampGate({
+    containment: () => containment,
+    threadStore: () => ({
+      getThread: (id: string) => (flags.has(id) ? { skip_extraction: flags.get(id) ?? 0 } as never : undefined),
+      updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (flags.has(id)) flags.set(id, u.skip_extraction ? 1 : 0); return true as never; },
+    }),
+  });
+  return s;
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'lynox-art-stamps-'));
+  engineDb = new EngineDb(join(dir, 'engine.db'), '');
+  mirrorDb = new Database(':memory:');
+  mirrorDb.exec(HISTORY_MARKERS_DDL);
+  containment = new Containment(engineDb.getDb(), new ContainmentMirror(mirrorDb));
+  flags = new Map([['shop-chat', 0], ['other-shop-chat', 0], ['clean-chat', 0], ['old-chat', 0]]);
+  store = open();
+  containment.contain({ kind: 'thread', id: 'shop-chat' }, X, ACME);
+  containment.contain({ kind: 'thread', id: 'other-shop-chat' }, Y, OTHER);
+});
+afterEach(() => {
+  engineDb.close();
+  mirrorDb.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const CLEAN_DIR = (): string => join(dir, 'artifacts');
+const STAMPED_DIR = (): string => join(dir, 'artifacts-contained');
+const save = (writer: StampAccess, opts: { id?: string; type?: 'markdown' | 'mermaid' | 'html'; content?: string } = {}) =>
+  store.save({ title: 'Report', content: opts.content ?? '# Sales by product', type: opts.type ?? 'markdown', ...(opts.id ? { id: opts.id } : {}) }, writer);
+const refusal = (fn: () => unknown): StampedWriteRefusal | 'none' | 'other' => {
+  try { fn(); return 'none'; } catch (err: unknown) { return err instanceof StampedWriteRefused ? err.refusal : 'other'; }
+};
+const markErasure = (c: { connectionId: string }): void => {
+  engineDb.getDb().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES (?, 'api', ?, 'owner_remove', 'marked', 0, 'running', 'now', 'later')")
+    .run(`e-${c.connectionId}`, c.connectionId);
+};
+
+describe('a contained chat', () => {
+  it('saves its report into the stamped directory, with its connections, and nothing into the first', () => {
+    expect(existsSync(STAMPED_DIR())).toBe(false);
+    const a = save(chat('shop-chat'));
+    expect(a.stamped).toBe(true);
+    expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
+    expect(existsSync(join(STAMPED_DIR(), `${a.id}.html`))).toBe(true);
+    expect(existsSync(join(CLEAN_DIR(), `${a.id}.html`))).toBe(false);
+    // The readers of the first directory do not see it; the stamped readers do.
+    expect(store.list()).toEqual([]);
+    expect(store.get(a.id)).toBeNull();
+    expect(store.titleOf(a.id)).toBeUndefined();
+    expect(store.getStamped(a.id)).toMatchObject({ id: a.id, content: '# Sales by product', stamp: [{ ...X, host: ACME }] });
+    expect(store.listStamped()).toEqual([expect.objectContaining({ id: a.id, stamp: [{ ...X, host: ACME }] })]);
+  });
+
+  it('saves markdown and mermaid only, and refuses any other type before anything is written', () => {
+    expect(refusal(() => save(chat('shop-chat'), { type: 'html', content: '<p>x</p>' }))).toBe('type');
+    expect(existsSync(STAMPED_DIR()) ? readdirSync(STAMPED_DIR()).filter((f) => f.endsWith('.html')) : []).toEqual([]);
+    expect(save(chat('shop-chat'), { type: 'mermaid', content: 'graph TD; A-->B' }).stamped).toBe(true);
+  });
+
+  it('updates its own report and keeps its versions in the stamped directory', () => {
+    const a = save(chat('shop-chat'));
+    const b = save(chat('shop-chat'), { id: a.id, content: '# Sales, second take' });
+    expect(b).toMatchObject({ id: a.id, version: 2, stamped: true });
+    expect(store.getStamped(a.id)?.content).toBe('# Sales, second take');
+    expect(store.history(a.id)).toEqual([]);
+    expect(store.restore(a.id, 1, chat('shop-chat'))).toMatchObject({ id: a.id, stamped: true });
+    expect(store.getStamped(a.id)?.content).toBe('# Sales by product');
+  });
+
+  it('writes no report of the first directory', () => {
+    const clean = save(OWNER, { type: 'html', content: '<p>KPIs</p>' });
+    expect(clean.stamped).toBeUndefined();
+    expect(refusal(() => save(chat('shop-chat'), { id: clean.id }))).toBe('clean_target');
+    expect(refusal(() => store.restore(clean.id, 1, chat('shop-chat')))).toBe('clean_target');
+    expect(store.get(clean.id)?.content).toBe('<p>KPIs</p>');
+  });
+
+  it('joins its connections to the stamp of a report another contained chat saved, and is contained for it', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('other-shop-chat'), { id: a.id, content: '# Both shops' });
+    expect(store.stampOf(a.id)).toEqual(normalizeStamp([{ ...X, host: ACME }, { ...Y, host: OTHER }]));
+    expect(containment.holdsStamp('other-shop-chat', [{ ...X, host: ACME }])).toBe(true);
+  });
+
+  it('writes nothing while it holds a connection whose host is not known', () => {
+    engineDb.getDb().prepare("INSERT INTO contained (container_kind, container_id, kind, connection_id, first_at) VALUES ('thread', 'old-chat', 'api', 'shop-x', datetime('now'))").run();
+    expect(refusal(() => save(chat('old-chat')))).toBe('host_unknown');
+  });
+
+  it('writes nothing stamped by a connection that is being erased', () => {
+    const a = save(chat('shop-chat'));
+    markErasure(X);
+    expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('erasing');
+    expect(refusal(() => save(chat('shop-chat')))).toBe('erasing');
+    expect(refusal(() => store.restore(a.id, 1, OWNER))).toBe('none');
+  });
+});
+
+describe('any other writer', () => {
+  it('a clean chat is contained for the stamp before it writes a stamped report; the stamp stays', () => {
+    const a = save(chat('shop-chat'));
+    save(chat('clean-chat'), { id: a.id, content: '# Edited' });
+    expect(containment.holdsStamp('clean-chat', [{ ...X, host: ACME }])).toBe(true);
+    expect(flags.get('clean-chat')).toBe(1);
+    expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
+    expect(store.getStamped(a.id)?.content).toBe('# Edited');
+  });
+
+  it('a clean chat saves a new report into the first directory, of any type', () => {
+    const a = save(chat('clean-chat'), { type: 'html', content: '<p>x</p>' });
+    expect(a.stamped).toBeUndefined();
+    expect(store.get(a.id)).not.toBeNull();
+    expect(existsSync(STAMPED_DIR())).toBe(false);
+  });
+
+  it('a writer without a chat writes clean reports only', () => {
+    const a = save(chat('shop-chat'));
+    expect(save(HEADLESS).stamped).toBeUndefined();
+    expect(refusal(() => save(HEADLESS, { id: a.id }))).toBe('no_chat');
+    expect(refusal(() => store.restore(a.id, 1, HEADLESS))).toBe('no_chat');
+  });
+
+  it('the owner writes a stamped report in place, the stamp unchanged, and is held to its type', () => {
+    const a = save(chat('shop-chat'));
+    expect(save(OWNER, { id: a.id, content: '# Owner note' })).toMatchObject({ id: a.id, stamped: true });
+    expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
+    expect(store.get(a.id)).toBeNull();
+    expect(refusal(() => save(OWNER, { id: a.id, type: 'html', content: '<p>x</p>' }))).toBe('type');
+  });
+
+  it('without containment, a chat is clean and stamped reports are refused', () => {
+    const a = save(chat('shop-chat'));
+    store.setStampGate({ containment: () => null, threadStore: () => null });
+    expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('not_stampable');
+    expect(save(chat('shop-chat')).stamped).toBeUndefined();
+  });
+});
+
+describe('one id space', () => {
+  it('a report keeps its directory: an id of the stamped directory is never created in the first', () => {
+    const a = save(chat('shop-chat'));
+    save(OWNER, { id: a.id, content: '# Owner note' });
+    expect(existsSync(join(CLEAN_DIR(), `${a.id}.html`))).toBe(false);
+  });
+
+  it('a contained chat names an unused id: the report is created under it, stamped', () => {
+    expect(save(chat('shop-chat'), { id: 'abcd1234' })).toMatchObject({ id: 'abcd1234', stamped: true });
+  });
+
+  it('a file in the stamped directory without an entry is not taken in, and its id is not written', () => {
+    save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'feed1234.html'), 'dropped');
+    store = open();
+    expect(store.listStamped().map((m) => m.id)).not.toContain('feed1234');
+    expect(store.stampOf('feed1234')).toBe('unreadable');
+    expect(refusal(() => save(OWNER, { id: 'feed1234' }))).toBe('unreadable');
+  });
+
+  it('reads the stamped directory again after a restart', () => {
+    const a = save(chat('shop-chat'));
+    store = open();
+    expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
+  });
+
+  it('refuses every stamped save and every named id while the stamped index cannot be read', () => {
+    const a = save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'index.json'), '{ not json');
+    store = open();
+    expect(store.stampOf(a.id)).toBe('unreadable');
+    expect(refusal(() => save(chat('shop-chat')))).toBe('unreadable');
+    expect(refusal(() => save(OWNER, { id: a.id }))).toBe('unreadable');
+    // A new clean report without a named id still saves.
+    expect(save(OWNER).stamped).toBeUndefined();
+  });
+});
+
+describe('the erasure of a store connection', () => {
+  const runs = { forgetArtifactRuns: vi.fn() };
+  const registry = (): ContainedSinkRegistry => {
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => store, () => runs));
+    return r;
+  };
+  const erase = (connectionId: string | null) => eraseThreads(registry(), { history: null, engine: null }, { kind: connectionId === null ? 'chat' : 'api', connectionId, containerIds: { ...NO_CONTAINED_IDS, threads: ['shop-chat'] } });
+
+  it('removes every report stamped with the connection, its versions and its run notes, and keeps the others', async () => {
+    runs.forgetArtifactRuns.mockClear();
+    const shop = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: shop.id, content: '# v2' });
+    const other = save(chat('other-shop-chat'));
+    const both = save(chat('shop-chat'));
+    save(chat('other-shop-chat'), { id: both.id, content: '# both' });
+    const clean = save(OWNER, { type: 'html', content: '<p>KPIs</p>' });
+    const res = await erase('shop-x');
+    expect(res.ok).toBe(true);
+    expect(res.sinks).toEqual([expect.objectContaining({ name: 'artifacts-stamped', state: 'done', count: 2 })]);
+    expect(store.listStamped().map((m) => m.id)).toEqual([other.id]);
+    expect(runs.forgetArtifactRuns.mock.calls.map((c) => c[0]).sort()).toEqual([shop.id, both.id].sort());
+    const left = readdirSync(STAMPED_DIR(), { recursive: true }).map(String).filter((f) => f.includes(shop.id) || f.includes(both.id));
+    expect(left).toEqual([]);
+    expect(store.get(clean.id)).not.toBeNull();
+    expect((await erase('shop-x')).sinks[0]).toMatchObject({ state: 'done', count: 0 });
+  });
+
+  it('removes a report whose stamp cannot be read', async () => {
+    const a = save(chat('other-shop-chat'));
+    const index = join(STAMPED_DIR(), 'index.json');
+    const { readFileSync } = await import('node:fs');
+    writeFileSync(index, readFileSync(index, 'utf-8').replace('"stamp":', '"stamp":"broken","was":'));
+    store = open();
+    expect(store.stampOf(a.id)).toBe('unreadable');
+    expect((await erase('shop-x')).sinks[0]).toMatchObject({ state: 'done', count: 1 });
+    expect(store.listStamped()).toEqual([]);
+  });
+
+  it('fails while the stamped index cannot be read, so the erasure runs again', async () => {
+    save(chat('shop-chat'));
+    writeFileSync(join(STAMPED_DIR(), 'index.json'), '{ not json');
+    store = open();
+    expect((await erase('shop-x')).ok).toBe(false);
+  });
+
+  it('erases nothing when one chat is deleted by its user', async () => {
+    const a = save(chat('shop-chat'));
+    const res = await erase(null);
+    expect(res.sinks).toEqual([]);
+    expect(store.stampOf(a.id)).not.toBeNull();
+  });
+
+  it('fails while the artifact store is not open', async () => {
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => null, () => null));
+    const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+    expect(res.ok).toBe(false);
+  });
+});
+
+describe('artifact_save on a stamped report', () => {
+  it('names no file and no backup for it, and passes the chat it runs for as the writer', async () => {
+    const { artifactSaveTool } = await import('../tools/builtin/artifact.js');
+    const { OWNER_PRINCIPAL } = await import('./request-principal.js');
+    const agent = { principal: OWNER_PRINCIPAL, toolContext: { artifactStore: store }, currentThreadId: 'shop-chat' } as never;
+    const created = await artifactSaveTool.handler({ title: 'Sales', content: '# Sales', type: 'markdown' } as never, agent);
+    const id = store.listStamped()[0]!.id;
+    expect(created).not.toMatch(/File:/);
+    expect(created).not.toContain(STAMPED_DIR());
+    const updated = await artifactSaveTool.handler({ id, title: 'Sales', content: '# Sales, second take', type: 'markdown' } as never, agent);
+    expect(updated).not.toMatch(/File:|backed up/);
+    expect(updated).not.toContain(STAMPED_DIR());
+    // A clean report still names its file.
+    const clean = await artifactSaveTool.handler({ title: 'KPIs', content: '<p>k</p>' } as never, { principal: OWNER_PRINCIPAL, toolContext: { artifactStore: store }, currentThreadId: 'clean-chat' } as never);
+    expect(clean).toMatch(/^File: /m);
+  });
+});
