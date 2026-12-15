@@ -208,7 +208,7 @@ describe('Art. 17 erasure follows the data-dir inventory (real engine)', () => {
     expect(await memory.loadScoped('knowledge', USER)).toMatch(/^ZZMARK-memory-user/);   // now cached
     const artifacts = e.getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
-    artifacts.save({ title: mark('artifact-title'), content: 'x' });
+    artifacts.save({ title: mark('artifact-title'), content: 'x' }, { kind: 'owner' });
     expect(artifacts.list().length).toBe(1);
     const apiStore = e.getApiStore();
     if (apiStore === null) throw new Error('fixture: no API store');

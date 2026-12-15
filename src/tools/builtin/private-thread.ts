@@ -1,4 +1,5 @@
 import type { IAgent } from '../../types/index.js';
+import type { StampAccess } from '../../core/containment.js';
 import { currentRunOfPlan, noteRunReadChats, runReadChats } from '../../core/plan-run-context.js';
 import { planReaderChats, type PlanEffect } from '../../core/plan-chat-words.js';
 
@@ -11,6 +12,15 @@ import { planReaderChats, type PlanEffect } from '../../core/plan-chat-words.js'
  */
 export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId'>): string | undefined {
   return agent.currentThreadId ?? agent.originThreadId;
+}
+
+/**
+ * Who writes, for the rule on stamped tables and reports (`stamp-write-rule.ts`): the chat the
+ * agent runs for ({@link chatThreadOf}), or no chat at all.
+ */
+export function stampWriterOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId'>): StampAccess {
+  const threadId = chatThreadOf(agent);
+  return threadId === undefined || threadId === '' ? { kind: 'headless' } : { kind: 'chat', threadId };
 }
 
 /**

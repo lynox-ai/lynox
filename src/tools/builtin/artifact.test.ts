@@ -29,16 +29,16 @@ describe('artifact history/restore tool handlers', () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it('artifact_history: fresh artifact reports no earlier versions', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
     const out = await artifactHistoryTool.handler({ id: a.id }, makeAgent(store));
     expect(out).toContain('no earlier versions');
     expect(out).toContain('v1');
   });
 
   it('artifact_history: lists prior versions newest-first with the current version', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
-    store.save({ id: a.id, title: 'Deck', content: 'v2' });
-    store.save({ id: a.id, title: 'Deck', content: 'v3' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'v2' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'v3' }, { kind: 'owner' });
     const out = await artifactHistoryTool.handler({ id: a.id }, makeAgent(store));
     expect(out).toMatch(/current v3/);
     expect(out).toContain('v2');
@@ -52,8 +52,8 @@ describe('artifact history/restore tool handlers', () => {
   });
 
   it('artifact_restore: rolls back to a prior version and is reversible', async () => {
-    const a = store.save({ title: 'Deck', content: 'original' });
-    store.save({ id: a.id, title: 'Deck', content: 'rewritten' });
+    const a = store.save({ title: 'Deck', content: 'original' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'rewritten' }, { kind: 'owner' });
     const out = await artifactRestoreTool.handler({ id: a.id, version: 1 }, makeAgent(store));
     expect(out).toContain('Restored');
     expect(store.get(a.id)?.content).toBe('original');
@@ -62,7 +62,7 @@ describe('artifact history/restore tool handlers', () => {
   });
 
   it('artifact_restore: missing version → actionable not-found message', async () => {
-    const a = store.save({ title: 'Deck', content: 'x' });
+    const a = store.save({ title: 'Deck', content: 'x' }, { kind: 'owner' });
     const out = await artifactRestoreTool.handler({ id: a.id, version: 99 }, makeAgent(store));
     expect(out).toContain('not found');
     expect(out).toContain('artifact_history');
@@ -187,7 +187,7 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
     'In your reply, name the new artifact as the one that replaces it.';
 
   it('artifact_save with an id refuses a link at its file, word for word, and writes nothing through it', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
     const file = join(dir, `${a.id}.html`);
     rmSync(file);
     symlinkSync(join(outside, 'target.txt'), file);
@@ -197,7 +197,7 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
   });
 
   it('artifact_save with an id refuses a file with a second name, word for word', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
     const file = join(dir, `${a.id}.html`);
     linkSync(file, join(outside, 'second.html'));
     const message = await artifactSaveTool.handler({ id: a.id, title: 'Deck', content: 'v2' }, makeAgent(store)).then(() => '', (err: Error) => err.message);
@@ -206,8 +206,8 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
   });
 
   it('artifact_restore refuses a link at the artifact\'s file, word for word', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
-    store.save({ id: a.id, title: 'Deck', content: 'v2' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'v2' }, { kind: 'owner' });
     const file = join(dir, `${a.id}.html`);
     rmSync(file);
     symlinkSync(join(outside, 'target.txt'), file);
@@ -217,8 +217,8 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
   });
 
   it('artifact_restore refuses a file with a second name, word for word', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
-    store.save({ id: a.id, title: 'Deck', content: 'v2' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'v2' }, { kind: 'owner' });
     const file = join(dir, `${a.id}.html`);
     linkSync(file, join(outside, 'second.html'));
     const message = await artifactRestoreTool.handler({ id: a.id, version: 1 }, makeAgent(store)).then(() => '', (err: Error) => err.message);
@@ -227,8 +227,8 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
   });
 
   it.each([['a link'], ['a file with a second name']] as const)('artifact_restore says so when the version itself is %s, word for word', async (kind) => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
-    store.save({ id: a.id, title: 'Deck', content: 'v2' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'v2' }, { kind: 'owner' });
     const version = store.versionPathFor(a.id, 1);
     rmSync(version);
     if (kind === 'a link') symlinkSync(join(outside, 'target.txt'), version);
@@ -239,7 +239,7 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
   });
 
   it('control: a version that is missing is still not found', async () => {
-    const a = store.save({ title: 'Deck', content: 'v1' });
+    const a = store.save({ title: 'Deck', content: 'v1' }, { kind: 'owner' });
     const out = await artifactRestoreTool.handler({ id: a.id, version: 7 }, makeAgent(store));
     expect(out).toBe(`Could not restore — artifact ${a.id} or version 7 not found. Use artifact_history to see available versions.`);
   });
@@ -273,7 +273,7 @@ describe('artifact_save says what the store did', () => {
   });
 
   it('an update: updated, word for word', async () => {
-    const a = store.save({ title: 'Notes', content: 'n' });
+    const a = store.save({ title: 'Notes', content: 'n' }, { kind: 'owner' });
     const out = await artifactSaveTool.handler({ id: a.id, title: 'Notes', content: 'm' }, makeAgent(store));
     expect(out.split('\n')[0]).toBe(`Updated artifact "Notes" (id: ${a.id}, v2).`);
   });
@@ -297,8 +297,8 @@ describe('the version path in the restore refusal is one read_file reads', () =>
 
   it('without a workspace and with one', async () => {
     const store = new ArtifactStore(join(dataDir, 'artifacts'));
-    const a = store.save({ title: 'Deck', content: 'first' });
-    store.save({ id: a.id, title: 'Deck', content: 'second' });
+    const a = store.save({ title: 'Deck', content: 'first' }, { kind: 'owner' });
+    store.save({ id: a.id, title: 'Deck', content: 'second' }, { kind: 'owner' });
     const path = store.versionPathFor(a.id, 1);
     const plain = await readFileTool.handler({ path });
     expect(plain).toContain('first');

@@ -10,9 +10,9 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
-import { BulkLedger, BULK_TARGET_TITLE_MAX, isWooProductKey } from './bulk-ledger.js';
+import { BulkLedger, BULK_TARGET_TITLE_MAX, isWooProductKey, isWooVariationKey } from './bulk-ledger.js';
 import { BulkHostBudget, externalClient, mintBulkContract, planExternal, type ExternalClient } from './bulk-external.js';
-import { decodeNameEntities, runBulkPreview, wooProductNameOf, wooProductSlugOf, type BulkPreviewDeps } from './bulk-preview.js';
+import { decodeNameEntities, runBulkPreview, wooProductNameOf, wooProductSlugOf, wooVariationLabelOf, type BulkPreviewDeps } from './bulk-preview.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { createToolContext } from './tool-context.js';
 import { detectSecretInContent } from '../tools/builtin/http.js';
@@ -26,6 +26,7 @@ import { detectSecretInContent } from '../tools/builtin/http.js';
 const HOST = 'shop.example.com';
 const WOO = (id: number): string => `https://${HOST}/wp-json/wc/v3/products/${String(id)}`;
 const OTHER = (id: number): string => `https://${HOST}/products/${String(id)}`;
+const VAR = (pid: number, vid: number): string => `https://${HOST}/wp-json/wc/v3/products/${String(pid)}/variations/${String(vid)}`;
 
 let dir: string;
 let engineDb: EngineDb;
@@ -130,9 +131,21 @@ describe('wooProductsOnly', () => {
     expect(ledger.wooProductsOnly(planRun([{ target: OTHER(12), after: { regular_price: '19.90' } }, { target: WOO(11), after: { regular_price: '19.90' } }]))).toBe(false);
   });
 
-  it('says no for a run with a product\'s variation among its targets, and for a run it does not know', () => {
-    expect(ledger.wooProductsOnly(planRun([{ target: WOO(11), after: { regular_price: '19.90' } }, { target: `https://${HOST}/wp-json/wc/v3/products/11/variations/3`, after: { regular_price: '19.90' } }]))).toBe(false);
+  it('says yes for a run of products and their variations, a variation\'s address with a closing slash too', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: WOO(11), after: { regular_price: '19.90' } }, { target: VAR(11, 3), after: { regular_price: '19.90' } }, { target: `${VAR(11, 4)}/`, after: { regular_price: '19.90' } }]))).toBe(true);
+  });
+
+  it('says yes for a run of variations only', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: VAR(11, 3), after: { regular_price: '19.90' } }, { target: VAR(12, 5), after: { regular_price: '19.90' } }]))).toBe(true);
+  });
+
+  it('says no for a run of products and variations with one other target among them, and for a run it does not know', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: WOO(11), after: { regular_price: '19.90' } }, { target: VAR(11, 3), after: { regular_price: '19.90' } }, { target: OTHER(12), after: { regular_price: '19.90' } }]))).toBe(false);
     expect(ledger.wooProductsOnly('no-such-run')).toBe(false);
+  });
+
+  it('says no for a run of a variation and a category', () => {
+    expect(ledger.wooProductsOnly(planRun([{ target: VAR(11, 3), after: { regular_price: '19.90' } }, { target: `https://${HOST}/wp-json/wc/v3/products/categories/3`, after: { regular_price: '19.90' } }]))).toBe(false);
   });
 
   it('says no where a target key cannot be read, and asks again next time', () => {
@@ -194,6 +207,57 @@ describe('isWooProductKey', () => {
     expect([WOO(11), `https://${HOST}/shop/wp-json/wc/v3/products/7`, `${WOO(11)}/`].map(isWooProductKey)).toEqual([true, true, true]);
     expect([OTHER(11), `https://${HOST}/wp-json/wc/v3/products/categories`, `https://${HOST}/wp-json/wc/v3/products/11/variations/3`, `https://${HOST}/?rest_route=/wc/v3/products/11`, 'not a url'].map(isWooProductKey))
       .toEqual([false, false, false, false, false]);
+  });
+});
+
+describe('isWooVariationKey', () => {
+  it('knows a variation by its address only, under a subfolder and with a closing slash too', () => {
+    expect([VAR(239, 240), `https://${HOST}/shop/wp-json/wc/v3/products/7/variations/8`, `${VAR(239, 240)}/`].map(isWooVariationKey)).toEqual([true, true, true]);
+    expect([WOO(11), `${VAR(239, 240)}/x`, `https://${HOST}/wp-json/wc/v3/products/239/variations`, `https://${HOST}/wp-json/wc/v3/products/239/variations/batch`, `https://${HOST}/?rest_route=/wc/v3/products/239/variations/240`, 'not a url'].map(isWooVariationKey))
+      .toEqual([false, false, false, false, false, false]);
+  });
+});
+
+describe('wooVariationLabelOf', () => {
+  it('labels a variation by its attributes, in the order the store sent them, as name and option joined by commas', () => {
+    expect(wooVariationLabelOf(VAR(239, 240), { id: 240, attributes: [{ id: 1, name: 'Größe', option: 'M' }, { id: 2, name: 'Farbe', option: 'Grün' }] })).toBe('Größe M, Farbe Grün');
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: [{ name: 'Farbe', option: 'Grün' }, { name: 'Größe', option: 'M' }] })).toBe('Farbe Grün, Größe M');
+    expect(wooVariationLabelOf(`${VAR(239, 240)}/`, { attributes: [{ name: 'Maß', option: 'Weiß' }] })).toBe('Maß Weiß');
+  });
+
+  it('leaves out an attribute whose option is missing, blank or not a string, and keeps the others', () => {
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: [{ name: 'Größe', option: '' }, { name: 'Farbe', option: 'Grün' }, { name: 'Muster' }, { name: 'Stoff', option: '  ' }, { name: 'Zahl', option: 3 }, 'Rot', null] })).toBe('Farbe Grün');
+  });
+
+  it('labels an attribute without a name by its option alone', () => {
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: [{ option: 'M' }, { name: ' ', option: 'Grün' }] })).toBe('M, Grün');
+  });
+
+  it('decodes the entities of names and options exactly once, and keeps markup as text', () => {
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: [{ name: 'Gr&ouml;&szlig;e', option: 'S &amp;amp; M' }, { name: 'Farbe', option: '&lt;b&gt;Grün&lt;/b&gt;' }] })).toBe('Größe S &amp; M, Farbe <b>Grün</b>');
+  });
+
+  it('labels nothing for a read without an attribute that has a value, or with attributes that are not a list', () => {
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: [] })).toBeUndefined();
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: [{ name: 'Größe', option: '' }] })).toBeUndefined();
+    expect(wooVariationLabelOf(VAR(239, 240), { name: 'Teekanne' })).toBeUndefined();
+    expect(wooVariationLabelOf(VAR(239, 240), { attributes: { name: 'Größe', option: 'M' } })).toBeUndefined();
+    expect(wooVariationLabelOf(VAR(239, 240), null)).toBeUndefined();
+    expect(wooVariationLabelOf(VAR(239, 240), [{ name: 'Größe', option: 'M' }])).toBeUndefined();
+  });
+
+  it('labels nothing for a product, a category or another address, even with attributes', () => {
+    const read = { name: 'Teekanne', attributes: [{ name: 'Größe', option: 'M' }] };
+    expect(wooVariationLabelOf(WOO(239), read)).toBeUndefined();
+    expect(wooVariationLabelOf(`https://${HOST}/wp-json/wc/v3/products/categories/3`, read)).toBeUndefined();
+    expect(wooVariationLabelOf(OTHER(239), read)).toBeUndefined();
+    expect(wooVariationLabelOf('not a url', read)).toBeUndefined();
+  });
+
+  it('control: a variation gets no product name and no slug', () => {
+    const read = { name: 'Teekanne - Größe M', slug: 'teekanne-m', attributes: [{ name: 'Größe', option: 'M' }] };
+    expect(wooProductNameOf(VAR(239, 240), read)).toBeUndefined();
+    expect(wooProductSlugOf(VAR(239, 240), read)).toBeUndefined();
   });
 });
 
@@ -311,6 +375,45 @@ describe('a WooCommerce bulk target read by the preview', () => {
         ['update', null, undefined],
         ['update', null, undefined],
       ]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('stores a variation\'s attribute label, decoded once, as its title, without a slug, and none for a variation without a valued attribute', async () => {
+    const long = 'x'.repeat(BULK_TARGET_TITLE_MAX + 20);
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/239/variations/240', { id: 240, name: 'Shirt - M, Grün', slug: 'shirt-m', regular_price: '13.00', attributes: [{ id: 1, name: 'Größe', option: 'M' }, { id: 2, name: 'Farbe', option: 'Gr&amp;uuml;n' }] }],
+      ['/wp-json/wc/v3/products/239/variations/241', { id: 241, regular_price: '13.00', attributes: [{ id: 1, name: 'Größe', option: '' }] }],
+      ['/wp-json/wc/v3/products/239/variations/242', { id: 242, regular_price: '13.00', attributes: [{ id: 1, name: 'Größe', option: long }] }],
+    ]);
+    const restore = serve(items);
+    try {
+      const keys = [VAR(239, 240), VAR(239, 241), VAR(239, 242)];
+      const runId = planRun(keys.map((target) => ({ target, after: { regular_price: '14.00' } })));
+      expect((await runBulkPreview(runId, deps(client(keys)))).status).toBe('done');
+      const preview = ledger.getPreview(runId);
+      expect(preview.map((t) => [t.key, t.title, t.handle])).toEqual([
+        [VAR(239, 240), 'Größe M, Farbe Gr&uuml;n', undefined],
+        [VAR(239, 241), undefined, undefined],
+        [VAR(239, 242), `Größe ${long}`.slice(0, BULK_TARGET_TITLE_MAX), undefined],
+      ]);
+      // The label is shown, never written or compared: the before-image holds the written field only.
+      expect(preview[0]!.before).toEqual({ absent: false, value: { regular_price: '13.00' } });
+    } finally {
+      restore();
+    }
+  });
+
+  it('takes a variation\'s label from the store, never from the plan', async () => {
+    const items = new Map<string, Record<string, unknown>>([
+      ['/wp-json/wc/v3/products/239/variations/240', { id: 240, regular_price: '1.00', attributes: [{ name: 'Größe', option: 'M' }] }],
+    ]);
+    const restore = serve(items);
+    try {
+      const runId = planRun([{ target: VAR(239, 240), after: { regular_price: '2.00', name: 'Größe XL' } }]);
+      expect((await runBulkPreview(runId, deps(client([VAR(239, 240)])))).status).toBe('done');
+      expect(ledger.getPreview(runId)[0]!.title).toBe('Größe M');
     } finally {
       restore();
     }

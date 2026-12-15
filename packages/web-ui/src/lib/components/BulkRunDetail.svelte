@@ -27,7 +27,7 @@
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
-	import { bulkProbeTarget, bulkWooProductId, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
+	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
@@ -1066,9 +1066,10 @@
 	// A field is named by the shop's word where its own address is a WooCommerce product's (or the run's
 	// list reads WooCommerce): a row by its target, the probe sentence by the probe, the run's own lists
 	// by the list form, or for a run given its targets one by one by the engine's word that all are products.
-	const runWoo = $derived(run !== null && bulkIsWooRun(run.listForm, undefined, run.wooProductsOnly));
-	const probeWoo = $derived(run !== null && bulkIsWooRun(run.listForm, run.probe?.key));
-	const wooOf = (key: string): boolean => bulkIsWooRun(run?.listForm, key);
+	// Only on an external run: a workspace or data-store key that looks like a shop's address is just a key.
+	const runWoo = $derived(run !== null && bulkIsWooRun(run.targetSystem, run.listForm, undefined, run.wooProductsOnly));
+	const probeWoo = $derived(run !== null && bulkIsWooRun(run.targetSystem, run.listForm, run.probe?.key));
+	const wooOf = (key: string): boolean => bulkIsWooRun(run?.targetSystem ?? '', run?.listForm, key);
 	const approving = $derived(run !== null && run.phase === 'previewed' && run.kind === 'apply');
 	/** Where the page reports the verdicts it shows: a judged run's preview, and the run once approved,
 	 *  whose verdicts no longer change — the probe and the resume past the first run's size read them. */
@@ -1312,9 +1313,12 @@
 {#if ownerActs && run.kind === 'apply' && run.judgeSeen.judged > 0}{#if seenConfirmed(run) || (run.judgeSeen.confirmable === true && run.judgeSeen.seen >= run.judgeSeen.judged)}{#key run.id}<label class="flex gap-2 items-start text-sm" data-testid="bulk-seen-confirm"><input type="checkbox" class="mt-1" checked={seenConfirmed(run)} disabled={seenConfirmed(run) || seenConfirming === run.id} onchange={(e) => void confirmSeen(e.currentTarget)} /><span>{t('bulk.approve.seen_confirm')}</span></label>{/key}{:else if run.judgeSeen.confirmable === true && seenReports}<p class="text-sm text-text-subtle" data-testid="bulk-seen-confirm-pending">{t('bulk.approve.seen_confirm_pending')}</p>{/if}{/if}{#if seenConfirmNote !== null && seenConfirmNote.id === run.id && seenConfirmNote.key === 'failed'}<p class="text-sm" data-testid="bulk-seen-confirm-note">{t('bulk.approve.seen_confirm_failed')}</p>{/if}{/if}{/snippet}
 {#snippet staleSource()}{#if staleUndo && run?.sourceRunId}<p class="text-sm"><button type="button" class={btnPlain} data-testid="bulk-stale-source" onclick={() => onOpen(run!.sourceRunId!)}>{t('bulk.undo.open_source')}</button></p>{/if}{/snippet}
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
-     spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
-     for a Shopify product, else the address in the value box. -->
-{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const room = bulkProbeNameRoom(probeTarget.id, bound)}<span class={probeTarget.id !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if probeTarget.id !== null}&nbsp;<span data-testid="bulk-probe-id">{tf('bulk.target.woo_id', { n: probeTarget.id })}</span>{/if}</span>{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
+     spaces, and a WooCommerce product's id after it, kept on the box's line; a variation's label the same
+     way, with the variation's and its product's id after it (the box holds the store's text alone); without
+     a name „Produkt <Zahl>“ for a Shopify product, else the address in the value box. Of a variation's ids
+     only the first word stays on the box's line, the rest wraps: glued whole, they left the box a few
+     letters wide on a phone. The box never gets narrower than its floor, whatever follows it. -->
+{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const after = bulkProbeNameAfterParts(probeTarget, i18n)}{@const room = bulkProbeNameRoom(after?.glued ?? null, bound && (after === null || after.rest === ''))}<span class={after !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} style:min-width={bulkProbeNameFloor(probeTarget.name)} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if after !== null}&nbsp;{#if after.rest === ''}<span data-testid="bulk-probe-id">{after.glued}</span>{:else}<span data-testid="bulk-probe-id">{after.glued}<span class="whitespace-normal" data-testid="bulk-probe-id-rest">{after.rest}</span></span>{/if}{/if}</span>{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
 <!-- A sentence of the page split at its placeholders: the host boxed, the target's name and the field
      names as the page shows them. Text the page did not write (a target's key) is never searched for
      the host, so it cannot get a box that vouches for part of another name. -->
@@ -1344,8 +1348,10 @@
 <!-- A product target by its title where the store's read answered one (as text, never markup),
      with its admin link below; without a title, the link alone as before. A WooCommerce product has
      no admin link lynox knows: its name stands the same way, with its id below (U-550); without a
-     name, its address. A target that is not exactly a product's address (a variation, a category)
-     keeps its address here, though the probe sentence names it by its title. -->
+     name, its address. A WooCommerce variation stands by its attribute label after lynox's word
+     („Variante: Größe M“), with the variation's and its product's id below; without a label, its
+     address. Any other target that is not exactly a product's address (a category) keeps its
+     address here, though the probe sentence names it by its title. -->
 {#snippet targetTitle(title: string, second: { handle: string } | { number: string } | null = null)}
 	<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 	     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
@@ -1367,12 +1373,17 @@
 {/snippet}
 {#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
-	{@const wooId = name.adminUrl === null ? bulkWooProductId(target.key) : null}
+	{@const wooId = name.adminUrl === null ? bulkWooProductId(run?.targetSystem ?? '', target.key) : null}
+	{@const wooVariation = name.adminUrl === null ? bulkWooVariationIds(run?.targetSystem ?? '', target.key) : null}
 	<!-- A WooCommerce product without a slug is told apart by the id its next line shows already. -->
 	{@const second = target.titleShared !== true ? null : target.handle !== undefined && target.handle !== '' ? { handle: target.handle } : name.number !== null ? { number: name.number } : null}
 	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title, second)}
 		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
+	{:else if wooVariation !== null && target.title !== undefined && target.title.trim() !== ''}
+		<!-- No handle or number beside a label another variation holds too: the line below tells the two apart. -->
+		{@render targetTitle(tf('bulk.target.woo_variation_label', { label: target.title }))}
+		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-variation">{tf('bulk.target.woo_variation_id', { v: wooVariation.variation, p: wooVariation.product })}</span>
 	{:else if name.adminUrl === null && run?.targetSystem === 'data_store' && target.title !== undefined && target.title.trim() !== ''}
 		<!-- A data-store row by its name, a cell of the row its before-image shows; the key it is found by
 		     stays below, small, as the engine compares it. -->

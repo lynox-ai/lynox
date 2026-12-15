@@ -79,8 +79,8 @@ async function planFiles(): Promise<string> {
 }
 
 async function planRows(): Promise<string> {
-  store.createCollection({ name: COLLECTION, scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }] });
-  store.insertRecords({ collection: COLLECTION, records: [{ sku: 'S1', price: 1 }, { sku: 'S2', price: 2 }], stamp: TEST_STAMP });
+  store.createCollection({ name: COLLECTION, scope, uniqueKey: ['sku'], columns: [{ name: 'sku', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
+  store.insertRecords({ collection: COLLECTION, records: [{ sku: 'S1', price: 1 }, { sku: 'S2', price: 2 }], stamp: TEST_STAMP }, { kind: 'owner' });
   writeFileSync(join(ws, 'prices.json'), JSON.stringify([{ target: 'S1', price: 10 }, { target: 'S2', price: 20 }]));
   return runIdOf(await bulkPlanAnswer({ target_system: 'data_store', target_collection: COLLECTION, source_file: 'prices.json' }, agent()));
 }

@@ -54,7 +54,7 @@ afterEach(() => {
 describe('an update', () => {
   it('does not snapshot through a link swapped in after the content file was checked', () => {
     const store = new ArtifactStore(dir);
-    const a = store.save({ title: 't', content: 'first' });
+    const a = store.save({ title: 't', content: 'first' }, { kind: 'owner' });
     const file = join(dir, `${a.id}.html`);
     swap = {
       ino: statSync(file).ino,
@@ -63,7 +63,7 @@ describe('an update', () => {
         symlinkSync(join(outside, 'secret.txt'), file);
       },
     };
-    store.save({ id: a.id, title: 't', content: 'second' });
+    store.save({ id: a.id, title: 't', content: 'second' }, { kind: 'owner' });
     expect(swap).toBeNull(); // the hook ran
     const versions = (() => { try { return readdirSync(join(dir, 'versions')); } catch { return []; } })();
     for (const v of versions) expect(readFileSync(join(dir, 'versions', v), 'utf-8')).not.toContain('SECRET');
@@ -72,9 +72,9 @@ describe('an update', () => {
 
   it('whose write fails after the check leaves the entry as it was', () => {
     const store = new ArtifactStore(dir);
-    const a = store.save({ title: 't', content: 'first' });
+    const a = store.save({ title: 't', content: 'first' }, { kind: 'owner' });
     failWrite = true;
-    expect(() => store.save({ id: a.id, title: 'changed', content: 'second' })).toThrow(/ENOSPC/);
+    expect(() => store.save({ id: a.id, title: 'changed', content: 'second' }, { kind: 'owner' })).toThrow(/ENOSPC/);
     expect(failWrite).toBe(false); // the hook ran
     const meta = new ArtifactStore(dir).list().find(m => m.id === a.id);
     expect(meta?.version).toBe(1);

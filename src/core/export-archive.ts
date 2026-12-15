@@ -299,6 +299,8 @@ async function exportStore(
         : new Set<string>();
       carry = (name) => {
         if (name === DATASTORE_EXPORT.registry) return { decision: null };
+        const why = (DATASTORE_EXPORT.name as Readonly<Record<string, string>>)[name];
+        if (why !== undefined) return { why };
         if (name.startsWith(DATASTORE_EXPORT.tablePrefix) && registered.has(name.slice(DATASTORE_EXPORT.tablePrefix.length))) return { decision: null };
         return null;
       };

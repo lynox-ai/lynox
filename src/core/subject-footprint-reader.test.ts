@@ -64,12 +64,12 @@ describe('SubjectFootprintReader (Foundation Rework v2 — R2b)', () => {
           { name: 'client', type: 'subject', subjectKind: 'organization' },
           { name: 'invoice_date', type: 'date', role: 'occurred_at' },
         ],
-      });
+      }, { kind: 'owner' });
     }
     ds.insertRecords({ collection: 'invoices', records: [
       { label: `${tag}-old`, client: subjectId, invoice_date: '2026-01-10' },
       { label: `${tag}-new`, client: subjectId, invoice_date: '2026-03-15' },
-    ], stamp: TEST_STAMP });
+    ], stamp: TEST_STAMP }, { kind: 'owner' });
 
     // memory (linked via the memory_subjects junction)
     const mem = new MemoryGraphStore(engine);
