@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Reading your connected Shopify store in chat no longer asks for approval
+  each time. A GraphQL query that only reads, sent by you to your store's own
+  API, goes out without a question; anything that could write, and any such
+  request from someone with access to your instance, is still asked.
+
 ### Fixed
 
 - Copying an Allow/Deny question in Firefox keeps the line break after a

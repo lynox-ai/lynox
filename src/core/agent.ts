@@ -5472,6 +5472,17 @@ export class Agent implements IAgent {
     return null;
   }
 
+  /** Whether the owner makes this call and its tool reads it as a read for the owner
+   *  (`ToolEntry.sendIsOwnerRead`). A declaration that throws reads as `false`. */
+  private _sendIsOwnerRead(tc: BetaToolUseBlock, tool: ToolEntry): boolean {
+    if (!isOwnerPrincipal(this.principal) || tool.sendIsOwnerRead === undefined) return false;
+    try {
+      return tool.sendIsOwnerRead(tc.input as never) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** True when this call declares a read outside the instance and no write outside it. False when
    *  either declaration throws on the input. */
   private static _readsOutsideOnly(tool: ToolEntry, input: unknown): boolean {
@@ -5716,7 +5727,9 @@ export class Agent implements IAgent {
     let saveAddress: string | null = null;
     let saving = false;
     try {
-      targets = pass === 'send' && tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      // The owner's call that is a read though it declares send targets (`ToolEntry.sendIsOwnerRead`)
+      // is checked as a read below. Anyone else's keeps its send targets.
+      targets = pass === 'send' && tool.sendTargets !== undefined && !this._sendIsOwnerRead(tc, tool) ? tool.sendTargets(tc.input) : null;
       if (targets === null && writeWhenLatched !== undefined) {
         // Set before the declaration runs: one that throws names a write whose document cannot be read.
         writing = true;

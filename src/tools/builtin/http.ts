@@ -50,6 +50,8 @@ import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
 import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
+import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
+import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
@@ -3363,6 +3365,45 @@ function httpOutwardWrite(input: HttpRequestInput): string | null {
   return named.length > 1 ? named.join('+') : method;
 }
 
+/** The headers a store read may set itself: its media type and what it accepts. */
+const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
+
+/**
+ * Whether a request is a read of a Shopify store through its Admin GraphQL API: a `POST`, since
+ * that API takes reads and mutations alike, whose document runs no mutation. Every condition must
+ * hold, and anything that throws is no read:
+ *  - the URL is exactly the store's GraphQL endpoint at the pinned API version
+ *    (`shopifyGraphqlEndpoint`): no query string, no other path;
+ *  - the method is `POST` as written, and no override names another (header, query, body), so a
+ *    server runs that `POST` and nothing else;
+ *  - the request sets no header but its media type and `accept` (no encoding of the body, which a
+ *    server could read where this check cannot, no re-targeting header);
+ *  - the body is sent as written (`repairStrayCloseTag` leaves it alone);
+ *  - the body reads as one GraphQL request that names no `mutation` or `subscription` anywhere
+ *    (`graphqlWrite`), and its document, read by the grammar, holds only queries and fragments
+ *    (`graphqlDocumentOnlyReads`). Two readings, and a read must pass both.
+ * It says nothing about who sends it or whether the store is connected: the handler and the origin
+ * check each add that.
+ */
+export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
+  try {
+    const endpoint = shopifyGraphqlEndpoint(new URL(input.url).hostname);
+    if (endpoint === null || input.url !== endpoint || input.method !== 'POST') return false;
+    const headers = input.headers ?? {};
+    if (Object.keys(headers).some((name) => !STORE_READ_HEADERS.has(name.toLowerCase()))) return false;
+    if (typeof input.body !== 'string' || repairStrayCloseTag(input.body, headers) !== null) return false;
+    const named = writeMethodsNamed('POST', headers, input.url, input.body);
+    if (effectiveWriteMethod('POST', headers, input.url, input.body) !== 'POST' || named.length !== 1 || named[0] !== 'POST') return false;
+    if (bodyOverrideUnread('POST', headers, input.url, input.body)) return false;
+    const reading = graphqlWrite(headers, input.body);
+    if ('refusal' in reading || reading.mutates) return false;
+    const query = (JSON.parse(input.body) as { query: string }).query;
+    return query.trim() !== '' && graphqlDocumentOnlyReads(query);
+  } catch {
+    return false;
+  }
+}
+
 export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   // The classification itself lives at `undoClassFor`, which the two gates in the handler
   // read as well — see its docblock for why PUT/PATCH are restorable and POST/DELETE are
@@ -3374,7 +3415,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   // through the same origin check (`sendTargetsWhenLatched`). Its headers and body can carry data
   // too, so only a read without them can pass as an address a search listed (`readAddress`).
   sendTargets: (input) => (httpOutwardWrite(input) === null ? null : hostTargets(input.url)),
-  sendTargetsWhenLatched: (input) => (httpOutwardWrite(input) === null ? hostTargets(input.url) : null),
+  sendTargetsWhenLatched: (input) => (httpOutwardWrite(input) === null || shopifyGraphqlRead(input) ? hostTargets(input.url) : null),
+  // The owner's read of a store through GraphQL is a `POST`, so it declares a send target above;
+  // for the owner it is checked as the read it is (`shopifyGraphqlRead`, `sendTargetsWhenLatched`).
+  sendIsOwnerRead: (input) => shopifyGraphqlRead(input),
   // Only a read reaches this (a write declares its own `sendTargets`), with or without headers.
   readCarriesAddress: (input) => carriesAddress(input.url),
   readAddress: (input) => (httpOutwardWrite(input) === null && Object.keys(input.headers ?? {}).length === 0 && (input.body ?? '') === '' ? input.url : null),
@@ -4019,7 +4063,14 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const headersShown = (sent: Readonly<Record<string, string>>) =>
       headersForQuestion(sent, mask, (name, value) => headerShowing(name, value, attachedAuthSlot));
     // Only a write that goes to the question has headers to show; a read or a granted write none.
-    const asksForWrite = isWriteMethod(gatedMethod) && !contractGrantsWrite;
+    // The owner's read of the connected store through GraphQL (`shopifyGraphqlRead`) is a `POST`
+    // but writes nothing, so it is not asked. Only the owner's, and only on a store connected
+    // through the Shopify provider: a mandate's is asked as before, and a store host nobody
+    // connected is asked as any write.
+    const ownerStoreRead = isOwnerPrincipal(agent.principal)
+      && presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')
+      && shopifyGraphqlRead(input);
+    const asksForWrite = isWriteMethod(gatedMethod) && !contractGrantsWrite && !ownerStoreRead;
     const askedHeaders = asksForWrite ? headersShown(headers) : { lines: [], names: [], keyed: [] };
     // The write the question shows: the key of its approval, of the answer parallel calls share,
     // and of a redirect hop the approval still covers.
@@ -4341,7 +4392,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // header holding a stored secret). A covered hop sends the write again, so the redirect loop
       // follows one such hop per call at most (`fetchWithValidatedRedirects`).
       const askedUrl = new URL(input.url);
-      const redirectGuard = (contractGrantsWrite && contract !== undefined)
+      // A store read that was not asked follows no redirect: a 307 or 308 would send its `POST` and
+      // body on to a target no read was decided for. Refused as a hop that needs its own question.
+      const redirectGuard = ownerStoreRead
+        ? (): 'consent' => 'consent'
+        : (contractGrantsWrite && contract !== undefined)
         ? (nextUrl: string, redirectMethod: string): boolean => {
             // The hop's own method, with the override forms its target may carry: a
             // `?_method=` in a Location raises it like one in the request. The body rides along
