@@ -17,6 +17,9 @@
 
 	let { head, lines, tooLow = $bindable(false) }: Props = $props();
 
+	/** Ends a line of the field that is not the last, so a copy keeps the break (see the markup). */
+	const LINE_END = '\n';
+
 	let field = $state<HTMLElement | null>(null);
 	let fade = $state<HTMLElement | null>(null);
 	/** Lines of the value not wholly in view below the field's edge. */
@@ -109,7 +112,7 @@
 		<div data-prompt-head class="shrink-0 [white-space:break-spaces] [overflow-wrap:anywhere]">{#each boxedTails(head) as b, i (i)}{@render part(b)}{/each}</div>
 	{/if}
 	<div class="relative flex min-h-0 flex-1 flex-col">
-		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line class="block">{#if line.length === 0}<br />{:else}{#each boxedTails(line) as b, j (j)}{@render part(b)}{/each}{#if i < lines.length - 1}{'\n'}{/if}{/if}</span>{/each}</pre>
+		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line class="block">{#if line.length === 0}<br />{:else}{#each boxedTails(line) as b, j (j)}{@render part(b)}{/each}{#if i < lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</pre>
 		{#if below > 0}
 			<div data-prompt-fade bind:this={fade} class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
 		{/if}
