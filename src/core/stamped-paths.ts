@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getLynoxDir } from './config.js';
 
 /**
@@ -15,6 +15,15 @@ import { getLynoxDir } from './config.js';
  * (`StampGate.isolated`), without which no stamped data is kept.
  */
 export const STAMPED_DIRS = ['artifacts-contained'] as const;
+
+/**
+ * The directory of the stamped reports beside `cleanDir` (`<data>/artifacts-contained` by default).
+ * One derivation for the artifact store and for whoever must find that directory while no store is
+ * open (the erasure of a connection).
+ */
+export function stampedArtifactsDir(cleanDir: string = join(getLynoxDir(), 'artifacts')): string {
+  return join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
+}
 
 /** A text as names are compared: compatibility forms joined (NFKC), then lower case. */
 const fold = (text: string): string => text.normalize('NFKC').toLowerCase();

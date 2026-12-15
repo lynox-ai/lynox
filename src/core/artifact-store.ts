@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, unlinkSync, existsSync, readdirSync, type Stats } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { getLynoxDir } from './config.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
   closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, rmdirAt, statEntry, unlinkAt, walk, writeFileAt,
@@ -919,7 +920,7 @@ export class ArtifactStore {
     // A file put in the first directory under an id the stamped root holds is never taken in as a
     // clean report: the id stays the stamped report's, and an erasure of it reaches no clean notes.
     this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true, notAdopted: (id) => this.contained?.holds(id) ?? false });
-    this.containedDir = opts.containedDir ?? join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
+    this.containedDir = opts.containedDir ?? stampedArtifactsDir(cleanDir);
     // Made with the first stamped report, not before.
     if (existsSync(this.containedDir)) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
   }

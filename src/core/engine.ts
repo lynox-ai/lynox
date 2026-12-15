@@ -157,6 +157,7 @@ import {
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
@@ -3349,7 +3350,7 @@ export class Engine {
       this._containedSinks.register(datastoreStampedSink(() => this._dataStore, () => join(getLynoxDir(), 'datastore.db')));
       // Reports a contained chat saved, with their versions and the notes of which run saved them.
       this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory, {
-        stampedDir: () => join(getLynoxDir(), 'artifacts-contained'),
+        stampedDir: () => stampedArtifactsDir(),
         historyDb: () => join(getLynoxDir(), 'history.db'),
       }));
     }
