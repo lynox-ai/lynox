@@ -3384,8 +3384,8 @@ const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
  *    (`graphqlDocumentOnlyReads`). Two readings, and a read must pass both.
  * It says nothing about who sends it or whether the store is connected. The origin check adds the
  * owner (`sendIsOwnerRead`); the handler adds the owner and a store connected through the Shopify
- * provider, so a read of a store nobody connected skips the send-origin question but is still asked
- * as a write before it goes out.
+ * provider, so a read of a store nobody connected skips the send-origin question but is refused
+ * before any question goes out.
  */
 export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
   try {
@@ -4068,7 +4068,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // The owner's read of the connected store through GraphQL (`shopifyGraphqlRead`) is a `POST`
     // but writes nothing, so it is not asked. Only the owner's, and only on a store connected
     // through the Shopify provider: a mandate's is asked as before, and a store host nobody
-    // connected is asked as any write.
+    // connected is refused before any question.
     const ownerStoreRead = isOwnerPrincipal(agent.principal)
       && presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')
       && shopifyGraphqlRead(input);
