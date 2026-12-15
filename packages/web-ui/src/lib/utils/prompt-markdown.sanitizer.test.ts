@@ -46,16 +46,28 @@ vi.mock('dompurify', () => ({
 		// Besides eating what `sanitizerEats` names, it applies the tag allowlist the way DOMPurify does
 		// in the browser: a tag outside `ALLOWED_TAGS` goes, its text stays. Without that a box that
 		// layer 2 strips in the browser stayed in the result here, and its tests passed.
-		sanitize: (html: string, config?: { ALLOWED_TAGS?: string[] }): string => {
+		// It also drops every attribute outside `ALLOWED_ATTR` (and every `data-*` one when
+		// `ALLOW_DATA_ATTR` is false), so widening the tag list to carry a box through still loses the
+		// box's `class`, `dir` and mark here as it does in the browser.
+		sanitize: (html: string, config?: { ALLOWED_TAGS?: string[]; ALLOWED_ATTR?: string[]; ALLOW_DATA_ATTR?: boolean }): string => {
 			const eaten = html.replace(sanitizerEats, '');
 			const allowed = config?.ALLOWED_TAGS;
 			if (allowed === undefined) return eaten;
-			return eaten.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>/g, (tag, name: string) => (allowed.includes(name.toLowerCase()) ? tag : ''));
+			const attrs = config?.ALLOWED_ATTR ?? [];
+			const dataOk = config?.ALLOW_DATA_ATTR !== false;
+			return eaten.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (_tag, slash: string, name: string, rest: string) => {
+				if (!allowed.includes(name.toLowerCase())) return '';
+				const kept = [...rest.matchAll(/\s([a-zA-Z-]+)(="[^"]*")?/g)]
+					.filter((m) => attrs.includes((m[1] ?? '').toLowerCase()) || (dataOk && (m[1] ?? '').startsWith('data-')))
+					.map((m) => m[0])
+					.join('');
+				return `<${slash}${name}${kept}>`;
+			});
 		},
 	},
 }));
 
-const { renderPromptSegments, VALUE_SLOT } = await import('./prompt-markdown.js');
+const { renderPromptSegments, VALUE_SLOT, PROMPT_EMITTED_TAGS, PROMPT_ALLOWED_ATTR } = await import('./prompt-markdown.js');
 const { VALUE_BOX_CLASS } = await import('./value-box.js');
 /** The opening tag of a value's box, as the segments path writes it. */
 const BOX_OPEN = `<bdi data-foreign-value dir="ltr" class="${VALUE_BOX_CLASS}">`;
@@ -172,6 +184,15 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		// The frame stays outside the box on both sides.
 		expect(out.slice(0, out.indexOf(BOX_OPEN))).toContain('Send to ');
 		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
+	});
+
+	it('keeps the box out of layer 2 even if its tags were allowed there', () => {
+		// The tempting wrong fix: put `bdi`/`span` on the allowlist and send the box through layer 2
+		// again. The browser would still drop its `class`, `dir` and `data-foreign-value`.
+		expect(PROMPT_EMITTED_TAGS).not.toContain('bdi');
+		expect(PROMPT_EMITTED_TAGS).not.toContain('span');
+		expect(PROMPT_ALLOWED_ATTR).not.toContain('class');
+		expect(PROMPT_ALLOWED_ATTR).not.toContain('dir');
 	});
 
 	it('escapes the frame text around a boxed value', () => {

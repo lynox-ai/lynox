@@ -508,10 +508,11 @@ function plainTextPrompt(segments: readonly RenderablePromptSegment[]): string {
 	const body = segments
 		.map((s) => {
 			const text = s.text.split(VALUE_SLOT).join('');
-			// Layer 2 runs on the text only, as on the segments path, where the boxes go in AFTER it: its
-			// allowlist carries neither `bdi` nor `span` nor `class`, so a box passed through it would be
-			// stripped in the browser and the value would stand bare in the `<pre>`. The box is built from
-			// our own literals around escaped text (`boxedPieces`), so it needs no sanitizer of its own.
+			// The boxes go in AFTER layer 2, as on the segments path: its allowlist carries neither `bdi`
+			// nor `span` nor `class`, so a box passed through it would be stripped in the browser and the
+			// value would stand bare in the `<pre>`. The box is built from our own literals around escaped
+			// text (`boxedPieces`). The barrier for frame text is `escapeHtml`: on escaped text, which holds
+			// no `<`, the layer-2 call returns its input unchanged.
 			return s.kind === 'value' && !lone ? VALUE_BOX_OPEN + boxedPieces(text, false) + VALUE_BOX_CLOSE : sanitizePromptHtml(escapeHtml(text));
 		})
 		.join('');
