@@ -12,7 +12,7 @@ import {
 	bulkKeyParts, BULK_KEY_PARTS_MAX, bulkHostGlued, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST,
 	bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText,
 } from './bulk-runs.js';
-import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
+import { bulkFieldNameParts, bulkVisibleName, bulkWooVariationIds, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause, bulkFieldSourceCheck, bulkOutlierSpreadParts } from './bulk-runs.js';
 import type { BulkTarget } from './bulk-runs.js';
 import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
@@ -281,7 +281,10 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkIsWooRun(null, P(11))).toBe(true);
 		expect(bulkIsWooRun(undefined, 'https://shop.example.com/sub/wp-json/wc/v3/products/12/')).toBe(true);
 		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/products/categories/3')).toBe(false);
-		expect(bulkIsWooRun(null, P(11) + '/variations/3')).toBe(false);
+		// A product's variation carries its product's field names.
+		expect(bulkIsWooRun(null, P(11) + '/variations/3')).toBe(true);
+		expect(bulkIsWooRun(null, P(11) + '/variations/3/')).toBe(true);
+		expect(bulkIsWooRun(null, P(11) + '/variations')).toBe(false);
 		expect(bulkIsWooRun('shopify', 'gid://shopify/Product/1')).toBe(false);
 		expect(bulkIsWooRun(null, undefined)).toBe(false);
 		expect(bulkIsWooRun(null, 'not a url')).toBe(false);
@@ -291,6 +294,16 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkIsWooRun(null, undefined, undefined)).toBe(false);
 		// An address still decides on its own.
 		expect(bulkIsWooRun(null, 'https://shop.example.com/wp-json/wc/v3/orders/7', true)).toBe(false);
+	});
+
+	it('reads a WooCommerce variation\'s ids from its address only, without leading zeros', () => {
+		const H = 'https://shop.example.com';
+		expect(bulkWooVariationIds(`${H}/wp-json/wc/v3/products/239/variations/240`)).toEqual({ product: '239', variation: '240' });
+		expect(bulkWooVariationIds(`${H}/shop/wp-json/wc/v3/products/0239/variations/0240/`)).toEqual({ product: '239', variation: '240' });
+		expect(bulkWooVariationIds(`${H}/wp-json/wc/v3/products/0/variations/00`)).toEqual({ product: '0', variation: '0' });
+		for (const key of [`${H}/wp-json/wc/v3/products/239`, `${H}/wp-json/wc/v3/products/239/variations`, `${H}/wp-json/wc/v3/products/239/variations/batch`, `${H}/wp-json/wc/v3/products/239/variations/240/x`, `${H}/?rest_route=/wc/v3/products/239/variations/240`, 'not a url']) {
+			expect(bulkWooVariationIds(key), key).toBeNull();
+		}
 	});
 
 	it('reads a price of a WooCommerce product as an amount, never by the field\'s name alone', () => {

@@ -27,7 +27,7 @@
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
-	import { bulkProbeTarget, bulkWooProductId, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
+	import { bulkProbeTarget, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
@@ -1314,7 +1314,7 @@
 <!-- The probe's target in its sentence (U-550): the store's name in the value box, wrapping only at its
      spaces, and a WooCommerce product's id after it, kept on the box's line; without a name „Produkt <Zahl>“
      for a Shopify product, else the address in the value box. -->
-{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const room = bulkProbeNameRoom(probeTarget.id, bound)}<span class={probeTarget.id !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if probeTarget.id !== null}&nbsp;<span data-testid="bulk-probe-id">{tf('bulk.target.woo_id', { n: probeTarget.id })}</span>{/if}</span>{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
+{#snippet probeTargetText(bound: boolean)}{#if probeTarget !== null}{#if probeTarget.kind === 'name'}{@const room = bulkProbeNameRoom(probeTarget.id, bound)}{probeTarget.lead ?? ''}<span class={probeTarget.id !== null || bound ? 'whitespace-nowrap' : ''}><bdi data-foreign-value class="{BULK_HOST_BOX} inline-block whitespace-normal max-w-full" style:max-width={room} data-testid="bulk-probe-name">{#each bulkNameWords(probeTarget.name) as piece, i (i)}{@const word = piece.trimEnd()}{#if word !== ''}<span class="inline-block max-w-full break-all">{word}</span>{/if}{piece.slice(word.length)}{/each}</bdi>{#if probeTarget.id !== null}&nbsp;<span data-testid="bulk-probe-id">{tf('bulk.target.woo_id', { n: probeTarget.id })}</span>{/if}</span>{:else if probeTarget.kind === 'product'}{probeTarget.text}{:else}<BulkHost value={probeTarget.key} testid="bulk-probe-key" {bound} ordered />{/if}{/if}{/snippet}
 <!-- A sentence of the page split at its placeholders: the host boxed, the target's name and the field
      names as the page shows them. Text the page did not write (a target's key) is never searched for
      the host, so it cannot get a box that vouches for part of another name. -->
@@ -1344,8 +1344,10 @@
 <!-- A product target by its title where the store's read answered one (as text, never markup),
      with its admin link below; without a title, the link alone as before. A WooCommerce product has
      no admin link lynox knows: its name stands the same way, with its id below (U-550); without a
-     name, its address. A target that is not exactly a product's address (a variation, a category)
-     keeps its address here, though the probe sentence names it by its title. -->
+     name, its address. A WooCommerce variation stands by its attribute label after lynox's word
+     („Variante: Größe M“), with the variation's and its product's id below; without a label, its
+     address. Any other target that is not exactly a product's address (a category) keeps its
+     address here, though the probe sentence names it by its title. -->
 {#snippet targetTitle(title: string, second: { handle: string } | { number: string } | null = null)}
 	<!-- The name is one box (U-387, as WholeValue): it moves to the next line whole while it fits on one.
 	     Only a longer name breaks inside, after a space, a slash, a dot or an underscore, never at a hyphen;
@@ -1368,11 +1370,16 @@
 {#snippet targetName(target: { key: string; title?: string | undefined; titleShared?: true | undefined; handle?: string | undefined })}
 	{@const name = bulkTargetName(run?.targetSystem ?? '', target)}
 	{@const wooId = name.adminUrl === null ? bulkWooProductId(target.key) : null}
+	{@const wooVariation = name.adminUrl === null ? bulkWooVariationIds(target.key) : null}
 	<!-- A WooCommerce product without a slug is told apart by the id its next line shows already. -->
 	{@const second = target.titleShared !== true ? null : target.handle !== undefined && target.handle !== '' ? { handle: target.handle } : name.number !== null ? { number: name.number } : null}
 	{#if wooId !== null && target.title !== undefined && target.title.trim() !== ''}
 		{@render targetTitle(target.title, second)}
 		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-id">{tf('bulk.target.woo_id', { n: wooId })}</span>
+	{:else if wooVariation !== null && target.title !== undefined && target.title.trim() !== ''}
+		<!-- No handle or number beside a label another variation holds too: the line below tells the two apart. -->
+		{@render targetTitle(tf('bulk.target.woo_variation_label', { label: target.title }))}
+		<span class="block text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-target-woo-variation">{tf('bulk.target.woo_variation_id', { v: wooVariation.variation, p: wooVariation.product })}</span>
 	{:else if name.adminUrl === null && run?.targetSystem === 'data_store' && target.title !== undefined && target.title.trim() !== ''}
 		<!-- A data-store row by its name, a cell of the row its before-image shows; the key it is found by
 		     stays below, small, as the engine compares it. -->

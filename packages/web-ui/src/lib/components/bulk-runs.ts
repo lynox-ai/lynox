@@ -1527,17 +1527,37 @@ export function bulkWooProductId(key: string): string | null {
 	return WOO_PRODUCT_ID.exec(path)?.[1]?.replace(/^0+(?=\d)/, '') ?? null;
 }
 
+/** A WooCommerce product variation's ids, read from its address only when the address is exactly a
+ *  variation (`…/wp-json/wc/v3/products/<id>/variations/<id>`, a closing slash allowed), each without
+ *  its leading zeros as {@link bulkWooProductId} reads a product's; null for anything else. */
+const WOO_VARIATION_IDS = /\/wp-json\/wc\/v3\/products\/(\d+)\/variations\/(\d+)\/?$/;
+export function bulkWooVariationIds(key: string): { product: string; variation: string } | null {
+	let path: string;
+	try { path = new URL(key).pathname; } catch { return null; }
+	const m = WOO_VARIATION_IDS.exec(path);
+	if (m === null) return null;
+	return { product: m[1]!.replace(/^0+(?=\d)/, ''), variation: m[2]!.replace(/^0+(?=\d)/, '') };
+}
+
 /** The probe's target as its sentence names it (U-550): by the title the store's read answered, in
  *  the value box, with a WooCommerce product's id after it when its address gives one; without a
  *  title, „Produkt <Zahl>“ for a Shopify product (lynox's own word, the admin link is below), else
- *  the address in the value box. Every text is made visible (control and bidi characters shown). */
+ *  the address in the value box. A WooCommerce variation's title is its attribute label: the box holds
+ *  the label alone, the store's text, and lynox's word before it („Variante: “, `lead`) stands outside
+ *  the box, as the target list's line reads. Every text is made visible (control and bidi characters shown). */
 export type BulkProbeTarget =
-	| { kind: 'name'; name: string; id: string | null }
+	| { kind: 'name'; name: string; id: string | null; lead?: string | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
-export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): BulkProbeTarget {
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 't' | 'tf'>): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
 	if (target.title !== undefined && target.title.trim() !== '') {
+		if (name.adminUrl === null && bulkWooVariationIds(target.key) !== null) {
+			// The words of the label's template before its value: the template ends with the value.
+			const template = i18n.t('bulk.target.woo_variation_label');
+			const at = template.indexOf('{label}');
+			return { kind: 'name', name: bulkVisibleText(target.title), id: null, lead: at > 0 ? template.slice(0, at) : '' };
+		}
 		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(target.key) : null };
 	}
 	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
@@ -1588,15 +1608,15 @@ const WOOCOMMERCE_FIELD_KEYS: Readonly<Record<string, string>> = {
 };
 
 /** Whether a field belongs to a WooCommerce product, decided for each address on its own: the address
- *  is exactly a product's. A run that writes a product and a category labels the product's fields and
+ *  is exactly a product's or a product variation's (a variation's fields carry its product's names). A run that writes a product and a category labels the product's fields and
  *  keeps the category's raw, and nothing the page has loaded changes how a field already shown reads.
  *  Without an address (the lists of the run's fields as a whole: the rule's fields, its context) the
  *  run's list form says so, or for a run given its targets one by one the engine's word that every
- *  target it stores is a product (`productsOnly`), all or none. Never the targets a page has loaded:
+ *  target it stores is a product or a variation (`productsOnly`), all or none. Never the targets a page has loaded:
  *  no list without an address may depend on them. WooCommerce runs on the shop's own host, so the
  *  host cannot tell. */
 export function bulkIsWooRun(listForm: string | null | undefined, key: string | undefined, productsOnly: boolean | undefined = false): boolean {
-	return key !== undefined ? bulkWooProductId(key) !== null : listForm === 'woocommerce' || productsOnly === true;
+	return key !== undefined ? bulkWooProductId(key) !== null || bulkWooVariationIds(key) !== null : listForm === 'woocommerce' || productsOnly === true;
 }
 
 /** The WooCommerce fields that hold a price: the shop keeps them as text, and the owner reads an amount. */
