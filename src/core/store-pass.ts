@@ -15,7 +15,7 @@
  *  - for a credential pass, the path has the shape of an Admin API call
  *    ({@link credentialPathRefusal}) and stays out of the store's OAuth endpoints;
  *  - for a credential pass, the request names no access token: not in a path segment, not in
- *    the query, not in the body, which is JSON sent as it is ({@link namesAccessToken});
+ *    the query, not in the body, which is JSON sent as it is ({@link accessTokenReading});
  *  - no header re-targets the request (`Host`, `X-Original-URL`, `X-Forwarded-*`, …), on a
  *    read as on a write;
  *  - exactly one header of the credential set is sent, it is the pass's header, and its
@@ -87,6 +87,12 @@ const ENCODED_REFUSAL = 'the body is sent encoded (Content-Encoding)';
 const CONTENT_TYPE_REFUSAL = 'a request under a store pass sends one Content-Type, application/json';
 const CONTENT_TYPE_SPELLING_REFUSAL = 'a request under a store pass sends its Content-Type under that exact name, Content-Type, and no other spelling of it';
 const NOT_JSON_REFUSAL = 'a request under a store pass sends its body as JSON';
+/**
+ * A text this check cannot read to its end ({@link readLayers}): it says what it cannot read, not
+ * that a token was named, so a model is not told of a token that may not be there.
+ */
+const UNREADABLE_ADDRESS_REFUSAL = 'the address holds escapes this check cannot read to their end (nested too many layers deep, or a block string with a backslash in it)';
+const UNREADABLE_BODY_REFUSAL = 'the body holds escapes this check cannot read to their end (nested too many layers deep, or a block string with a backslash in it)';
 
 /**
  * The refusals of the form a request is sent in, not of what it asks for (ux U-086). A request
@@ -99,61 +105,138 @@ const FORMAT_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The refusals of a text this check cannot read to its end ({@link readLayers}). Sent again with
+ * the text written out, a request goes through every check again, the access-token ones included,
+ * so telling the model how to send it opens nothing (U-709).
+ */
+const UNREADABLE_REFUSALS: ReadonlySet<string> = new Set([UNREADABLE_ADDRESS_REFUSAL, UNREADABLE_BODY_REFUSAL]);
+
+/**
  * The sentence `fetchPinned` puts after a store refusal: how to send it again for a refusal of its
- * form, and not to try another way for every other one.
+ * form or of a text it cannot read, and not to try another way for every other one.
  */
 export function storeRefusalNext(refusal: string): string {
-  return FORMAT_REFUSALS.has(refusal)
-    ? 'Send it again as JSON text with exactly one Content-Type: application/json header, no Content-Encoding, and the full query text instead of a persisted query.'
-    : 'Do not retry it with changed headers or a changed address.';
+  if (FORMAT_REFUSALS.has(refusal)) {
+    return 'Send it again as JSON text with exactly one Content-Type: application/json header, no Content-Encoding, and the full query text instead of a persisted query.';
+  }
+  if (UNREADABLE_REFUSALS.has(refusal)) return 'Send it again with the text written out, without escapes nested in escapes and without block strings.';
+  return 'Do not retry it with changed headers or a changed address.';
 }
 const TOKEN_WORD = /access_?token/i;
 const PERSISTED_WORD = /persistedquery/i;
 /**
- * A `\uXXXX` or `\u{X…}` escape (JSON's and GraphQL's string escapes) with every backslash before
- * it: one left standing would split a word that the escape sits in the middle of. A run of
- * backslashes is matched from its start only, so a long run costs one pass, not one per backslash.
- * GraphQL allows any number of digits in braces (`\u{00000041}`): leading zeros are read past.
+ * One escape of JSON or of a GraphQL string literal: both know the same ones (`\\`, `\"`, `\/`,
+ * `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`), and GraphQL adds `\u{X…}` with any number of digits.
+ * Matched left to right without overlap, as the decoders read them, so an escaped backslash is
+ * taken as a pair before the escape after it: `\\\u0075` is a backslash and a `u`, not one escape.
+ * The last branch takes a backslash before any other character, for the lenient reading.
  */
-const UNICODE_ESCAPE = /(?<!\\)\\+u(?:\{0*([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g;
+const ESCAPE = /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|(["\\/bfnrt])|([\s\S]))/g;
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
 
 /**
- * `text` with every unicode escape resolved, again and again until nothing changes (at most eight
- * rounds). A document nested in a GraphQL string literal (`bulkOperationRunQuery(query: "…")`) is
- * decoded once more by the store, so one round of JSON decoding does not show what it names.
- * Resolving an escape that is really an escaped backslash can eat the letters after it, so the
- * words are looked for in the text as sent as well ({@link namesAccessToken}).
+ * `text` with every escape resolved once, as one decoder (JSON, or a GraphQL string) reads it. The
+ * strict reading leaves a backslash before a character that starts no escape as it stands; the
+ * lenient one drops it and keeps the character, as a decoder may that does not refuse it.
  */
-function resolveEscapes(text: string): string {
-  let current = text;
-  for (let round = 0; round < 8; round++) {
-    const next = current.replace(UNICODE_ESCAPE, (_, braced: string | undefined, plain: string | undefined) => {
-      const code = Number.parseInt(braced ?? plain ?? '', 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
-    });
-    if (next === current) return current;
-    current = next;
+function decodeOnce(text: string, lenient: boolean): string {
+  return text.replace(ESCAPE, (whole, braced: string | undefined, plain: string | undefined, simple: string | undefined, other: string | undefined) => {
+    if (other !== undefined) return lenient ? other : whole;
+    if (simple !== undefined) return SIMPLE_ESCAPES[simple] ?? simple;
+    const code = Number.parseInt(braced ?? plain ?? '', 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
+  });
+}
+
+/** How many times a text is decoded before it counts as unreadable. */
+const DECODE_LAYERS = 16;
+
+/**
+ * Where a later strict decoding can still make a letter: a run of backslashes before a `u` and a
+ * hex digit, a brace or another backslash. No other escape makes one; a `u` without a backslash
+ * run before it can get one only from an escape that is already such a run (`\\u005cu`), and the
+ * character after the `u` can change only through an escape. Without it the layers ahead hold no
+ * new word, so a long run of plain backslashes, or a path like `C:\\users`, is read in one layer,
+ * not in one layer per halving. The run is matched from its start only, so a long one costs one pass.
+ */
+const LETTER_MAKER = /(?<!\\)\\+u[0-9a-fA-F{\\]/;
+/**
+ * The same for the lenient reading, which also joins the letters on both sides of a dropped
+ * backslash: a run of backslashes before a letter or an underscore. A run before anything else
+ * leaves a character that is in no word between them.
+ */
+const LENIENT_LETTER_MAKER = /(?<!\\)\\+[A-Za-z_]/;
+
+/** What the layers of a text show: a word they name, a text that cannot be read to its end, or neither. */
+export type LayerReading = 'names' | 'unreadable' | 'clear';
+
+/** One reading of `text`, strict or lenient, layer by layer ({@link readLayers}). */
+function readChain(text: string, word: RegExp, lenient: boolean): LayerReading {
+  const maker = lenient ? LENIENT_LETTER_MAKER : LETTER_MAKER;
+  let layer = text;
+  let unreadable = false;
+  for (let depth = 0; depth <= DECODE_LAYERS; depth++) {
+    if (word.test(layer)) return 'names';
+    if (layer.includes('"""') && layer.includes('\\')) unreadable = true;
+    if (!maker.test(layer)) return unreadable ? 'unreadable' : 'clear';
+    const next = decodeOnce(layer, lenient);
+    if (next === layer) return unreadable ? 'unreadable' : 'clear';
+    layer = next;
   }
-  return current;
+  return 'unreadable';
 }
 
 /**
- * Whether `text` names an access token (`accessToken`, `access_token`, any case), with its escapes
- * resolved and as sent. A GraphQL field name has no escapes, and an alias or a fragment carries it
+ * Whether `text` names `word` in any of its layers: as sent, then decoded again and again as the
+ * store's decoders do (JSON first, then a GraphQL string literal a document is passed on in, then
+ * any literal inside that), until no decoding can make a letter or nothing changes. It is read
+ * twice: strictly, and leniently, as a decoder would read it that drops a backslash before a
+ * character that starts no escape. A word in either reading counts. A text is unreadable when its
+ * layers do not settle within {@link DECODE_LAYERS}, or when a layer holds a block string (`"""`)
+ * and a backslash: the store does not decode inside a block string, so its layers could differ
+ * from the ones read here.
+ */
+function readLayers(text: string, word: RegExp): LayerReading {
+  const strict = readChain(text, word, false);
+  if (strict === 'names') return 'names';
+  const lenient = readChain(text, word, true);
+  if (lenient === 'names') return 'names';
+  return strict === 'unreadable' || lenient === 'unreadable' ? 'unreadable' : 'clear';
+}
+
+/**
+ * What a text shows of an access token (`accessToken`, `access_token`, any case) in its layers
+ * ({@link readLayers}). A GraphQL field name has no escapes, and an alias or a fragment carries it
  * as written, so a document that selects a token field names it here. The response is not read:
  * a token the store returns under another name is not seen.
  */
-export function namesAccessToken(text: string): boolean {
-  return TOKEN_WORD.test(text) || TOKEN_WORD.test(resolveEscapes(text));
+function accessTokenReading(text: string): LayerReading {
+  return readLayers(text, TOKEN_WORD);
+}
+
+/** What a text shows of a persisted query in its layers: a document the store runs without its being sent. */
+function persistedReading(text: string): LayerReading {
+  return readLayers(text, PERSISTED_WORD);
 }
 
 /**
- * Whether `text`, its escapes resolved, asks for a persisted query: a document the store runs
- * without its being sent. Unlike `access`, the word starts with a letter that is no hex digit, so
- * resolving an escape cannot eat its first letters.
+ * The Admin API mutations that write or remove a translation or a market localization: the known
+ * writers under the `write_translations` scope (shopify.dev, API 2026-10: translationsRegister,
+ * translationsRemove, marketLocalizationsRegister, marketLocalizationsRemove), and any longer name
+ * that starts with one of them. Matched anywhere, also inside a longer word: a name the store does
+ * not know only makes the request fail there, while a boundary could be dodged by an escape in
+ * front of the name (`\n` in a string literal is no letter to JSON but is one before the name here).
  */
-function asksPersisted(text: string): boolean {
-  return PERSISTED_WORD.test(resolveEscapes(text));
+const TRANSLATION_WRITE_WORD = /(?:translations|marketLocalizations)(?:Register|Remove)/i;
+
+/**
+ * What a GraphQL request body to a store shows of a translation writer
+ * ({@link TRANSLATION_WRITE_WORD}) in its layers ({@link readLayers}), keys and variables
+ * included. A mutation passed on as a string (`bulkOperationRunMutation(mutation: "…")`) is a
+ * layer of its own.
+ */
+export function translationWriteReading(body: string): LayerReading {
+  return readLayers(body, TRANSLATION_WRITE_WORD);
 }
 
 /** The `Content-Type` values a credential request may send, as `http.ts` lets a connected write send them. */
@@ -178,8 +261,11 @@ const asciiTrim = (value: string): string => value.replace(/^[ \t]+|[ \t]+$/g, '
 function credentialRequestRefusal(url: URL, headers: Record<string, string>): string | null {
   if (url.search !== '') {
     const pieces = [...url.searchParams].flat();
-    if (pieces.some(namesAccessToken)) return 'the address names an access token: ' + ACCESS_TOKEN_REFUSAL + TELL_NO_TOKENS;
-    if (pieces.some(asksPersisted)) return PERSISTED_ADDRESS_REFUSAL;
+    const tokens = pieces.map(accessTokenReading);
+    if (tokens.includes('names')) return 'the address names an access token: ' + ACCESS_TOKEN_REFUSAL + TELL_NO_TOKENS;
+    const persisted = pieces.map(persistedReading);
+    if (persisted.includes('names')) return PERSISTED_ADDRESS_REFUSAL;
+    if (tokens.includes('unreadable') || persisted.includes('unreadable')) return UNREADABLE_ADDRESS_REFUSAL;
   }
   for (const [name, value] of Object.entries(headers)) {
     if (readsAsContentEncoding(name) && value.trim().toLowerCase() !== 'identity') return ENCODED_REFUSAL;
@@ -335,8 +421,11 @@ export function storePassBodyRefusal(pass: StorePass, body: Buffer | undefined, 
     } catch {
       return NOT_JSON_REFUSAL;
     }
-    if (namesAccessToken(text)) return BODY_TOKEN_REFUSAL;
-    if (asksPersisted(text)) return PERSISTED_BODY_REFUSAL;
+    const token = accessTokenReading(text);
+    if (token === 'names') return BODY_TOKEN_REFUSAL;
+    const persisted = persistedReading(text);
+    if (persisted === 'names') return PERSISTED_BODY_REFUSAL;
+    if (token === 'unreadable' || persisted === 'unreadable') return UNREADABLE_BODY_REFUSAL;
     return null;
   }
   if (spent.has(pass)) return 'an exchange pass sends one request, and it has sent it';

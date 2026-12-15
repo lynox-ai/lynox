@@ -28,7 +28,7 @@ import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS } from './http.js';
+import { httpRequestTool, detectSecretInContent, egressSecretRefusal, mailSecretRefusal, MAX_REQUESTS_PER_SESSION, httpTimeoutMessage, httpStoppedMessage, isWriteMethod, undoClassFor, HTTP_RATE_UNCOUNTED, OVERRIDE_REDIRECT_REFUSAL, HTTP_WALL_GRACE_MS, SHOPIFY_TRANSLATION_WRITE_REFUSAL, SHOPIFY_UNREADABLE_WRITE_REFUSAL } from './http.js';
 import { applyHttpRateLimits, createToolContext, applyNetworkPolicy } from '../../core/tool-context.js';
 import type { ToolCallCountProvider, ToolContext } from '../../core/tool-context.js';
 import type { LynoxUserConfig, SessionCounters } from '../../types/index.js';
@@ -10179,6 +10179,99 @@ describe('write approvals for the write the question showed (270)', () => {
     const GQL = 'https://h.example/graphql';
     const JSON_CT = { 'Content-Type': 'application/json' };
     const doc = (query: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ query, ...extra });
+
+    describe('a Shopify translation write is never sent from here', () => {
+      const STORE_GQL = 'https://acme.myshopify.com/admin/api/2026-10/graphql.json';
+      const REGISTER = 'translationsRegister(resourceId: "gid://shopify/Product/1", translations: [{ locale: "fr", key: "title", value: "Titre", translatableContentDigest: "d" }]) { userErrors { message } }';
+
+      const RUN = (mutation: string): string => `mutation { bulkOperationRunMutation(mutation: "${mutation}", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`;
+      // Each decoding turns one link into a backslash that starts the next escape: more links than
+      // the layers the check decodes (16) leave an escape standing.
+      const UNSETTLED = '\\u005C' + 'u005C'.repeat(30) + 'u0041';
+
+      it.each([
+        ['an alias in front of the field', doc(`mutation { a: ${REGISTER} }`)],
+        ['the remove field', doc('mutation { translationsRemove(resourceId: "gid://shopify/Product/1", translationKeys: ["title"], locales: ["fr"]) { userErrors { message } } }')],
+        ['the market localization register field', doc('mutation { marketLocalizationsRegister(resourceId: "x", marketLocalizations: []) { userErrors { message } } }')],
+        ['the market localization remove field', doc('mutation { marketLocalizationsRemove(resourceId: "x", marketLocalizationKeys: ["title"], marketIds: ["m"]) { userErrors { message } } }')],
+        ['a fragment on the mutation type', doc(`mutation M { ...F } fragment F on Mutation { ${REGISTER} }`)],
+        ['a second operation picked by operationName', doc(`query A { shop { name } } mutation B { ${REGISTER} }`, { operationName: 'B' })],
+        ['the field name written with a JSON escape', `{"query":"mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }"}`],
+        ['the field name in other letter case', doc('mutation { TranslationsRemove(resourceId: "x") { userErrors { message } } }')],
+        ['a mutation passed on in the variables', doc('mutation Run($m: String!) { bulkOperationRunMutation(mutation: $m, stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }', { variables: { m: `mutation call { ${REGISTER} }` } })],
+        ['a mutation passed on with a GraphQL escape in its string', doc(RUN('mutation { \\u0074ranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['a mutation passed on with a braced escape in its string', doc(RUN('mutation { \\u{0074}ranslationsRemove(resourceId: \\"x\\") { userErrors { message } } }'))],
+        ['a mutation passed on with a line break escaped right before the field', doc(RUN('mutation {\\ntranslationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0074`, the literal makes it a `t`.
+        ['an escaped backslash before an escape that writes the u of the next one', String.raw`{"query":"mutation { bulkOperationRunMutation(mutation: \"mutation { transla\\\u00750074ionsRegister(resourceId: \\\"x\\\") { userErrors { message } } }\", stagedUploadPath: \"tmp/1/x.jsonl\") { bulkOperation { id } } }"}`],
+        // Read as a substring, not as a whole name: a name glued to a letter, a digit or an underscore is refused too.
+        ['the field name glued to an underscore', doc('mutation { x_translationsRegister(resourceId: "x") { userErrors { message } } }')],
+        ['the field name glued to a digit', doc('mutation { a: 9translationsRemove(resourceId: "x") { userErrors { message } } }')],
+        // The store may read a backslash before a letter that starts no escape by dropping it.
+        ['a mutation passed on with a backslash a lenient decoder drops inside the field name', doc(RUN('mutation { tran\\slationsRegister(resourceId: \\"x\\") { userErrors { message } } }'))],
+        // A found word wins over a block string this check cannot read: the refusal names it.
+        ['a mutation passed on in a block string with an escape in the field name', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation { a: \u0074ranslationsRegister(resourceId: "x") { userErrors { message } } }""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
+      ] as const)('refuses %s before the question, and nothing is sent', async (_k, body) => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_TRANSLATION_WRITE_REFUSAL}`);
+        expect(prompt).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['escapes that do not settle', doc(`{ shop { name(note: "${UNSETTLED}") } }`)],
+        ['a mutation passed on in a block string with a backslash in it', doc(String.raw`mutation { bulkOperationRunMutation(mutation: """mutation call($p: ProductUpdateInput!) { productUpdate(product: $p) { userErrors { message } } } # x\y""", stagedUploadPath: "tmp/1/x.jsonl") { bulkOperation { id } } }`)],
+      ] as const)('refuses %s as unreadable before the question, and nothing is sent', async (_k, body) => {
+        const fetchMock = vi.fn().mockImplementation(async () => ok());
+        vi.stubGlobal('fetch', fetchMock);
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).toBe(`Blocked: POST to acme.myshopify.com ${SHOPIFY_UNREADABLE_WRITE_REFUSAL}`);
+        expect(prompt).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('words the refusal as reviewed: no field name, no other way, stop and tell the user (U-709)', () => {
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL).toBe('may write or remove a translation in the store, in its document, its variables or a mutation it passes on. lynox does not send such a request, with or without a yes, so nothing was sent. Stop here and do not try another way to write translations. Tell the user that lynox cannot write translations to their store.');
+        for (const name of ['translationsRegister', 'translationsRemove', 'marketLocalizationsRegister', 'marketLocalizationsRemove']) {
+          expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL.toLowerCase()).not.toContain(name.toLowerCase());
+        }
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL).not.toContain(';');
+        expect(SHOPIFY_TRANSLATION_WRITE_REFUSAL.toLowerCase()).not.toContain('this way');
+      });
+
+      it('CONTROL: a product mutation to the store is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "T" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: a product mutation to the store with an ordinary escape in its text is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body: doc('mutation { productUpdate(product: { id: "gid://shopify/Product/1", title: "Caf\\u00e9" }) { userErrors { message } } }') }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: a product mutation to the store with a backslash path and a long backslash run in its variables is not refused for a translation', async () => {
+        const { agent } = agent270();
+        const body = doc('mutation($t: String!) { productUpdate(product: { id: "gid://shopify/Product/1", descriptionHtml: $t }) { userErrors { message } } }', { variables: { t: `C:\\users\\x and ${'\\'.repeat(100_000)}` } });
+        const out = await visible({ url: STORE_GQL, method: 'POST', headers: JSON_CT, body }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(out).not.toContain(SHOPIFY_UNREADABLE_WRITE_REFUSAL);
+      });
+
+      it('CONTROL: the same document to a host that is not a Shopify store is asked, not refused', async () => {
+        const { agent, prompt } = agent270();
+        const out = await visible({ url: GQL, method: 'POST', headers: JSON_CT, body: doc(`mutation { ${REGISTER} }`) }, agent);
+        expect(out).not.toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+        expect(prompt).toHaveBeenCalledTimes(1);
+      });
+    });
 
     it('an approved read does not cover a mutation on the same host; the mutation is asked', async () => {
       const { agent, prompt } = agent270();

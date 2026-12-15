@@ -230,10 +230,37 @@ describe('a credential pass does not reach the store\'s access tokens', () => {
       ['nested, braced escape', query('mutation { bulkOperationRunQuery(query: "{ shop { storefront\\u{41}ccessTokens { edges { node { id } } } } }") { bulkOperation { id } } }')],
       ['in the variables', JSON.stringify({ query: 'query($q: String!) { shop { name } }', variables: { q: 'access_token' } })],
       ['in a key', '{"query":"{ shop { name } }","variables":{"accessToken":1}}'],
+      // As sent: an escaped backslash, then `\u0075`. JSON makes that `\u0073`, the literal makes it an `s`.
+      ['nested, an escaped backslash before an escape that writes the u of the next one',
+        String.raw`{"query":"mutation{bulkOperationRunQuery(query:\"{shop{acce\\\u00750073sToken}}\"){bulkOperation{id}}}"}`],
+      // A found word wins over a block string this check cannot read: the refusal names it.
+      ['nested in a block string with an escape in the word', query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { acce\u0073sToken } }""") { bulkOperation { id } } }`)],
+      // The store may read a backslash before a letter that starts no escape by dropping it.
+      ['nested, a backslash a lenient decoder drops inside the word', '{"query":"mutation{bulkOperationRunQuery(query:\\"{shop{acce\\\\ssToken}}\\"){bulkOperation{id}}}"}'],
     ];
     for (const [label, body] of documents) {
       await expect(post(GRAPHQL, body), label).rejects.toThrow(/the body names an access token/);
     }
+    expect(sent).toHaveLength(0);
+  });
+
+  it('CONTROL: sends a body with a backslash path in its variables, read leniently or not', async () => {
+    await expect(post(GRAPHQL, JSON.stringify({ query: '{ shop { name } }', variables: { v: 'C:\\users\\x' } }))).resolves.toHaveProperty('status', 200);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('refuses a body or an address it cannot read to its end, says so instead of naming a token, and says how to send it again', async () => {
+    for (const body of [
+      query(String.raw`mutation { bulkOperationRunQuery(query: """{ shop { name(note: "x\\y") } }""") { bulkOperation { id } } }`),
+      query(`{ shop { name(note: "${'\\u005C' + 'u005C'.repeat(30) + 'u0041'}") } }`),
+    ]) {
+      const refused = post(GRAPHQL, body);
+      await expect(refused).rejects.toThrow(/the body holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
+      await expect(refused).rejects.not.toThrow(/access token/);
+    }
+    const address = send(`${GRAPHQL}?v=${encodeURIComponent('"""x\\y"""')}`, { [H]: TOKEN }, pass());
+    await expect(address).rejects.toThrow(/the address holds escapes this check cannot read to their end .*\. Send it again with the text written out, without escapes nested in escapes and without block strings\.$/);
+    await expect(address).rejects.not.toThrow(/access token/);
     expect(sent).toHaveLength(0);
   });
 
