@@ -4328,6 +4328,8 @@ export class RunHistory {
     /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
     lastRunCause: string | null;
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** The `pipeline_runs` id of a workflow trigger's run; none clears it. */
+    lastRunId?: string | undefined;
     // `undefined` leaves next_run_at unchanged; `null` clears it.
     // Clearing is required after a one-shot trigger reaches a terminal
     // state, otherwise getDueTriggers would re-select it forever.

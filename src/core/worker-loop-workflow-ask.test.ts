@@ -98,6 +98,8 @@ interface Harness {
   prompts: PromptStore;
   threads: ThreadStore;
   records: Array<[string, string, string]>;
+  /** The workflow run id each record carried, in order (`last_run_id`). */
+  recordedRunIds: Array<string | undefined>;
   escalations: () => number;
   escalationBodies: string[];
   deliveries: string[];
@@ -153,6 +155,7 @@ function makeHarness(o?: {
     ...(o?.createdUntrusted !== undefined ? { created_untrusted: o.createdUntrusted } : {}),
   } as unknown as TriggerRecord;
   const records: Array<[string, string, string]> = [];
+  const recordedRunIds: Array<string | undefined> = [];
   const deliveries: string[] = [];
   const startChats: unknown[] = [];
   let leaseReleases = 0;
@@ -165,7 +168,7 @@ function makeHarness(o?: {
     renewLease: () => true,
     releaseLease: () => { leaseReleases++; },
     getTrigger: (id: string) => (id === task.id ? task : undefined),
-    recordTaskRun: (id: string, result: string, status: string) => { records.push([id, result, status]); return false; },
+    recordTaskRun: (id: string, result: string, status: string, opts?: { runId?: string }) => { records.push([id, result, status]); recordedRunIds.push(opts?.runId); return false; },
     setEnabled: () => true,
     startEscalation: (_id: string, _at: string, _retry: boolean, chat?: unknown) => { startChats.push(chat); return true; },
     recordEscalationOutcome: (_id: string, delivery: string) => { deliveries.push(delivery); },
@@ -203,7 +206,7 @@ function makeHarness(o?: {
   } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000, o?.taskTimeoutMs);
   loops.push(loop);
-  return { loop, prompts, threads, records, escalations: () => escalations, escalationBodies, deliveries, startChats, parks, leaseReleases: () => leaseReleases, notified };
+  return { loop, prompts, threads, records, recordedRunIds, escalations: () => escalations, escalationBodies, deliveries, startChats, parks, leaseReleases: () => leaseReleases, notified };
 }
 
 const APPROVAL_STORE = { tag: 'approval-store' };
@@ -442,6 +445,8 @@ describe('a scheduled workflow that asks its owner', () => {
     expect(h.records[0]![1]).toBe(`Workflow ended without an answer: the conversation its question was asked in was deleted, and that was the only place to answer it (run ${runId}).`);
     expect(h.records[0]![1]).not.toMatch(/your instruction|you stopped/i);
     expect(h.records[0]![2]).toBe('stopped');
+    // The run did start: its trigger names it (`last_run_id`).
+    expect(h.recordedRunIds).toEqual([runId]);
     expect(wf.calls[0]!.questionWait?.unansweredBecause).toBe('thread_deleted');
     expect(h.prompts.getById(q.id)).toMatchObject({ status: 'expired', closed_reason: 'thread_deleted' });
     expect(h.escalations()).toBe(0);
