@@ -102,11 +102,12 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
     expect(readFileSync(target, 'utf-8')).toBe('kept');
   }, 60_000);
 
-  // The owner keeps a stamp, so the rule refuses their save for two reasons only: each gets its own
+  // The owner keeps a stamp, so the rule refuses their save for three reasons only: each gets its own
   // code and text. Any other reason is not translated into a cause that would not be the case.
   it.each([
     ['unreadable', 'artifact_stamp_unreadable', 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.'],
     ['type', 'artifact_stamp_type', 'This artifact holds data read through a store connection, so it can only be saved as markdown or mermaid. Nothing was saved.'],
+    ['no_isolation', 'artifact_stamp_no_isolation', 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.'],
   ] as const)('answers a refusal of the rule for stamped data (%s) with 409, its code and its text', async (refusal, code, error) => {
     const doc = store().save({ title: 'Kept apart', content: '<h1>v1</h1>' }, { kind: 'owner' });
     const spy = vi.spyOn(store(), 'save').mockImplementationOnce(() => { throw new StampedWriteRefused(refusal, 'report'); });

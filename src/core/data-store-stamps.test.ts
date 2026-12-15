@@ -38,8 +38,11 @@ let mirror: ContainmentMirror;
 let containment: Containment;
 let ds: DataStore;
 let flags: Map<string, number>;
+/** Whether the instance's shell runs apart from the engine; stamped data is kept only then. */
+let isolated = true;
 
 beforeEach(() => {
+  isolated = true;
   dir = mkdtempSync(join(tmpdir(), 'lynox-ds-stamps-'));
   engineDb = new EngineDb(join(dir, 'engine.db'), '');
   mirrorDb = new Database(':memory:');
@@ -54,6 +57,7 @@ beforeEach(() => {
       getThread: (id: string) => (flags.has(id) ? { skip_extraction: flags.get(id) ?? 0 } as never : undefined),
       updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (flags.has(id)) flags.set(id, u.skip_extraction ? 1 : 0); return true as never; },
     }),
+    isolated: () => isolated,
   });
   containment.contain({ kind: 'thread', id: 'shop-chat' }, X, ACME);
   containment.contain({ kind: 'thread', id: 'other-shop-chat' }, Y, OTHER);
@@ -79,6 +83,36 @@ const markErasure = (c: { connectionId: string }): void => {
     .run(`e-${c.connectionId}`, c.connectionId);
 };
 const count = (name: string): number => (raw().prepare(`SELECT COUNT(*) AS n FROM "ds_${name}"`).get() as { n: number }).n;
+
+// Stamped data is kept only where the shell runs apart from the engine: a shell in the engine's own
+// container reaches every file of the data dir. Writes that would leave a stamp are refused there,
+// clean writes are not, and the owner can still remove what an instance kept before.
+describe('an instance whose shell is not isolated', () => {
+  it('keeps no stamped table: a contained chat creates none, and nothing is written', () => {
+    isolated = false;
+    expect(refusal(() => create('shop_report', chat('shop-chat')))).toBe('no_isolation');
+    expect(ds.listCollections().map((c) => c.name)).not.toContain('shop_report');
+    expect(stampRows()).toEqual([]);
+  });
+
+  it('leaves clean writes as they were', () => {
+    isolated = false;
+    create('owner_kpis', OWNER);
+    expect(insert('owner_kpis', chat('clean-chat'))).toMatchObject({ inserted: 1 });
+    expect(ds.stampOf('owner_kpis')).toBeNull();
+  });
+
+  it('adds to no stamped table it kept before, the owner\'s write included, and lets the owner drop it', () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    isolated = false;
+    expect(refusal(() => insert('shop_report', chat('shop-chat'), 'b'))).toBe('no_isolation');
+    expect(refusal(() => insert('shop_report', OWNER, 'b'))).toBe('no_isolation');
+    expect(count('shop_report')).toBe(1);
+    expect(ds.dropCollection('shop_report', OWNER)).toBe(true);
+    expect(stampRows()).toEqual([]);
+  });
+});
 
 describe('a contained chat', () => {
   it('stamps the table it creates with its connections and their hosts, in datastore.db', () => {

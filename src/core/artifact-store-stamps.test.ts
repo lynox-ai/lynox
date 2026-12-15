@@ -34,6 +34,8 @@ let mirrorDb: Database.Database;
 let containment: Containment;
 let store: ArtifactStore;
 let flags: Map<string, number>;
+/** Whether the instance's shell runs apart from the engine; stamped data is kept only then. */
+let isolated = true;
 
 const open = (): ArtifactStore => {
   const s = new ArtifactStore(join(dir, 'artifacts'));
@@ -43,11 +45,13 @@ const open = (): ArtifactStore => {
       getThread: (id: string) => (flags.has(id) ? { skip_extraction: flags.get(id) ?? 0 } as never : undefined),
       updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (flags.has(id)) flags.set(id, u.skip_extraction ? 1 : 0); return true as never; },
     }),
+    isolated: () => isolated,
   });
   return s;
 };
 
 beforeEach(() => {
+  isolated = true;
   dir = mkdtempSync(join(tmpdir(), 'lynox-art-stamps-'));
   engineDb = new EngineDb(join(dir, 'engine.db'), '');
   mirrorDb = new Database(':memory:');
@@ -171,9 +175,29 @@ describe('any other writer', () => {
 
   it('without containment, a chat is clean and stamped reports are refused', () => {
     const a = save(chat('shop-chat'));
-    store.setStampGate({ containment: () => null, threadStore: () => null });
+    store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
     expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('not_stampable');
     expect(save(chat('shop-chat')).stamped).toBeUndefined();
+  });
+});
+
+// Stamped reports are kept only where the shell runs apart from the engine.
+describe('an instance whose shell is not isolated', () => {
+  it('keeps no stamped report: a contained chat saves none, and nothing is written', () => {
+    isolated = false;
+    expect(refusal(() => save(chat('shop-chat')))).toBe('no_isolation');
+    expect(store.listStamped()).toEqual([]);
+    expect(existsSync(STAMPED_DIR())).toBe(false);
+    // A clean chat saves a clean report as before.
+    expect(save(chat('clean-chat')).stamped).toBeUndefined();
+  });
+
+  it('writes no stamped report it kept before, also for the owner', () => {
+    const a = save(chat('shop-chat'));
+    isolated = false;
+    expect(refusal(() => save(OWNER, { id: a.id }))).toBe('no_isolation');
+    expect(refusal(() => store.restore(a.id, 1, OWNER))).toBe('no_isolation');
+    expect(store.getStamped(a.id)?.version).toBe(1);
   });
 });
 

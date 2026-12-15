@@ -589,9 +589,8 @@ const AGENT_FILE_DIRS = ['artifacts', 'workspace'] as const;
 
 /**
  * The shell rule for the directories of the data dir that hold stamped data (`stamped-paths.ts`):
- * a command that names one is blocked in every mode, in a chat too. A chat that read their content
- * would hold stamped data without being contained, and no answer to a question makes that right;
- * the file tools are barred from them the same way.
+ * a command that spells one is blocked in every mode, in a chat too. A best effort, not a boundary:
+ * stamped data is kept only where the shell runs apart from the data dir (`StampGate.isolated`).
  */
 const STAMPED_BASH = { label: 'access artifacts with store data that lynox keeps apart (use the artifact tools instead)' } as const;
 
@@ -1979,6 +1978,15 @@ function _scanBashDanger(
   return null;
 }
 
+/** Whether a window of the command, as written or normalized, names a stamped directory. */
+function stampedNamedIn(rawCmd: string, surfaces: BashSurfaces): boolean {
+  if (rawCmd.length <= BASH_SCAN_WINDOW) return surfaces(0, false).some(namesStampedDir);
+  for (let start = 0; start < rawCmd.length; start += BASH_SCAN_WINDOW - BASH_SCAN_OVERLAP) {
+    if (surfaces(start, false).some(namesStampedDir)) return true;
+  }
+  return false;
+}
+
 /** Text the agent wrote, interpolated into a danger prompt (see {@link agentText}). */
 interface AgentText { readonly agentText: string }
 /** The system's own text, interpolated into a danger prompt (see {@link system}). */
@@ -2153,8 +2161,10 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // One pass per class, strictest first, each over the whole command: in a chain, the
     // strictest rule any segment matches decides, wherever that segment stands.
     const surfaces = bashSurfaces(rawCmd);
-    // Read once over the command as written, word by word (`namesStampedDir`), in linear time.
-    if (namesStampedDir(rawCmd)) {
+    // The name read in each window as written and normalized (quotes and escapes the shell joins
+    // taken out), never with options dropped: one fixed word, so linear. Not a boundary; see
+    // `namesStampedDir`.
+    if (stampedNamedIn(rawCmd, surfaces)) {
       return hardBlock(framed`⚠ ${tool(toolName)}: ${system(L(STAMPED_BASH.label))} — "${agentText(preview)}" [${system(T.blocked)}]`);
     }
     if (autonomy === 'autonomous') {

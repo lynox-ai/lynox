@@ -3908,6 +3908,7 @@ describe('the directory of artifacts with store data kept apart', () => {
     ['a .. segment', () => data('artifacts', '..', 'artifacts-contained', 'x.md')],
     ['a link onto it', () => join(link, 'index.json')],
     ['the data dir in another letter case', () => join(getLynoxDir().toUpperCase(), 'artifacts-contained', 'index.json')],
+    ['a compatibility letter (long s)', () => data('artifact\u017f-contained', 'index.json')],
     ['relative to the cwd', () => relative(process.cwd(), data('artifacts-contained', 'index.json'))],
   ];
 
@@ -3919,23 +3920,25 @@ describe('the directory of artifacts with store data kept apart', () => {
     }
   });
 
-  it.each(BARRED)('bars a shell command naming it in every mode: %s', (_spelling, path) => {
+  // A link elsewhere is a path the shell text does not spell: the file tools follow it, a text check cannot.
+  it.each(BARRED.filter(([spelling]) => spelling !== 'a link onto it'))('bars a shell command naming it in every mode: %s', (_spelling, path) => {
     for (const mode of MODES) {
       const result = isDangerous('bash', { command: `cat ${path()}` }, mode);
-      // A link elsewhere is a path the shell text does not name: the file tools follow it, the text rule cannot.
-      if (path().startsWith(link)) continue;
       expect(result).toContain('[BLOCKED');
       expect(result).toContain(LABEL);
     }
   });
 
+  // A best effort over the command as written and as the shell joins it; the boundary is the
+  // shell's isolation, without which no stamped data is kept (stamp-write-rule.ts).
   it.each([
     'cd /srv/data && cat artifacts-contained/a1b2c3d4.html',
     'cp x.html /var/lib/lynox/Artifacts-Contained/',
-    'cat ~/.lynox/artifacts-{contained,x}/index.json',
-    'ls ~/.lynox/artifacts-cont*/',
-    'ls ~/.lynox/artifacts-containe?',
     'tar cf - --directory=/home/op/.lynox/artifacts-contained .',
+    'cat ~/.lynox/art"ifacts"-contained/index.json',
+    "cat ~/.lynox/'artifacts-contained'/index.json",
+    String.raw`cat ~/.lynox/artifacts\-contained/index.json`,
+    String.raw`cat ~/.lynox/$'\x61rtifacts-contained'/index.json`,
   ])('bars the shell spelling %s in a chat and unattended', (command) => {
     for (const mode of MODES) expect(isDangerous('bash', { command }, mode)).toContain('[BLOCKED');
   });
@@ -3953,17 +3956,28 @@ describe('the directory of artifacts with store data kept apart', () => {
     ['the clean artifacts directory', () => data('artifacts', 'a1b2c3d4.html')],
     ['a name that only starts the same', () => data('artifacts-contained-notes', 'x.md')],
     ['a name that only starts the same, with a digit', () => data('artifacts-contained2', 'x.md')],
-    ['the same name outside the data dir', () => join(tmpdir(), 'artifacts-contained-copy', 'x.md')],
   ])('control: does not bar %s', (_what, path) => {
     expect(isDangerous('read_file', { path: path() })).toBeNull();
     expect(isDangerous('edit_file', edit(path()), 'autonomous')).toBeNull();
     expect(isDangerous('bash', { command: `cat ${path()}` }) ?? '').not.toContain(LABEL);
   });
 
-  it('control: a glob without three characters of its own, or a bare name that only starts the same, is not read as the directory', () => {
-    for (const command of ['ls *', 'ls ~/.lynox/*/x', 'cat artifacts-contained-notes/x.md', 'cat artifacts-contained2']) {
+  it('control: the file tools do not bar the same name outside the data dir, which the shell text check does not tell apart', () => {
+    const elsewhere = join(tmpdir(), 'project', 'artifacts-contained', 'x.md');
+    expect(isDangerous('read_file', { path: elsewhere })).toBeNull();
+    expect(isDangerous('bash', { command: `cat ${elsewhere}` })).toContain(LABEL);
+  });
+
+  it('control: a glob or a name that only starts the same is not read as the directory', () => {
+    for (const command of ['ls *', 'ls ~/.lynox/*/x', 'ls ~/.lynox/artifacts-cont*/', 'cat artifacts-contained-notes/x.md', 'cat artifacts-contained2']) {
       expect(isDangerous('bash', { command }) ?? '').not.toContain(LABEL);
     }
+  });
+
+  it('reads a megabyte of a command naming nothing in bounded time', () => {
+    const t0 = performance.now();
+    isDangerous('bash', { command: `ls ${'*'.repeat(500_000)}xyz ${'{'.padEnd(500_000, ',')}` });
+    expect(performance.now() - t0).toBeLessThan(5_000);
   });
 });
 

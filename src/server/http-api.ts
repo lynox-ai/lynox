@@ -13013,10 +13013,14 @@ export class LynoxHTTPApi {
           errorResponse(res, 409, 'The artifact\'s file is a link or has more than one name (a hard link), so it was not written; nothing was saved. Send the save again without an id to keep the content as a new artifact.', 'artifact_file_refused');
           return;
         }
-        // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these two
+        // The owner keeps a stamp (`stampAfterWrite`), so a save of theirs is refused for these three
         // reasons only; any other is not answered with a cause that would not be the case.
         if (err instanceof StampedWriteRefused && err.refusal === 'unreadable') {
           errorResponse(res, 409, 'This artifact cannot be saved, because lynox cannot tell where its data came from. Nothing was saved. Save it again without an id to keep the content as a new artifact.', 'artifact_stamp_unreadable');
+          return;
+        }
+        if (err instanceof StampedWriteRefused && err.refusal === 'no_isolation') {
+          errorResponse(res, 409, 'This artifact holds data read through a store connection, and this instance no longer keeps such data apart, so it cannot be saved. Nothing was saved.', 'artifact_stamp_no_isolation');
           return;
         }
         if (err instanceof StampedWriteRefused && err.refusal === 'type') {
