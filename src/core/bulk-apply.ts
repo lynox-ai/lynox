@@ -431,8 +431,8 @@ async function applyRunEffect(
       return { status: 'refused', summary: summarize(ledger, runId, say.consentOutdated(blocked, nothingYet), say) };
     }
   }
-  // A writer that cannot be built for a reason of its own (a data-store run whose collection is not
-  // the one it was planned on, `bulkWriterFor`) halts the run with it, before anything is read.
+  // A writer that cannot be built for a reason of its own (a data-store run that may not write to its
+  // collection, `bulkWriterFor`) halts the run with it, before anything is read.
   let writer: TargetWriter | null;
   try {
     writer = deps.writerFor(run);
@@ -1150,7 +1150,7 @@ export function bulkWriterFor(
 }
 
 /**
- * Whether a data-store run's target collection is still the one it was planned on, checked once per
+ * Whether a data-store run may still read and write its target collection, checked once per
  * pass before anything of the collection is read (the writer, the judge's columns). `gone`: no
  * collection under the name, or its id cannot be read now. `changed`: another id under the name is
  * a collection removed and created again; a stamp (or one that cannot be read) is a store chat's
@@ -1171,8 +1171,9 @@ export function dataStoreTargetState(
 
 /**
  * A judged data-store run's collection as its judge reads it: key column and column types, read only
- * once {@link dataStoreTargetState} found it the collection the run was planned on. Null when it is
- * gone or cannot be read (the run halts as unavailable), `'changed'` when it is another one.
+ * once {@link dataStoreTargetState} found that the run may read it. Null when it is gone or cannot be
+ * read (the run halts as unavailable), `'changed'` when the run may not read it (another collection
+ * under the name, or a stamped one).
  */
 export function dataStoreJudgeColumns(
   store: DataStore, collection: string, plannedId: string | null,

@@ -107,8 +107,8 @@ export interface BulkJudgeDeps {
   /** The vault's known values masked (`SecretStore.maskSecrets`); identity without a vault. */
   maskVault: (text: string) => string;
   /** A judged data-store run's collection: its key column and column types; null when it is gone or
-   *  cannot be read, `'changed'` when it is not the collection the run was planned on
-   *  (`dataStoreTargetState`), which is checked before its columns are read. */
+   *  cannot be read, `'changed'` when the run may not read it: another collection under the name, or
+   *  a stamped one (`dataStoreTargetState`), which is checked before its columns are read. */
   columns?: ((collection: string, plannedId: string | null) => Pick<ReturnType<typeof dataStoreColumns>, 'keyCol' | 'colDefs'> | 'changed' | null) | undefined;
   /** Where an unexpected failure is reported — a fresh error, never the original. */
   captureError?: ((err: Error) => void) | undefined;

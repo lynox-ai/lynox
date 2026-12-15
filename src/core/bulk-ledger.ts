@@ -614,7 +614,7 @@ export const BULK_HALT_REASONS = {
   // stamp: a table created again by a store chat, or one that held such data when the run was
   // planned). Reading it would put rows a store chat read into the run's ledger, so it reads and
   // writes nothing more.
-  targetCollectionChanged: 'this run may not write to its table: it was removed and created again since the run was planned, or it holds data a store chat read, so lynox reads and writes nothing more for this run',
+  targetCollectionChanged: 'this run may not write to its table: the table was removed and created again since the run was planned, or it holds data a store chat read, so lynox reads and writes nothing more for this run',
   // Fixed like every reason: the fields are named in the outcome's summary, not here.
   consentOutdated: 'the Shopify connection does not yet let lynox change a field this run writes; nothing was written in this call',
   // Asked is what the person confirmed when connecting (`shopifyProductWriteAccess`).
