@@ -174,6 +174,13 @@ describe('layer 2 destroys the slot — the degraded path', () => {
 		expect(out.slice(out.indexOf('</bdi>'))).toContain(' now?');
 	});
 
+	it('escapes the frame text around a boxed value', () => {
+		const out = renderPromptSegments([frame('Limit < 5 for '), value('ops'), frame(' & more?')]);
+		expect(out).toContain('Limit &lt; 5 for ');
+		expect(out).toContain(' &amp; more?');
+		expect(out).not.toContain('Limit < 5');
+	});
+
 	it('leaves a value that is the whole question as prose, without a box', () => {
 		// As on the segments path: with no frame there is nothing to set the value apart from.
 		const out = renderPromptSegments([value('Which of the two drafts should go out first?')]);
