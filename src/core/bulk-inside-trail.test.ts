@@ -128,7 +128,7 @@ function recording(opts: { failing?: boolean; written?: () => number } = {}): Re
 }
 
 const filesWritten = (): number => ['pages/a.md', 'pages/b.md'].filter((f) => existsSync(join(ws, f)) && readFileSync(join(ws, f), 'utf-8').startsWith('new')).length;
-const rowsWritten = (): number => store.queryRecords({ collection: COLLECTION, limit: 10 }).rows.filter((r) => (r['price'] as number) >= 10).length;
+const rowsWritten = (): number => store.queryRecords({ reader: { kind: 'owner' }, collection: COLLECTION, limit: 10 }).rows.filter((r) => (r['price'] as number) >= 10).length;
 
 describe('a bulk run inside the instance that a delegated session planned', () => {
   it.each([

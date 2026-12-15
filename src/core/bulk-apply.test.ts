@@ -3350,9 +3350,9 @@ describe('data-store runs', () => {
     const writerFor = (run: Parameters<typeof bulkWriterFor>[0]) => bulkWriterFor(run, store);
     expect((await runBulkEffect(runId, 'bulk_apply', { ledger, trailFor: () => null, writerFor })).status).toBe('done');
 
-    const all = store.queryRecords({ collection: 'products', limit: 500 }).rows;
+    const all = store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', limit: 500 }).rows;
     expect(all).toHaveLength(210);
-    expect(store.getCollectionInfo('products')!.recordCount).toBe(210);
+    expect(store.getCollectionInfo('products', { kind: 'owner' })!.recordCount).toBe(210);
     const s7 = all.find((r) => r['sku'] === 'S7')!;
     expect([s7['price'], s7['owner']]).toEqual([1007, 'subj-7']);
     expect(all.find((r) => r['sku'] === 'S200')!['owner']).toBeNull();
@@ -3362,11 +3362,11 @@ describe('data-store runs', () => {
     if (!undo.ok) throw new Error(undo.reason);
     approve(undo.status.id);
     expect((await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor })).status).toBe('done');
-    const back = store.queryRecords({ collection: 'products', limit: 500 }).rows;
+    const back = store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', limit: 500 }).rows;
     expect(back).toHaveLength(150);
     expect(back.find((r) => r['sku'] === 'S7')).toMatchObject({ price: 7, owner: 'subj-7' });
     expect(resolve).not.toHaveBeenCalled();
-    expect(store.getCollectionInfo('products')!.recordCount).toBe(150);
+    expect(store.getCollectionInfo('products', { kind: 'owner' })!.recordCount).toBe(150);
   });
 
   describe('the stamp of a run\'s writes (_source_grants)', () => {
@@ -3389,7 +3389,7 @@ describe('data-store runs', () => {
     };
     /** Add rows to the collection `staged` (made on first use), stamped by a write with `stamp`. */
     const stage = (rows: { target: string; price: number }[], stamp: string[]): void => {
-      if (!store.getCollectionInfo('staged')) {
+      if (!store.getCollectionInfo('staged', { kind: 'owner' })) {
         store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
       }
       store.insertRecords({ collection: 'staged', records: rows, stamp: { grants: stamp, runId: null, writtenBy: null, untrusted: false } }, { kind: 'owner' });
@@ -3407,12 +3407,12 @@ describe('data-store runs', () => {
       approve(undo.status.id);
       return { id: undo.status.id, status: (await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: w })).status };
     };
-    const grantsOf = (sku: string): readonly string[] | undefined => store.sourceOfRow('products', 'sku', sku)?.grants;
+    const grantsOf = (sku: string): readonly string[] | undefined => store.sourceOfRow('products', 'sku', sku, { kind: 'owner' })?.grants;
 
     it('a row a run creates from a collection holds the planning conversation\'s grants and the source rows\', not unknown', async () => {
       seedStore();
       await planFromCollection([{ target: 'NEW1', price: 1 }], ['gX'], agentWith(['gA']));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
       expect(grantsOf('NEW1')).toEqual(['gA', 'gX']);
     });
 
@@ -3421,7 +3421,7 @@ describe('data-store runs', () => {
       stage([{ target: 'NEW1', price: 1 }], ['gX']);
       store['db'].prepare('UPDATE ds_staged SET _source_grants = NULL').run();
       await planStaged(agentWith(['gA']));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
       expect(grantsOf('NEW1')).toEqual(['gA', 'unknown']);
     });
 
@@ -3431,7 +3431,7 @@ describe('data-store runs', () => {
       stage(Array.from({ length: 500 }, (_, i) => ({ target: `N${String(i)}`, price: i })), ['gY']);
       stage([{ target: 'N500', price: 500 }], ['gZ']);
       await planStaged(agentWith(['gA']));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'N500' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'N500' } }).rows).toHaveLength(1);
       expect(grantsOf('N0')).toEqual(['gA', 'gY', 'gZ']);
       expect(grantsOf('N500')).toEqual(['gA', 'gY', 'gZ']);
     });
@@ -3439,7 +3439,7 @@ describe('data-store runs', () => {
     it('a row a run creates from a file holds unknown beside the planning conversation\'s grants', async () => {
       seedStore();
       await planAndApply([{ target: 'NEW1', price: 1 }], agentWith(['gA']));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
       expect(grantsOf('NEW1')).toEqual(['gA', 'unknown']);
     });
 
@@ -3461,9 +3461,9 @@ describe('data-store runs', () => {
       expect(grantsOf('NEW1')).toEqual(['gB']);
       const undo = await undoOf(runId);
       expect(undo.status).toBe('done');
-      expect(store.sourceOfRow('products', 'sku', 'NEW1')).toBeNull();
+      expect(store.sourceOfRow('products', 'sku', 'NEW1', { kind: 'owner' })).toBeNull();
       expect((await undoOf(undo.id)).status).toBe('done');
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
       expect(grantsOf('NEW1')).toEqual(['gB', 'unknown']);
     });
 
@@ -3484,7 +3484,7 @@ describe('data-store runs', () => {
         };
       };
       expect((await undoOf(runId, failing)).status).toBe('aborted');
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
       expect(grantsOf('NEW1')).toEqual(['gB', 'unknown']);
       expect(grantsOf('NEW0')).toEqual(['gB']);
     });
@@ -3508,7 +3508,7 @@ describe('data-store runs', () => {
       expect(grantsOf('S1')).toEqual(['gA', 'gB', 'unknown']);
       const undo = await undoOf(runId);
       expect(undo.status).toBe('done');
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'S1' } }).rows[0]).toMatchObject({ price: 1 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'S1' } }).rows[0]).toMatchObject({ price: 1 });
       // The store's union keeps the run's grant beside the restored one (accepted over-attribution).
       expect(grantsOf('S1')).toEqual(['gA', 'gB', 'unknown']);
       const cells = engineDb.getDb().prepare('SELECT before_grants AS b, write_grants AS w FROM bulk_targets WHERE run_id = ?').get(undo.id);
@@ -3534,10 +3534,10 @@ describe('data-store runs', () => {
     const writerFor = (run: Parameters<typeof bulkWriterFor>[0]) => bulkWriterFor(run, store);
     /** An agent whose turn had read outside content (`untrusted`) or not. */
     const agentRead = (untrusted: boolean): IAgent => ({ ...agent(), sawExternalContentTool: untrusted } as unknown as IAgent);
-    const markOf = (sku: string): boolean | undefined => store.sourceOfRow('products', 'sku', sku)?.untrusted;
+    const markOf = (sku: string): boolean | undefined => store.sourceOfRow('products', 'sku', sku, { kind: 'owner' })?.untrusted;
     /** Add rows to the collection `staged` (made on first use), written with `untrusted`. */
     const stage = (rows: { target: string; price: number }[], untrusted: boolean): void => {
-      if (!store.getCollectionInfo('staged')) {
+      if (!store.getCollectionInfo('staged', { kind: 'owner' })) {
         store.createCollection({ name: 'staged', scope, columns: [{ name: 'target', type: 'string' }, { name: 'price', type: 'number' }] }, { kind: 'owner' });
       }
       store.insertRecords({ collection: 'staged', records: rows, stamp: { grants: ['gS'], runId: null, writtenBy: null, untrusted } }, { kind: 'owner' });
@@ -3563,7 +3563,7 @@ describe('data-store runs', () => {
       stage([{ target: 'NEW1', price: 1 }], false);
       stage([{ target: 'NEW2', price: 2 }], true);
       await planStaged(agentRead(false));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
       expect([markOf('NEW1'), markOf('NEW2')]).toEqual([true, true]);
     });
 
@@ -3571,7 +3571,7 @@ describe('data-store runs', () => {
       seedStore();
       stage([{ target: 'NEW1', price: 1 }], false);
       await planStaged(agentRead(false));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
       expect(markOf('NEW1')).toBe(false);
     });
 
@@ -3581,7 +3581,7 @@ describe('data-store runs', () => {
       expect(markOf('S1')).toBe(false);
       stage([{ target: 'S1', price: 99 }], false);
       await planStaged(agentRead(true));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'S1' } }).rows[0]).toMatchObject({ price: 99 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'S1' } }).rows[0]).toMatchObject({ price: 99 });
       expect(markOf('S1')).toBe(true);
     });
 
@@ -3590,7 +3590,7 @@ describe('data-store runs', () => {
       writeFileSync(join(ws, 'p.json'), JSON.stringify([{ target: 'NEW1', price: 1 }]));
       await apply(await bulkPlanTool.handler(
         { target_system: 'data_store', target_collection: 'products', source_file: 'p.json' }, agentRead(false)));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows).toHaveLength(1);
       expect(markOf('NEW1')).toBe(true);
     });
 
@@ -3600,7 +3600,7 @@ describe('data-store runs', () => {
       stage(Array.from({ length: 500 }, (_, i) => ({ target: `N${String(i)}`, price: i })), false);
       stage([{ target: 'N500', price: 500 }], true);
       await planStaged(agentRead(false));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'N0' } }).rows).toHaveLength(1);
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'N0' } }).rows).toHaveLength(1);
       expect(markOf('N0')).toBe(true);
     });
 
@@ -3610,10 +3610,10 @@ describe('data-store runs', () => {
       const runId = await planStaged(agentRead(false));
       expect(markOf('NEW1')).toBe(true);
       const undo = await undoOf(runId);
-      expect(store.sourceOfRow('products', 'sku', 'NEW1')).toBeNull();
+      expect(store.sourceOfRow('products', 'sku', 'NEW1', { kind: 'owner' })).toBeNull();
       expect(ledger.getRunForApply(undo)!.plannerUntrusted).toBe(true);
       await undoOf(undo);
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
       expect(markOf('NEW1')).toBe(true);
 
       store.dropCollection('products', { kind: 'owner' });
@@ -3649,9 +3649,9 @@ describe('data-store runs', () => {
       expect(markOf('NEW1')).toBe(true);
       const undo = await undoOf(runId);
       expect(ledger.getRunForApply(undo)!.plannerUntrusted).toBe(false);
-      expect(store.sourceOfRow('products', 'sku', 'NEW1')).toBeNull();
+      expect(store.sourceOfRow('products', 'sku', 'NEW1', { kind: 'owner' })).toBeNull();
       await undoOf(undo);
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW1' } }).rows[0]).toMatchObject({ sku: 'NEW1', price: 1 });
       expect(markOf('NEW1')).toBe(true);
 
       // The undo cannot tell which rows were marked when it deleted them (the before-image does
@@ -3660,7 +3660,7 @@ describe('data-store runs', () => {
       const clean = await planStaged(agentRead(false));
       expect(markOf('NEW2')).toBe(false);
       await undoOf(await undoOf(clean));
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'NEW2' } }).rows[0]).toMatchObject({ sku: 'NEW2', price: 2 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'NEW2' } }).rows[0]).toMatchObject({ sku: 'NEW2', price: 2 });
       expect(markOf('NEW2')).toBe(true);
     });
 
@@ -3670,7 +3670,7 @@ describe('data-store runs', () => {
       stage([{ target: 'S1', price: 99 }], false);
       const runId = await planStaged(agentRead(false));
       await undoOf(runId);
-      expect(store.queryRecords({ collection: 'products', filter: { sku: 'S1' } }).rows[0]).toMatchObject({ price: 1 });
+      expect(store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', filter: { sku: 'S1' } }).rows[0]).toMatchObject({ price: 1 });
       expect(markOf('S1')).toBe(false);
     });
 
