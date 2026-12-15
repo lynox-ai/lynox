@@ -148,7 +148,7 @@ describe('stamped tables on the HTTP routes', () => {
       expect(dump.datastore_may_be_incomplete).toBe(true);
       const line = lines.find((l) => l.includes('truncated or unreadable')) ?? '';
       expect(line).toContain('clean_list');
-      expect(line).toContain('1 with data read through a store connection');
+      expect(line).toContain('1 with data read through a store connection or a stamp that could not be read');
       expect(line).not.toContain('shop_report');
     } finally {
       err.mockRestore();

@@ -16758,6 +16758,13 @@ export class LynoxHTTPApi {
     // ── GDPR Data Export & Erasure ─────────────────────────────────
 
     // GET /api/export — GDPR Art. 15 (Right of Access) + Art. 20 (Data Portability)
+    //
+    // The one route on which the control plane's admin reads stamped data as the owner. On a managed
+    // instance the owner's cookie is not admin, so the control plane fetches this export for the
+    // owner, and it is the owner's only one: it carries what the owner reads in lynox, stamped tables
+    // included, as contained chats' messages went out here before. Every other route, the control
+    // plane's included, reads stamped data through `_stampReaderOf`, where it is a reader without a
+    // chat (`http-api-stamp-reader.test.ts` holds that).
     this.addCpAdminRoute('GET /api/export', async (req, res) => {
       const exportData: Record<string, unknown> = {
         exported_at: new Date().toISOString(),
@@ -17199,7 +17206,7 @@ export class LynoxHTTPApi {
           const fromStoreOrUnsure = (name: string): boolean => { try { return stamped(name); } catch { return true; } };
           const named = incomplete.filter((n) => !fromStoreOrUnsure(n));
           const counted = incomplete.length - named.length;
-          const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection`] : [])].join(', ');
+          const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection or a stamp that could not be read`] : [])].join(', ');
           process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
         exportData['datastore'] = datastoreExport;
