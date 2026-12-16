@@ -699,6 +699,9 @@ describe('buildSendPreview', () => {
       'a\u200Cb c\u200Bd\n\n\t  e\u202Ef  \u2028 g ⟨x⟩ \r h',
       Array.from({ length: 40 }, () => 'a\u200Cb').join('\n\n'),
       '  \u00A0lead\u200E 12\n\n😀\u200D😀 \uFE0F x\u00AD y \u0085 z',
+      // A list keeps its lines through the reflow, so a carriage return before a line end reaches
+      // the card as part of the line end; one at the very end is a lone one.
+      '- x\r\r\n- y\r\n```\ncode\r\r\n```\r',
     ];
     for (const body of bodies) {
       const expected = visibleText(reflowMailBody(body)).split(/\r?\n/)
@@ -738,6 +741,22 @@ describe('buildSendPreview', () => {
     expect(preview).toContain(`> ${'m'.repeat(3995)}…`);
     expect(preview).not.toContain('⟨U+20');
     expect(preview).toContain('Body is 4103 chars — only the first 3995 are shown');
+    // The mark the cut backed out of is not on the card, so neither is the note on marks.
+    expect(preview).not.toContain('Marked characters');
+  });
+
+  it('brings up the note for a mark kept whole in the line the limit cuts', () => {
+    const cut = flattenPrompt(buildBodyBlock(`${'a'.repeat(10)}\u202E${'a'.repeat(4100)}`, 'en'));
+    expect(cut).toContain(`> ${'a'.repeat(10)}⟨U+202E⟩`);
+    expect(cut).toContain('Marked characters cannot be seen');
+  });
+
+  it('counts a mark at the end of the kept part of an indented cut line', () => {
+    // Ten no-break spaces lead the line and are trimmed, so the mark (8 chars) ends exactly at the
+    // limit (3999 and the ellipsis) only when its place is counted after the trim.
+    const cut = flattenPrompt(buildBodyBlock(`${'\u00A0'.repeat(10)}${'a'.repeat(3991)}\u202E${'a'.repeat(200)}`, 'en'));
+    expect(cut).toContain(`> ${'a'.repeat(3991)}⟨U+202E⟩…`);
+    expect(cut).toContain('Marked characters cannot be seen');
   });
 
   it('never cuts between the two halves of a character outside the basic plane', () => {

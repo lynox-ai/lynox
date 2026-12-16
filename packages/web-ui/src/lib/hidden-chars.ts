@@ -22,8 +22,9 @@
  * This file exists twice, byte for byte: `src/core/hidden-chars.ts` in the engine and
  * `packages/web-ui/src/lib/hidden-chars.ts` in the web UI, which is a package of its own.
  * `tests/hidden-chars-drift.test.ts` fails when the two differ. The printer at the end
- * (`visibleText`) lives here for the same reason: the engine's mail confirmation and the web UI's
- * pages mark with one function, so the two can never show the same text differently.
+ * (`printCodePoint`, and `visibleText` over it) lives here for the same reason: the engine's mail
+ * confirmation and the web UI's pages mark from one table with one printer, so the two can never
+ * show the same text differently.
  */
 
 const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\u2800]/u;
