@@ -40,13 +40,33 @@ const told = (text: string): boolean => FIXED.test(text) || ARGUED.some((a) => a
 
 /** The calls that tell other text, each with why a hidden reader reads no word of the plan. */
 const JUDGED: readonly { call: string; why: string }[] = [
-  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\' ? true : outcome.planned === true ? \'halted\' : false, outcome.pushSummary)', why: 'a bulk apply: a bulk run has no workflow, so no reader is hidden from it' },
-  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\')', why: 'a bulk preview or judge: no workflow' },
-  { call: 'this.recordAndNotify(task, summary, false)', why: '#endGonePass: a bulk preview or judge, no workflow' },
-  { call: 'this.recordAndNotify(task, sentence, row.phase === \'aborted\' ? \'stopped\' : false)', why: '#endGonePass: the bulk ledger\'s halt sentence, no workflow' },
+  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\' ? true : outcome.planned === true ? \'halted\' : false, outcome.pushSummary, haltOf(outcome))', why: 'a bulk apply: a bulk run has no workflow, so no reader is hidden from it; the halt reason only picks lynox\'s own sentence for a reader' },
+  { call: 'this.recordAndNotify(task, outcome.summary, outcome.status === \'done\', undefined, haltOf(outcome))', why: 'a bulk preview or judge: no workflow' },
+  { call: 'this.recordAndNotify(task, summary, false, undefined, told)', why: '#endGonePass: a bulk preview or judge, no workflow; `told` is the halt reason it was said with' },
+  { call: 'this.recordAndNotify(task, sentence, row.phase === \'aborted\' ? \'stopped\' : false, undefined, { haltReason: row.haltReason })', why: '#endGonePass: the bulk ledger\'s halt sentence, no workflow' },
   { call: 'this.recordAndNotify(task, result.error ?? told, false, told, { noRetry: true })', why: 'the run\'s error is recorded, the push tells `told` (`said`), a fixed notice by step number' },
   { call: 'this.recordAndNotify(task, resultSummary, false)', why: '#refuseBeforeDispatch: its callers pass fixed notices (checked below)' },
+  { call: 'this.recordAndNotify(task, reason ? say.halted(\'preview\', reason) : say.previewEnded, false, undefined, reason ? { haltReason: reason } : undefined)', why: 'a bulk preview that ended: a fixed sentence, no workflow; the options are a halt reason or none' },
+  { call: 'this.recordAndNotify(task, reason ? say.halted(\'judge\', reason) : say.judgeEnded, false, undefined, reason ? { haltReason: reason } : undefined)', why: 'a bulk judge that ended: a fixed sentence, no workflow; the options are a halt reason or none' },
 ];
+
+/** Whether a call tells text that is neither judged nor lynox's own sentence. */
+function isOpen(call: string): boolean {
+  if (JUDGED.some((j) => j.call === call)) return false;
+  // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
+  if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
+  const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
+  // Options can give a hidden reader its own body or the grants their own lines, text the census
+  // does not read here. Read only from a literal that names its keys: options passed any other way
+  // (a variable, a call, a spread) count as open until the call is judged and listed.
+  const opts = args.slice(4).join(', ').trim();
+  if (opts !== '' && (!/^\{[^{}]*\}$/.test(opts) || opts.includes('...'))) return true;
+  if (/\b(?:resultNamed|refusedForGrants)\b/.test(opts)) return true;
+  // No push text (absent, or passed as `undefined` before the options): the push tells the result.
+  const push = args[3]?.trim();
+  const toldText = push !== undefined && push !== 'undefined' ? push : args[1] ?? '';
+  return !told(toldText.trim());
+}
 
 describe('what a run\'s end tells a person with access who may not read its chat', () => {
   const found = calls(SOURCE, 'this.recordAndNotify').filter((c) => !c.startsWith('this.recordAndNotify(task: '));
@@ -54,15 +74,19 @@ describe('what a run\'s end tells a person with access who may not read its chat
   it('tells lynox\'s own sentences at every call but those passing the result without the plan\'s words', () => {
     // The census sees the calls: one that finds none would pass for the wrong reason.
     expect(found.length).toBeGreaterThanOrEqual(20);
-    const open = found.filter((call) => {
-      if (JUDGED.some((j) => j.call === call)) return false;
-      // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
-      if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
-      const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
-      const toldText = args[3] ?? args[1] ?? '';
-      return !told(toldText.trim());
-    });
-    expect(open).toEqual([]);
+    expect(found.filter(isOpen)).toEqual([]);
+  });
+
+  it('keeps open a call whose options give a hidden reader or the grants text of their own, or that it cannot read', () => {
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { resultNamed: () => task.title })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { refusedForGrants: () => task.title })')).toBe(true);
+    // Options the census cannot read: a variable, a call, a spread.
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, opts)')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, optionsOf(task))')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { ...extra })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason, ...extra })')).toBe(true);
+    // Control: the same call with only a halt reason tells the fixed sentence.
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason })')).toBe(false);
   });
 
   it('counts a notice with an argument as fixed only when it is listed', () => {

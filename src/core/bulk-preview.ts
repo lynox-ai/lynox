@@ -156,6 +156,10 @@ export interface BulkPreviewOutcome {
   /** `pending`: the preview waits (budget, rate limit, a 429, a stopped tick) and is
    *  due again at `retryAt`. */
   status: 'done' | 'halted' | 'refused' | 'pending';
+  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
+   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
+   *  since (`bulkHaltForReaders`). */
+  haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
   retryAt?: number | undefined;
@@ -302,7 +306,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     const withdrawn = onFilters ? BULK_HALT_REASONS.listFilterWithdrawn : BULK_HALT_REASONS.listFormWithdrawn;
     if (!leased(() => { ledger.halt(runId, withdrawn); })) return displaced();
     const held = storedHalt(withdrawn);
-    return { status: 'halted', ...goneIf(held, withdrawn), summary: summarize(ledger, runId, say.halted('preview', held), say) };
+    return { status: 'halted', ...goneIf(held, withdrawn), haltReason: held, summary: summarize(ledger, runId, say.halted('preview', held), say) };
   }
   const shopify = list !== null && isShopifyListSource(list.source);
   // The form the run's targets are read and written with: a product's, or an image's.
@@ -814,7 +818,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   function halt(reason: BulkHaltReason): BulkPreviewOutcome {
     if (!leased(() => { ledger.halt(runId, reason); })) return displaced();
     const held = storedHalt(reason);
-    return { status: 'halted', ...goneIf(held, reason), summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
+    return { status: 'halted', ...goneIf(held, reason), haltReason: held, summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
   }
   // A halt or a close under the trigger's run lease: a loop another engine process took the trigger
   // over from neither stops nor closes the run that loop reads.

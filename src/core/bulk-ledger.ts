@@ -635,6 +635,12 @@ export const BULK_HALT_REASONS = {
   // contained (`runTargetLock`, containment.ts): not to the workspace, a data store or another host,
   // and not at all with two connections or a host this engine does not know. Nothing more is sent.
   containedTarget: 'this run holds data a store chat read, and such a run writes only to the store that data came from, through one connection. This run\'s target or connections do not allow that, so lynox sends nothing more for it',
+  // A data-store run that may not write to its table (`bulkWriterFor`, bulk-apply.ts):
+  // removed and created again (another collection id), or a table a store chat's data is in (its
+  // stamp: a table created again by a store chat, or one that held such data when the run was
+  // planned). Reading it would put rows a store chat read into the run's ledger, so it reads and
+  // writes nothing more.
+  targetCollectionChanged: 'this run may not write to its table: the table was removed and created again since the run was planned, or it holds data a store chat read, so lynox reads and writes nothing more for this run',
   // Fixed like every reason: the fields are named in the outcome's summary, not here.
   consentOutdated: 'the Shopify connection does not yet let lynox change a field this run writes; nothing was written in this call',
   // Asked is what the person confirmed when connecting (`shopifyProductWriteAccess`).
@@ -1057,6 +1063,8 @@ export interface BulkJudgeRun {
   kind: BulkRunKind;
   targetSystem: string;
   targetCollection: string | null;
+  /** The id `targetCollection` held when a data-store run was planned, or null (see BulkRunForApply). */
+  targetCollectionId: string | null;
   phase: BulkPhase;
   haltReason: string | null;
   rule: JudgeRule;
@@ -1218,6 +1226,8 @@ interface RunRow {
   id: string; created_at: string; target_system: string; phase: BulkPhase; undo: UndoKind | 'mixed';
   targets_total: number; targets_applied: number; targets_failed: number; halt_reason: string | null;
   atomic: number; kind: BulkRunKind; source_run_id: string | null; superseded_by: string | null; target_collection: string | null;
+  /** The id of the data-store collection a run was planned on (v101); NULL before that and for every other target. */
+  target_collection_id: string | null;
   /** The phase an undo took this run back from (v79); NULL before that or when not undone. */
   phase_before_undo: BulkPhase | null;
   /** The markup rule's version the run was previewed under (v84); NULL before that or not previewed yet. */
@@ -1573,6 +1583,10 @@ export interface BulkRunForApply {
   kind: BulkRunKind;
   targetSystem: string;
   targetCollection: string | null;
+  /** The id of the collection the run was planned on (`DataStore.collectionIdOf`), or null for a run
+   *  planned before it was kept, or whose collection had no id yet: such a run takes the id its
+   *  collection holds when a pass starts (`bulkWriterFor`, bulk-apply.ts). */
+  targetCollectionId: string | null;
   atomic: boolean;
   phase: BulkPhase;
   approvalChecksum: string | null;
@@ -1926,6 +1940,9 @@ export class BulkLedger {
     targets: readonly PlannedTarget[];
     /** The data-store collection the run writes; null for workspace runs. */
     targetCollection?: string | null | undefined;
+    /** Its id, read before its rows were (`DataStore.collectionIdOf`): a pass that finds another
+     *  id under the name halts the run. */
+    targetCollectionId?: string | null | undefined;
     atomic?: boolean | undefined;
     /** A rule a model applies per target (`bulk_judge`, PRD bulk-loop §3.1). The run then lands
      *  `planned` and halted until the owner starts it, every target planned with
@@ -1959,8 +1976,8 @@ export class BulkLedger {
     const judged = params.judge !== undefined;
     const insertRun = db.prepare(
       `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, target_collection,
-         principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         target_collection_id, principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertTarget = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants, target_title)
@@ -1981,6 +1998,7 @@ export class BulkLedger {
         // A judged run is read as planned, and waits for the owner's start: its calls cost money.
         judged ? 'planned' : 'previewed',
         params.targets.length, params.atomic === true ? 1 : 0, params.targetCollection ?? null,
+        params.targetSystem === 'data_store' ? params.targetCollectionId ?? null : null,
         ...planner(params.principal),
         judged ? BULK_HALT_REASONS.awaitingStart : null,
         ...this.judgeColumns(params.judge),
@@ -4768,11 +4786,12 @@ export class BulkLedger {
       // The undo writes the same host and paths as its source, under the same contract.
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, kind,
-           source_run_id, target_collection, contract_json, principal, mandate_id, planner_untrusted, metafield_types)
-         VALUES (?, ?, ?, ?, ?, 'previewed', ?, ?, 'undo', ?, ?, ?, ?, ?, ?, ?)`,
+           source_run_id, target_collection, target_collection_id, contract_json, principal, mandate_id, planner_untrusted, metafield_types)
+         VALUES (?, ?, ?, ?, ?, 'previewed', ?, ?, 'undo', ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, params.createdBy ?? null, this.engineDb.keyedHash(hashParts()), src.target_system, runUndo,
         // Only the owner's route plans an undo (§3.13 E6), so the undo is the owner's.
-        planned.length, src.atomic, sourceRunId, src.target_collection, src.contract_json, ...planner(OWNER_PRINCIPAL),
+        // It writes the collection its source wrote: another one under the name halts it too.
+        planned.length, src.atomic, sourceRunId, src.target_collection, src.target_collection_id, src.contract_json, ...planner(OWNER_PRINCIPAL),
         // It writes back what its source found, into rows that keep any mark they hold: it keeps
         // the source's mark. A row it re-creates is marked by the writer (`dataStoreWriter`).
         src.planner_untrusted === 0 ? 0 : 1,
@@ -5510,7 +5529,8 @@ export class BulkLedger {
     const r = this.runRow(runId);
     if (!r || r.judge_rule === null) return null;
     return {
-      id: r.id, kind: r.kind, targetSystem: r.target_system, targetCollection: r.target_collection, phase: r.phase,
+      id: r.id, kind: r.kind, targetSystem: r.target_system, targetCollection: r.target_collection,
+      targetCollectionId: r.target_system === 'data_store' ? r.target_collection_id : null, phase: r.phase,
       haltReason: r.halt_reason, rule: this.judgeRuleOf(r), costUsd: r.cost_usd, costCapUsd: r.cost_cap_usd,
       listPending: r.list_state === 'pending',
       listForm: r.list_source === null ? null : (JSON.parse(this.engineDb.dec(r.list_source)) as BulkListSource).form,
@@ -5934,7 +5954,7 @@ export class BulkLedger {
     // gone with them, and nothing compares against it any more: every act on the run is refused.
     const emptyRun = db.prepare(
       `UPDATE bulk_runs SET purged_at = ?, list_form = ?, list_source = NULL, judge_rule = NULL, start_domains = NULL, contract_json = ?,
-         rule_hash = '', approval_checksum = NULL, target_collection = NULL, metafield_types = NULL
+         rule_hash = '', approval_checksum = NULL, target_collection = NULL, target_collection_id = NULL, metafield_types = NULL
        WHERE id = ? AND purged_at IS NULL`,
     );
     let n = 0;
@@ -5974,6 +5994,7 @@ export class BulkLedger {
     if (!r) return null;
     return {
       id: r.id, kind: r.kind, targetSystem: r.target_system, targetCollection: r.target_collection,
+      targetCollectionId: r.target_system === 'data_store' ? r.target_collection_id ?? null : null,
       atomic: r.atomic === 1, phase: r.phase, approvalChecksum: r.approval_checksum, maxTargets: r.max_targets,
       expiresAt: r.expires_at, applied: r.targets_applied, failed: r.targets_failed, haltReason: r.halt_reason,
       sourceRunId: r.source_run_id, contractJson: r.contract_json, delegatedPlanner: delegatedPlannerOf(r),

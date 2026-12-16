@@ -334,6 +334,9 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
 	// A run holding a store chat's data whose target or connections the lock refuses: going on meets
 	// the same refusal.
 	'containedTarget',
+	// A data-store run that may not write to its table (removed and created again, or holding data
+	// a store chat read): going on meets the same table.
+	'targetCollectionChanged',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -482,7 +485,7 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again), or a target
  *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'shownFormOnly']);
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */

@@ -2044,6 +2044,12 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (100);
    ALTER TABLE triggers ADD COLUMN created_from_chat INTEGER;
    ALTER TABLE workflows ADD COLUMN created_from_chat INTEGER;`,
+  // v101: the id of the data-store collection a run was planned on (`DataStore.collectionIdOf`), so a
+  // pass that finds the name under another id (removed and created again) halts the run before it
+  // reads a row. NULL on every existing row: such a run takes the id its collection holds when a pass
+  // starts.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
+   ALTER TABLE bulk_runs ADD COLUMN target_collection_id TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

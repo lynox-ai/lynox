@@ -13,6 +13,7 @@ import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
+import { dataStoreJudgeColumns } from './bulk-apply.js';
 import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, callForStructuredJson,
@@ -278,6 +279,25 @@ describe('judgeOutliersOf — the verdicts a judged run lists first', () => {
       stamp: TEST_STAMP,
     }, { kind: 'owner' });
   };
+
+  it('halts a run whose table was removed and created again before it reads a column or calls the model; control: on its own table it judges', async () => {
+    const columns: BulkJudgeDeps['columns'] = (c, id) => dataStoreJudgeColumns(store, c, id);
+    const control = await plan(['A']);
+    expect(start(control).ok).toBe(true);
+    const ok = harness((user) => ({ data: change({ title: title(user) }), costUsd: 0.001 }), { columns });
+    expect((await runBulkJudge(control, ok.deps)).status).toBe('done');
+    expect(ok.calls.length).toBe(1);
+
+    const id = await plan(['B']);
+    expect(start(id, 1, control).ok).toBe(true);
+    const cols = store.getCollectionInfo('products', { kind: 'owner' })!;
+    expect(store.dropCollection('products', { kind: 'owner' })).toBe(true);
+    store.createCollection({ name: 'products', scope, uniqueKey: ['sku'], columns: cols.columns }, { kind: 'owner' });
+    const h = harness(() => { throw new Error('the model is not called'); }, { columns });
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.targetCollectionChanged);
+    expect(h.calls.length).toBe(0);
+  });
 
   it('flags the one verdict among 30 that adds a link its row did not hold, by its seq, with the reason', async () => {
     seed();

@@ -338,7 +338,7 @@ describe('the notice tables', () => {
       expect([k, BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k])]).toEqual([k, own.en]);
     }
     // The reasons whose German push is the page's sentence word for word: the comparison above ran on them.
-    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'discarded']);
+    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'targetCollectionChanged', 'discarded']);
   });
 
   // A metafield's definition: the page's sentence is too long for a push (U-618), so the push says
@@ -788,6 +788,11 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     writeFormUnconfirmed: {
       de: ['Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.', 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.'],
       en: ['The run waits for the owner. What it takes to go on is shown on the run page.', 'The run waits for the owner. What it takes to go on is shown on the run page.'],
+    },
+    // Its cause (a table created again, or holding data a store chat read) is the owner's alone.
+    targetCollectionChanged: {
+      de: ['Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.', 'Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.'],
+      en: ['This run cannot go on. Its run page shows why.', 'This run cannot go on. Its run page shows why.'],
     },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as
