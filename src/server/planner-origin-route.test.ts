@@ -189,4 +189,34 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     expect(await read(plan(shopChat))).toBe(true);
     expect(await read(plan(await newChat()))).toBe(false);
   });
+
+  it('says a run planned in a planner opened from a shop chat was, one from another chat was not, and one with no chat was not', async () => {
+    const shop = await newChat();
+    contain(shop);
+    const planner = await newChat();
+    await firstRun(planner, shop);
+    const ledger = new BulkLedger(db(), null);
+    const plan = (createdBy: string | undefined, planningThread?: string): string => ledger.recordDryRun({
+      createdBy, planningThread, principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k1', before: { absent: false, value: 'a' }, after: 'b' }],
+    }).id;
+    const read = async (id: string): Promise<unknown> => ((await (await call(`/api/bulk/runs/${id}`)).json()) as { plannedFromShopChat: unknown }).plannedFromShopChat;
+    expect(await read(plan(planner))).toBe(true);
+    // A sub-agent's run names no chat of its own, only the one it ran for.
+    const childRun = plan(undefined, planner);
+    expect(await read(childRun)).toBe(true);
+    expect(((await (await call(`/api/threads/${shop}/bulk-runs`)).json()) as { runs: Array<{ id: string }> }).runs.map((r) => r.id)).toContain(childRun);
+    expect(await read(plan(await newChat()))).toBe(false);
+    expect(await read(plan(undefined))).toBe(false);
+  });
+
+  it('refuses the first run of a planner another person started, and records nothing', async () => {
+    const shop = await newChat();
+    contain(shop);
+    const planner = await newChat();
+    const res = await call(`/api/sessions/${planner}/run`, { method: 'POST', body: { task: 'x', context: { kind: 'contained-origin', id: shop } }, cookie: mandateCookie() });
+    // The run route refuses before the record is reached; the record's own check is the second wall.
+    expect(res.status).toBe(403);
+    expect(plannerOriginOf(db(), planner)).toBeNull();
+  });
 });

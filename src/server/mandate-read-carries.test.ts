@@ -77,7 +77,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     tool_http_per_day tool_http_per_hour tool_name tool_use_id total total_duration_ms totalDurationMs total_runs
     triggerId trigger_origin triggers truncated type tz unchanged unclear unclearStays undo undoable undoableParts undone
     undoneBy undoOpen undoUntil uniqueKey unit_label unread unsnoozeOnReply unsourced update updatedAt _updated_at
-    updated_at user_turn_runs user_turns user_wait_ms valuesFromShopData version viewer viewer_tag window wooProductsOnly
+    updated_at user_turn_runs user_turns user_wait_ms valuesFromShopData plannedFromShopChat version viewer viewer_tag window wooProductsOnly
     workflow_awaits_stamp workflow_id writeForm writeFormAsks writeFormConfirmation writeFormNote writeMethod written
     api_key api_base_url bugsink google api_cost_source avg_duration_ms default_context_window_tokens
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt

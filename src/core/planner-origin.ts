@@ -26,6 +26,18 @@ export function plannerOriginOf(db: EngineDb, plannerThreadId: string): string |
 }
 
 /**
+ * Whether a run was planned in a planner chat opened from a shop chat: only what the person wrote
+ * or copied went into that chat, and a copy can hold text from orders or customers. The notice
+ * before its approval says so in its own words. A record that cannot be read counts as such a
+ * planner, so the notice is shown rather than left out.
+ */
+export function plannedFromShopChat(db: EngineDb | null, planningThreadId: string | null): boolean {
+  if (planningThreadId === null || planningThreadId === '') return false;
+  if (db === null) return true;
+  try { return plannerOriginOf(db, planningThreadId) !== null; } catch { return true; }
+}
+
+/**
  * Whether the values a run writes can come from shop data, so that the notice before its approval
  * says they become public, may hold text from orders or customers, and stay after disconnecting.
  * Today the one way is a run planned in a chat that read shop data; a run

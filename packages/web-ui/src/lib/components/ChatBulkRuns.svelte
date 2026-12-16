@@ -15,7 +15,9 @@
 
 	let runs = $state<BulkRun[]>([]);
 	let failed = $state(false);
-	let open = $state<string | null>(null);
+	// The card folded open, and the run its view shows: a run's view can open another run (its undo,
+	// the run it undoes, the one that replaced it), which has no card here and shows in the same place.
+	let open = $state<{ card: string; shown: string } | null>(null);
 	const i18n = { t, tf };
 
 	/** The status as the run list shows it: the phase, and the halt's word where it has one. */
@@ -58,8 +60,10 @@
 </script>
 
 {#if failed}
+	<!-- A reload that fails keeps the runs already shown, and an approval open among them. -->
 	<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-chat-bulk-runs-error>{t('contained.runs.load_error')}</p>
-{:else if runs.length > 0}
+{/if}
+{#if runs.length > 0}
 	<section class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 max-h-[50vh] overflow-y-auto space-y-2" aria-labelledby="chat-bulk-runs-title" data-chat-bulk-runs>
 		<div>
 			<h2 id="chat-bulk-runs-title" class="text-sm font-medium">{t('contained.runs.title')}</h2>
@@ -71,14 +75,17 @@
 					<span class="text-sm [overflow-wrap:anywhere]" data-chat-bulk-run-name>{nameOf(run)}</span>
 					<span class="text-xs text-text-muted" data-chat-bulk-run-status>{statusText(run)}</span>
 					<button type="button" class="text-sm underline text-accent hover:opacity-80"
-						aria-expanded={open === run.id}
-						aria-label={`${t(open === run.id ? 'contained.runs.hide' : 'contained.runs.show')}: ${nameOf(run)}`}
-						onclick={() => { open = open === run.id ? null : run.id; }}
-						data-chat-bulk-run-toggle>{t(open === run.id ? 'contained.runs.hide' : 'contained.runs.show')}</button>
+						aria-expanded={open?.card === run.id}
+						aria-label={`${t(open?.card === run.id ? 'contained.runs.hide' : 'contained.runs.show')}: ${nameOf(run)}`}
+						onclick={() => { open = open?.card === run.id ? null : { card: run.id, shown: run.id }; }}
+						data-chat-bulk-run-toggle>{t(open?.card === run.id ? 'contained.runs.hide' : 'contained.runs.show')}</button>
 				</div>
-				{#if open === run.id}
-					<div class="mt-2" data-chat-bulk-run-detail>
-						<BulkRunDetail runId={run.id} onBack={() => { open = null; void load(threadId); }} onOpen={(id) => { open = id; }} />
+				{#if open?.card === run.id}
+					{@const card = run.id}
+					<div class="mt-2" data-chat-bulk-run-detail={open.shown}>
+						{#key open.shown}
+							<BulkRunDetail runId={open.shown} onBack={() => { open = null; void load(threadId); }} onOpen={(id) => { open = { card, shown: id }; }} />
+						{/key}
 					</div>
 				{/if}
 			</div>

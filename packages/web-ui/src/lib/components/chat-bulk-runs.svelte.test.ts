@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { getLocale, setLocale } from '../i18n.svelte.js';
+import { t, getLocale, setLocale } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
+import { bulkPhaseKey, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // A chat that read store data shows the bulk runs planned from it, in a new chat opened from it: a
 // card per run with its name and status, and the run's own view folded in. Where the values can come
@@ -43,6 +43,7 @@ const TEXTS = {
 		show: 'Details anzeigen',
 		hide: 'Details ausblenden',
 		error: 'Die von hier aus geplanten Massenläufe lassen sich gerade nicht laden. Versuch es später noch einmal.',
+		planner: 'Der Lauf wurde in einem Chat geplant, der aus einem Chat mit Shop-Daten geöffnet wurde. Was in diesen Chat kopiert wurde, kann Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.',
 		notice: [
 			'Was du freigibst, steht danach öffentlich in deinem Shop.',
 			'Die neuen Werte stammen aus einem Chat, der Shop-Daten gelesen hat. Sie können darum Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.',
@@ -56,6 +57,7 @@ const TEXTS = {
 		show: 'Show details',
 		hide: 'Hide details',
 		error: 'The bulk runs planned from here cannot be loaded right now. Try again later.',
+		planner: 'This run was planned in a chat opened from a chat that read store data. What was copied into it can contain text from orders or from customers. Check each value before you approve.',
 		notice: [
 			'What you approve is then public in your store.',
 			'The new values come from a chat that read store data, so they can contain text from orders or from customers. Check each value before you approve.',
@@ -70,6 +72,8 @@ let component: Record<string, unknown> | undefined;
 let listed: BulkRunDetailData[];
 let listStatus: number;
 let detail: BulkRunDetailData;
+// A run's own answer by id, where it differs from `detail`.
+let byId: Record<string, BulkRunDetailData>;
 let listCalls: string[];
 const locale = getLocale();
 
@@ -80,6 +84,7 @@ beforeEach(() => {
 	listed = [makeRun()];
 	listStatus = 200;
 	detail = makeRun({ valuesFromShopData: true });
+	byId = {};
 	listCalls = [];
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
@@ -87,7 +92,8 @@ beforeEach(() => {
 		if (/\/threads\/[^/]+\/bulk-runs$/.test(u)) { listCalls.push(u); return reply(listStatus === 200 ? { runs: listed } : { error: 'x' }, listStatus); }
 		if (u.endsWith('/config')) return reply({ managed: false, viewer: 'owner' });
 		if (/\/targets\?offset=/.test(u)) return reply({ targets: [TARGET] });
-		return reply(detail);
+		const id = /\/bulk\/runs\/([^/?]+)$/.exec(u)?.[1];
+		return reply(id !== undefined && byId[id] ? byId[id] : detail);
 	}));
 });
 
@@ -112,6 +118,7 @@ async function renderCards(threadId = 'shop-chat'): Promise<void> {
 	await settle();
 }
 async function renderDetail(): Promise<void> {
+	if (component) { unmount(component); component = undefined; }
 	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
 	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
 	await settle();
@@ -134,6 +141,8 @@ describe('the bulk runs planned from a chat that read store data', () => {
 			expect(name).not.toBe('');
 			expect(toggles[0]!.getAttribute('aria-label')).toBe(`${TEXTS[lang].show}: ${name}`);
 			expect(toggles[0]!.getAttribute('aria-expanded')).toBe('false');
+			expect([...target.querySelectorAll('[data-chat-bulk-run-status]')].map((e) => e.textContent?.trim()))
+				.toEqual([t(bulkPhaseKey(listed[0]!)), t(bulkPhaseKey(listed[1]!))]);
 		});
 
 		it(`folds the run's own view in and out, with the notice above its approval, in ${lang}`, async () => {
@@ -209,7 +218,111 @@ describe('the approval of a run whose values can come from shop data', () => {
 
 	it('never says lynox checked the values', () => {
 		for (const lang of ['de', 'en'] as const) {
-			for (const line of TEXTS[lang].notice) expect(line).not.toMatch(/lynox/i);
+			setLocale(lang);
+			for (const key of ['bulk.shop_data.public', 'bulk.shop_data.check', 'bulk.shop_data.check_planner', 'bulk.shop_data.disconnect']) expect(t(key)).not.toMatch(/lynox/i);
 		}
 	});
 });
+
+describe('the second sentence of the notice, by why it stands', () => {
+	for (const lang of ['de', 'en'] as const) {
+		it(`says in ${lang} that what was copied into the planning chat can hold such text, for a run planned from a shop chat`, async () => {
+			setLocale(lang);
+			detail = makeRun({ valuesFromShopData: false, plannedFromShopChat: true });
+			await renderDetail();
+			expect(noticeLines()).toEqual([TEXTS[lang].notice[0], TEXTS[lang].planner, TEXTS[lang].notice[2]]);
+		});
+
+		it(`keeps the first sentence in ${lang} where the values can come from shop data, planned from a shop chat or not`, async () => {
+			setLocale(lang);
+			detail = makeRun({ valuesFromShopData: true, plannedFromShopChat: true });
+			await renderDetail();
+			expect(noticeLines()).toEqual([...TEXTS[lang].notice]);
+		});
+	}
+});
+
+describe('the notice above every button that writes the values into the store', () => {
+	const noticeAbove = (label: string): { notice: Element; button: HTMLButtonElement } => {
+		const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+		expect(button, label).toBeDefined();
+		const notice = button!.parentElement!.previousElementSibling!;
+		expect(notice.hasAttribute('data-bulk-shop-data-notice'), label).toBe(true);
+		return { notice, button: button! };
+	};
+
+	it('stands above writing on past the probe, tied to its button, and only where the values can come from shop data', async () => {
+		const probe = { phase: 'writing', haltKey: 'probeRequired', haltReason: 'x', applied: 1, probe: { key: 'gid://shopify/Product/1', fields: ['title'] } } as Partial<BulkRunDetailData>;
+		detail = makeRun({ ...probe, plannedFromShopChat: true });
+		await renderDetail();
+		const { notice, button } = noticeAbove(t('bulk.probe.continue'));
+		expect(notice.id).toBe('bulk-probe-shop-data');
+		expect((button.getAttribute('aria-describedby') ?? '').split(' ')).toContain('bulk-probe-shop-data');
+		detail = makeRun({ ...probe });
+		await renderDetail();
+		expect(target.querySelector('[data-bulk-shop-data-notice]')).toBeNull();
+	});
+
+	it('stands above writing on after a halt, tied to its button', async () => {
+		detail = makeRun({
+			phase: 'writing', total: 3, changes: { update: 3, create: 0, delete: 0, unchanged: 0, invalid: 0 }, haltKey: 'shopifyWriteOff', haltReason: 'x',
+			maxTargets: 1, failedOnce: 0, sentUnknown: 1, resumeOpen: 3, resumeTries: 1, valuesFromShopData: true,
+		});
+		await renderDetail();
+		const { notice, button } = noticeAbove(t('bulk.resume.check'));
+		expect(notice.id).toBe('bulk-resume-shop-data');
+		expect((button.getAttribute('aria-describedby') ?? '').split(' ')).toContain('bulk-resume-shop-data');
+	});
+});
+
+describe('a run its card opens from its own view', () => {
+	it('shows in the same card, which stays open, and the toggle closes it', async () => {
+		listed = [makeRun({ id: 'r1' })];
+		byId = {
+			r1: makeRun({ id: 'r1', phase: 'undone', undone: 1, undoneBy: { runId: 'u1', at: '2026-12-16T09:00:00.000Z' } }),
+			u1: makeRun({ id: 'u1', kind: 'undo', sourceRunId: 'r1' }),
+		};
+		await renderCards();
+		(target.querySelector('[data-chat-bulk-run-toggle]') as HTMLButtonElement).click();
+		await settle();
+		expect(target.querySelector('[data-chat-bulk-run-detail]')?.getAttribute('data-chat-bulk-run-detail')).toBe('r1');
+		const openUndo = [...target.querySelectorAll('[data-chat-bulk-run-detail] button')].find((b) => b.textContent?.trim() === t('bulk.undone.open')) as HTMLButtonElement | undefined;
+		expect(openUndo).toBeDefined();
+		openUndo!.click();
+		await settle();
+		expect(target.querySelector('[data-chat-bulk-run-detail]')?.getAttribute('data-chat-bulk-run-detail')).toBe('u1');
+		const toggle = target.querySelector('[data-chat-bulk-run-toggle]')!;
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		(toggle as HTMLButtonElement).click();
+		await settle();
+		expect(target.querySelector('[data-chat-bulk-run-detail]')).toBeNull();
+	});
+});
+
+describe('when the runs are loaded again', () => {
+	it('asks again when the page is shown again, and keeps the open run when that answer fails', async () => {
+		await renderCards();
+		(target.querySelector('[data-chat-bulk-run-toggle]') as HTMLButtonElement).click();
+		await settle();
+		listStatus = 500;
+		document.dispatchEvent(new Event('visibilitychange'));
+		await settle();
+		expect(listCalls).toHaveLength(2);
+		expect(target.querySelector('[data-chat-bulk-runs-error]')).not.toBeNull();
+		expect(target.querySelector('[data-chat-bulk-run-detail]')).not.toBeNull();
+	});
+
+	it('shows the runs of the chat it is given now, not those of the one before', async () => {
+		const { default: ChatBulkRuns } = await import('./ChatBulkRuns.svelte');
+		const props = $state({ threadId: 'chat-a' });
+		listed = [makeRun({ id: 'ra' })];
+		component = mount(ChatBulkRuns, { target, props });
+		await settle();
+		listed = [makeRun({ id: 'rb' })];
+		props.threadId = 'chat-b';
+		await settle();
+		expect(listCalls.at(-1)).toMatch(/\/threads\/chat-b\/bulk-runs$/);
+		expect([...target.querySelectorAll('[data-chat-bulk-run]')].map((c) => c.getAttribute('data-chat-bulk-run'))).toEqual(['rb']);
+	});
+});
+

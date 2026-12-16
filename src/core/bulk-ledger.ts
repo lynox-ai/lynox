@@ -1936,8 +1936,8 @@ export class BulkLedger {
     const judged = params.judge !== undefined;
     const insertRun = db.prepare(
       `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, target_collection,
-         principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted, planning_thread_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertTarget = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants, target_title)
@@ -1963,6 +1963,7 @@ export class BulkLedger {
         ...this.judgeColumns(params.judge),
         grantsCell(params.plannerGrants),
         params.plannerUntrusted === false ? 0 : 1,
+        params.planningThread ?? null,
       );
       params.targets.forEach((t, seq) => {
         const key = this.engineDb.enc(t.key);
@@ -2137,8 +2138,8 @@ export class BulkLedger {
       assertRunTarget(db, id, targetSystem);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
-           principal, mandate_id, judge_rule, judge_rule_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+           principal, mandate_id, judge_rule, judge_rule_hash, planning_thread_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id, params.createdBy ?? null,
         this.engineDb.keyedHash(rulePairs(targetSystem, params.host, params.targets)),
@@ -2150,6 +2151,7 @@ export class BulkLedger {
         valid ? BULK_HALT_REASONS.awaitingStart : null,
         ...planner(params.principal),
         ...this.judgeColumns(params.judge),
+        params.planningThread ?? null,
       );
       params.targets.forEach((t, seq) => {
         const key = this.engineDb.enc(t.key);
@@ -2208,8 +2210,8 @@ export class BulkLedger {
       assertRunTarget(db, id, targetSystem);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
-           principal, mandate_id, list_source, list_state, judge_rule, judge_rule_hash)
-         VALUES (?, ?, ?, ?, 'restorable', 'planned', 0, 0, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+           principal, mandate_id, list_source, list_state, judge_rule, judge_rule_hash, planning_thread_id)
+         VALUES (?, ?, ?, ?, 'restorable', 'planned', 0, 0, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       ).run(
         id, params.createdBy ?? null,
         // Until the list is read there are no (key, after) pairs: the rule is the source itself.
@@ -2218,6 +2220,7 @@ export class BulkLedger {
         targetSystem, JSON.stringify(params.readContract), BULK_HALT_REASONS.awaitingStart,
         ...planner(params.principal), this.engineDb.enc(sourceJson),
         ...this.judgeColumns(params.judge),
+        params.planningThread ?? null,
       );
       return this.pruneUnapproved(params.principal, own, id, params.ownerWatching !== true);
     })();
@@ -2436,10 +2439,14 @@ export class BulkLedger {
     })();
   }
 
-  /** The chat a run was planned in (`created_by`), or `null` when it names none or there is no such run. */
+  /**
+   * The chat a run was planned in: the chat bulk_plan ran in (`created_by`), or for a run a
+   * sub-agent or a workflow step planned, which has no chat of its own, the chat it ran for
+   * (`planning_thread_id`). `null` when it names neither or there is no such run.
+   */
   plannedIn(runId: string): string | null {
-    const row = this.engineDb.getDb().prepare('SELECT created_by FROM bulk_runs WHERE id = ?').get(runId) as { created_by: string | null } | undefined;
-    return row?.created_by ?? null;
+    const row = this.engineDb.getDb().prepare('SELECT COALESCE(created_by, planning_thread_id) AS chat FROM bulk_runs WHERE id = ?').get(runId) as { chat: string | null } | undefined;
+    return row?.chat ?? null;
   }
 
   /** Counters and phase of one run. No target key, value or diff. */
@@ -2567,12 +2574,13 @@ export class BulkLedger {
   /**
    * The runs a chat shows: those planned in a planner chat the server recorded as opened from it
    * (`planner_origin`, written once after its checks), newest first, as counters. Never from an id
-   * the client or the model names: `created_by` is the planning chat bulk_plan ran in.
+   * the client or the model names: the planning chat is the one bulk_plan ran in, or ran for
+   * (`plannedIn`).
    */
   listRunsShownIn(chatThreadId: string, limit = 10, now: number = Date.now()): BulkRunStatus[] {
     this.freeDeadReads();
     const rows = this.engineDb.getDb()
-      .prepare(`SELECT r.* FROM bulk_runs r JOIN planner_origin p ON p.thread_id = r.created_by
+      .prepare(`SELECT r.* FROM bulk_runs r JOIN planner_origin p ON p.thread_id = COALESCE(r.created_by, r.planning_thread_id)
         WHERE p.origin_thread_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`)
       .all(chatThreadId, Math.max(1, Math.min(limit, 50))) as RunRow[];
     return rows.map((r) => this.toStatus(r, now));

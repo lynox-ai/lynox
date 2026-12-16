@@ -77,7 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
+import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -3817,19 +3817,10 @@ export class LynoxHTTPApi {
   }
 
   /**
-   * Register 1112: whether `principal` may read the chat a `readsThread` route names. The text of a
-   * contained chat (`threadIsContained`, which reads an unknown state as contained) goes to the
-   * owner and to whoever started the chat (`ownedBy`; the owner owns every row). A chat whose row
-   * is missing is no one's, so anyone else is refused on a contained id even then. A live run that
-   * names no chat cannot be checked and is refused; a recorded run that names none answers as not
-   * found. A live run is refused with one answer whether its id is unknown or names a contained chat
-   * of another, so the answer does not tell whether such a run is going on. `null` when the read
-   * may go on.
-   */
-  /**
    * Records the shop chat a planner chat was opened from (`planner_origin`), only when all hold: the
    * planner is a new chat of the person (no message yet), the named chat exists, it is contained as
-   * the containment store reads it (an unreadable store records nothing), and the person may read it
+   * the containment store reads it (a store that cannot be read counts as contained, so the row is
+   * recorded and the notice shown rather than left out), and the person may read it
    * (`_containedReadRefusal`). Otherwise nothing is recorded and the planner shows its runs nowhere
    * else. Written once: a later id never moves it.
    */
@@ -3848,6 +3839,16 @@ export class LynoxHTTPApi {
     try { return recordPlannerOrigin(db, plannerThreadId, originThreadId); } catch { return false; }
   }
 
+  /**
+   * Register 1112: whether `principal` may read the chat a `readsThread` route names. The text of a
+   * contained chat (`threadIsContained`, which reads an unknown state as contained) goes to the
+   * owner and to whoever started the chat (`ownedBy`; the owner owns every row). A chat whose row
+   * is missing is no one's, so anyone else is refused on a contained id even then. A live run that
+   * names no chat cannot be checked and is refused; a recorded run that names none answers as not
+   * found. A live run is refused with one answer whether its id is unknown or names a contained chat
+   * of another, so the answer does not tell whether such a run is going on. `null` when the read
+   * may go on.
+   */
   private _containedReadRefusal(principal: RequestPrincipal, named: ThreadNamed): { status: number; error: string; code?: string } | null {
     if (named === null || isOwnerPrincipal(principal)) return null;
     const engine = this.engine;
@@ -12259,6 +12260,7 @@ export class LynoxHTTPApi {
         // Whether the values can come from shop data: the approval then says they become public,
         // may hold text from orders or customers, and stay after disconnecting the store.
         valuesFromShopData: valuesFromShopData(engine.getToolContext().containment ?? null, ledger.plannedIn(params['id']!)),
+        plannedFromShopChat: plannedFromShopChat(engine.getEngineDb() ?? null, ledger.plannedIn(params['id']!)),
         // The targets that add hidden characters the page marks but does not otherwise show: a
         // line wherever the run is approved or its probe confirmed.
         ...(() => {

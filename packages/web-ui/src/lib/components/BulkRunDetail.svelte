@@ -26,7 +26,7 @@
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
-	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen } from './bulk-runs.js';
+	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
@@ -996,6 +996,8 @@
 	const probeName = $derived(run?.probe ? bulkTargetName(run.targetSystem, { key: run.probe.key }) : null);
 	// The unmeasured note in English is the engine's own sentence; German is the approved translation.
 	// What is written first, the line below it says (`one_first` / `only_one`), not the note.
+	// The second sentence of the notice above every button that writes the run's values into a store, or null.
+	const shopDataCheck = $derived(run ? bulkShopDataCheckKey(run) : null);
 	const unmeasuredNote = $derived(getLocale() === 'de' || !run?.writeFormNote ? t('bulk.approve.unmeasured_note') : run.writeFormNote);
 	const unmeasuredConfirmation = $derived(getLocale() === 'de' || !run?.writeFormConfirmation ? t('bulk.approve.unmeasured_confirm') : run.writeFormConfirmation);
 	const canUndo = $derived(run !== null && bulkCanUndo(run));
@@ -1251,6 +1253,19 @@
 </script>
 
 <!-- Taking the run back: offered on its own, and beside writing on a run that halted. -->
+{#snippet shopDataNotice(id: string)}
+	{#if shopDataCheck !== null}
+		<!-- Directly above each button that writes the run's values into the store (approve, write on past the
+		     probe, write on after a halt): they become public, can hold text from orders or customers, and stay
+		     after disconnecting. -->
+		<div {id} class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2 space-y-1" data-bulk-shop-data-notice>
+			<p>{t('bulk.shop_data.public')}</p>
+			<p>{t(shopDataCheck)}</p>
+			<p>{t('bulk.shop_data.disconnect')}</p>
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet filterLineOf(text: string)}
 	<p class="text-sm" tabindex="-1" bind:this={filterLine}>{filtersFolded > 0 ? `${text} ` : text}{#if filtersFolded > 0}<button type="button" class="underline text-accent hover:opacity-80" onclick={() => showAllFilters()}>{tf('bulk.list.showAll', { n: String(filtersFolded) })}</button>{/if}</p>
 {/snippet}
@@ -2009,9 +2024,10 @@
 								<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
 							</label>
 						{/if}
+						{@render shopDataNotice('bulk-resume-shop-data')}
 						<div class="flex flex-wrap gap-2">
 							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null) || (resumeSample && sampleOpen) || (resumeConfirm && !unmeasuredOk)}
-								aria-describedby={[resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : '', resumeConfirm && !unmeasuredOk ? 'bulk-resume-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
+								aria-describedby={[shopDataCheck !== null ? 'bulk-resume-shop-data' : '', resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : '', resumeConfirm && !unmeasuredOk ? 'bulk-resume-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
 						{#if resumeConfirm && !unmeasuredOk}
@@ -2099,19 +2115,11 @@
 						<!-- Directly above the button: whose connection the write goes through, where a mandate set it up. -->
 						<p class="text-sm" data-bulk-connected-by>{tf('bulk.approve.connected_by', { provider: markHidden(run.connectedBy.provider), person: markHidden(run.connectedBy.by ?? t('takeover.connection_someone')) })}</p>
 					{/if}
-					{#if run.valuesFromShopData === true}
-						<!-- Directly above the button, wherever the run is approved: values that can come from shop data
-						     become public, can hold text from orders or customers, and stay after disconnecting. -->
-						<div id="bulk-approve-shop-data" class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2 space-y-1" data-bulk-shop-data-notice>
-							<p>{t('bulk.shop_data.public')}</p>
-							<p>{t('bulk.shop_data.check')}</p>
-							<p>{t('bulk.shop_data.disconnect')}</p>
-						</div>
-					{/if}
+					{@render shopDataNotice('bulk-approve-shop-data')}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
 							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [run.valuesFromShopData === true ? 'bulk-approve-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [shopDataCheck !== null ? 'bulk-approve-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
 							onclick={() => approve(host !== null && !run!.probeConfirmed)}>
 							{host !== null && !run.probeConfirmed ? t(bulkWriting(run) === 1 ? 'bulk.approve.write_only' : 'bulk.approve.write_one') : t('bulk.approve.approve')}
 						</button>
@@ -2169,9 +2177,10 @@
 							<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
 						</label>
 					{/if}
+					{@render shopDataNotice('bulk-probe-shop-data')}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} disabled={busy || !probeOk || hopelessReason !== null || sampleOpen || (probeConfirm && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : probeConfirm && !unmeasuredOk ? 'bulk-probe-confirm-first' : undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
+							aria-describedby={hopelessReason !== null ? 'bulk-probe-hopeless' : [shopDataCheck !== null ? 'bulk-probe-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-probe-sample-first' : !probeOk ? 'bulk-probe-tick-first' : probeConfirm && !unmeasuredOk ? 'bulk-probe-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={confirmProbeAndResume}>{t('bulk.probe.continue')}</button>
 						<button type="button" class={btnPlain} disabled={busy} onclick={planUndo}>{t('bulk.probe.undo_one')}</button>
 					</div>
 					{#if hopelessReason === null && sampleRefusal && actionError}

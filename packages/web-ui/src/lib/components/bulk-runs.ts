@@ -155,6 +155,9 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  approval then says they become public, can hold text from orders or customers, and stay
 	 *  after disconnecting. Absent from an engine that does not send it. */
 	valuesFromShopData?: boolean;
+	/** Whether the run was planned in a chat opened from a chat that read store data: what was copied
+	 *  into it can hold text from orders or customers. Absent from an engine that does not send it. */
+	plannedFromShopChat?: boolean;
 	/** Why the run may not go past one target, and where it stands towards a probe (the engine's
 	 *  `step`), read now; served at a halt for want of a probe and at a halt at the maximum, null
 	 *  where its probe holds. Absent from an engine that does not send it. `stuck`: with `step` null,
@@ -3562,4 +3565,16 @@ export function bulkFieldSourceCheck(
 	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
 	if (type === 'number' || type === 'integer') return 'unchecked';
 	return literal.length > 0 ? 'free' : null;
+}
+
+/**
+ * The second sentence of the notice above every button that writes a run's values into a store, or
+ * `null` when no notice stands: values that can come from shop data say so, and a run planned in a
+ * chat opened from a shop chat says that what was copied into it can. Both true: the first, which
+ * claims no more than the run's values have.
+ */
+export function bulkShopDataCheckKey(run: Pick<BulkRunDetailData, 'valuesFromShopData' | 'plannedFromShopChat'>): string | null {
+	if (run.valuesFromShopData === true) return 'bulk.shop_data.check';
+	if (run.plannedFromShopChat === true) return 'bulk.shop_data.check_planner';
+	return null;
 }
