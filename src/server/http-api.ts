@@ -12261,7 +12261,7 @@ export class LynoxHTTPApi {
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
         // Whether the values can come from shop data: the approval then says they become public,
         // may hold text from orders or customers, and stay after disconnecting the store.
-        valuesFromShopData: valuesFromShopData(engine.getToolContext().containment ?? null, ledger.plannedIn(params['id']!)),
+        valuesFromShopData: valuesFromShopData(engine.getToolContext().containment ?? null, ledger.plannedIn(params['id']!), params['id']!),
         plannedFromShopChat: plannedFromShopChat(engine.getEngineDb() ?? null, ledger.plannedIn(params['id']!)),
         // The targets that add hidden characters the page marks but does not otherwise show: a
         // line wherever the run is approved or its probe confirmed.

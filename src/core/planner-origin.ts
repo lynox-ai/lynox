@@ -2,7 +2,7 @@ import type { EngineDb } from './engine-db.js';
 import type { Containment } from './containment.js';
 
 /**
- * The shop chat a clean planner chat was opened from (`planner_origin`, engine.db v101).
+ * The shop chat a clean planner chat was opened from (`planner_origin`, engine.db v102).
  *
  * The server writes the row once, when the planner's first run names that chat and its checks pass
  * (the chat is contained, the person may read it, the planner is new). A bulk run planned in the
@@ -41,12 +41,13 @@ export function plannedFromShopChat(db: EngineDb | null, planningThreadId: strin
 /**
  * Whether the values a run writes can come from shop data, so that the notice before its approval
  * says they become public, may hold text from orders or customers, and stay after disconnecting.
- * Today the one way is a run planned in a chat that read shop data; a run
- * whose source rows or rule are stamped joins here when the engine reads those stamps. An unreadable
- * containment store counts as shop data: the notice is shown rather than left out.
+ * Two ways: the run was planned in a chat that read shop data, or the run itself is contained
+ * because what it reads (its source rows, its target collection, its rule) carries a shop's stamp,
+ * planned in a clean chat or in none. An unreadable containment store counts as shop data: the
+ * notice is shown rather than left out.
  */
-export function valuesFromShopData(containment: Pick<Containment, 'isContained'> | null, planningThreadId: string | null): boolean {
-  if (planningThreadId === null || planningThreadId === '') return false;
+export function valuesFromShopData(containment: Pick<Containment, 'isContained'> | null, planningThreadId: string | null, runId: string): boolean {
   if (containment === null) return true;
-  try { return containment.isContained({ threadId: planningThreadId }); } catch { return true; }
+  const threadId = planningThreadId === null || planningThreadId === '' ? undefined : planningThreadId;
+  try { return containment.isContained({ threadId, bulkRunId: runId }); } catch { return true; }
 }

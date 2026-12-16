@@ -223,6 +223,29 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     expect(await read(plan(await newChat()))).toBe(false);
   });
 
+  it('says a run whose source carries a shop\'s stamp carries values from shop data, planned in a clean chat or in none', async () => {
+    const ledger = new BulkLedger(db(), null);
+    const key = 'https://shop-a.example/products/1';
+    const stamp = [{ kind: 'shopify', connectionId: 'p-1', host: 'shop-a.example' }] as const;
+    const plan = (createdBy: string | undefined, sourceStamp?: typeof stamp): string => {
+      const out = ledger.recordExternalPlan({
+        createdBy, sourceStamp, principal: OWNER_PRINCIPAL, ownerWatching: true,
+        host: 'shop-a.example', targets: [{ key, invalid: 'after_not_object' }], contract: mintBulkContract('shop-a.example', [key]),
+      });
+      if (!out.ok) throw new Error(out.reason);
+      return out.status.id;
+    };
+    const read = async (id: string): Promise<unknown> => ((await (await call(`/api/bulk/runs/${id}`)).json()) as { valuesFromShopData: unknown }).valuesFromShopData;
+    const clean = await newChat();
+    const runs = [plan(clean, stamp), plan(undefined, stamp), plan(clean)];
+    expect(await read(runs[0]!)).toBe(true);
+    expect(await read(runs[1]!)).toBe(true);
+    // The same plan without a stamp, in the same clean chat: nothing came from a shop.
+    expect(await read(runs[2]!)).toBe(false);
+    // Discarded, so the previews waiting for approval stay under the cap for the tests after this.
+    for (const id of runs) ledger.discardRun(id);
+  });
+
   it('says a run planned in a planner opened from a shop chat was, one from another chat was not, and one with no chat was not', async () => {
     const shop = await newChat();
     contain(shop);
