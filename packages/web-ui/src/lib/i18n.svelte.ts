@@ -3312,6 +3312,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'tasks.last_run': { de: 'Letzter Lauf', en: 'Last run' },
 	'tasks.date_unknown': { de: 'Datum unbekannt', en: 'Date unknown' },
 	'tasks.run_failed': { de: 'fehlgeschlagen', en: 'failed' },
+	'tasks.run_error_in_run': { de: 'Den Fehler zeigt der Lauf.', en: 'The run shows the error.' },
+	'tasks.open_run': { de: 'Lauf öffnen', en: 'Open run' },
 	'tasks.run_timeout': { de: 'nach dem Zeitlimit abgebrochen', en: 'cut off at the time limit' },
 	'tasks.due_since': { de: 'Fällig seit', en: 'Due since' },
 	'triggers.blocked_reason.watch_allow_list': { de: 'Liest die Seite nicht: Der Host {host} steht nicht in der Netzwerk-Liste dieser Instanz. Aufnehmen kann ihn der Betreiber der Instanz.', en: "Not reading the page: the host {host} is not in this instance's network allow-list. The instance operator can add it." },

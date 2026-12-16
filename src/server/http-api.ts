@@ -591,9 +591,9 @@ function shownMarks<T extends object>(row: T): T {
   return out as T;
 }
 
-export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
+export function triggerForRoute<T extends TriggerRecord>(trigger: T, principal: RequestPrincipal, chatExists?: (threadId: string) => boolean): Omit<T, 'paused_at' | 'paused_due_at' | 'paused_for' | 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat' | 'last_run_cause' | 'last_run_member_notes' | 'last_run_id'> & Pick<TriggerRecord, 'last_escalation_at' | 'last_escalation_outcome' | 'last_escalation_case' | 'last_escalation_chat'> & { last_escalation_kind?: 'question' | 'alert' | undefined; paused?: boolean; paused_who?: string[]; paused_ended?: PausedEnded[] } {
   // The stored run cause leaves only as `blocked_reason`, parsed (`storedRunCause`), never as stored.
-  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: memberNotes, ...shaped } = trigger;
+  const { paused_at: _at, paused_due_at: _due, paused_for: pausedFor, last_escalation_at: escalatedAt, last_escalation_outcome: escalationOutcome, last_escalation_case: escalationCase, last_escalation_chat: escalationChat, last_run_cause: _cause, last_run_member_notes: memberNotes, last_run_id: _runId, ...shaped } = trigger;
   // The last run's member-connection lines never leave as a column: the owner reads them under the
   // result, anyone else a fixed sentence in place of a result that has them (`lastRunResultFor`).
   const owner = isOwnerPrincipal(principal);
@@ -653,9 +653,9 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
  * watch the network policy holds keeps no reason either: that reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
-export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
+export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
   // `hosts_unconfirmed` says something about the plan's words, so it leaves with them.
-  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, hosts_unconfirmed: _hosts, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason; hosts_unconfirmed?: unknown };
+  const { title_workflow: _name, description: _description, pipeline_params: _params, last_run_result: _result, watch_config: _watch, bulk_host: _host, blocked_reason: blocked, hosts_unconfirmed: _hosts, last_run_link: _link, ...rest } = row as T & { description?: unknown; pipeline_params?: unknown; last_run_result?: unknown; watch_config?: unknown; bulk_host?: unknown; blocked_reason?: BlockedReason; hosts_unconfirmed?: unknown; last_run_link?: unknown };
   const done = row.paused_done_workflow;
   return {
     ...rest,
@@ -11199,6 +11199,21 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
+      // The run a workflow plan last started, for a link to where that run shows its error: only a
+      // run the reader may read by the rule `GET /api/workflows` lists by, and only while it is
+      // there. Every other effect, and a read that fails, gives no link.
+      const lastRunIds = rows.flatMap((t) => (t.effect === 'run_workflow' && typeof t.last_run_id === 'string' && t.last_run_id !== '' ? [t.last_run_id] : []));
+      let unreadableRuns: ReadonlySet<string> | null = new Set();
+      if (lastRunIds.length > 0) {
+        try { unreadableRuns = this._unreadableChats(principal, lastRunIds); } catch { unreadableRuns = null; }
+      }
+      const lastRunLinkOf = (trigger: TriggerRecord): { last_run_link: string } | null => {
+        const id = trigger.last_run_id;
+        if (trigger.effect !== 'run_workflow' || typeof id !== 'string' || id === '' || unreadableRuns === null || unreadableRuns.has(id)) return null;
+        let run: { id: string } | undefined;
+        try { run = history?.getPipelineRun(id, principal); } catch { run = undefined; }
+        return run?.id === id ? { last_run_link: id } : null;
+      };
       // The chats the runs of the list's workflows started from, read once for the whole list
       // rather than once for each plan (the list reloads every few seconds). Only a reader who is
       // not the owner is judged by them. A read that fails leaves each plan to read its own, which
@@ -11253,6 +11268,7 @@ export class LynoxHTTPApi {
             // Why the run does not do its work: a watch the instance's network_policy keeps from its
             // page now, or the cause its last failed run stored. The view says it, with the way out.
             ...(blockedReasonOf(trigger) ?? {}),
+            ...(lastRunLinkOf(trigger) ?? {}),
             // A completed plan that keeps its pause: whether a new plan on its workflow needs that
             // workflow's takeover first, and which workflow that is (U-275 N6). Not sent when it
             // could not be read: the view then gives the condition, as before.

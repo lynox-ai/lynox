@@ -328,6 +328,36 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-reuse-2')!);
   });
 
+  it('links a workflow plan to its last run only where the reader may read that run and it is there', async () => {
+    const raw = (api as unknown as Inner).engine.getEngineDb()!.getDb();
+    const setRun = (id: string, runId: string | null): void => { raw.prepare('UPDATE triggers SET last_run_id = ? WHERE id = ?').run(runId, id); };
+    // An open chat's run; a run from another person's contained chat under a plan the reader reads
+    // whole; a run under a plan whose words are kept from the reader; a run that is gone; and an
+    // agent's plan, which never names a workflow run, given one anyway.
+    const named: Array<[string, string]> = [['p-open', 'r-open'], ['p-own', 'r-mixed-closed'], ['p-mixed', 'r-mixed-open'], ['p-scheduled-open', 'r-gone'], ['a-open', 'r-open']];
+    for (const [id, runId] of named) setRun(id, runId);
+    try {
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-open')!['last_run_link']).toBe('r-open');
+      expect(owner.get('p-own')!['last_run_link']).toBe('r-mixed-closed');
+      expect(owner.get('p-mixed')!['last_run_link']).toBe('r-mixed-open');
+      expect(owner.get('p-scheduled-open')).not.toHaveProperty('last_run_link');
+      expect(owner.get('a-open')).not.toHaveProperty('last_run_link');
+
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-open')!['last_run_link']).toBe('r-open');
+      shown(mandate.get('p-own')!);
+      expect(mandate.get('p-own')).not.toHaveProperty('last_run_link');
+      hidden(mandate.get('p-mixed')!);
+      expect(mandate.get('p-mixed')).not.toHaveProperty('last_run_link');
+
+      // The stored id itself never leaves the engine; only the link does.
+      for (const rows of [owner, mandate]) for (const row of rows.values()) expect(row).not.toHaveProperty('last_run_id');
+    } finally {
+      for (const [id] of named) setRun(id, null);
+    }
+  });
+
   describe('a plan whose workflow is deleted', () => {
     // Plans on a workflow carry its name as their title. Once the workflow is gone they name no
     // workflow any more, and keep the chats that wrote it and that it ran from as their own.
