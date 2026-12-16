@@ -44,6 +44,8 @@ let contained: Record<string, boolean>;
 /** What the thread list holds. */
 let listed: Array<Record<string, unknown>>;
 let sessionCount: number;
+/** While set, the next run streams its text and ends only once it resolves. */
+let holdRun: Promise<void> | null;
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -57,9 +59,12 @@ function serve(): void {
 		if (url.endsWith('/run')) {
 			runBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
 			const enc = new TextEncoder();
+			const hold = holdRun;
+			holdRun = null;
 			const body = new ReadableStream<Uint8Array>({
-				start(c) {
+				async start(c) {
 					c.enqueue(enc.encode(`event: text\ndata: ${JSON.stringify({ agent: 'lynox', text: 'Antwort.' })}\n\n`));
+					if (hold) await hold;
 					c.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ agent: 'lynox' })}\n\n`));
 					c.close();
 				},
@@ -116,6 +121,7 @@ beforeEach(async () => {
 	contained = {};
 	listed = [];
 	sessionCount = 0;
+	holdRun = null;
 	serve();
 });
 
@@ -133,6 +139,24 @@ describe('ChatView in a chat opened with "Plan in a new chat"', () => {
 		expect(strip()).not.toBeNull();
 		expect(target.querySelector('[data-way-back-remember]')).not.toBeNull();
 		expect(target.querySelector('[data-way-back-open]')).not.toBeNull();
+	});
+
+	it('hides the strip while a run goes, and shows it again once it ended', async () => {
+		await newChatFromShopChat();
+		expect(strip(), 'positive control: shown after the first answer').not.toBeNull();
+		let end!: () => void;
+		holdRun = new Promise<void>((r) => { end = r; });
+		const sending = store.sendMessage('Und die Titel?', undefined, undefined, { typed: true });
+		await settle();
+		svelte.flushSync();
+		expect(store.getIsStreaming(), 'positive control: the run goes').toBe(true);
+		expect(strip()).toBeNull();
+		end();
+		await sending;
+		await settle();
+		svelte.flushSync();
+		expect(store.getIsStreaming()).toBe(false);
+		expect(strip()).not.toBeNull();
 	});
 
 	it('goes back to the shop chat with the sentence in the input, and sends nothing', async () => {

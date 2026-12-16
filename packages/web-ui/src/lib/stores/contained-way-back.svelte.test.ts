@@ -20,6 +20,8 @@ let runBodies: Array<Record<string, unknown>>;
 let containedAfterRun: boolean;
 let sessionCount: number;
 let failRuns: number;
+/** While set, the server answers the next run only once it resolves. */
+let runGate: Promise<void> | null;
 /** The device's localStorage, kept across a reload of the store module. */
 let saved: Map<string, string>;
 
@@ -37,6 +39,7 @@ function serve(): void {
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
 		if (url.endsWith('/run')) {
 			if (failRuns > 0) { failRuns--; return new Response('boom', { status: 500 }); }
+			if (runGate) { const gate = runGate; runGate = null; await gate; }
 			runBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
 			const enc = new TextEncoder();
 			const body = new ReadableStream<Uint8Array>({
@@ -79,6 +82,7 @@ beforeEach(async () => {
 	containedAfterRun = false;
 	sessionCount = 0;
 	failRuns = 0;
+	runGate = null;
 	serve();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -121,6 +125,36 @@ describe('the way back from a chat opened with "Plan in a new chat"', () => {
 		await store.sendMessage('Verbessere die Texte', undefined, undefined, { typed: true });
 		await settle();
 		expect(store.getWayBackOrigin()).toBe('t1');
+	});
+
+	it('is not kept for a chat dropped or deleted while the server had not yet taken its first run', async () => {
+		for (const how of ['dropped', 'deleted'] as const) {
+			saved.clear();
+			await loadStore();
+			sessionCount = 0;
+			serve();
+			containedAfterRun = true;
+			await store.sendMessage('Zeig mir Produkte', undefined, undefined, { typed: true });
+			await settle();
+			store.planInNewChat();
+			containedAfterRun = false;
+			let open!: () => void;
+			runGate = new Promise<void>((r) => { open = r; });
+			const sending = store.sendMessage('Verbessere die Texte', undefined, undefined, { typed: true });
+			await settle();
+			expect(store.getSessionId(), `${how}: positive control: the new chat is t2, its run not yet taken`).toBe('t2');
+			// Deleted: the server answered 410 for it, which drops its saved copy too.
+			store.dropPersistedThread('t2');
+			if (how === 'deleted') {
+				vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => (String(input).endsWith('/messages') ? new Response('gone', { status: 410 }) : json({}))));
+				await store.resumeThread('t2');
+				serve();
+			}
+			open();
+			await sending;
+			await settle();
+			expect(origins(), how).toBeUndefined();
+		}
 	});
 
 	it('is not kept for a chat that was not opened from one that only reads', async () => {
