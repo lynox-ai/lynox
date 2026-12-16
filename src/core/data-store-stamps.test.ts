@@ -454,6 +454,7 @@ describe('the erasure of a store connection', () => {
       raw().exec('CREATE TABLE IF NOT EXISTS stamp_scrub_owed (id INTEGER PRIMARY KEY CHECK (id = 1))');
     }
     expect(ds.getCollectionInfo('shop_report', OWNER)).not.toBeNull();
+    expect(raw().prepare('SELECT count(*) AS n FROM ds_shop_report').get()).toEqual({ n: 1 });
     expect(raw().prepare('SELECT count(*) AS n FROM collection_stamps WHERE collection = ?').get('shop_report')).toEqual({ n: 1 });
   });
 
