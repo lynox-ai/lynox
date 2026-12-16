@@ -152,12 +152,14 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     );
     const at = new Date().toISOString();
     insert.run(at, 'GET /api/threads/:id/messages', '/api/threads/th-named/messages', 'c-named', TRAIL_FORM);
+    insert.run(at, 'GET /api/threads/:id/keyword-cards', '/api/threads/th-named/keyword-cards', 'c-named-cards', TRAIL_FORM);
     insert.run(at, 'GET /api/threads/:id', '/api/threads/th-gone', 'c-gone', TRAIL_FORM);
     const byTarget = async (): Promise<Map<string | null | undefined, Entry>> =>
       new Map(((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries.map((e) => [e.target, e] as const));
 
     let page = await byTarget();
     expect(page.get('/api/threads/th-named/messages')?.name).toBe('Angebot Testfirma');
+    expect(page.get('/api/threads/th-named/keyword-cards')?.name).toBe('Angebot Testfirma');
     // No such chat: no name, and the route with its id is all the entry says.
     expect(page.get('/api/threads/th-gone')).toBeDefined();
     expect(page.get('/api/threads/th-gone')?.name).toBeUndefined();
@@ -320,6 +322,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const escapedFirst = (id: string): string => `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
     const reads = [
       { plain: '/api/threads/th-esc', escaped: `/api/threads/${escapedFirst('th-esc')}`, name: 'Offerte Escaped' },
+      { plain: '/api/threads/th-esc/keyword-cards', escaped: `/api/threads/${escapedFirst('th-esc')}/keyword-cards`, name: 'Offerte Escaped' },
       { plain: `/api/artifacts/${art.id}`, escaped: `/api/artifacts/${escapedFirst(art.id)}`, name: 'preisliste-esc.md' },
       { plain: '/api/subjects/sub-esc/footprint', escaped: `/api/subjects/${escapedFirst('sub-esc')}/footprint`, name: 'Brunner Esc AG' },
     ];
@@ -335,7 +338,10 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       // footprint has no reader on this engine, the plain read included; its lookup is the view's.)
       expect(answers.get(reads[0]!.escaped)?.body).toContain('"thread":null');
       expect(answers.get(reads[0]!.plain)?.body).toContain('Offerte Escaped');
-      expect(answers.get(reads[1]!.escaped)?.status).toBe(404);
+      expect(answers.get(reads[2]!.escaped)?.status).toBe(404);
+      expect(answers.get(reads[2]!.plain)?.status).toBe(200);
+      // The chat's search term lists, read with an escaped id: the handler lists those of the id as sent.
+      expect(answers.get(reads[1]!.escaped)).toEqual({ status: 200, body: '{"cards":[]}' });
       expect(answers.get(reads[1]!.plain)?.status).toBe(200);
 
       const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
@@ -456,7 +462,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     // Only a refusal inside a handler (`_refuseUnlessOwner`) is not seen here; its row is written
     // with the id as sent like any refusal (the test above).
     const table = api.routeStancesForTesting();
-    expect(NAMED_READ_ACTIONS.size).toBe(16);
+    expect(NAMED_READ_ACTIONS.size).toBe(17);
     for (const action of NAMED_READ_ACTIONS) {
       const route = table.find((r) => `${r.method} ${r.path}` === action);
       expect(route, action).toBeDefined();

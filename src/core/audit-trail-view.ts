@@ -801,6 +801,7 @@ const NAMED_READS: ReadonlyMap<string, NamedRead> = new Map<string, NamedRead>([
   ['GET /api/threads/:id', { kind: 'thread', segment: 3 }],
   ['GET /api/threads/:id/messages', { kind: 'thread', segment: 3 }],
   ['GET /api/threads/:id/debug-export', { kind: 'thread', segment: 3 }],
+  ['GET /api/threads/:id/keyword-cards', { kind: 'thread', segment: 3 }],
   ['GET /api/inbox/items/:id', { kind: 'mail', segment: 4 }],
   ['GET /api/inbox/items/:id/audit', { kind: 'mail', segment: 4 }],
   ['GET /api/inbox/items/:id/full', { kind: 'mail', segment: 4 }],
