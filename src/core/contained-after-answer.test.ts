@@ -343,6 +343,22 @@ describe('http_request: the chat is contained while its outbound question is ope
 
 // ── ask_user, a call on the list ─────────────────────────────────────────────
 
+describe('chatContainedBeyond: what else holds the chat besides the call\'s own connection', () => {
+  const agent = (): Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'> => ({ currentThreadId: CHAT, toolContext: { containment } as unknown as ToolContext });
+  const OWN = [{ kind: 'api' as const, connectionId: 'shop-a' }];
+
+  it('does not count the call\'s own connection (control)', () => {
+    containChat();
+    expect(chatContainedBeyond(agent(), OWN)).toBe(false);
+  });
+
+  it('counts the chat as held when its record cannot be read', () => {
+    containChat();
+    vi.spyOn(containment, 'threadConnections').mockImplementation(() => { throw new Error('database is closed'); });
+    expect(chatContainedBeyond(agent(), OWN)).toBe(true);
+  });
+});
+
 describe('ask_user: the chat is contained while its question is open', () => {
   it('passes the answer on unchanged, and the chat is contained after it', async () => {
     const { agent, asked, events } = agentWith(askUserTool as unknown as ToolEntry, 'Blue', true);
