@@ -78,6 +78,9 @@
 		registerComposerDraft,
 		registerKeyRefusalReset,
 		planInNewChat,
+		getWayBackOrigin,
+		getWayBackPrefill,
+		returnToOriginChat,
 		newChat,
 		type FileAttachment,
 		type UsageInfo,
@@ -98,7 +101,8 @@
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
-	import { originLineKeys, refusalOffersNewChat } from '../stores/contained-way-out.js';
+	import { originLineKeys, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
+	import { getThreads } from '../stores/threads.svelte.js';
 	import { containedTextKeys } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
@@ -1858,6 +1862,29 @@
 			textareaEl.focus();
 		});
 	}
+	/** The chat this one came from with "Plan in a new chat", while it still exists and only reads. */
+	const wayBack = $derived(wayBackTarget(getWayBackOrigin(), getThreads()));
+	/** The way back is offered once this chat has an answer, and not while a run goes. */
+	const wayBackShown = $derived(wayBack !== null && !isStreaming && messages.some((m) => m.role === 'assistant' && m.content.trim() !== ''));
+
+	/** "Remember the findings for the shop chat": a fixed request, sent as the app's text, not as typed. */
+	function rememberForShopChat() {
+		void sendMessage(t('contained.way_back_remember_task')); /* never rejects */
+	}
+
+	/** "Back to the shop chat": the store opens the old chat; the composer takes a fixed sentence,
+	 *  unsent, for the user to send or change. */
+	function openWayBack() {
+		const sentence = t('contained.way_back_prefill');
+		returnToOriginChat(sentence);
+		inputText = getWayBackPrefill() ?? '';
+		composerPrefilled = inputText !== '';
+		void tick().then(() => {
+			if (!textareaEl) return;
+			autoResize({ target: textareaEl } as unknown as Event);
+			textareaEl.focus();
+		});
+	}
 	/**
 	 * The percentage the compaction offer is actually judged on: the engine's
 	 * cost-aware budget figure, not raw window fill. `usagePercent` is the
@@ -1989,8 +2016,9 @@
 	// Releases the persistent mic stream too, since changing route / chat
 	// session is the user's "I'm done with voice for now" signal.
 	afterNavigate(() => {
-		// A chat opened with "Plan in a new chat" keeps its prefill until its first run.
-		inputText = getContainedPrefill() ?? '';
+		// A chat opened with "Plan in a new chat" keeps its prefill until its first run, and one
+		// opened with "Back to the shop chat" its sentence until a run is sent there.
+		inputText = getContainedPrefill() ?? getWayBackPrefill() ?? '';
 		composerPrefilled = inputText !== '';
 		focusInput();
 		stopSpeech();
@@ -4145,6 +4173,27 @@
 				<!-- Only while the input still holds what was carried over: after an edit or a paste it may not. -->
 				{#if inputText !== '' && inputText === getContainedPrefill()}<p data-contained-input-note>{t('contained.new_chat_input_note')}</p>{/if}
 				{#if containedOrigin.removedHidden}<p data-contained-removed-hidden>{t('contained.removed_hidden')}</p>{/if}
+			</div>
+		{/if}
+		{#if wayBackShown}
+			<!-- A chat opened with "Plan in a new chat", after its first answer: what it found can go
+			     back through memory, which the chat that only reads may read. -->
+			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" data-way-back>
+				<p class="basis-full">{t('contained.way_back_note')}</p>
+				{#if !threadContained}
+					<button
+						type="button"
+						class="inline-flex items-center rounded-[var(--radius-sm)] border border-border bg-bg px-2.5 py-1 text-[13px] md:text-xs text-text hover:bg-bg-muted"
+						onclick={rememberForShopChat}
+						data-way-back-remember
+					>{t('contained.way_back_remember')}</button>
+				{/if}
+				<button
+					type="button"
+					class="inline-flex items-center rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2.5 py-1 text-[13px] md:text-xs text-accent-text hover:bg-accent/20"
+					onclick={openWayBack}
+					data-way-back-open
+				>{t('contained.way_back')}</button>
 			</div>
 		{/if}
 		<!-- Pending files -->

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { containedPrefill, containedReason, originLineKeys, refusalOffersNewChat, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
+import { containedPrefill, containedReason, originLineKeys, refusalOffersNewChat, wayBackTarget, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
 import { recordToolResult, recordToolCall, type AttributionState } from './chat-attribution.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -185,5 +185,21 @@ describe('the sentences that name who turns bulk runs on (ux U-053 and its follo
 		const line = entry(key);
 		expect(line).toContain(`de: '${de}'`);
 		expect(line).toContain(`en: '${en}'`);
+	});
+});
+
+describe('the way back to the chat that only reads', () => {
+	const shop = { id: 't1', is_archived: 0, contained: true };
+	it('is the chat it came from while the list holds it as a chat that only reads', () => {
+		expect(wayBackTarget('t1', [{ id: 't2' }, shop])).toBe('t1');
+	});
+	it('is none for a chat that is gone, archived, no longer read-only, or on a record not read', () => {
+		expect(wayBackTarget(null, [shop])).toBeNull();
+		expect(wayBackTarget('t1', [])).toBeNull();
+		expect(wayBackTarget('t1', [{ id: 't9', contained: true }])).toBeNull();
+		expect(wayBackTarget('t1', [{ ...shop, is_archived: 1 }])).toBeNull();
+		expect(wayBackTarget('t1', [{ ...shop, contained: false }])).toBeNull();
+		expect(wayBackTarget('t1', [{ id: 't1' }])).toBeNull();
+		expect(wayBackTarget('t1', [{ ...shop, contained_unknown: 'thread_record_unreadable' }])).toBeNull();
 	});
 });
