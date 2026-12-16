@@ -2,10 +2,12 @@ import type Database from 'better-sqlite3';
 import type { IAgent } from '../types/index.js';
 import { chatThreadOf } from '../tools/builtin/private-thread.js';
 import { isProvisionedInstance } from './wire-capture.js';
+import { isFeatureEnabled } from './features.js';
 import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
+import { planWayFor } from './bulk-plan-model-lock.js';
 import { errorText, errorTextReduced } from './error-egress.js';
 import { effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, urlQueryStrings, writeMethodsNamed, type BodyReadings } from './outbound-write.js';
 
@@ -744,6 +746,18 @@ export function containRunFromRun(db: Database.Database, sourceRunId: string, ru
   for (const c of storeConnectionsOf(db, null, 'bulk_run', sourceRunId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
+/**
+ * Contain a new bulk run for every connection of the stamps on what it reads: its source
+ * collection, its target collection and the artifact its rule comes from, each with the host its
+ * stamp holds. The caller reads those stamps after the rows and the rule, and refuses the plan when
+ * one cannot be read; an empty set (all clean) contains nothing. Same transaction rule as
+ * {@link containRunFromThread}: the run is contained by its planning thread and by its sources
+ * together, and the target lock judges the whole set.
+ */
+export function containRunFromSource(db: Database.Database, runId: string, stamp: Stamp): void {
+  for (const c of stamp) insertContained(db, 'bulk_run', runId, c, c.host);
+}
+
 /** Why a contained bulk run may not write: see {@link runTargetLock}. */
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
@@ -1012,6 +1026,33 @@ export const CONTAINED_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string
 ]));
 
 /**
+ * Tables and reports, which a contained chat may use only with the `contained-tools` switch on
+ * (`LYNOX_FEATURE_CONTAINED_TOOLS`, default off). Not on {@link CONTAINED_TOOLS}: the stores, not
+ * this list, hold such a chat to its rules. What it writes is stamped with its connections and lies
+ * where no file tool reads; it writes nothing clean, removes nothing clean, and takes no CRM table
+ * or subject column (`stamp-write-rule.ts`); what it reads is answered by the read rule
+ * (`stamp-read-rule.ts`); and the erasure of a connection finds what it wrote.
+ */
+export const CONTAINED_STORE_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string>([
+  'data_store_create',
+  'data_store_insert',
+  'data_store_query',
+  'data_store_list',
+  'data_store_delete',
+  'data_store_drop',
+  'artifact_save',
+  'artifact_list',
+  'artifact_delete',
+  'artifact_history',
+  'artifact_restore',
+]));
+
+/** Whether a contained chat may use tables and reports ({@link CONTAINED_STORE_TOOLS}) now. */
+export function containedStoreToolsOpen(): boolean {
+  return isFeatureEnabled('contained-tools');
+}
+
+/**
  * Hosts a contained chat may reach besides the store's own, such as the store's asset CDN.
  * Empty: which hosts a store's data is served from has not been measured yet, and a host named
  * here without that could carry the data out.
@@ -1027,8 +1068,8 @@ export function containedCallAllowed(name: string, input: unknown): boolean {
  * Why a contained chat's call is refused: `contained_call` for a call outside
  * {@link CONTAINED_TOOLS} (or a request to a host that is not a store's), `contained_write` for a
  * write to a store, `contained_plan` for planning a bulk run. It travels with the refusal to the
- * chat's own view (`tool_result.contained`), which offers to plan the change in a new chat for the
- * last two, and keys on this, never on the text.
+ * chat's own view (`tool_result.contained`), which offers a new chat under each of them and keys
+ * on this, never on the text.
  */
 export type ContainedRefusalReason = 'contained_call' | 'contained_write' | 'contained_plan';
 
@@ -1042,13 +1083,13 @@ export interface ContainedRefusal {
  * dispatch, before any prompt; `tools/builtin/http.ts` reads the write again from the request as
  * it is sent.
  */
-export function containedCallRefusal(name: string, input: unknown): ContainedRefusal | null {
-  if (name === 'bulk_plan') return REFUSED_PLAN;
-  if (!CONTAINED_TOOLS.has(name)) return REFUSED_CALL;
+export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
+  if (name === 'bulk_plan') return refusedPlan(planLocked);
+  if (!CONTAINED_TOOLS.has(name)) return CONTAINED_STORE_TOOLS.has(name) && containedStoreToolsOpen() ? null : REFUSED_CALL;
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
   if (typeof url !== 'string') return REFUSED_CALL;
-  if (!storeRequestUrl(url)) return otherServiceUrl(url) ? REFUSED_OTHER_SERVICE : REFUSED_CALL;
+  if (!storeRequestUrl(url)) return otherServiceUrl(url) ? (containedStoreToolsOpen() ? REFUSED_OTHER_SERVICE_STORE_TOOLS : REFUSED_OTHER_SERVICE) : REFUSED_CALL;
   const method = fieldOf(input, 'method') ?? 'GET';
   const headers = fieldOf(input, 'headers') ?? {};
   const body = fieldOf(input, 'body');
@@ -1058,7 +1099,7 @@ export function containedCallRefusal(name: string, input: unknown): ContainedRef
   // before anything is sent when such a value names a method.
   if (typeof method !== 'string') return null;
   if (typeof headers !== 'object' || headers === null || Object.values(headers).some((v) => typeof v !== 'string')) return null;
-  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? REFUSED_WRITE : null;
+  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? refusedWrite(planLocked) : null;
 }
 
 /**
@@ -1115,24 +1156,33 @@ export const CONTAINED_CALL_REFUSAL =
 /**
  * The answer a contained chat gets for a request to another service, such as a keyword lookup
  * after the store was read. It names the way on (a new chat, through the button the chat's view
- * shows in its bar), and the user as the one who opens it. No place: over the API there is no
- * button. A wording that said the request "runs in a new chat" made a model promise to open
- * that chat itself (tests/online/contained-way-out-eval.test.ts, case d).
+ * shows in its bar and under this answer), and the user as the one who opens it. No place: after
+ * a reload it may stand only in the bar, and over the API there is none. A wording that said the
+ * request "runs in a new chat" made a model promise to open that chat itself
+ * (tests/online/contained-way-out-eval.test.ts, case d).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL =
   'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
   + 'Tell the user in one sentence that this chat only reads now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
 
 /**
+ * {@link CONTAINED_OTHER_SERVICE_REFUSAL} with tables and reports open to such a chat (the
+ * contained-tools switch): the chat no longer only reads, so the sentence says what it does not do
+ * (U-740).
+ */
+export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
+  + 'Tell the user in one sentence that this chat reaches no other service now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
+
+/**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only
  * reads. It names the way (a new chat) and the button the chat's view shows for it, without a
- * place: after a reload the button stands only in the bar, and over the API there is none. The
+ * place: after a reload it may stand only in the bar, and over the API there is none. The
  * user is the one who opens it: in a passive wording a model offered to open or plan it itself.
  */
-export const CONTAINED_WRITE_REFUSAL =
-  'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. '
-  + 'Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
-  + 'there it runs as a bulk run that reads the store itself and shows a preview before anything is written.';
+const CONTAINED_WRITE_HEAD =
+  'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. ';
+export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-refusal', false);
 
 /**
  * Put before the refusal when the chat became contained while a call waited for the user's
@@ -1155,12 +1205,16 @@ export const CONTAINED_WRITE_REFUSAL_AT_SEND =
  * so "work that does not need it belongs in a new chat" would point the wrong way: the run is
  * planned in a new chat, and the run reads the store itself.
  */
-export const CONTAINED_PLAN_REFUSAL =
-  'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. '
-  + 'Tell the user in one sentence that this chat only reads now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
-  + 'there the run reads the store itself and shows a preview before anything is written.';
+const CONTAINED_PLAN_HEAD =
+  'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. ';
+export const CONTAINED_PLAN_REFUSAL = CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', false);
 
 const REFUSED_CALL: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
 const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL });
-const REFUSED_WRITE: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
-const REFUSED_PLAN: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_REFUSAL });
+const REFUSED_OTHER_SERVICE_STORE_TOOLS: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
+// Built per call: the way on reads the contained-tools switch (`planWayFor`). On a model that may
+// not plan a bulk run (`bulk-plan-model-lock.ts`) it names the model switch first and the new chat
+// after it, since the switch does not end containment; the reason, and so the chat view's button,
+// stays.
+const refusedWrite = (locked: boolean): ContainedRefusal => Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', locked) });
+const refusedPlan = (locked: boolean): ContainedRefusal => Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', locked) });

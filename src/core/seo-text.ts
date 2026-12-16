@@ -38,6 +38,8 @@ const SEO_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obje
   shopify_media: Object.freeze([]),
   // A metafield of `custom` is the owner's own data, not the product's SEO title or description.
   shopify_metafields: Object.freeze([]),
+  // A product's title and SEO texts in another language: the same kind of text as the source's.
+  shopify_translation: Object.freeze(['tr_title', 'tr_meta_title', 'tr_meta_description']),
   woocommerce: Object.freeze([]),
 });
 

@@ -4,6 +4,8 @@ import { ArtifactFileRefusedError, ArtifactPlaceholderError, ArtifactVersionRefu
 import { artifactRefusal } from './fs.js';
 import { singleLine } from '../../core/prompt-value.js';
 import { chatThreadOf, stampWriterOf } from './private-thread.js';
+import { StampedReadRefused } from '../../core/stamp-read-rule.js';
+import { StampedWriteRefused } from '../../core/stamp-write-rule.js';
 import { ifNonNull, ifReturned, ifTrue, withInstanceWrite } from '../../core/instance-trail.js';
 
 interface ArtifactSaveInput {
@@ -201,7 +203,7 @@ function saveArtifact(input: ArtifactSaveInput, agent: IAgent, store: NonNullabl
       }
 
       lines.push(stamped
-        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. This report holds data read through a store connection, so it is kept apart and is not shown in the gallery yet. Tell the user that it is saved but cannot be opened yet, and give them its content here in the chat if they need it now.`
+        ? `To revise it, call artifact_save again with id ${artifact.id} and the whole document. It has no file path, because it holds data read through a store connection. The owner of this lynox can open it in the gallery like any other report. It is deleted when that store connection is removed.`
         : `To revise it, read_file this path and apply a targeted edit (find/replace) instead of ` +
           `re-sending the whole document — the gallery picks up the change automatically.`);
       return lines.join('\n');
@@ -221,15 +223,16 @@ export const artifactListTool: ToolEntry<ArtifactListInput> = {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
 
-    const artifacts = store.list();
+    const artifacts = store.list(stampWriterOf(agent));
     if (artifacts.length === 0) return 'No saved artifacts.';
 
     // Include the on-disk path so a revise/read doesn't guess it wrong — the
     // agent burned two failed read_file calls + a `find` guessing the path in
-    // the lynox Marktanalyse thread (2026-06-04).
+    // the lynox Marktanalyse thread (2026-06-04). A stamped report has no path a file tool reads.
     return artifacts.map(a =>
       `[${a.type}] ${a.id} "${a.title}" (v${a.version}, updated ${a.updatedAt.slice(0, 10)})` +
-      `${a.description ? ` — ${a.description}` : ''}\n  path: ${store.pathFor(a.id)}`
+      `${a.description ? ` — ${a.description}` : ''}\n  ` +
+      (a.stamped === true ? 'holds data read through a store connection: no file path; revise it with artifact_save' : `path: ${store.pathFor(a.id)}`)
     ).join('\n');
   },
 };
@@ -252,14 +255,19 @@ export const artifactDeleteTool: ToolEntry<ArtifactDeleteInput> = {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
 
-    return withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) => {
-      const deleted = w.run('delete', () => store.delete(input.id), ifTrue);
-      // The notes of which run saved which version go with the artifact.
-      if (deleted) {
-        try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
-      }
-      return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
-    });
+    let deleted: boolean;
+    try {
+      deleted = withInstanceWrite(agent, { site: 'artifact_delete#delete', kind: 'delete', store: 'artifacts', target: () => [['artifact', isArtifactId(input.id) ? input.id : undefined]], main: ['delete'] }, (w) =>
+        w.run('delete', () => store.delete(input.id, stampWriterOf(agent)), ifTrue));
+    } catch (err) {
+      if (err instanceof StampedReadRefused || err instanceof StampedWriteRefused) return err.message;
+      throw err;
+    }
+    // The notes of which run saved which version go with the artifact.
+    if (deleted) {
+      try { agent.toolContext.runHistory?.forgetArtifactRuns(input.id); } catch { /* a leftover note binds only the text its run saved */ }
+    }
+    return deleted ? `Deleted artifact ${input.id}.` : `Artifact ${input.id} not found.`;
   },
 };
 
@@ -287,9 +295,17 @@ export const artifactHistoryTool: ToolEntry<ArtifactHistoryInput> = {
   handler: async (input: ArtifactHistoryInput, agent: IAgent): Promise<string> => {
     const store = agent.toolContext.artifactStore;
     if (!store) return 'Artifact store not available.';
-    const current = store.get(input.id);
-    if (!current) return `Artifact ${input.id} not found.`;
-    const hist = store.history(input.id);
+    const reader = stampWriterOf(agent);
+    let current: ReturnType<typeof store.get>;
+    let hist: ReturnType<typeof store.history>;
+    try {
+      current = store.get(input.id, reader);
+      if (!current) return `Artifact ${input.id} not found.`;
+      hist = store.history(input.id, reader);
+    } catch (err) {
+      if (err instanceof StampedReadRefused) return err.message;
+      throw err;
+    }
     if (hist.length === 0) {
       return `Artifact "${current.title}" is at v${current.version} with no earlier versions stored yet.`;
     }

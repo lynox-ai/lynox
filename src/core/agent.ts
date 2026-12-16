@@ -63,6 +63,9 @@ import {
   buildFollowUpRequest,
   dropBulkOffFollowUpInput,
   dropBulkOffFollowUps,
+  dropBulkLockedFollowUpInput,
+  withoutFollowUpMarks,
+  dropBulkLockedFollowUps,
   normalizeFollowUpSuggestions,
   turnAssistantText,
   turnHasReplyText,
@@ -161,6 +164,7 @@ import { toolLockFor } from './mandate-tool-lock.js';
 import { ifNotDeduped, instanceTrailFor, InstanceWriteUnrecorded, withInstanceWriteAs, type InstanceActor } from './instance-trail.js';
 import { isShopifyAdminHost, SHOPIFY_CREDENTIAL_REFERENCE, storeInstanceRefusal } from './shopify-host.js';
 import { boundSheetId } from '../types/capability-contract.js';
+import { BULK_PLAN_TOOL_NAME, bulkPlanLocked } from './bulk-plan-model-lock.js';
 
 /** What the `secret:` destination check decides for a call (`Agent._secretVerdict`). */
 type SecretVerdict =
@@ -889,7 +893,7 @@ export class Agent implements IAgent {
    * disabled tools cannot be re-introduced by descending the agent tree.
    */
   getAvailableTools(): ToolEntry[] {
-    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined) return this.tools;
+    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined && !this.bulkPlanModelLocked) return this.tools;
     // The step's own fail_step is never handed on: in a child it would end the PARENT's step.
     return this.tools.filter(t => !this._isStepFailTool(t) && !this._withheld(t.definition.name));
   }
@@ -1559,8 +1563,15 @@ export class Agent implements IAgent {
   /** Whether a tool is kept from this agent: disabled by the user, or outside the lock. */
   private _withheld(name: string): boolean {
     return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name))
-      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME);
+      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME)
+      || (this.bulkPlanModelLocked && name === BULK_PLAN_TOOL_NAME);
   }
+
+  /**
+   * True when this agent's model may not plan a bulk run (`bulk-plan-model-lock.ts`): its
+   * `bulk_plan` is withheld like a disabled tool — not sent, refused if called anyway.
+   */
+  readonly bulkPlanModelLocked: boolean;
 
   /**
    * The step's own `fail_step` entry (`AgentConfig.stepFailTool`), or undefined. Every use below
@@ -1956,6 +1967,11 @@ export class Agent implements IAgent {
     this.inheritedOpenaiAuth = config.openaiAuth;
     // One built here carries no `network_policy`: marked, so the provider-side search stays withheld.
     this.toolContext = config.toolContext ?? markPolicyUnread(createToolContext({}));
+    // Bulk runs are on while the tool context holds their ledger (`Engine._applyBulkSwitch`), the
+    // source the session reads too (`Engine.getBulkLedger`). Not this agent's tool list: a child or a
+    // workflow step gets a list without bulk_plan when its parent is locked or the step names none,
+    // and would read as off, so unlocked, on Mistral. The context reaches them (`copyToolContext`).
+    this.bulkPlanModelLocked = bulkPlanLocked(this.toolContext.bulkLedger !== null, config.apiBaseURL);
     this.sessionCounters = config.sessionCounters ?? {
       httpRequests: 0,
       writeBytes: 0,
@@ -2238,18 +2254,35 @@ export class Agent implements IAgent {
   }
 
   /**
-   * While bulk runs are off, the chips the model writes itself lose the ones that offer a bulk
-   * run, ask how to switch it on, or offer a detour around it (`dropBulkOffFollowUpInput`). Set on
+   * The chips the model writes itself lose the mark only lynox sets, and, while bulk runs are off
+   * or this model may not plan one, the chips the bulk rule drops (`dropBulkOffFollowUpInput`,
+   * `dropBulkLockedFollowUpInput`). Set on
    * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
    * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
    * and removes it (`Engine._applyBulkSwitch`).
    */
   private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
-    if (this._entryFor('bulk_plan') !== undefined) return undefined;
-    return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
-      ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
-      : input;
+    // Every chip the model writes loses the mark of a chip lynox adds itself (`withoutFollowUpMarks`):
+    // the Web UI shows a marked chip in its own words, so only lynox may set it.
+    const bulk = this._bulkFollowUpInputFilter();
+    return (name, input, content) => {
+      if (name !== FOLLOW_UP_TOOL_NAME) return input;
+      const unmarked = withoutFollowUpMarks(input);
+      return bulk ? bulk(unmarked, turnAssistantText(this.messages, content, this._continuationPrompts())) : unmarked;
+    };
   }
+
+  /** The bulk rule on the model's chips, or none while bulk runs are on and this model may plan one. */
+  private _bulkFollowUpInputFilter(): ((input: unknown, answer: string) => unknown) | undefined {
+    // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
+    // registered, so "off" does not see it. Its own filter drops every bulk chip and adds the switch.
+    if (this._entryFor('bulk_plan') !== undefined) {
+      if (!this.bulkPlanModelLocked) return undefined;
+      return (input, answer) => dropBulkLockedFollowUpInput(input, answer, this.writtenIn);
+    }
+    return dropBulkOffFollowUpInput;
+  }
+
 
   /** The user messages the engine writes itself to go on with a turn: they do not end it. */
   private _continuationPrompts(): ReadonlySet<string> {
@@ -2341,7 +2374,9 @@ export class Agent implements IAgent {
       // Bulk runs are off when their planning tool is not in this agent's list: the switch
       // registers and removes it (`Engine._applyBulkSwitch`).
       const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff });
+      // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
+      const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
       const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
@@ -2391,7 +2426,9 @@ export class Agent implements IAgent {
       );
       if (!call) return null;
       const normalized = normalizeFollowUpSuggestions(call.input);
-      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts())) : normalized)
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()), this.writtenIn)
+        : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous
@@ -5477,6 +5514,17 @@ export class Agent implements IAgent {
     return null;
   }
 
+  /** Whether the owner makes this call and its tool reads it as a read for the owner
+   *  (`ToolEntry.sendIsOwnerRead`). A declaration that throws reads as `false`. */
+  private _sendIsOwnerRead(tc: BetaToolUseBlock, tool: ToolEntry): boolean {
+    if (!isOwnerPrincipal(this.principal) || tool.sendIsOwnerRead === undefined) return false;
+    try {
+      return tool.sendIsOwnerRead(tc.input as never) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** True when this call declares a read outside the instance and no write outside it. False when
    *  either declaration throws on the input. */
   private static _readsOutsideOnly(tool: ToolEntry, input: unknown): boolean {
@@ -5721,7 +5769,9 @@ export class Agent implements IAgent {
     let saveAddress: string | null = null;
     let saving = false;
     try {
-      targets = pass === 'send' && tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      // The owner's call that is a read though it declares send targets (`ToolEntry.sendIsOwnerRead`)
+      // is checked as a read below. Anyone else's keeps its send targets.
+      targets = pass === 'send' && tool.sendTargets !== undefined && !this._sendIsOwnerRead(tc, tool) ? tool.sendTargets(tc.input) : null;
       if (targets === null && writeWhenLatched !== undefined) {
         // Set before the declaration runs: one that throws names a write whose document cannot be read.
         writing = true;
@@ -5900,7 +5950,7 @@ export class Agent implements IAgent {
 
   /** Why a contained chat may not make this call, read from the record now; null when it may. */
   private _containedRefusalOf(tc: BetaToolUseBlock, entry: ToolEntry | undefined): ContainedRefusal | null {
-    return chatIsContained(this) && !this._isStepFailTool(entry) ? containedCallRefusal(tc.name, tc.input) : null;
+    return chatIsContained(this) && !this._isStepFailTool(entry) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null;
   }
 
   /** The answer to a call a contained chat may not make, streamed with its reason so the chat's view can offer the way out under it. */
@@ -6391,7 +6441,7 @@ export class Agent implements IAgent {
       // by a handler right before it sends. A containment the call caused itself (its own store
       // request) does not hold it.
       containedBeyondOwn: () => chatContainedBeyond(this, callSlot.ownContainment ?? []),
-      containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input) : null),
+      containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that

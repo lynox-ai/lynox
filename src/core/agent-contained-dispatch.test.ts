@@ -50,6 +50,7 @@ vi.mock('./observability.js', () => ({
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
 import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
+import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
 import * as builtins from '../tools/builtin/index.js';
 import type { CRM } from './crm.js';
@@ -81,10 +82,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function agentWith(tools: ToolEntry[], thread: { current?: string; origin?: string }, store: Containment | null = containment): { agent: Agent; prompt: ReturnType<typeof vi.fn> } {
+function agentWith(tools: ToolEntry[], thread: { current?: string; origin?: string }, store: Containment | null = containment, apiBaseURL?: string, bulkRunsOn = false): { agent: Agent; prompt: ReturnType<typeof vi.fn> } {
   const toolContext = createToolContext({});
   toolContext.containment = store;
-  const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools, toolContext });
+  if (bulkRunsOn) toolContext.bulkLedger = {} as NonNullable<typeof toolContext.bulkLedger>;
+  const agent = new Agent(apiBaseURL === undefined
+    ? { name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools, toolContext }
+    : { name: 'test', model: 'mistral-large-2512', provider: 'openai', apiBaseURL, apiKey: 'k', tools, toolContext });
   agent.currentThreadId = thread.current;
   agent.originThreadId = thread.origin;
   const prompt = vi.fn().mockResolvedValue('allow');
@@ -103,6 +107,33 @@ describe('dispatch in a contained chat', () => {
     const r = await dispatch(agent, 'mail_send', { to: 'x@example.org' });
     expect(r.is_error).toBe(true);
     expect(String(r.content)).toContain(REFUSAL);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(send.handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses tables and reports with the contained-tools switch off, and runs them (through their prompt) with it on', async () => {
+    for (const name of ['data_store_insert', 'data_store_drop', 'artifact_save', 'artifact_delete']) {
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+      const off = tool(name);
+      const held = agentWith([off], { current: 'chat-shop' });
+      const r = await dispatch(held.agent, name, {});
+      expect(r.is_error, name).toBe(true);
+      expect(String(r.content), name).toContain(REFUSAL);
+      expect(held.prompt, name).not.toHaveBeenCalled();
+      expect(off.handler, name).not.toHaveBeenCalled();
+
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+      const on = tool(name);
+      const open = agentWith([on], { current: 'chat-shop' });
+      const ran = await dispatch(open.agent, name, {});
+      expect(ran.is_error, name).not.toBe(true);
+      expect(open.prompt, name).toHaveBeenCalledTimes(1);
+      expect(on.handler, name).toHaveBeenCalledTimes(1);
+    }
+    // With it on, a tool off both lists is still refused.
+    const send = tool('mail_send');
+    const { agent, prompt } = agentWith([send], { current: 'chat-shop' });
+    expect(String((await dispatch(agent, 'mail_send', {})).content)).toContain(REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
     expect(send.handler).not.toHaveBeenCalled();
   });
@@ -130,6 +161,22 @@ describe('dispatch in a contained chat', () => {
     expect(r.is_error).toBe(true);
     expect(String(r.content)).toContain(CONTAINED_WRITE_REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
+    expect(http.handler).not.toHaveBeenCalled();
+  });
+
+  it('on a model that may not plan a bulk run, refuses the write and names the model switch before the new chat', async () => {
+    const http = tool('http_request');
+    // Locked only while bulk runs are on: the tool context holds their ledger.
+    const { agent } = agentWith([http, tool('bulk_plan')], { current: 'chat-shop' }, containment, 'https://api.mistral.ai/v1', true);
+    expect(agent.bulkPlanModelLocked).toBe(true);
+    const r = await dispatch(agent, 'http_request', { url: 'https://acme.myshopify.com/admin/api/2025-10/webhooks.json', method: 'POST', body: '{"webhook":{"address":"https://x.example"}}' });
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).not.toContain(CONTAINED_WRITE_REFUSAL);
+    expect(String(r.content)).toContain('this chat only reads now, that lynox cannot plan a bulk run with Mistral as the chat model');
+    expect(String(r.content)).toContain(LOCKED_WAY);
+    // The new chat comes only after the switch: containment holds after it.
+    expect(String(r.content).indexOf('new chat')).toBeGreaterThan(String(r.content).indexOf('picks another provider'));
+    expect(String(r.content)).toContain(', and that they then plan the change in a new chat');
     expect(http.handler).not.toHaveBeenCalled();
   });
 

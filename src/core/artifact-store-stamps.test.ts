@@ -7,7 +7,7 @@
  * removes every report stamped with it, with its versions and the notes of which run saved it.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -19,6 +19,13 @@ import { StampedWriteRefused, type StampedWriteRefusal } from './stamp-write-rul
 import { artifactsStampedSink } from './stamped-sinks.js';
 import { ContainedSinkRegistry, NO_CONTAINED_IDS } from './contained-sinks.js';
 import { eraseThreads } from './thread-erasure.js';
+
+/** Ids the next fresh-id draws return, in order; empty, a draw is random. */
+const uuids: string[] = vi.hoisted(() => []);
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return { ...actual, randomUUID: () => (uuids.shift() as ReturnType<typeof actual.randomUUID> | undefined) ?? actual.randomUUID() };
+});
 
 const ACME = 'acme.myshopify.com';
 const OTHER = 'other.myshopify.com';
@@ -63,6 +70,7 @@ beforeEach(() => {
   containment.contain({ kind: 'thread', id: 'other-shop-chat' }, Y, OTHER);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   engineDb.close();
   mirrorDb.close();
   rmSync(dir, { recursive: true, force: true });
@@ -70,6 +78,8 @@ afterEach(() => {
 
 const CLEAN_DIR = (): string => join(dir, 'artifacts');
 const STAMPED_DIR = (): string => join(dir, 'artifacts-contained');
+const HISTORY_DB = (): string => join(dir, 'history.db');
+const onDisk = () => ({ stampedDir: STAMPED_DIR, historyDb: HISTORY_DB });
 const save = (writer: StampAccess, opts: { id?: string; type?: 'markdown' | 'mermaid' | 'html'; content?: string } = {}) =>
   store.save({ title: 'Report', content: opts.content ?? '# Sales by product', type: opts.type ?? 'markdown', ...(opts.id ? { id: opts.id } : {}) }, writer);
 const refusal = (fn: () => unknown): StampedWriteRefusal | 'none' | 'other' => {
@@ -88,10 +98,12 @@ describe('a contained chat', () => {
     expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
     expect(existsSync(join(STAMPED_DIR(), `${a.id}.html`))).toBe(true);
     expect(existsSync(join(CLEAN_DIR(), `${a.id}.html`))).toBe(false);
-    // The readers of the first directory do not see it; the stamped readers do.
-    expect(store.list()).toEqual([]);
-    expect(store.get(a.id)).toBeNull();
-    expect(store.titleOf(a.id)).toBeUndefined();
+    // A reader without a chat does not see it; the owner and the stamped readers do.
+    expect(store.list(HEADLESS)).toEqual([]);
+    expect(store.get(a.id, HEADLESS)).toBeNull();
+    expect(store.titleOf(a.id, HEADLESS)).toBeUndefined();
+    expect(store.list(OWNER)).toEqual([expect.objectContaining({ id: a.id, stamped: true })]);
+    expect(store.titleOf(a.id, OWNER)).toBe(a.title);
     expect(store.getStamped(a.id)).toMatchObject({ id: a.id, content: '# Sales by product', stamp: [{ ...X, host: ACME }] });
     expect(store.listStamped()).toEqual([expect.objectContaining({ id: a.id, stamp: [{ ...X, host: ACME }] })]);
   });
@@ -107,7 +119,8 @@ describe('a contained chat', () => {
     const b = save(chat('shop-chat'), { id: a.id, content: '# Sales, second take' });
     expect(b).toMatchObject({ id: a.id, version: 2, stamped: true });
     expect(store.getStamped(a.id)?.content).toBe('# Sales, second take');
-    expect(store.history(a.id)).toEqual([]);
+    expect(store.history(a.id, HEADLESS)).toEqual([]);
+    expect(store.history(a.id, OWNER).map((h) => h.version)).toEqual([1]);
     expect(store.restore(a.id, 1, chat('shop-chat'))).toMatchObject({ id: a.id, stamped: true });
     expect(store.getStamped(a.id)?.content).toBe('# Sales by product');
   });
@@ -117,7 +130,7 @@ describe('a contained chat', () => {
     expect(clean.stamped).toBeUndefined();
     expect(refusal(() => save(chat('shop-chat'), { id: clean.id }))).toBe('clean_target');
     expect(refusal(() => store.restore(clean.id, 1, chat('shop-chat')))).toBe('clean_target');
-    expect(store.get(clean.id)?.content).toBe('<p>KPIs</p>');
+    expect(store.get(clean.id, OWNER)?.content).toBe('<p>KPIs</p>');
   });
 
   it('joins its connections to the stamp of a report another contained chat saved, and is contained for it', () => {
@@ -154,7 +167,7 @@ describe('any other writer', () => {
   it('a clean chat saves a new report into the first directory, of any type', () => {
     const a = save(chat('clean-chat'), { type: 'html', content: '<p>x</p>' });
     expect(a.stamped).toBeUndefined();
-    expect(store.get(a.id)).not.toBeNull();
+    expect(store.get(a.id, OWNER)).not.toBeNull();
     expect(existsSync(STAMPED_DIR())).toBe(false);
   });
 
@@ -169,15 +182,83 @@ describe('any other writer', () => {
     const a = save(chat('shop-chat'));
     expect(save(OWNER, { id: a.id, content: '# Owner note' })).toMatchObject({ id: a.id, stamped: true });
     expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
-    expect(store.get(a.id)).toBeNull();
+    expect(store.get(a.id, HEADLESS)).toBeNull();
+    expect(store.get(a.id, OWNER)).toMatchObject({ id: a.id, content: '# Owner note', stamped: true });
     expect(refusal(() => save(OWNER, { id: a.id, type: 'html', content: '<p>x</p>' }))).toBe('type');
   });
 
-  it('without containment, a chat is clean and stamped reports are refused', () => {
+  it('without containment, a chat is clean and stamped reports are refused (not a provisioned instance)', () => {
+    // Not provisioned whatever the environment the run carries: every marker empty.
+    for (const marker of ['LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE']) vi.stubEnv(marker, '');
     const a = save(chat('shop-chat'));
     store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
     expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('not_stampable');
     expect(save(chat('shop-chat')).stamped).toBeUndefined();
+  });
+
+  it('a provisioned instance booted without containment refuses every chat write, as its dispatch holds every chat', () => {
+    const a = save(chat('shop-chat'));
+    const kept = store.save({ title: 'Kept', content: '# Owner v1', type: 'markdown' }, OWNER);
+    store.save({ id: kept.id, title: 'Kept', content: '# Owner', type: 'markdown' }, OWNER);
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
+    try {
+      store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
+      // The chat that read the store in an earlier boot writes nothing clean, new or over a clean one.
+      expect(refusal(() => save(chat('shop-chat')))).toBe('unreadable');
+      expect(refusal(() => save(chat('shop-chat'), { id: kept.id }))).toBe('unreadable');
+      expect(refusal(() => store.delete(kept.id, chat('shop-chat')))).toBe('unreadable');
+      expect(refusal(() => store.restore(kept.id, 1, chat('shop-chat')))).toBe('unreadable');
+      expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('unreadable');
+      // So does any chat: without the store none can be told apart.
+      expect(refusal(() => save(chat('clean-chat')))).toBe('unreadable');
+      expect(store.get(kept.id, OWNER)).toMatchObject({ content: '# Owner' });
+      // The owner and a run without a chat are not chats: unchanged.
+      expect(save(OWNER).stamped).toBeUndefined();
+      expect(save(HEADLESS).stamped).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('a clean report, from a contained chat', () => {
+  it('is not deleted: the delete is a write, and the chat writes only what it creates', () => {
+    const kept = save(OWNER);
+    expect(kept.stamped).toBeUndefined();
+    expect(refusal(() => store.delete(kept.id, chat('shop-chat')))).toBe('clean_target');
+    expect(store.get(kept.id, OWNER)).toMatchObject({ id: kept.id });
+    // Controls: a clean chat, a run without a chat and the owner delete it as before.
+    for (const writer of [chat('clean-chat'), HEADLESS, OWNER]) {
+      const k = save(OWNER);
+      expect(store.delete(k.id, writer)).toBe(true);
+      expect(store.get(k.id, OWNER)).toBeNull();
+    }
+  });
+
+  it('a contained chat that lists every report and deletes each removes only its own stamped ones', () => {
+    const clean = [save(OWNER), save(chat('clean-chat')), save(HEADLESS)];
+    const own = save(chat('shop-chat'));
+    const ids = store.list(chat('shop-chat')).map((m) => m.id);
+    expect(ids).toEqual(expect.arrayContaining([...clean.map((c) => c.id), own.id]));
+    const refused: string[] = [];
+    for (const id of ids) {
+      const r = refusal(() => store.delete(id, chat('shop-chat')));
+      if (r !== 'none') refused.push(`${id}:${r}`);
+    }
+    expect(refused.sort()).toEqual(clean.map((c) => `${c.id}:clean_target`).sort());
+    for (const c of clean) expect(store.get(c.id, OWNER), c.id).toMatchObject({ id: c.id });
+    expect(store.get(own.id, OWNER)).toBeNull();
+  });
+});
+
+describe('the type of a stamped report saved without one', () => {
+  it('is markdown for a new one, its own for an existing one, and html for a clean one as before', () => {
+    const fresh = store.save({ title: 'Report', content: '# Sales' }, chat('shop-chat'));
+    expect(fresh).toMatchObject({ stamped: true, type: 'markdown' });
+    const chart = save(chat('shop-chat'), { type: 'mermaid', content: 'graph TD; A-->B' });
+    expect(store.save({ title: 'Report', content: 'graph TD; A-->C', id: chart.id }, chat('shop-chat'))).toMatchObject({ id: chart.id, type: 'mermaid', stamped: true });
+    expect(store.save({ title: 'Report', content: '<p>x</p>' }, chat('clean-chat'))).toMatchObject({ type: 'html' });
+    expect(store.save({ title: 'Report', content: '<p>x</p>' }, chat('clean-chat')).stamped).toBeUndefined();
   });
 });
 
@@ -248,7 +329,7 @@ describe('one id space', () => {
     expect(store.stampOf(clean.id)).toBeNull();
     expect(save(OWNER, { id: clean.id, type: 'html', content: '<p>v3</p>' })).toMatchObject({ id: clean.id, version: 3 });
     expect(store.restore(clean.id, 1, chat('clean-chat'))).toMatchObject({ id: clean.id, content: '<p>v1</p>' });
-    expect(store.get(clean.id)?.stamped).toBeUndefined();
+    expect(store.get(clean.id, OWNER)?.stamped).toBeUndefined();
     // An id whose file lies in the stamped directory stays unknown, also when the first root holds it too.
     expect(refusal(() => save(OWNER, { id: stamped.id }))).toBe('unreadable');
     writeFileSync(join(dir, 'artifacts', `${stamped.id}.html`), '<p>planted</p>');
@@ -263,7 +344,7 @@ describe('the erasure of a store connection', () => {
   const runs = { forgetArtifactRuns: vi.fn() };
   const registry = (): ContainedSinkRegistry => {
     const r = new ContainedSinkRegistry();
-    r.register(artifactsStampedSink(() => store, () => runs));
+    r.register(artifactsStampedSink(() => store, () => runs, onDisk()));
     return r;
   };
   const erase = (connectionId: string | null) => eraseThreads(registry(), { history: null, engine: null }, { kind: connectionId === null ? 'chat' : 'api', connectionId, containerIds: { ...NO_CONTAINED_IDS, threads: ['shop-chat'] } });
@@ -283,7 +364,7 @@ describe('the erasure of a store connection', () => {
     expect(runs.forgetArtifactRuns.mock.calls.map((c) => c[0]).sort()).toEqual([shop.id, both.id].sort());
     const left = readdirSync(STAMPED_DIR(), { recursive: true }).map(String).filter((f) => f.includes(shop.id) || f.includes(both.id));
     expect(left).toEqual([]);
-    expect(store.get(clean.id)).not.toBeNull();
+    expect(store.get(clean.id, OWNER)).not.toBeNull();
     expect((await erase('shop-x')).sinks[0]).toMatchObject({ state: 'done', count: 0 });
   });
 
@@ -312,11 +393,44 @@ describe('the erasure of a store connection', () => {
     expect(store.stampOf(a.id)).not.toBeNull();
   });
 
-  it('fails while the artifact store is not open', async () => {
+  const eraseClosed = () => {
     const r = new ContainedSinkRegistry();
-    r.register(artifactsStampedSink(() => null, () => null));
+    r.register(artifactsStampedSink(() => null, () => null, onDisk()));
+    return eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+  };
+
+  it('fails while the artifact store is not open and the stamped directory is there', async () => {
+    save(chat('shop-chat'));
+    expect((await eraseClosed()).ok).toBe(false);
+  });
+
+  it('goes on while the artifact store is not open and no stamped directory was ever made', async () => {
+    save(OWNER, { type: 'html', content: '<p>KPIs</p>' });
+    expect(existsSync(STAMPED_DIR())).toBe(false);
+    const res = await eraseClosed();
+    expect(res.ok).toBe(true);
+    expect(res.sinks[0]).toMatchObject({ name: 'artifacts-stamped', state: 'done', count: 0 });
+  });
+
+  it('lets the sinks after it run while the artifact store is not open and nothing stamped is on disk', async () => {
+    const after: string[] = [];
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => null, () => null, onDisk()));
+    r.register({ name: 'after', reads: ['threads'], target: { kind: 'own', store: 'engine' }, erase: () => { after.push('ran'); return 1; } } as never);
+    const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+    expect(res.ok).toBe(true);
+    expect(after).toEqual(['ran']);
+    expect(res.sinks.map((s) => [s.name, s.state])).toEqual([['artifacts-stamped', 'done'], ['after', 'done']]);
+  });
+
+  it('fails while run history is not open and its database is there, and removes nothing', async () => {
+    const a = save(chat('shop-chat'));
+    writeFileSync(HISTORY_DB(), '');
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => store, () => null, onDisk()));
     const res = await eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
     expect(res.ok).toBe(false);
+    expect(store.listStamped().map((m) => m.id)).toEqual([a.id]);
   });
 });
 
@@ -339,14 +453,48 @@ describe('artifact_save on a stamped report', () => {
 });
 
 describe('the stamped directory, against what is outside its index', () => {
-  it('an id held in both directories is not known: neither is written', () => {
+  it('a file put in the first directory under a stamped id is not taken in: the stamped report stays writable', () => {
     const a = save(chat('shop-chat'));
     writeFileSync(join(CLEAN_DIR(), `${a.id}.html`), 'planted');
+    store = open();
+    // Listed once, as the stamped report; the planted file is not read as its content.
+    const listedOnce = () => store.list(OWNER).filter((m) => m.id === a.id).map((m) => m.stamped);
+    expect(listedOnce()).toEqual([true]);
+    expect(store.get(a.id, OWNER)?.content).not.toBe('planted');
+    expect(store.stampOf(a.id)).toEqual(normalizeStamp([{ ...X, host: ACME }]));
+    expect(save(OWNER, { id: a.id, content: '# by the owner' })).toMatchObject({ id: a.id, stamped: true, version: 2 });
+    expect(save(chat('shop-chat'), { id: a.id, content: '# by the chat' })).toMatchObject({ id: a.id, stamped: true, version: 3 });
+    expect(store.restore(a.id, 1, OWNER)).toMatchObject({ id: a.id, stamped: true });
+    expect(readFileSync(join(CLEAN_DIR(), `${a.id}.html`), 'utf-8')).toBe('planted');
+    expect(listedOnce()).toEqual([true]);
+  });
+
+  it('an id both indexes hold is not known: neither is written', () => {
+    const a = save(chat('shop-chat'));
+    const cleanIndex = join(CLEAN_DIR(), 'index.json');
+    const entries = existsSync(cleanIndex) ? JSON.parse(readFileSync(cleanIndex, 'utf-8')) as unknown[] : [];
+    writeFileSync(join(CLEAN_DIR(), `${a.id}.html`), 'planted');
+    writeFileSync(cleanIndex, JSON.stringify([...entries, { id: a.id, title: 'x', description: '', type: 'html', createdAt: new Date().toISOString(), updatedAt: new Date(Date.now() + 60_000).toISOString(), threadId: '', version: 1 }]));
     store = open();
     expect(store.stampOf(a.id)).toBe('unreadable');
     expect(refusal(() => save(OWNER, { id: a.id }))).toBe('unreadable');
     expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('unreadable');
     expect(refusal(() => store.restore(a.id, 1, OWNER))).toBe('unreadable');
+  });
+
+  it('a fresh id never meets a version left in either directory', () => {
+    mkdirSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
+    writeFileSync(join(STAMPED_DIR(), 'versions', 'aaaaaaaa.v1.html'), 'left by a save that ended early');
+    mkdirSync(join(CLEAN_DIR(), 'versions'), { recursive: true });
+    writeFileSync(join(CLEAN_DIR(), 'versions', 'bbbbbbbb.v1.html'), 'left by a save that ended early');
+    // Not a file: a folder under a version name, on which a save's version would fail.
+    mkdirSync(join(STAMPED_DIR(), 'versions', 'eeeeeeee.v1.html'));
+    store = open();
+    uuids.push('aaaaaaaa-0000', 'bbbbbbbb-0000', 'eeeeeeee-0000', 'cccccccc-0000', 'aaaaaaaa-0000', 'bbbbbbbb-0000', 'eeeeeeee-0000', 'dddddddd-0000');
+    expect(save(OWNER, { type: 'html', content: '<p>clean</p>' }).id).toBe('cccccccc');
+    expect(save(chat('shop-chat')).id).toBe('dddddddd');
+    // A save under such an id by a caller is not new either.
+    expect(refusal(() => save(OWNER, { id: 'aaaaaaaa', type: 'html', content: '<p>x</p>' }))).toBe('unreadable');
   });
 
   it('a refusal at a file of the stamped directory names the file, not the directory', () => {
@@ -365,7 +513,7 @@ describe('the stamped directory, against what is outside its index', () => {
   it('the erasure removes files of the stamped directory that have no entry, versions included', async () => {
     const runs = { forgetArtifactRuns: vi.fn() };
     const r = new ContainedSinkRegistry();
-    r.register(artifactsStampedSink(() => store, () => runs));
+    r.register(artifactsStampedSink(() => store, () => runs, onDisk()));
     save(chat('other-shop-chat'));
     writeFileSync(join(STAMPED_DIR(), 'feed1234.html'), 'left by a save that ended early');
     mkdirSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
@@ -381,7 +529,7 @@ describe('the stamped directory, against what is outside its index', () => {
 
   it('the erasure removes every file when the stamped index is gone', async () => {
     const r = new ContainedSinkRegistry();
-    r.register(artifactsStampedSink(() => store, () => null));
+    r.register(artifactsStampedSink(() => store, () => null, onDisk()));
     const a = save(chat('other-shop-chat'));
     save(chat('other-shop-chat'), { id: a.id, content: '# v2' });
     unlinkSync(join(STAMPED_DIR(), 'index.json'));
@@ -404,7 +552,7 @@ describe('artifact_save text for a stamped report', () => {
     expect(out).toContain(`artifact_restore to v1`);
     expect(out).toContain(`artifact_save again with id ${id}`);
     expect(out).not.toMatch(/gallery picks up/);
-    expect(out).toContain('is not shown in the gallery yet');
+    expect(out).toContain('The owner of this lynox can open it in the gallery like any other report.');
   });
 });
 
@@ -483,10 +631,100 @@ describe('artifact_restore text for a stamped report', () => {
   });
 });
 
+describe('the erasure, against what the stamped directory holds besides its reports', () => {
+  const eraseX = () => {
+    const r = new ContainedSinkRegistry();
+    r.register(artifactsStampedSink(() => store, () => null, onDisk()));
+    return eraseThreads(r, { history: null, engine: null }, { kind: 'api', connectionId: 'shop-x', containerIds: NO_CONTAINED_IDS });
+  };
+
+  it('fails when the versions folder is a link, and removes nothing behind it', async () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# v2' });
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'feed1234.v1.html'), 'not the store\'s');
+    writeFileSync(join(outside, `${a.id}.v1.html`), 'not the store\'s either');
+    rmSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
+    symlinkSync(outside, join(STAMPED_DIR(), 'versions'));
+    store = open();
+    expect((await eraseX()).ok).toBe(false);
+    expect(readdirSync(outside).sort()).toEqual([`${a.id}.v1.html`, 'feed1234.v1.html'].sort());
+    expect(store.listStamped().map((m) => m.id)).toEqual([a.id]);
+  });
+
+  // As root, a folder with no permissions is still listed.
+  const asRoot = process.getuid?.() === 0;
+
+  it('fails when the versions folder is a link even with no report of the erased connection, and removes nothing behind it', async () => {
+    // The only report is the other connection's: the erasure of this one meets the link first in
+    // its passes over what the directory holds besides its reports, not in a report's own files.
+    const kept = save(chat('other-shop-chat'));
+    save(chat('other-shop-chat'), { id: kept.id, content: '# v2' });
+    const outside = join(dir, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'feed1234.v1.html'), 'not the store\'s');
+    rmSync(join(STAMPED_DIR(), 'versions'), { recursive: true });
+    symlinkSync(outside, join(STAMPED_DIR(), 'versions'));
+    store = open();
+    expect((await eraseX()).ok).toBe(false);
+    expect(readdirSync(outside)).toEqual(['feed1234.v1.html']);
+    expect(store.listStamped().map((m) => m.id)).toEqual([kept.id]);
+  });
+
+  it.skipIf(asRoot)('fails when the versions folder cannot be listed even with no report of the erased connection', async () => {
+    const kept = save(chat('other-shop-chat'));
+    save(chat('other-shop-chat'), { id: kept.id, content: '# v2' });
+    const versions = join(STAMPED_DIR(), 'versions');
+    chmodSync(versions, 0o000);
+    try {
+      store = open();
+      expect((await eraseX()).ok).toBe(false);
+    } finally {
+      chmodSync(versions, 0o755);
+    }
+    expect(readdirSync(versions)).toEqual([`${kept.id}.v1.html`]);
+  });
+
+  it.skipIf(asRoot)('fails when the versions folder cannot be listed, and keeps the report it could not finish', async () => {
+    const a = save(chat('shop-chat'));
+    save(chat('shop-chat'), { id: a.id, content: '# v2' });
+    const versions = join(STAMPED_DIR(), 'versions');
+    chmodSync(versions, 0o000);
+    try {
+      store = open();
+      expect((await eraseX()).ok).toBe(false);
+      expect(store.listStamped().map((m) => m.id)).toEqual([a.id]);
+    } finally {
+      chmodSync(versions, 0o755);
+    }
+  });
+
+  it('removes a folder under a staged, a version or a report name with what it holds, and keeps what a link in it points to', async () => {
+    const kept = save(chat('other-shop-chat'));
+    writeFileSync(join(dir, 'target.html'), 'not the store\'s');
+    const stage = join(STAMPED_DIR(), `.lynox-stage-${'b'.repeat(24)}`);
+    mkdirSync(join(stage, 'deeper'), { recursive: true });
+    writeFileSync(join(stage, 'deeper', 'x.html'), 'x');
+    symlinkSync(join(dir, 'target.html'), join(stage, 'link.html'));
+    mkdirSync(join(STAMPED_DIR(), 'versions', 'cafe1234.v1.html'), { recursive: true });
+    writeFileSync(join(STAMPED_DIR(), 'versions', 'cafe1234.v1.html', 'y'), 'y');
+    mkdirSync(join(STAMPED_DIR(), 'beef5678.html'));
+    store = open();
+    const res = await eraseX();
+    expect(res.ok).toBe(true);
+    const left = readdirSync(STAMPED_DIR(), { recursive: true }).map(String);
+    expect(left.filter((f) => f.includes('.lynox-stage-') || f.includes('cafe1234') || f.includes('beef5678'))).toEqual([]);
+    expect(readFileSync(join(dir, 'target.html'), 'utf-8')).toBe('not the store\'s');
+    expect(store.listStamped().map((m) => m.id)).toEqual([kept.id]);
+    expect((await eraseX()).ok).toBe(true);
+  });
+});
+
 describe('the erasure, against what a write left before its rename', () => {
   it('removes staged files and any entry under a version name with no entry, a link included, and keeps the link target', async () => {
     const r = new ContainedSinkRegistry();
-    r.register(artifactsStampedSink(() => store, () => null));
+    r.register(artifactsStampedSink(() => store, () => null, onDisk()));
     const kept = save(chat('other-shop-chat'));
     save(chat('other-shop-chat'), { id: kept.id, content: '# v2' });
     const stage = `.lynox-stage-${'a'.repeat(24)}`;

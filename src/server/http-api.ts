@@ -77,7 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
+import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -90,7 +90,7 @@ import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, provi
 import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
 import { SessionStore } from '../core/session-store.js';
-import { sessionInitialTier, type Session } from '../core/session.js';
+import { chatBulkPlanLocked, sessionInitialTier, type Session } from '../core/session.js';
 import { FOLLOW_UP_TIMEOUT_MS, FOLLOW_UP_TOOL_NAME } from '../core/follow-up-fallback.js';
 import { RunAbortedError, TOOL_AUDIT_INPUT_MAX_CHARS } from '../core/agent.js';
 import { StreamIncompleteError } from '../core/stream-incomplete.js';
@@ -860,13 +860,15 @@ async function durableStoreForRemoval(engine: Engine): Promise<import('../core/k
 /** What a chat opened from a contained one may promise for a store change, as this instance runs
  *  now: bulk runs on (their ledger is there), who turns them on, the Shopify read in a bulk run,
  *  and whether a billing tier is set, the same test the settings page reads `managed` by. */
-function containedWayOutOf(engine: Engine): ContainedWayOutState {
+function containedWayOutOf(engine: Engine, session: Session): ContainedWayOutState {
   const tier = readEnvAlias('LYNOX_BILLING_TIER') ?? undefined;
   return {
     bulkRuns: engine.getBulkLedger() !== null,
     bulkRunsBy: bulkRunsTurnedOnBy(tier, engine.getEngineDb() !== null),
     shopifyBulk: shopifyBulkReadEnabled(),
     managed: tier !== undefined && tier !== '',
+    // The model this chat runs on may not plan a bulk run: the context then does not tell it to.
+    bulkPlanLocked: session.bulkPlanLocked(),
   };
 }
 
@@ -6151,7 +6153,7 @@ export class LynoxHTTPApi {
             engine.getInboxRuntime()?.state ?? null,
             {
               threadId: sessionId, containment: engine.getToolContext().containment, threadStore: engine.getThreadStore(),
-              wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine) : undefined,
+              wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine, session) : undefined,
               // A run loads for a person with access only where they may read its chats.
               principal: this._principalOf(req),
             },
@@ -6303,6 +6305,10 @@ export class LynoxHTTPApi {
       // Build multimodal content if files are attached
       const files = Array.isArray(b?.['files']) ? b['files'] as { name: string; type: string; data: string }[] : [];
       let task: string | unknown[];
+      // Fills the text-upload slots of `task` (see `pendingText`). Run only after the refusal
+      // checks below: it may write into the files area, and a refused message must leave
+      // nothing there.
+      let resolveTextUploads: (() => void) | null = null;
       if (files.length > 0) {
         const content: unknown[] = [];
         // 5 MB base64-payload cap (not decoded bytes), applied to every provider
@@ -6313,9 +6319,16 @@ export class LynoxHTTPApi {
         const MAX_IMAGE_B64_BYTES = CHAT_IMAGE_B64_MAX;
         const MAX_FILE_B64_BYTES = CHAT_FILE_B64_MAX;
         const MAX_TEXT_FILE_DECODED_CHARS = 200_000;
-        // Above this the upload becomes a real file in the tenant's file area
-        // instead of message content.
+        // Above this the text uploads of a message become real files in the tenant's file
+        // area instead of message content: one upload past it alone, or, for a message of at
+        // most BUDGET_AREA_MAX_UPLOADS text uploads, all of them when together they pass it
+        // (see `pendingText`).
         const INLINE_FILE_MAX_CHARS = 20_000;
+        // The shared budget applies only to a message with at most this many text uploads,
+        // counting all of them, also those past the threshold on their own. With more, each
+        // upload is decided alone as before, so a message of many tiny files cannot turn into
+        // as many writes; an upload past the threshold on its own still goes.
+        const BUDGET_AREA_MAX_UPLOADS = 10;
         const INLINE_FILE_PREVIEW_CHARS = 2_000;
         // A capped upload says so in its FIRST line. The cap's own marker sits at the end of
         // the text, and an agent that works from the preview, or reads a file only as far as
@@ -6329,6 +6342,19 @@ export class LynoxHTTPApi {
         // resize path produces. Anything else here is either client tampering
         // or an unsupported format that we should reject before forwarding.
         const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+        // Whether a text upload rides inline or lands in the files area is decided AFTER the
+        // loop, once the message is accepted, over all text uploads of the message together.
+        // Decided per file, two lists of ~15k chars each both rode inline (~30k in the message), and to compare them with a
+        // tool the model had to retype both into tool inputs. A retyped copy dropped a line,
+        // and the answer reported a present article as removed. Each text upload leaves a slot
+        // here; the loop pushes a placeholder at that position, so the block order is kept.
+        type PendingTextUpload = {
+          slot: number;
+          chars: number;
+          inline: () => { type: 'text'; text: string };
+          toArea: (why: string) => { type: 'text'; text: string } | null;
+        };
+        const pendingText: PendingTextUpload[] = [];
         for (const file of files) {
           if (typeof file.data !== 'string') {
             errorResponse(res, 400, `Invalid file: ${typeof file.name === 'string' ? file.name : 'unknown'}`); return;
@@ -6386,13 +6412,10 @@ export class LynoxHTTPApi {
                 // get — before it is framed to the model AND persisted+recalled.
                 const safeBody = stripUntrustedSeparators(extracted.text);
                 // Same file-area rule as decoded text files below: an extracted
-                // document body past the inline threshold becomes a real file
+                // document body can become a real file, decided after the loop
                 // (the knowledge-layer ingest below still runs — recall is not
                 // affected by how the model receives the text).
                 const docCut = extracted.truncated ? cutNote(MAX_EXTRACTED_CHARS, extracted.omittedChars) : null;
-                const bigDoc = safeBody.length > INLINE_FILE_MAX_CHARS
-                  ? persistChatUploadRef(`${safeName}.txt`, safeBody)
-                  : null;
                 // WRAPPED, not merely sanitised. An uploaded document is third-party-authored
                 // — the person attached the file, they did not write what is inside it — so it
                 // is the same class of input as a fetched page or a received mail, both of
@@ -6400,15 +6423,23 @@ export class LynoxHTTPApi {
                 // one that was missing: the model sees an explicit content boundary, AND the
                 // turn counts as having handled untrusted content, so a `remember` on it routes
                 // to the review queue instead of landing active and pinnable.
-                content.push(bigDoc !== null
-                  ? { type: 'text', text: wrapUntrustedData(
-                      `[File: ${safeName}] — extracted text, ${String(docCut !== null ? MAX_EXTRACTED_CHARS : safeBody.length)} chars, too large to inline into the message. `
+                pendingText.push({
+                  slot: content.length,
+                  chars: safeBody.length,
+                  inline: () => ({ type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${docCut !== null ? ` — ${docCut}` : ''}\n${safeBody}`, 'file_upload') }),
+                  toArea: (why) => {
+                    const bigDoc = persistChatUploadRef(`${safeName}.txt`, safeBody);
+                    if (bigDoc === null) return null;
+                    return { type: 'text', text: wrapUntrustedData(
+                      `[File: ${safeName}] — extracted text, ${String(docCut !== null ? MAX_EXTRACTED_CHARS : safeBody.length)} chars, ${why}. `
                       + (docCut !== null ? `${docCut} The saved file holds only the included part, followed by a cut marker. ` : '')
                       + `Saved to the files area as \`${bigDoc.rel}\`. `
                       + `Work on it there: read_file('${bigDoc.abs}'), or bash/python on '${bigDoc.rel}' (the workspace cwd) — do NOT rewrite its content into a tool call or the reply.\n\n`
                       + `Preview (first ${String(INLINE_FILE_PREVIEW_CHARS)} chars):\n${safeBody.slice(0, INLINE_FILE_PREVIEW_CHARS)}`,
-                      'file_upload') }
-                  : { type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${docCut !== null ? ` — ${docCut}` : ''}\n${safeBody}`, 'file_upload') });
+                      'file_upload') };
+                  },
+                });
+                content.push(null);
                 // U1 persist+recall: store the document into the knowledge layer
                 // (best-effort, OFF the request path) so it survives the turn and
                 // is auto-recalled on later turns. Never awaited — embedding /
@@ -6493,34 +6524,52 @@ export class LynoxHTTPApi {
             // REAL FILE in the tenant's file area (served by /api/files/download,
             // readable by read_file/bash/python via the workspace cwd), and the message
             // carries the reference plus a short preview. The turn still counts as
-            // untrusted — the wrapper stays.
-            if (decoded.length > INLINE_FILE_MAX_CHARS) {
-              // Persist the FULL decoded text (pre-cap): the 200k decode cap
-              // limits what may ride INLINE — not what lands on disk (review).
-              const stored = persistChatUploadRef(safeName, decoded);
-              if (stored !== null) {
-                const preview = decoded.slice(0, INLINE_FILE_PREVIEW_CHARS);
-                // ABSOLUTE path in the instruction: read_file resolves relative
-                // paths against the process cwd, NOT the file area — the
-                // relative form failed 100% of first attempts in review.
-                content.push({ type: 'text', text: wrapUntrustedData(
-                  `[File: ${safeName}] — ${String(decoded.length)} chars, too large to inline into the message. `
-                  + `It has been saved to the files area as \`${stored.rel}\`. `
-                  + `Work on it there: read_file('${stored.abs}'), or use bash/python on '${stored.rel}' (the workspace cwd) — do NOT rewrite its content into a tool call or the reply.\n\n`
-                  + `Preview (first ${String(INLINE_FILE_PREVIEW_CHARS)} chars):\n${preview}`,
-                  'file_upload') });
-                continue;
-              }
-              // File-area write failed (no workspace writable? disk full?): fall
-              // through to the inline path below rather than lose the upload —
-              // the old behavior is the fallback, not the void.
-            }
+            // untrusted — the wrapper stays. Whether this upload goes there is decided
+            // after the loop (`pendingText`).
             const textCut = decoded.length > MAX_TEXT_FILE_DECODED_CHARS
               ? ` — ${cutNote(MAX_TEXT_FILE_DECODED_CHARS, decoded.length - MAX_TEXT_FILE_DECODED_CHARS)}`
               : '';
-            content.push({ type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${textCut}\n${text}`, 'file_upload') });
+            pendingText.push({
+              slot: content.length,
+              chars: decoded.length,
+              inline: () => ({ type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${textCut}\n${text}`, 'file_upload') }),
+              toArea: (why) => {
+                // Persist the FULL decoded text (pre-cap): the 200k decode cap
+                // limits what may ride INLINE — not what lands on disk (review).
+                const stored = persistChatUploadRef(safeName, decoded);
+                if (stored === null) return null;
+                // ABSOLUTE path in the instruction: read_file resolves relative
+                // paths against the process cwd, NOT the file area — the
+                // relative form failed 100% of first attempts in review.
+                return { type: 'text', text: wrapUntrustedData(
+                  `[File: ${safeName}] — ${String(decoded.length)} chars, ${why}. `
+                  + `It has been saved to the files area as \`${stored.rel}\`. `
+                  + `Work on it there: read_file('${stored.abs}'), or use bash/python on '${stored.rel}' (the workspace cwd) — do NOT rewrite its content into a tool call or the reply.\n\n`
+                  + `Preview (first ${String(INLINE_FILE_PREVIEW_CHARS)} chars):\n${decoded.slice(0, INLINE_FILE_PREVIEW_CHARS)}`,
+                  'file_upload') };
+              },
+            });
+            content.push(null);
           }
         }
+        // One budget for all text uploads of the message. Past it, and with at most
+        // BUDGET_AREA_MAX_UPLOADS of them, every text upload goes to the files area, also one
+        // that would fit alone: tools then read each file from disk, and none has to be
+        // retyped into a tool input. A file-area write that fails falls
+        // back to inline for that upload rather than losing it — the old behavior is the
+        // fallback, not the void.
+        const textTotal = pendingText.reduce((sum, p) => sum + p.chars, 0);
+        const overBudget = textTotal > INLINE_FILE_MAX_CHARS && pendingText.length <= BUDGET_AREA_MAX_UPLOADS;
+        resolveTextUploads = () => {
+          for (const p of pendingText) {
+            const why = p.chars > INLINE_FILE_MAX_CHARS
+              ? 'too large to inline into the message'
+              : overBudget
+                ? `too large to inline together with the other uploads of this message (${String(textTotal)} chars in all)`
+                : null;
+            content[p.slot] = (why !== null ? p.toArea(why) : null) ?? p.inline();
+          }
+        };
         content.push({ type: 'text', text: composedTask });
         task = content;
       } else {
@@ -6547,6 +6596,9 @@ export class LynoxHTTPApi {
         errorResponse(res, 410, ERASED_DURING_REQUEST);
         return;
       }
+      // After the refusals, and with no await between them and here: a refused message
+      // writes nothing into the files area, and an erasure cannot end in between.
+      resolveTextUploads?.();
       // A document archived with this turn spends in the turn's run group: the archive is
       // started here, before the run, and its chunks can still be reporting after the run has
       // ended, so the group is chosen now and handed to the run. Only when there is something to
@@ -9433,6 +9485,11 @@ export class LynoxHTTPApi {
           // Whose session asks, as in `/api/approvals`: a mandate does not see the owner's switch,
           // so the line of a chat opened from a read-only one says the owner turns it on.
           viewer: approvalScopeOf(this._principalOf(req))?.viewer ?? 'none',
+          // Whether a new chat's model may not plan a bulk run, read as its session reads it
+          // (`session.ts › chatBulkPlanLocked`, a hybrid slot's endpoint included): a read-only chat's
+          // bar and the line of a chat opened from it then name the model switch. The new chat itself
+          // stays offered.
+          plan_locked: chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null),
         };
       }
       // model-presets W4: the per-preset "Modell-Strategie" signal the settings
@@ -12422,7 +12479,7 @@ export class LynoxHTTPApi {
       const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         artifact: (id) => {
-          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
+          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id, this._stampReaderOf(req)));
           return artifactTitles.get(id);
         },
         subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
@@ -12466,6 +12523,7 @@ export class LynoxHTTPApi {
       expired: [409, 'This mail expired before it was approved.'],
       checksum: [409, 'This mail is not the one you were shown; reload it and decide again.'],
       not_executable: [409, 'This mail cannot be sent by this version of lynox.'],
+      plan_erased: [409, 'This mail comes from a plan that was erased with its store. It cannot be sent.'],
     };
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/approvals/:id/decide', async (req, res, params, body) => {
       const store = approvalQueueEnabled() ? this.engine?.getApprovalStore() ?? null : null;
@@ -12984,10 +13042,11 @@ export class LynoxHTTPApi {
     }, ownerOnly('take back a merge')));
 
     // ── Artifacts ──
-    this.addStatic('user', 'GET /api/artifacts', async (_req, res) => {
+    this.addStatic('user', 'GET /api/artifacts', async (req, res) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      jsonResponse(res, 200, { artifacts: store.list() });
+      // Stamped reports are listed to the owner alone (`stamp-read-rule.ts`).
+      jsonResponse(res, 200, { artifacts: store.list(this._stampReaderOf(req)) });
     }, free('re-syncs the artifact index with the files on disk before listing'));
 
     this.addStatic('user', 'POST /api/artifacts', async (_req, res, _params, body) => {
@@ -13045,10 +13104,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 201, artifact);
     }, ownerOnly('save an artifact'));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/artifacts/:id', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/artifacts/:id', async (req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const artifact = store.get(params['id']!);
+      // A stamped report is the owner's alone over HTTP; anyone else gets the answer a missing id
+      // gets, so no request tells which ids are stamped.
+      const artifact = store.get(params['id']!, this._stampReaderOf(req));
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
       // An artifact no chat made reads its links from the run with no chat that saved its current
       // version with its current text, as run history noted it (`recordArtifactRun`), only those its
@@ -13068,10 +13129,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { ...artifact, allowedTargets });
     }, free('re-syncs the artifact index with the files on disk before reading')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const deleted = store.delete(params['id']!);
+      // The route is the owner's (`ownerOnly`); the reader is still the requester's, so a stamped
+      // report is never deleted for anyone the read rule would not show it to.
+      const deleted = store.delete(params['id']!, this._stampReaderOf(req));
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
       // The notes of which run saved which version go with the artifact.
       try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }
@@ -16753,6 +16816,14 @@ export class LynoxHTTPApi {
     // ── GDPR Data Export & Erasure ─────────────────────────────────
 
     // GET /api/export — GDPR Art. 15 (Right of Access) + Art. 20 (Data Portability)
+    //
+    // The one route on which the control plane's admin reads stamped data as the owner. On a managed
+    // instance the owner's cookie is not admin, so the control plane fetches this export for the
+    // owner, and it is the owner's only one: it carries what the owner reads in lynox, stamped tables
+    // included, as contained chats' messages went out here before. Every other route, the control
+    // plane's included, reads stamped data through `_stampReaderOf`, where it is a reader without a
+    // chat; `http-api-stamp-reader.test.ts` calls each of the control plane's routes with its bearer
+    // and holds that only this one answers with stamped data.
     this.addCpAdminRoute('GET /api/export', async (req, res) => {
       const exportData: Record<string, unknown> = {
         exported_at: new Date().toISOString(),
@@ -17162,14 +17233,13 @@ export class LynoxHTTPApi {
 
       const ds = engine.getDataStore();
       if (ds) {
-        // A table holding data read through a store connection is left out (it goes with that
-        // connection), and the dump says how many were and why; one whose stamp cannot be read too.
-        const listed = ds.listCollections({ kind: 'owner' });
-        // `corrupt` (a CRM table with a stamp row) is not stamped data: it stays in the block and is
-        // marked unread below, as the CRM block above marks it.
+        // A table holding data read through a store connection (or whose stamp cannot be read) is
+        // the owner's to read in lynox, so the owner's copy carries it, and the dump names it with
+        // what that means for the copy. `corrupt` (a CRM table with a stamp row) is not stamped
+        // data: it stays in the block and is marked unread below, as the CRM block above marks it.
+        const collections = ds.listCollections({ kind: 'owner' });
         const stamped = (name: string): boolean => { const st = ds.readStampOf(name); return st !== null && st !== 'corrupt'; };
-        const collections = listed.filter((c) => !stamped(c.name));
-        let leftOut = listed.length - collections.length;
+        const fromStore: string[] = [];
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
         // not be read: the latter used to export as `[]`, an empty collection to
@@ -17180,8 +17250,8 @@ export class LynoxHTTPApi {
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
-            // The walk reads in pages: a stamp that landed while it ran leaves the table out too.
-            if (stamped(col.name)) { leftOut++; continue; }
+            // Read after the walk: a stamp that landed while it ran names the table too.
+            if (stamped(col.name)) fromStore.push(col.name);
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
@@ -17189,9 +17259,14 @@ export class LynoxHTTPApi {
             incomplete.push(col.name);
           }
         }
-        if (leftOut > 0) exportData['datastore_left_out'] = { tables: leftOut, reason: STAMPED_TABLES_EXPORT_NOTE };
+        if (fromStore.length > 0) exportData['datastore_from_store_connections'] = { tables: fromStore, note: STORE_CONNECTION_EXPORT_NOTE };
         if (incomplete.length > 0) {
-          process.stderr.write(`⚠ /api/export: datastore collection(s) ${incomplete.join(', ')} truncated or unreadable — dump may be incomplete\n`);
+          // A stamped table's name can come from what its chat read: the log counts those, never names them.
+          const fromStoreOrUnsure = (name: string): boolean => { try { return stamped(name); } catch { return true; } };
+          const named = incomplete.filter((n) => !fromStoreOrUnsure(n));
+          const counted = incomplete.length - named.length;
+          const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection or a stamp that could not be read`] : [])].join(', ');
+          process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
         exportData['datastore'] = datastoreExport;
         exportData['datastore_may_be_incomplete'] = incomplete.length > 0;

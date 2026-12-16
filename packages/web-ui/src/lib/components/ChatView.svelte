@@ -93,12 +93,13 @@
 	import { isDiagnosticsEnabled } from '../stores/diagnostics.svelte.js';
 	import { footerChipSeparator, footerStatParts } from '../stores/chat-usage.js';
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
-	import { taskPreview } from '../stores/follow-ups.js';
+	import { shownFollowUps as chipsAsShown, taskPreview } from '../stores/follow-ups.js';
 	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
-	import { originLineKeys, refusalOffersNewChat } from '../stores/contained-way-out.js';
+	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat } from '../stores/contained-way-out.js';
+	import { configEpoch } from '../stores/config-epoch.svelte.js';
 	import { containedTextKeys } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
@@ -1836,14 +1837,32 @@
 	 *  left and opened again shows what the newer read found. */
 	let originKeys = $state<string[] | null>(null);
 	let originRead = 0;
+	// The config this tab saved last: read again after a save, so a model switch shows without a reload.
+	let originEpoch = -1;
 	$effect(() => {
+		const epoch = configEpoch();
 		if (!containedOrigin) { originRead++; if (originKeys !== null) originKeys = null; return; }
-		if (originKeys !== null) return;
+		if (originKeys !== null && epoch === originEpoch) return;
+		originEpoch = epoch;
 		const read = ++originRead;
 		const keep = (keys: string[]): void => { if (read === originRead) originKeys = keys; };
 		fetch(`${getApiBase()}/config`)
 			.then(async (r) => { keep(originLineKeys(r.ok, r.ok ? await r.json() : null)); })
 			.catch(() => { keep(originLineKeys(false, null)); });
+	});
+
+	/** Whether a read-only chat's bar adds the line that its model may not plan a bulk run
+	 *  (`planLockLineShown`), read again after this tab saved the config. */
+	let planLockLine = $state(false);
+	let planLockRead = 0;
+	$effect(() => {
+		void configEpoch();
+		if (!threadContained) { planLockRead++; planLockLine = false; return; }
+		const read = ++planLockRead;
+		const keep = (shown: boolean): void => { if (read === planLockRead) planLockLine = shown; };
+		fetch(`${getApiBase()}/config`)
+			.then(async (r) => { keep(planLockLineShown(r.ok, r.ok ? await r.json() : null)); })
+			.catch(() => { keep(false); });
 	});
 
 	/** "Plan in a new chat": the store opens the chat; the composer takes the user's words,
@@ -3357,9 +3376,9 @@
 								{#if threadContained && threadContainedUnknown === null}<div>{@render planNewChatButton()}</div>{/if}
 							</div>
 						{:else if msg.toolCalls?.some(refusalOffersNewChat) && threadContained && threadContainedUnknown === null}
-							<!-- The engine refused a store write or a bulk plan because this chat only
-							     reads. Keyed on the refusal's reason, never on its text; the agent's
-							     sentence names this button. -->
+							<!-- The engine refused a call because this chat only reads: a store write,
+							     a bulk plan, or a request to another service. Keyed on the refusal's
+							     reason, never on its text; the agent's sentence names the new chat. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
 						{/if}
 						{#if msg.plannedBulkRunId}
@@ -3385,7 +3404,7 @@
 			<!-- Follow-up suggestion chips -->
 			{#if !isStreaming && messages.length > 0}
 				{@const lastAssistant = messages[messages.length - 1]}
-				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId) : []}
+				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? chipsAsShown(followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId), t) : []}
 				{#if shownFollowUps.length > 0}
 					<!-- The chip shows what it will SEND, not only what it is called.
 					     Clicking runs `task` as a full agent turn with the whole tool
@@ -4135,13 +4154,15 @@
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-bar>
 				<span>{containedTextKeys('bar', threadContainedUnknown).map((k) => t(k)).join(' ')}</span>
 				{#if threadContainedUnknown === null}{@render planNewChatButton()}{/if}
+				<!-- The new chat stays offered; only planning a bulk run waits for another chat model. -->
+				{#if planLockLine}<p class="basis-full" data-plan-lock-line>{containedLineText('contained.plan_lock_line', t, tf)}</p>{/if}
 				<!-- Said where the button is, before it is pressed: lynox's answers stay behind. -->
 				{#if threadContainedUnknown === null}<p class="basis-full" data-plan-new-chat-note>{t('contained.plan_new_chat_note')}</p>{/if}
 			</div>
 		{:else if containedOrigin}
 			<!-- A chat opened with "Plan in a new chat", before its first run. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 space-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-origin>
-				{#if originKeys && originKeys.length > 0}<p data-contained-origin-line>{originKeys.map((k) => t(k)).join(' ')}</p>{/if}
+				{#if originKeys && originKeys.length > 0}<p data-contained-origin-line>{originKeys.map((k) => containedLineText(k, t, tf)).join(' ')}</p>{/if}
 				<!-- Only while the input still holds what was carried over: after an edit or a paste it may not. -->
 				{#if inputText !== '' && inputText === getContainedPrefill()}<p data-contained-input-note>{t('contained.new_chat_input_note')}</p>{/if}
 				{#if containedOrigin.removedHidden}<p data-contained-removed-hidden>{t('contained.removed_hidden')}</p>{/if}

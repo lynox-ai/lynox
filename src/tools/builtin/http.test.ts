@@ -2610,6 +2610,17 @@ describe('httpRequestTool', () => {
       expect(result).toBe(U010_REQUEST_LIMIT);
     });
 
+    it('at the limit, a turn whose model may not plan a bulk run is not told to plan one', async () => {
+      mockDnsPublic();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ body: 'ok' })));
+      testCounters.httpRequests = MAX_REQUESTS_PER_SESSION;
+      const agent = Object.assign(makeAgent() as object, { bulkPlanModelLocked: true }) as never;
+      const result = await visible({ url: 'http://example.com' }, agent);
+      expect(result).not.toBe(U010_REQUEST_LIMIT);
+      expect(result).not.toContain('plan a bulk run');
+      expect(result).toContain('they can start a new chat for the rest of the work.');
+    });
+
     it('two calls of one turn at 99 send one request between them; the other gets the limit text', async () => {
       // Started side by side, both calls pass the check at the top before either counts: the
       // handler awaits between them (the engine-managed auth, the questions), and only then counts.

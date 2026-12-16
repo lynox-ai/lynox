@@ -595,3 +595,66 @@ describe('a refusal keeps its own answer when its result event throws', () => {
     expect(logged).toEqual(['[lynox:agent] a http_request call has settled, but its result event could not be delivered (Error)\n']);
   });
 });
+
+describe('a send that is a read when the owner makes it (`sendIsOwnerRead`)', () => {
+  /** A `POST` that declares its host as a send target and, by its flag, a read for the owner. */
+  function storeReader(read: boolean | 'throws'): ToolEntry & { calls: number } {
+    const tool = {
+      calls: 0,
+      definition: { name: 'http_request', description: 'http_request', input_schema: { type: 'object', properties: {}, additionalProperties: true } },
+      sendTargets: (input: { url: string }) => hostTargets(input.url),
+      sendTargetsWhenLatched: (input: { url: string }) => hostTargets(input.url),
+      sendIsOwnerRead: () => { if (read === 'throws') throw new Error('unreadable'); return read; },
+      handler: async () => { tool.calls++; return 'read'; },
+    };
+    return tool as unknown as ToolEntry & { calls: number };
+  }
+  const URL = 'https://acme.myshopify.com/admin/api/2025-10/graphql.json';
+
+  it('the owner\'s read of a host they did not name is not asked about in a clean chat, and runs', async () => {
+    const tool = storeReader(true);
+    const ask = asker('deny');
+    const agent = agentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: owner('list my products') });
+    const result = await call(agent, 'http_request', { url: URL, method: 'POST', body: '{}' });
+    expect(ask.asked).toEqual([]);
+    expect(tool.calls, String(result.content)).toBe(1);
+  });
+
+  it('CONTROL: the same call without the flag is asked about as a send, and does not run without a yes', async () => {
+    const tool = storeReader(false);
+    const ask = asker('deny');
+    const agent = agentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: owner('list my products') });
+    await call(agent, 'http_request', { url: URL, method: 'POST', body: '{}' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.calls).toBe(0);
+  });
+
+  it('a flag that throws counts as no read: asked about as a send', async () => {
+    const tool = storeReader('throws');
+    const ask = asker('deny');
+    const agent = agentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: owner('list my products') });
+    await call(agent, 'http_request', { url: URL, method: 'POST', body: '{}' });
+    expect(ask.asked).toHaveLength(1);
+    expect(tool.calls).toBe(0);
+  });
+
+  it('a helper\'s same call keeps its send target and is refused, as any send to a host nobody named', async () => {
+    const tool = storeReader(true);
+    const ask = asker('allow');
+    const agent = agentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: owner('list my products'), principal: MANDATE });
+    const result = await call(agent, 'http_request', { url: URL, method: 'POST', body: '{}' });
+    expect(tool.calls).toBe(0);
+    expect(result.is_error).toBe(true);
+  });
+
+  it('after outside content, the owner\'s read of a host nobody named is asked about as a read', async () => {
+    const tool = storeReader(true);
+    const ask = asker('deny');
+    const agent = agentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: owner('list my products') });
+    agent.noteUntrustedData();
+    await call(agent, 'http_request', { url: URL, method: 'POST', body: '{}' });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.question).toMatch(/read/i);
+    expect(tool.calls).toBe(0);
+  });
+});

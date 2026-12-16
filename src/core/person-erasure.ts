@@ -77,6 +77,7 @@ export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covere
   'mail-state.db': ['mail'],
   'memory': ['flat_file_memory'],
   'artifacts': ['files'],
+  'artifacts-contained': ['files'],
   'apis': ['files'],
   'workspace': ['files'],
   'sweeps': ['files'],

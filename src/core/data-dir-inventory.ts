@@ -123,6 +123,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   },
   { name: 'memory', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: STEP },
   { name: 'artifacts', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
+  {
+    name: 'artifacts-contained', kind: 'dir', secret: false, backup: false, migrate: false, export: INCLUDE, erase: REMOVE,
+    why: 'Reports a chat saved from data read through a store connection (`artifact-store.ts`): they are deleted in lynox together with that connection, so no copy lynox keeps may outlast it. A backup or a migration would be such a copy, so neither carries them; the owner\'s own export does, as the owner reads them in lynox anyway.',
+  },
   { name: 'apis', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'workspace', kind: 'dir', secret: false, backup: 'unless-sidecar', migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'sweeps', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },

@@ -245,6 +245,8 @@ export interface TaskCreateParams {
   /** The chats the create comes from (`sourceChatsOf`): a trigger records them as chats that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
   contentChat?: WritingChats;
+  /** Whether a chat makes it (`madeFromChatOf`); a trigger is then marked as made from a chat. */
+  madeFromChat?: boolean | undefined;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
@@ -458,6 +460,7 @@ export class TaskManager {
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
         contentChat: params.contentChat,
+        madeFromChat: params.madeFromChat,
         textBy: params.textBy,
         textMandateId: params.textMandateId,
       });
@@ -1243,7 +1246,7 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1260,7 +1263,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1304,6 +1307,7 @@ export class TaskManager {
         lastRunStatus: status,
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
+        lastRunId: opts?.runId,
         nextRunAt: !scheduleKept && oneShotNotRun ? opts?.retryAt : undefined,
         retryCount: undefined,
       });
@@ -1401,6 +1405,7 @@ export class TaskManager {
       lastRunStatus: status,
       lastRunCause,
       lastRunMemberNotes: opts?.memberNotes,
+      lastRunId: opts?.runId,
       nextRunAt,
       retryCount,
     });

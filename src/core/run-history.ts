@@ -3833,7 +3833,7 @@ export class RunHistory {
    *  `contentChat` is the chats the save comes from (`sourceChatsOf`), recorded with the row
    *  (`content-chats.ts`); a save from no chat leaves it out. `takenIn` is what that chat had read
    *  (`instructionTakenIn`); every start of the workflow seeds its run from it (`workflowTakenIn`). */
-  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined): void {
+  insertPlannedPipeline(planned: { id: string; name: string; goal: string; steps: InlinePipelineStep[]; reasoning: string; estimatedCost: number; createdAt: string; template?: boolean | undefined; capabilityContract?: CapabilityContract | undefined }, author: RequestPrincipal | null, copiedFrom?: string, contentChat?: WritingChats, takenIn?: UntrustedCause | undefined, madeFromChat?: boolean | undefined): void {
     // Fail-closed contract validation at the save chokepoint (Slice B / D2):
     // every producer (save_workflow, plan_task, the Slice-C edit tool) routes
     // through here, so a contract-governed workflow with an unconstrained
@@ -3884,8 +3884,14 @@ export class RunHistory {
       sourceRunId: null,
     };
     const store = this._requireWorkflowStore();
-    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn);
-    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn);
+    if (copiedFrom === undefined) store.upsert(row, author, undefined, contentChat, takenIn, madeFromChat);
+    else store.upsertCopy(row, author, copiedFrom, contentChat, takenIn, madeFromChat);
+  }
+
+  /** Whether a chat made the trigger with exactly this id (`created_from_chat`); undefined without
+   *  engine.db or without the row. */
+  triggerMadeFromChat(id: string): boolean | undefined {
+    return this._triggerStore?.madeFromChat(id);
   }
 
   /** What the chats that wrote the workflow with exactly this id had read (`WorkflowStore.takenIn`);
@@ -4043,6 +4049,11 @@ export class RunHistory {
     return this._requireWorkflowStore().remove(id, this._workflowRunReads());
   }
 
+  /** What a workflow's delete reads from this history, for a delete on another handle of engine.db's (`contained-gap-sinks.ts`). */
+  workflowRunReads(): WorkflowRunReads {
+    return this._workflowRunReads();
+  }
+
   /** Whether the definition was removed: its run row says so (660b). */
   markPipelineExecuted(id: string): boolean {
     // A one-shot that executed leaves the DEFINITION set (only non-templates reach
@@ -4103,6 +4114,8 @@ export class RunHistory {
     confirmedBy?: string | undefined;
     /** The chat the trigger is created from (`content-chats.ts`); absent for a create no chat makes. */
     contentChat?: WritingChats;
+    /** Whether a chat makes the trigger (`TriggerStore.insert`). */
+    madeFromChat?: boolean | undefined;
     /** Who wrote `title` and `description` (`TriggerStore.insert`); absent when nothing did. */
     textBy?: string | undefined;
     /** The grant id of the mandate in `textBy` (`mandateIdOf` of the same principal). */
@@ -4328,6 +4341,8 @@ export class RunHistory {
     /** The cause of a failed run (`RunCause`, as JSON), or null: written on every run end. */
     lastRunCause: string | null;
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** The `pipeline_runs` id of a workflow trigger's run; none clears it. */
+    lastRunId?: string | undefined;
     // `undefined` leaves next_run_at unchanged; `null` clears it.
     // Clearing is required after a one-shot trigger reaches a terminal
     // state, otherwise getDueTriggers would re-select it forever.

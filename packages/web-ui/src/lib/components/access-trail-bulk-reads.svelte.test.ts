@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
 import { BULK_READ_FIELDS } from '../access-trail-words.js';
 import { SHOPIFY_READ_DOCUMENTS, SHOPIFY_METAFIELD_READ_DOCUMENTS } from '../../../../../src/core/shopify-graphql.js';
+import { SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_READ_DOCUMENT } from '../../../../../src/core/shopify-translation-shape.js';
 
 // A bulk run's reads, planned by a person with delegated access, are said in words with the
 // product by its name and the store's host; the row's path, form and key stand only under
@@ -134,6 +135,37 @@ describe('the reads of a bulk run, in words with their host', () => {
 		expect(pieces.join('')).toContain('gid://shopify/Product/7');
 	});
 
+	it('says a catalog read for search terms as its own kind, with its word and host, and never as a bulk run', async () => {
+		const row = `POST ${GQL} shopify_catalog_list id:>0`;
+		const catalog = (minutesAgo = 1): Record<string, unknown> => read('catalog:read', row, minutesAgo);
+		const de = 'Liste der Produkte im Onlineshop: Kennungen, Titel, Produkttyp, Anbieter, Status, Kategorie, ob Geschenkkarte, Adresse im Onlineshop';
+		await render([catalog()]);
+		let [li] = items();
+		expect(text(li?.querySelector('[data-word]'))).toBe(de);
+		expect(text(li?.querySelector('[data-host]'))).toBe(HOST);
+		expect(mainText(li)).toContain('Lesezugriff (Suchbegriffe)');
+		expect(mainText(li)).not.toContain('Massenlauf');
+		for (const raw of ['graphql', 'shopify_catalog_list', 'POST', 'catalog:read', 'id:>']) expect(mainText(li), raw).not.toContain(raw);
+		expect(text(li?.querySelector('details[data-technical] [data-route]'))).toBe(`catalog:read · ${row}`);
+		if (component) unmount(component);
+		component = undefined;
+		target.replaceChildren();
+		setLocale('en');
+		await render([catalog()]);
+		[li] = items();
+		expect(mainText(li)).toContain('Read access (search terms)');
+		expect(text(li?.querySelector('[data-word]'))).toBe('List of products in the Online Store: ids, title, product type, vendor, status, category, whether a gift card, Online Store address');
+		if (component) unmount(component);
+		component = undefined;
+		target.replaceChildren();
+		// The catalog form under a bulk run's action has no word: a bulk run never reads it.
+		setLocale('de');
+		await render([bulk(row)]);
+		[li] = items();
+		expect(li?.querySelector('[data-word]')).toBeNull();
+		expect(mainText(li)).toContain('Lesezugriff (Massenlauf)');
+	});
+
 	it('says "Technical details" in English', async () => {
 		setLocale('en');
 		await render([bulk(`POST ${GQL} shopify_media_list id:>0`)]);
@@ -258,19 +290,42 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	namespace: { de: /Namespace/, en: /namespace/ },
 	key: { de: /Schlüssel/, en: /key/ },
 	ownerType: { de: /wofür es gilt/, en: /what it applies to/ },
+	isGiftCard: { de: /Geschenkkarte/, en: /gift card/ },
+	onlineStoreUrl: { de: /Adresse im Onlineshop/, en: /Online Store address/ },
+	category: { de: /Kategorie/, en: /category/ },
+	'category.name': { de: /Kategorie/, en: /category/ },
 	metafield: { de: /Metafelder/, en: /\b[Mm]etafields\b/ },
 	'metafield.key': { de: /Schlüssel/, en: /key/ },
 	'metafield.value': { de: /\bWert\b/, en: /\bvalue\b/ },
 	'metafield.compareDigest': { de: /Prüfsumme/, en: /checksum/ },
 	type: { de: /\bTyp\b/, en: /\btype\b/ },
 	'type.name': { de: /\bTyp\b/, en: /\btype\b/ },
+	resourceId: { de: /eines Produkts/, en: /of a product\b/ },
+	translatableContent: { de: /je Originaltext/, en: /for each original text/ },
+	'translatableContent.key': { de: /Schlüssel/, en: /key/ },
+	'translatableContent.value': { de: /\bWert\b/, en: /\bvalue\b/ },
+	'translatableContent.digest': { de: /Prüfsumme/, en: /checksum/ },
+	'translatableContent.locale': { de: /\bSprache\b/, en: /\blanguage\b/ },
+	translations: { de: /je Übersetzung/, en: /for each translation/ },
+	'translations.key': { de: /Schlüssel/, en: /key/ },
+	'translations.value': { de: /\bWert\b/, en: /\bvalue\b/ },
+	'translations.outdated': { de: /veraltet/, en: /out of date/ },
+	'translations.locale': { de: /\bSprache\b/, en: /\blanguage\b/ },
+	locale: { de: /Sprachen/, en: /languages/ },
+	primary: { de: /Hauptsprache/, en: /main one/ },
+	published: { de: /veröffentlicht/, en: /published/ },
 };
 
 describe('each bulk read word says every field its query selects', () => {
 	const SRC = readFileSync(join(__dirname, '../../../../../src/core/shopify-graphql.ts'), 'utf8');
 	// A form's document as the engine sends it: a fixed one, or the first of those built per call
 	// (one field per key, each aliased; the test below holds every later one to the same fields).
-	const BUILT: Readonly<Record<string, string | undefined>> = { shopify_metafield_read: SHOPIFY_METAFIELD_READ_DOCUMENTS[0] };
+	// The translation form's documents sit in its own module, beside its other assumptions.
+	const BUILT: Readonly<Record<string, string | undefined>> = {
+		shopify_metafield_read: SHOPIFY_METAFIELD_READ_DOCUMENTS[0],
+		shopify_translation_read: SHOPIFY_TRANSLATION_READ_DOCUMENT,
+		shopify_shop_locales: SHOPIFY_SHOP_LOCALES_DOCUMENT,
+	};
 	// The read type of the engine, every form it can read (the write forms are another type).
 	const READ_TYPE = /export type ShopifyRead =[\s\S]+?;\n\n/.exec(SRC)?.[0] ?? '';
 	const doc = (form: string): string => {
@@ -289,7 +344,7 @@ describe('each bulk read word says every field its query selects', () => {
 	});
 
 	it('and each word says each of them, in German and English', () => {
-		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields' } as Record<string, string>)[form]!}`;
+		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields', shopify_translation_read: 'translations', shopify_shop_locales: 'shop_locales', shopify_catalog_list: 'catalog' } as Record<string, string>)[form]!}`;
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
 			for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) {

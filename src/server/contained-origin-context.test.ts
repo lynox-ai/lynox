@@ -31,13 +31,13 @@ vi.mock('../core/chat-context.js', async (importOriginal) => {
 });
 
 const { LynoxHTTPApi } = await import('./http-api.js');
-const { originLineKeys } = await import('../../packages/web-ui/src/lib/stores/contained-way-out.js');
+const { originLineKeys, planLockLineShown } = await import('../../packages/web-ui/src/lib/stores/contained-way-out.js');
 const { reloadConfig } = await import('../core/config.js');
 
 describe('the run route takes a contained-origin context (real engine)', () => {
   // Built at runtime, never a literal: this repo is public and the commit scan looks for keys.
   const SECRET = `t-${randomBytes(12).toString('hex')}`;
-  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_FEATURE_SHOPIFY_BULK_READ', 'LYNOX_FEATURE_BULK_RUNS'];
+  const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_FEATURE_SHOPIFY_BULK_READ', 'LYNOX_FEATURE_BULK_RUNS', 'MISTRAL_API_KEY'];
   const saved: Record<string, string | undefined> = {};
   let api: InstanceType<typeof LynoxHTTPApi> | undefined;
   let baseUrl: string;
@@ -62,6 +62,8 @@ describe('the run route takes a contained-origin context (real engine)', () => {
     delete process.env['LYNOX_BILLING_TIER'];
     delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
     delete process.env['LYNOX_FEATURE_BULK_RUNS'];
+    // No provider key reaches a run here; the fetch stub below stays as the second guard.
+    delete process.env['MISTRAL_API_KEY'];
     reloadConfig();
     api = new LynoxHTTPApi();
     await api.init();
@@ -104,7 +106,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
     ways.length = 0;
     await runWith({ kind: 'contained-origin', id: 't-old' });
     expect(ways).toHaveLength(1);
-    expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: false, managed: false });
+    expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: false, managed: false, bulkPlanLocked: false });
     expect(ways[0]!.text).not.toContain('bulk_plan');
     expect(ways[0]!.text).toContain('LYNOX_FEATURE_SHOPIFY_BULK_READ');
   });
@@ -115,7 +117,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       JSON.parse(await post('/api/config', { bulk_runs_enabled: true }, 'PUT'));
       ways.length = 0;
       await runWith({ kind: 'contained-origin', id: 't-old' });
-      expect(ways[0]!.wayOut).toEqual({ bulkRuns: true, bulkRunsBy: 'config', shopifyBulk: true, managed: false });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: true, bulkRunsBy: 'config', shopifyBulk: true, managed: false, bulkPlanLocked: false });
       expect(ways[0]!.text).toContain('plan it as a bulk run (bulk_plan)');
     } finally {
       delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
@@ -135,7 +137,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       expect((await cfg())['shopify']).toBe(true);
       ways.length = 0;
       await runWith({ kind: 'contained-origin', id: 't-old' });
-      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'control-plane', shopifyBulk: true, managed: true });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'control-plane', shopifyBulk: true, managed: true, bulkPlanLocked: false });
       expect(ways[0]!.text).toContain('support@lynox.ai');
     } finally {
       delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
@@ -161,7 +163,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       await post('/api/config', { bulk_runs_enabled: false }, 'PUT');
       ways.length = 0;
       await runWith({ kind: 'contained-origin', id: 't-old' });
-      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: true, managed: true });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: true, managed: true, bulkPlanLocked: false });
       expect(ways[0]!.text).toContain('bulk runs are turned off on this instance');
       expect(ways[0]!.text).not.toContain('support@lynox.ai');
       const opened = await cfg();
@@ -180,6 +182,61 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       delete process.env['LYNOX_BILLING_TIER'];
       delete process.env['LYNOX_FEATURE_BULK_RUNS'];
       await post('/api/config', { bulk_runs_enabled: false }, 'PUT');
+    }
+  });
+
+  it('on a chat model that may not plan a bulk run, does not tell it to plan the store change as one', async () => {
+    process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = 'true';
+    // Should a run still reach the model after the context is resolved, no request leaves this host.
+    const realFetch = globalThis.fetch;
+    const outbound: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(baseUrl)) return realFetch(input, init);
+      outbound.push(new URL(url).host);
+      throw new Error('no network in this test');
+    }) as typeof fetch;
+    try {
+      JSON.parse(await post('/api/config', { bulk_runs_enabled: true, provider: 'openai', api_base_url: 'https://api.mistral.ai/v1', openai_model_id: 'mistral-large-2512' }, 'PUT'));
+      ways.length = 0;
+      await runWith({ kind: 'contained-origin', id: 't-old' });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: true, bulkRunsBy: 'config', shopifyBulk: true, managed: false, bulkPlanLocked: true });
+      expect(ways[0]!.text).not.toContain('bulk_plan');
+      expect(ways[0]!.text).not.toMatch(/plan it as a bulk run/);
+      expect(ways[0]!.text).toContain('do not read the store with http_request here');
+      // Whatever the run sent went to Mistral and was stopped here.
+      expect(outbound.every(h => h.endsWith('.mistral.ai'))).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
+      await post('/api/config', { bulk_runs_enabled: false, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
+    }
+  });
+
+  it('the config says when the chat model may not plan a bulk run, and the UI reads the same lines from it', async () => {
+    const bulk = async (): Promise<Record<string, unknown>> => {
+      const res = await fetch(`${baseUrl}/api/config`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      return ((await res.json()) as Record<string, unknown>)['bulk_runs'] as Record<string, unknown>;
+    };
+    process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = 'true';
+    try {
+      await post('/api/config', { bulk_runs_enabled: true, provider: 'openai', api_base_url: 'https://api.mistral.ai/v1', openai_model_id: 'mistral-large-2512' }, 'PUT');
+      const locked = await bulk();
+      expect(locked['plan_locked']).toBe(true);
+      expect(originLineKeys(true, { bulk_runs: locked })).toEqual(['contained.origin_line_locked', 'contained.origin_line_draft']);
+      expect(planLockLineShown(true, { bulk_runs: locked })).toBe(true);
+      // Bulk runs off: no lock, today's lines.
+      await post('/api/config', { bulk_runs_enabled: false }, 'PUT');
+      expect((await bulk())['plan_locked']).toBe(false);
+      // Another provider: no lock.
+      await post('/api/config', { bulk_runs_enabled: true, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
+      const open = await bulk();
+      expect(open['plan_locked']).toBe(false);
+      expect(originLineKeys(true, { bulk_runs: open })).toEqual(['contained.origin_line']);
+      expect(planLockLineShown(true, { bulk_runs: open })).toBe(false);
+    } finally {
+      delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
+      await post('/api/config', { bulk_runs_enabled: false, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
     }
   });
 

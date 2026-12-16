@@ -416,6 +416,8 @@ describe('where the stored Shopify list form is read', () => {
   // takes `shopify` and `shopify_media`, never `shopify_filtered`. A new place fails here until
   // it is sorted into one of them.
   const READ = [
+    'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    'core/bulk-judge.ts | import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescri',
     'core/bulk-list.ts | : isShopifyListForm(form) ? SHOPIFY_LIST_PAGE_SIZE',
     'core/bulk-list.ts | export const SHOPIFY_FILTERED_LIST_FORM = \'shopify_filtered\'',
     'core/bulk-list.ts | export const SHOPIFY_LIST_FORM = \'shopify\';',
@@ -437,6 +439,14 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-list.ts | return isListForm(source.form) && BULK_LIST_FORMS[source.for',
     'core/bulk-list.ts | return isListForm(source.form) && Object.values(source.filte',
     'core/bulk-list.ts | return isShopifyListForm(source.form);',
+    // The translation list: stored only, never named by the planner; a locale only on it. Its
+    // preview makes each product listed a target per text, in that locale.
+    'core/bulk-preview.ts | const items = source.form === SHOPIFY_TRANSLATION_LIST_FORM',
+    'core/bulk-list.ts | case SHOPIFY_TRANSLATION_LIST_FORM: return \'shopify_product_',
+    'core/bulk-list.ts | export const SHOPIFY_TRANSLATION_LIST_FORM = \'shopify_transl',
+    'core/bulk-list.ts | if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    'core/bulk-list.ts | if (source.locale !== undefined && source.form !== SHOPIFY_T',
+    'core/bulk-list.ts | || form === SHOPIFY_TRANSLATION_LIST_FORM;',
     // The page's filters: a store's products without a filter are {} (every status), any other list null.
     'core/bulk-list.ts | return list.source.form === SHOPIFY_LIST_FORM ? {} : null;',
     'core/bulk-preview.ts | BULK_LIST_FORMS, SHOPIFY_FILTERED_LIST_FORM, SHOPIFY_MEDIA_L',
@@ -453,6 +463,8 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-judge-rule.ts | if (form === \'shopify_media\') return [];',
     // Whether a judge on this form decides metafields: only the metafield form's does.
     'core/bulk-judge-rule.ts | return form === \'shopify_metafields\';',
+    // Whether a judge on this form translates: only the translation form's does, and it reads a fixed context.
+    'core/bulk-judge-rule.ts | return form === \'shopify_translation\';',
     'core/bulk-ledger.ts | if (form === \'shopify_product\' || (form === null && this.isS',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
@@ -502,6 +514,11 @@ describe('where the stored Shopify list form is read', () => {
     // parseShopifyMetafieldListSource: the planner's metafield form and the form it is stored under.
     'core/bulk-list.ts | if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopi',
     'core/bulk-list.ts | return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: \'\', filte',
+    // parseShopifyTranslationListSource: the planner's translation form and the form it is stored under.
+    'core/bulk-list.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM) return parseShop',
+    'core/bulk-list.ts | return { form: SHOPIFY_TRANSLATION_LIST_FORM, path: \'\', filt',
+    // A translation judge decides text only: the planner's form, before its list is parsed.
+    'tools/builtin/bulk.ts | const translates = raw[\'form\'] === SHOPIFY_TRANSLATION_LIST_',
     // The translation check names the product form for the SEO fields of a key; it reads no stored form.
     'core/bulk-translation-checks.ts | const seo = checkSeoText(\'shopify\', SEO_FIELD_OF[key], targe',
   ];
@@ -513,11 +530,14 @@ describe('where the stored Shopify list form is read', () => {
     'core/webhook-verifiers.ts | return profile.auth?.type === \'oauth2\' && profile.auth.oauth',
     // The shop report checks the connection's OAuth preset, not a list form.
     'core/shopify-shop-report.ts | if (profile.auth?.oauth?.preset_id !== \'shopify\') return nul',
+    // The owner's read of a store's GraphQL API needs a store connected through the Shopify provider.
+    'tools/builtin/http.ts | && presetOnHost.some((p) => p.auth?.oauth?.preset_id === \'sh',
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
+    'web-ui/lib/stores/contained-way-out.ts | return bulk !== null && bulk[\'on\'] === true && bulk[\'shopify',
   ];
-  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields)?'|isListForm\(/;
+  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_|TRANSLATION_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields|_translation)?'|isListForm\(/;
 
   function places(): string[] {
     const out: string[] = [];
@@ -536,7 +556,7 @@ describe('where the stored Shopify list form is read', () => {
       }
     };
     walk(join(__dirname, '..'), join(__dirname, '..'), '');
-    // The web UI compares no list form today (its two lines above name a setting); a place there would be sorted here too.
+    // The web UI compares no list form today (its lines above read a setting); a place there would be sorted here too.
     const ui = join(__dirname, '..', '..', 'packages', 'web-ui', 'src');
     walk(ui, ui, 'web-ui/');
     return out.filter((p) => !NOT_A_LIST_FORM.includes(p)).sort();
