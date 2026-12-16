@@ -58,6 +58,17 @@ export const MARKUP_MAX_NODES = 50_000;
  *  some inputs grows faster than the nodes it builds, so it stops before that. */
 export const MARKUP_MAX_TAGS = 5_000;
 export const MARKUP_MAX_ATTRIBUTES_PER_TAG = 128;
+/** The steps the tree builder may spend on its list of open formatting elements and on finding an
+ *  element among the open ones. Both are walks the parser repeats per token: comparing a new
+ *  formatting element with every one before it (O(tags² × attribute text) under the bounds above)
+ *  and searching the open elements once per run of text while a formatting element is open
+ *  (O(text × depth)). A description as shops write them spends a few steps per token. */
+export const MARKUP_MAX_PARSE_STEPS = 20_000_000;
+/** The attribute names and values all elements of a tree may hold together, in UTF-16 code units.
+ *  The parser copies a formatting element into every new block, and each copy holds the first
+ *  one's attributes: one long attribute and many blocks make a tree whose walks read that
+ *  attribute once per copy, far more than the bytes. Counted per element, copies included. */
+export const MARKUP_MAX_ATTRIBUTE_TEXT = MARKUP_MAX_BYTES;
 
 /** The bounds a test may set smaller, to reach them quickly. */
 export interface ReadingBounds {
@@ -65,8 +76,17 @@ export interface ReadingBounds {
   readonly nodes: number;
   readonly tags: number;
   readonly attributesPerTag: number;
+  readonly parseSteps: number;
+  readonly attributeText: number;
 }
-const READING_BOUNDS: ReadingBounds = { depth: MARKUP_MAX_DEPTH, nodes: MARKUP_MAX_NODES, tags: MARKUP_MAX_TAGS, attributesPerTag: MARKUP_MAX_ATTRIBUTES_PER_TAG };
+const READING_BOUNDS: ReadingBounds = {
+  depth: MARKUP_MAX_DEPTH,
+  nodes: MARKUP_MAX_NODES,
+  tags: MARKUP_MAX_TAGS,
+  attributesPerTag: MARKUP_MAX_ATTRIBUTES_PER_TAG,
+  parseSteps: MARKUP_MAX_PARSE_STEPS,
+  attributeText: MARKUP_MAX_ATTRIBUTE_TEXT,
+};
 
 /** The elements whose text a markup extraction reads again for each one above it, by name in
  *  every namespace: wider than `carriesContent`, which only errs toward refusing. */
@@ -84,13 +104,45 @@ interface TokenizerSteps {
 }
 const TOKENIZER_STEPS = ['_createStartTagToken', '_createEndTagToken', '_createAttr'] as const;
 
+/** The tree builder's own lists the counting parse wraps: `parse5`'s, not part of its typed
+ *  interface. */
+interface FormattingList {
+  entries: unknown[];
+  pushElement(element: DefaultTreeAdapterTypes.Element, token: unknown): void;
+  insertElementAfterBookmark(element: DefaultTreeAdapterTypes.Element, token: unknown): void;
+}
+interface OpenElements {
+  stackTop: number;
+  _indexOf(element: unknown): number;
+  push(element: unknown, tagID: unknown): void;
+  insertAfter(referenceElement: unknown, newElement: unknown, newElementID: unknown): void;
+}
+interface TreeBuilderLists {
+  activeFormattingElements: FormattingList;
+  openElements: OpenElements;
+}
+
+/** Name and value characters of an element's attributes: what one comparison with it may read. */
+function attributeText(element: DefaultTreeAdapterTypes.Element): number {
+  let n = 0;
+  for (const a of element.attrs) n += a.name.length + a.value.length;
+  return n;
+}
+
 /**
  * A parse that stops once its tokenizer has read more than `bounds.tags` tags or one tag with more
- * than `bounds.attributesPerTag` attributes, it has built more than `bounds.nodes` nodes, or given
- * one element more than `bounds.attributesPerTag` attributes. The depth is read after the parse,
- * on the tree it built. Text appended to the text node before it builds none, so it does not
- * count. The tags are counted where the tokenizer makes them, so whatever state it reads them in —
- * raw text, a comment, foreign content — is its own, never a guess from the bytes.
+ * than `bounds.attributesPerTag` attributes, it has built more than `bounds.nodes` nodes, given
+ * one element more than `bounds.attributesPerTag` attributes, given its elements more than
+ * `bounds.attributeText` characters of attributes together, held more than `bounds.depth`
+ * elements open, or spent more than `bounds.parseSteps` steps on its formatting list and its
+ * search of the open elements. Text appended to the text node before it builds none, so it does
+ * not count. The tags are counted where the tokenizer makes them, so whatever state it reads them
+ * in — raw text, a comment, foreign content — is its own, never a guess from the bytes.
+ *
+ * The steps are charged as an upper bound of the work the wrapped call is about to do, before it
+ * does it: a new formatting element is compared with each entry of the list, each comparison
+ * reading at most its own attribute text; a search of the open elements runs from the top down to
+ * the element it finds, or through all of them.
  */
 function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   let built = 0;
@@ -100,14 +152,27 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   };
   const appendsToText = (parent: DefaultTreeAdapterTypes.ParentNode): boolean =>
     defaultTreeAdapter.getChildNodes(parent).at(-1)?.nodeName === '#text';
+  // Every element the parser builds holds its attributes, also a copy it makes of a formatting
+  // element for each new block, which shares the first one's list: counted per element, as each
+  // later walk reads them.
+  let attributeChars = 0;
+  const holds = (attrs: readonly { name: string; value: string }[]): void => {
+    for (const a of attrs) attributeChars += a.name.length + a.value.length;
+    if (attributeChars > bounds.attributeText) throw new BoundExceeded();
+  };
   const treeAdapter: typeof defaultTreeAdapter = {
     ...defaultTreeAdapter,
-    createElement: (...a) => { count(); return defaultTreeAdapter.createElement(...a); },
+    createElement: (tagName, namespaceURI, attrs) => {
+      count();
+      holds(attrs);
+      return defaultTreeAdapter.createElement(tagName, namespaceURI, attrs);
+    },
     createCommentNode: (...a) => { count(); return defaultTreeAdapter.createCommentNode(...a); },
     insertText: (parent, text) => { if (!appendsToText(parent)) count(); defaultTreeAdapter.insertText(parent, text); },
     insertTextBefore: (...a) => { count(); defaultTreeAdapter.insertTextBefore(...a); },
     adoptAttributes: (recipient, attrs) => {
       if (recipient.attrs.length + attrs.length > bounds.attributesPerTag) throw new BoundExceeded();
+      holds(attrs);
       defaultTreeAdapter.adoptAttributes(recipient, attrs);
     },
   };
@@ -129,6 +194,51 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     attributes += 1;
     if (attributes > bounds.attributesPerTag) throw new BoundExceeded();
     own._createAttr.call(tokenizer, first);
+  };
+
+  const lists = parser as unknown as TreeBuilderLists;
+  const formatting = lists.activeFormattingElements;
+  const open = lists.openElements;
+  const formattingOwn = Object.getPrototypeOf(formatting) as FormattingList;
+  const openOwn = Object.getPrototypeOf(open) as OpenElements;
+  if (
+    !Array.isArray(formatting.entries) || typeof open.stackTop !== 'number'
+    || typeof formattingOwn.pushElement !== 'function' || typeof formattingOwn.insertElementAfterBookmark !== 'function'
+    || typeof openOwn._indexOf !== 'function' || typeof openOwn.push !== 'function' || typeof openOwn.insertAfter !== 'function'
+  ) {
+    throw new Error('html-tree: parse5 tree builder lists not found');
+  }
+  let steps = 0;
+  const spend = (n: number): void => {
+    steps += n;
+    if (steps > bounds.parseSteps) throw new BoundExceeded();
+  };
+  // The open elements count from the root the fragment parser holds at 0, as the walk in
+  // `readWithinBounds` counts from the fragment: an element held open deeper than the walk reads
+  // is refused while the parser can still grow it.
+  const deepest = (): void => {
+    if (open.stackTop > bounds.depth) throw new BoundExceeded();
+  };
+  formatting.pushElement = (element, token) => {
+    spend(formatting.entries.length * (1 + attributeText(element)) + 1);
+    formattingOwn.pushElement.call(formatting, element, token);
+  };
+  formatting.insertElementAfterBookmark = (element, token) => {
+    spend(formatting.entries.length + 1);
+    formattingOwn.insertElementAfterBookmark.call(formatting, element, token);
+  };
+  open._indexOf = (element) => {
+    const at = openOwn._indexOf.call(open, element);
+    spend(at < 0 ? open.stackTop + 1 : open.stackTop - at + 1);
+    return at;
+  };
+  open.push = (element, tagID) => {
+    openOwn.push.call(open, element, tagID);
+    deepest();
+  };
+  open.insertAfter = (referenceElement, newElement, newElementID) => {
+    openOwn.insertAfter.call(open, referenceElement, newElement, newElementID);
+    deepest();
   };
   parser.tokenizer.write(value, true);
   return parser.getFragment();
