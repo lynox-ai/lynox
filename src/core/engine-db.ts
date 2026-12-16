@@ -2050,6 +2050,29 @@ const MIGRATIONS: string[] = [
   // starts.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
    ALTER TABLE bulk_runs ADD COLUMN target_collection_id TEXT;`,
+  // v102: keyword cards (`keyword-cards.ts`): the search terms a shop chat proposed, matched against
+  // its catalog, the owner's decision over them and the one use of it. Stamped with the chat's store
+  // connections and erased with them; a card is never kept as a tombstone.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (102);
+   CREATE TABLE IF NOT EXISTS keyword_cards (
+     id TEXT PRIMARY KEY,
+     thread_id TEXT NOT NULL,
+     stamp_json TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('proposed', 'decided', 'consumed')),
+     version INTEGER NOT NULL DEFAULT 0,
+     accepted_json TEXT NOT NULL,
+     not_in_catalog_json TEXT NOT NULL,
+     truncated_products INTEGER,
+     nothing_public INTEGER NOT NULL DEFAULT 0,
+     decided_json TEXT,
+     params_json TEXT,
+     checksum TEXT,
+     created_at TEXT NOT NULL,
+     decided_at TEXT,
+     consumed_at TEXT,
+     consumed_by TEXT
+   );
+   CREATE INDEX IF NOT EXISTS idx_keyword_cards_thread ON keyword_cards(thread_id);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

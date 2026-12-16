@@ -175,6 +175,11 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     ...serviceOf('profile'),
   },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
+  // A keyword card's terms: the catalog forms, the spellings they were proposed in, those not in the catalog and the chosen ones.
+  'GET /api/threads/:id/keyword-cards': {
+    cards: 'state', 'cards.state': 'state', 'cards.accepted': 'state', 'cards.accepted.term': 'terms', 'cards.accepted.input': 'terms', 'cards.notInCatalog': 'terms',
+    'cards.decided': 'terms', 'cards.truncatedProducts': 'state', 'cards.nothingPublic': 'state', 'cards.decidedAt': 'state', 'cards.consumedAt': 'state',
+  },
   'GET /api/thread-insights': { title: 'title' },
   // `subject.name` is the entry itself, a person or a company, as on the subject list.
   'GET /api/subjects/:id/footprint': {
@@ -592,6 +597,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     const e = inner().engine;
     const threads = need(e.getThreadStore(), 'thread store');
     threads.createThread(THREAD, { title: 'Offerte Brunner' });
+    const proposed = need(e.getKeywordCardStore(), 'keyword card store').propose(THREAD, [{ kind: 'api', connectionId: 'shop-carries', host: 'acme.myshopify.com' }], {
+      accepted: [{ input: 'Lampe', catalogForm: 'lampe rot' }], notInCatalog: ['kerze'], truncated: { productsRead: 5000 }, nothingPublic: false,
+    });
+    if (!proposed.ok) throw new Error('fixture: no keyword card');
     threads.updateThread(THREAD, { summary: 'Offerte für Brunner, Preis 100' });
     threads.appendMessages(THREAD, [
       { role: 'user', content: 'Bitte eine Offerte für Brunner' },

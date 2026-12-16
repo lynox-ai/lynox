@@ -13,6 +13,7 @@ import { exportMaskValues, maskSecretsAndPatterns, shiftedBase64 } from './secre
 import { DATASTORE_EXPORT, EXPORT_TABLES, type ExportedStore } from './export-tables.js';
 import { DATA_DIR_INVENTORY } from './data-dir-inventory.js';
 import { ArtifactStore } from './artifact-store.js';
+import { KeywordCardStore } from './keyword-cards.js';
 import { STORE_CONNECTION_EXPORT_NOTE } from './stamp-read-rule.js';
 import {
   acquireSlot, EXPORT_SLOT_FILE, EXPORT_SLOT_TTL_MS, readSlot, releaseSlotByJob, sweepSlot,
@@ -562,6 +563,36 @@ describe('prepareArchive', () => {
     const prepared = await prepareArchive(dir, opts(taken.slot));
     expect(prepared.manifest.store_connection_data).toBeNull();
     expect(prepared.manifest.stores.find(s => s.store === 'datastore.db')!.from_store_connections).toBeUndefined();
+  });
+
+  it('carries the keyword cards with their stamp and names them under store_connection_data, and an empty card table not', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-archive-cards-'));
+    const engine = new EngineDb(join(dir, 'engine.db'));
+    const empty = acquireSlot(dir, 'export', 'http');
+    if (!empty.ok) throw new Error('fixture');
+    const before = await prepareArchive(dir, opts(empty.slot));
+    expect(before.manifest.stores.find(s => s.store === 'engine.db')!.tables.map(t => t.table)).toContain('keyword_cards');
+    expect(before.manifest.stores.find(s => s.store === 'engine.db')!.from_store_connections).toBeUndefined();
+    expect(before.manifest.store_connection_data).toBeNull();
+    removeArchive(before.dir);
+    empty.slot.release();
+
+    const cards = new KeywordCardStore(engine.getDb());
+    const stamp = [{ kind: 'api', connectionId: 'c1', host: 'acme.myshopify.com' }];
+    const card = cards.propose('shop-chat', stamp, { accepted: [{ input: 'Lampe', catalogForm: 'zzlampe rot' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!card.ok) throw new Error('fixture');
+    engine.close();
+    const taken = acquireSlot(dir, 'export', 'http');
+    if (!taken.ok) throw new Error('fixture');
+    const prepared = await prepareArchive(dir, opts(taken.slot));
+    const store = prepared.manifest.stores.find(s => s.store === 'engine.db')!;
+    expect(store.from_store_connections).toEqual(['keyword_cards']);
+    expect(prepared.manifest.store_connection_data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: ['engine.db/keyword_cards'], directories: [] });
+    const rows = spawnSync('tar', ['-xOf', prepared.path, 'stores/engine.db/keyword_cards.jsonl'], { encoding: 'utf8' }).stdout.trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!['id']).toBe(card.card.id);
+    expect(JSON.parse(String(rows[0]!['stamp_json']))).toEqual(stamp);
+    expect(String(rows[0]!['accepted_json'])).toContain('zzlampe rot');
   });
 
   it('carries every table with a stamp row, readable or not and also without its registry row, and leaves out a damaged CRM table with its registry row', async () => {

@@ -15,6 +15,7 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/sessions/:id/pending-prompt': 'pending_prompt',
 	'GET /api/onboarding/status': 'onboarding_status',
 	'GET /api/threads/:id/messages': 'thread_messages',
+	'GET /api/threads/:id/keyword-cards': 'keyword_cards',
 	'GET /api/threads': 'threads',
 	'GET /api/threads/:id': 'thread',
 	'GET /api/knowledge/queue': 'knowledge_queue',
@@ -143,7 +144,7 @@ export type Carry =
 	| 'state' | 'messages' | 'mail' | 'other_mails' | 'task' | 'answer' | 'result' | 'io' | 'values'
 	| 'content' | 'summary' | 'title' | 'interaction' | 'cost' | 'rows' | 'memory' | 'contact'
 	| 'changes' | 'deals' | 'graph' | 'artifact' | 'file' | 'export' | 'names' | 'tasks' | 'rules'
-	| 'steps' | 'workflow' | 'thinking' | 'address' | 'host';
+	| 'steps' | 'workflow' | 'thinking' | 'address' | 'host' | 'terms';
 
 /** The term a word must hold for each kind of content, DE and EN. */
 export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de: RegExp; readonly en: RegExp }>> = {
@@ -172,6 +173,7 @@ export const CARRY_TERMS: Readonly<Record<Exclude<Carry, 'state'>, { readonly de
 	names: { de: /Namen|Personen, Firmen/, en: /names|people, companies|its name|table's name/i },
 	tasks: { de: /Aufgaben/, en: /tasks/i },
 	rules: { de: /Regeln/, en: /rules/i },
+	terms: { de: /Suchbegriff/, en: /search term/i },
 	steps: { de: /Schritte/, en: /step/i },
 	workflow: { de: /Workflow/, en: /workflow/i },
 	thinking: { de: /Gedankengang/, en: /reasoning/i },
@@ -187,6 +189,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/sessions/:id/pending-prompt': ['answer'],
 	'GET /api/onboarding/status': ['state'],
 	'GET /api/threads/:id/messages': ['messages'],
+	'GET /api/threads/:id/keyword-cards': ['terms'],
 	'GET /api/threads': ['title', 'summary', 'cost'],
 	'GET /api/threads/:id': ['title', 'summary', 'cost'],
 	'GET /api/knowledge/queue': ['memory'],
