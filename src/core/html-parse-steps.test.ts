@@ -114,6 +114,48 @@ describe('the steps the parser may spend', () => {
     expect(withinReadingBounds(starts, { parseSteps: 500_000 })).toBe(true);
   });
 
+  // Each walk of the formatting list, at a bound set between what the value spends with that walk
+  // charged and without it (measured: each bound sits about halfway). A marker opens with each
+  // `object`, so the list grows by one per tag and a walk of it costs the tags before it.
+  const steps = (value: string): number => {
+    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    let lo = 0;
+    let hi = 1;
+    while (!withinReadingBounds(value, { parseSteps: hi })) hi *= 2;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (withinReadingBounds(value, { parseSteps: mid })) hi = mid; else lo = mid;
+    }
+    return hi;
+  };
+  const n = 400;
+  const markers = '<object>'.repeat(n);
+  const added = (tail: string): number => steps(markers + tail) - steps(markers);
+
+  it('count the list at each marker it opens', () => {
+    // n² / 2 for the walks of the open elements per tag, as much again for the markers.
+    expect(steps(markers)).toBeGreaterThan(0.75 * n * n);
+  });
+
+  it('count the list where it clears to its last marker', () => {
+    expect(added('</object>'.repeat(n))).toBeGreaterThan(0.75 * n * n);
+  });
+
+  it('count the list where an end tag looks for its formatting element', () => {
+    // Each `</b>` reads the list back to its last marker, and walks the open elements.
+    expect(added('</b>'.repeat(n))).toBeGreaterThan(1.5 * n * n);
+  });
+
+  it('count the list where a formatting element is closed and removed from it', () => {
+    // Per `<b></b>`: two tags, pushed, looked up and removed, each the length of the list.
+    expect(added('<b></b>'.repeat(n))).toBeGreaterThan(4.5 * n * n);
+  });
+
+  it('count the list where the adoption agency looks up each element it passes', () => {
+    // Each misnested `</b>` passes the `i` between it and the block, and looks it up in the list.
+    expect(added('<b><i><div>x</b></div></i>'.repeat(200))).toBeGreaterThan(1_250_000);
+  });
+
   it('leave a description as shops write them a tenth of the bound to spare, sloppy markup included', () => {
     const text = 'Das kaltgepresste Öl ist naturbelassen und frisch. '.repeat(40);
     const paragraph = `<p>${text}<strong>Olivenöl</strong> aus <em>Kreta</em> <a href="https://shop.example/x" title="mehr">mehr</a> ${text}</p>`;
@@ -148,15 +190,34 @@ describe('the names and keywords the parser reads again', () => {
     }
   });
 
+  it('read the same attributes as text on any other tag, an Office type on a link included', () => {
+    const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const pptx = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    expect(docx.length).toBeGreaterThan(MARKUP_MAX_NAME_LENGTH);
+    expect(withinReadingBounds(`<p><a href="/files/sheet.docx" type="${docx}">Datenblatt</a></p>`)).toBe(true);
+    expect(withinReadingBounds(`<object data="/files/deck.pptx" type="${pptx}"></object>`)).toBe(true);
+    expect(withinReadingBounds(`<video><source src="/files/deck.pptx" type="${pptx}"></video>`)).toBe(true);
+    expect(withinReadingBounds(`<math><mi encoding="${docx}">x</mi></math>`)).toBe(true);
+    expect(withinReadingBounds(`<input type="${docx}">`)).toBe(false);
+  });
+
   it('end the comparison of long foreign names with every end tag, as measured at 10.6 s', () => {
     const value = '<svg>' + ('<' + 'a'.repeat(1948) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
     const [within, ms] = timed(() => withinReadingBounds(value));
     expect(within).toBe(false);
     expect(ms).toBeLessThan(3000);
-    // At the name length the same shape costs little.
-    const short = '<svg>' + ('<' + 'a'.repeat(MARKUP_MAX_NAME_LENGTH - 1) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
-    const [, shortMs] = timed(() => withinReadingBounds(short));
-    expect(shortMs).toBeLessThan(3000);
+  }, 60_000);
+
+  it('end the comparison of foreign names at the name length with every end tag, as measured at 516 ms', () => {
+    // Names within the bound: each end tag in foreign content is charged its walk at the name length.
+    const value = '<svg>' + ('<' + 'a'.repeat(MARKUP_MAX_NAME_LENGTH - 1) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
+    const [within, ms] = timed(() => withinReadingBounds(value));
+    expect(within).toBe(false);
+    expect(ms).toBeLessThan(300);
+    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    // The same end tags in HTML walk the open elements at one step each.
+    const inHtml = ('<' + 'a'.repeat(MARKUP_MAX_NAME_LENGTH - 1) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
+    expect(withinReadingBounds(inHtml)).toBe(true);
   }, 60_000);
 
   it('end the long encoding read again at every change of the current element, as measured at 8.8 s', () => {

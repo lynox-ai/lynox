@@ -75,11 +75,12 @@ export const MARKUP_MAX_NODES = 50_000;
  *  some inputs grows faster than the nodes it builds, so it stops before that. */
 export const MARKUP_MAX_TAGS = 5_000;
 export const MARKUP_MAX_ATTRIBUTES_PER_TAG = 128;
-/** The steps the tree builder may spend on its list of open formatting elements and on finding an
- *  element among the open ones. Both are walks the parser repeats per token: comparing a new
- *  formatting element with every one before it (O(tags² × attribute text) under the bounds above)
- *  and searching the open elements once per run of text while a formatting element is open
- *  (O(text × depth)). A description as shops write them spends a few steps per token. */
+/** The steps the tree builder may spend on the walks it repeats per token, listed above
+ *  `parseCounted`: among them comparing a new formatting element with every one before it
+ *  (O(tags² × attribute text) under the bounds above), searching the open elements once per run of
+ *  text while a formatting element is open (O(text × depth)), walking the open elements per tag,
+ *  and searching a parent's children. A description as shops write them spends a few steps per
+ *  token. */
 export const MARKUP_MAX_PARSE_STEPS = 20_000_000;
 /** The attribute names and values all elements of a tree may hold together, in UTF-16 code units.
  *  The parser copies a formatting element into every new block, and each copy holds the first
@@ -93,9 +94,10 @@ export const MARKUP_MAX_ATTRIBUTE_TEXT = MARKUP_MAX_BYTES;
  *  constant. No element or attribute HTML, SVG or MathML defines, nor a custom element a shop's
  *  editor writes, comes near it. */
 export const MARKUP_MAX_NAME_LENGTH = 64;
-/** The attributes whose value the parser compares as a keyword (`annotation-xml`'s `encoding`,
- *  `input`'s `type`), lower-casing it each time. */
-const KEYWORD_ATTRIBUTES: ReadonlySet<string> = new Set(['encoding', 'type']);
+/** The attribute whose value the parser compares as a keyword, lower-casing it each time, by the
+ *  tag it reads it on: `input`'s `type`, MathML `annotation-xml`'s `encoding`. On any other tag the
+ *  same attribute is text, a MIME type of 70 characters on a link included. */
+const KEYWORD_ATTRIBUTE: ReadonlyMap<string, string> = new Map([['input', 'type'], ['annotation-xml', 'encoding']]);
 
 /** The bounds a test may set smaller, to reach them quickly. */
 export interface ReadingBounds {
@@ -157,6 +159,7 @@ interface TreeBuilderLists {
   openElements: OpenElements;
   onStartTag(token: TagToken): void;
   onEndTag(token: TagToken): void;
+  currentNotInHTML: boolean;
 }
 interface TagToken {
   tagName: string;
@@ -206,9 +209,15 @@ function attributeText(element: DefaultTreeAdapterTypes.Element): number {
  *   the loop builds one element per entry, counted as a node.
  * - _resetInsertionMode, _resetInsertionModeForSelect, listItemStartTagInBody,
  *   genericEndTagInBody, endTagInForeignContent (names of at most MARKUP_MAX_NAME_LENGTH),
- *   aaObtainFurthestBlock (at most 8 times per end tag), stopParsing (once): per tag.
- * - _findFosterParentingLocation: from the top down to the nearest table or template; the parser
- *   fosters only while a table, table section or row is current, so at most three steps.
+ *   aaObtainFurthestBlock (at most 8 times per end tag): per tag.
+ * - stopParsing, and the end of input through eofInTemplate (onEof again once per open template),
+ *   eofInText and tokenInTableText: once per parse, at most the depth times the open templates.
+ * - A tag the parser hands on to another insertion mode passes the wrappers again: at most a few
+ *   times per tag, each charged.
+ * - _findFosterParentingLocation: from the top down to the nearest table or template. Inserting a
+ *   node or text, the parser fosters only while a table, table section or row is current, so at
+ *   most three steps; from the adoption agency (aaInsertLastNodeInCommonAncestor) up to the depth,
+ *   at most 8 times per end tag: per tag.
  * - aaInnerLoop: per element it passes, getElementEntry and remove, charged.
  * - callAdoptionAgency: at most 8 outer steps.
  * - startTagInHead (template mode unshift): at most the depth, per tag.
@@ -243,9 +252,9 @@ function attributeText(element: DefaultTreeAdapterTypes.Element): number {
  * A step is an upper bound of one entry a walk reads: comparing a new formatting element with each
  * entry of the formatting list, each comparison reading at most its own attribute text; any other
  * walk of that list; a search of the open elements from the top down to the element it finds, or
- * through all of them; the walk of the open elements an end tag starts (in foreign content it
- * compares each one's name, at most {@link MARKUP_MAX_NAME_LENGTH} characters); and the search of
- * a parent's children for the node the parser inserts before. The open elements are at most
+ * through all of them; the walks of the open elements each start or end tag starts (an end tag in
+ * foreign content compares each one's name, charged at {@link MARKUP_MAX_NAME_LENGTH} per element);
+ * and the search of a parent's children for the node the parser inserts before or detaches. The open elements are at most
  * `bounds.depth` + 1, so a search of them is charged after it ran.
  */
 function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
@@ -272,9 +281,10 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   // Checked where the tokenizer hands a tag to the tree builder, before it reads anything of it.
   const named = (token: TagToken): void => {
     if (token.tagName.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
+    const keyword = KEYWORD_ATTRIBUTE.get(token.tagName);
     for (const a of token.attrs) {
       if (a.name.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
-      if (KEYWORD_ATTRIBUTES.has(a.name) && a.value.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
+      if (a.name === keyword && a.value.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
     }
   };
   const treeAdapter: typeof defaultTreeAdapter = {
@@ -339,6 +349,7 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     || !FORMATTING_WALKS.every((walk) => typeof formattingOwn[walk] === 'function')
     || typeof openOwn._indexOf !== 'function' || typeof openOwn.push !== 'function' || typeof openOwn.insertAfter !== 'function'
     || typeof parserOwn.onStartTag !== 'function' || typeof parserOwn.onEndTag !== 'function'
+    || typeof lists.currentNotInHTML !== 'boolean'
   ) {
     throw new Error('html-tree: parse5 tree builder lists not found');
   }
@@ -384,9 +395,10 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     spend(open.stackTop + 1);
     parserOwn.onStartTag.call(parser, token);
   };
+  // In foreign content an end tag compares the lower-cased name of every open element with its own.
   lists.onEndTag = (token) => {
     named(token);
-    spend(open.stackTop + 1);
+    spend((open.stackTop + 1) * (lists.currentNotInHTML ? MARKUP_MAX_NAME_LENGTH : 1));
     parserOwn.onEndTag.call(parser, token);
   };
   open._indexOf = (element) => {
