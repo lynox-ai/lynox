@@ -357,6 +357,8 @@ const bulkHolder: { ledger: BulkLedger | null; ownership: BulkOwnership } = { le
 vi.mock('../core/engine.js', () => ({
   Engine: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.init = vi.fn().mockReturnValue(Promise.resolve(this));
+    // The tier a new chat starts on, read by GET /api/config for the bulk plan lock.
+    this.config = { model: 'balanced' };
     this.startWorkerLoop = vi.fn();
     this.getWorkerLoop = vi.fn().mockReturnValue(null);
     // The push channel registers here at boot; the order against startWorkerLoop is tested.

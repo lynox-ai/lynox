@@ -528,6 +528,7 @@ describe('where the stored Shopify list form is read', () => {
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
+    'web-ui/lib/stores/contained-way-out.ts | return bulk !== null && bulk[\'on\'] === true && bulk[\'shopify',
   ];
   const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_|TRANSLATION_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields|_translation)?'|isListForm\(/;
 
