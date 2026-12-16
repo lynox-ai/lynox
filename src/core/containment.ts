@@ -1128,6 +1128,7 @@ const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contain
 const REFUSED_WRITE: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
 const REFUSED_PLAN: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_REFUSAL });
 // On a model that may not plan a bulk run (`bulk-plan-model-lock.ts`) the way on names the model
-// switch instead of a run planned in a new chat; the reason, and so the chat view's button, stays.
+// switch first and the new chat after it, since the switch does not end containment; the reason,
+// and so the chat view's button, stays.
 const REFUSED_WRITE_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', true) });
 const REFUSED_PLAN_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', true) });

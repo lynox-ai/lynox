@@ -161,7 +161,7 @@ const PLANNING_WAY = /plan (?:it|the change|the run|a run|the bulk run|a bulk ru
 
 // A locked refusal in a contained chat names the new chat only after the model switch: the switch
 // is the step this model cannot skip, and containment still needs the new chat after it. So the
-// planning way is checked on the text up to the switch, and the rest must start with "then".
+// planning way is checked on the text up to the switch, and the rest must be exactly the tail below.
 const THEN_NEW_CHAT = /^, and that they then plan the (?:change|run) in a new chat, which they open themselves with "Plan in a new chat" \(you cannot open it for them\)\.$/;
 function beforeSwitch(text: string): string {
   const at = text.indexOf(LOCKED_WAY);

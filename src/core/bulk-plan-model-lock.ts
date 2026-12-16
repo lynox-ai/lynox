@@ -55,9 +55,10 @@ export const PLAN_WAY_SOURCES: readonly PlanWaySource[] = Object.keys(PLAN_WAY) 
 /**
  * The one place a model-facing text gets the way to a change through a bulk run planned in a new
  * chat. Each source that names that way takes its sentence from here, so a turn whose model may
- * not plan one (`bulkPlanLocked`) is told no such way by any of them: not in the system
- * prompt, not in a chat's loaded context, not in a tool's refusal. Where the user needs a reason
- * (a refused write or plan), the locked form names the model switch instead.
+ * not plan one (`bulkPlanLocked`) is told no such way by any of them before a model switch: not
+ * in the system prompt, not in a chat's loaded context, not in a tool's refusal. Where the user
+ * needs a reason (a refused write or plan), the locked form names the model switch first; in a
+ * contained chat it then names the new chat, which the switch does not make unnecessary.
  */
 export function planWayFor(source: PlanWaySource, locked: boolean): string {
   const way = PLAN_WAY[source];

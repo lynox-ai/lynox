@@ -50,6 +50,7 @@ vi.mock('./observability.js', () => ({
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
 import { Containment, CONTAINED_WRITE_REFUSAL } from './containment.js';
+import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
 
 const REFUSAL = 'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, and what it holds stays in this chat. '
@@ -143,6 +144,7 @@ describe('dispatch in a contained chat', () => {
     expect(r.is_error).toBe(true);
     expect(String(r.content)).not.toContain(CONTAINED_WRITE_REFUSAL);
     expect(String(r.content)).toContain('this chat only reads now, that lynox cannot plan a bulk run with Mistral as the chat model');
+    expect(String(r.content)).toContain(LOCKED_WAY);
     // The new chat comes only after the switch: containment holds after it.
     expect(String(r.content).indexOf('new chat')).toBeGreaterThan(String(r.content).indexOf('picks another provider'));
     expect(String(r.content)).toContain(', and that they then plan the change in a new chat');
