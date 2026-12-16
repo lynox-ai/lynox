@@ -201,6 +201,8 @@ describe('the lines while the chat model may not plan a bulk run', () => {
 		expect(planLockLineShown(true, cfg(LOCKED))).toBe(true);
 		expect(planLockLineShown(true, cfg({ ...LOCKED, on: false }))).toBe(false);
 		expect(planLockLineShown(true, cfg({ ...LOCKED, plan_locked: false }))).toBe(false);
+		// The Shopify read off: the opened chat names the flag, not the model, so the bar does too.
+		expect(planLockLineShown(true, cfg({ ...LOCKED, shopify: false }))).toBe(false);
 		expect(planLockLineShown(true, cfg({ on: true, source: 'config', shopify: true }))).toBe(false);
 		expect(planLockLineShown(false, cfg(LOCKED))).toBe(false);
 		expect(planLockLineShown(true, null)).toBe(false);

@@ -132,9 +132,9 @@ export const FOLLOW_UP_FALLBACK_BULK_OFF =
   '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one).';
 
 /** The fallback's rule while bulk runs are on but the chat model may not plan one
- *  (`bulk-plan-model-lock.ts`): no new run offered, the model switch and a planned run's page kept. */
+ *  (`bulk-plan-model-lock.ts`): no chip about bulk runs but the model switch, and no other way. */
 export const FOLLOW_UP_FALLBACK_BULK_LOCKED =
-  '\n- The chat model cannot plan a bulk run ("Massenlauf") on this instance: suggest no chip that offers, plans or starts a new bulk run, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one). A chip to switch the chat model, or to look at, approve or start a bulk run that is already planned, may stay.';
+  '\n- The chat model cannot plan a bulk run ("Massenlauf") on this instance: suggest no chip that names a bulk run, not even one already planned, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a script, an API, an app, a manual guide, one by one). A chip to switch the chat model may stay.';
 
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last
@@ -235,27 +235,34 @@ export function dropBulkOffFollowUpInput(input: unknown, answer: string): unknow
   return { ...(input as Record<string, unknown>), suggestions: kept };
 }
 
-/** A chip about a run that already exists: its page, its status, its approval or its start. */
-const BULK_RUN_EXISTING = /geplant\p{L}*|(?<!\p{L})planned(?!\p{L})|bestehend\p{L}*|vorhanden\p{L}*|\bexisting\b|laufend\p{L}*|\brunning\b|(?<!\p{L})status(?!\p{L})|fortschritt|\bprogress\b|freigeb|freigab|\bapprov/iu;
-/** A chip that asks for a new run to be planned. */
-const BULK_RUN_NEW = /(?<!\p{L})(plan|plane|planen|plant|planst|planning)(?!\p{L})|erstell|(?<!\p{L})anleg|\bcreate\b|(?<!\p{L})(neu|neue[nmrs]?|new)(?!\p{L})/iu;
+/** A chip that names the switch of the chat model or its provider, the one way out of the lock:
+ *  the model or provider, and a word that changes it. */
+const MODEL_NAMED = /modell|(?<!\p{L})models?(?!\p{L})|anbieter|(?<!\p{L})providers?(?!\p{L})/iu;
+const SWITCH_VERB = /wechs|(?<!\p{L})änder|(?<!\p{L})wähl|auswahl|umstell|(?<!\p{L})(switch|change|pick|choose|select)\p{L}*/iu;
+/** Under the lock, more ways around it than with bulk runs off: the measured chips also offered an
+ *  API, an app, automation and a manual guide. */
+const BULK_LOCKED_DETOURS: readonly RegExp[] = [
+  ...BULK_OFF_DETOURS.slice(1),
+  /(?<!\p{L})api(?!\p{L})|(?<!\p{L})apps?(?!\p{L})|automati|manuell|(?<!\p{L})manual|anleitung|(?<!\p{L})guide(?!\p{L})|(?<!\p{L})tools?(?!\p{L})|vorbereit|\bprepar/iu,
+];
 
 /**
  * The follow-up chips that may stand while bulk runs are on but the chat model may not plan one.
- * Kept: a chip to switch the model, and one about a run already planned (its page, status,
- * approval or start). Dropped: a chip that names bulk runs and does not name a run that exists, or
- * names a new one (fail closed: "Start a bulk run" goes); and, when the answer names bulk runs, a
- * chip that asks what to do instead or offers another way to change many entries at once. Unlike
- * {@link dropBulkOffFollowUps}, a chip that names a setting stays: the setting is where the model
- * is switched. Call it only while the lock holds.
+ * Kept: a chip that names the switch of the chat model or its provider. Dropped: any other chip
+ * that names bulk runs, a run already planned included, since no word tells a new run from one
+ * that exists (its page and bulk_status stay); and, when the answer names bulk runs, a chip that
+ * asks what to do instead or offers another way (a workflow, a loop, an API, an app, a manual
+ * guide). A chip that names a setting is no detour here: the setting is where the model is
+ * switched. Call it only while the lock holds.
  */
 export function dropBulkLockedFollowUps<T extends { label: string; task: string }>(suggestions: readonly T[], answer: string): T[] {
   const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
-  const detours = BULK_OFF_DETOURS.slice(1);
   return suggestions.filter((s) => {
     const readings = [withoutInvisibleChars, asTheChipRowShowsIt].map((read) => `${read(s.label)} ${read(s.task)}`);
-    if (readings.some((chip) => BULK_RUNS_NAMED.test(chip) && (!BULK_RUN_EXISTING.test(chip) || BULK_RUN_NEW.test(chip)))) return false;
-    return !(answerNamesBulk && readings.some((chip) => detours.some((re) => re.test(chip))));
+    // Both readings must name the switch, so a hidden character cannot make an offer look like one.
+    if (readings.every((chip) => MODEL_NAMED.test(chip) && SWITCH_VERB.test(chip))) return true;
+    if (readings.some((chip) => BULK_RUNS_NAMED.test(chip))) return false;
+    return !(answerNamesBulk && readings.some((chip) => BULK_LOCKED_DETOURS.some((re) => re.test(chip))));
   });
 }
 

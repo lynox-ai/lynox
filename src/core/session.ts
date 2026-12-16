@@ -504,6 +504,29 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * reading the FRESH user config; no request means the engine default, which is already
  * clamped at engine init.
  */
+/**
+ * Whether an agent on `tier` (with a profile or a background slot, as a session holds them) may not
+ * plan a bulk run (`bulk-plan-model-lock.ts`): bulk runs on and the endpoint its client gets, which
+ * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
+ * route and for the config answer, so the chat and its lines decide the same way.
+ */
+export function chatBulkPlanLocked(
+  engine: { getBulkLedger(): unknown; getUserConfig(): import('../types/index.js').LynoxUserConfig },
+  tier: ModelTier,
+  profile: import('../types/index.js').ModelProfile | null,
+  backgroundSlot: import('../types/index.js').TierSlot | null,
+): boolean {
+  const baseProvider = getActiveProvider();
+  const slotCfg = profile
+    ? { crossProviderSlot: false as const }
+    : hybridSlotClientConfig(resolveAgentModel({
+      tier, baseProvider, profile, configProvider: engine.getUserConfig().provider, backgroundSlot,
+    }).tierSnap, baseProvider);
+  return bulkPlanLockedFor(engine.getBulkLedger() !== null, slotCfg.crossProviderSlot
+    ? slotCfg.apiBaseURL
+    : (profile?.api_base_url ?? engine.getUserConfig().api_base_url));
+}
+
 export function sessionInitialTier(
   engine: { readonly config: { model?: ModelTier | undefined }; getUserConfig(): import('../types/index.js').LynoxUserConfig },
   requested: ModelTier | undefined,
@@ -3783,13 +3806,7 @@ export class Session {
    * model to plan one.
    */
   bulkPlanLocked(): boolean {
-    const baseProvider = getActiveProvider();
-    const slotCfg = this._profileOverride
-      ? { crossProviderSlot: false as const }
-      : hybridSlotClientConfig(this._resolveModel(this._model, baseProvider).tierSnap, baseProvider);
-    return bulkPlanLockedFor(this.engine.getBulkLedger() !== null, slotCfg.crossProviderSlot
-      ? slotCfg.apiBaseURL
-      : (this._profileOverride?.api_base_url ?? this.engine.getUserConfig().api_base_url));
+    return chatBulkPlanLocked(this.engine, this._model, this._profileOverride, this._backgroundSlot);
   }
 
   getAgent(): Agent | null { return this.agent; }

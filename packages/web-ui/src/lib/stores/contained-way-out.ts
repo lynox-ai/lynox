@@ -124,8 +124,9 @@ export function originLineKeys(ok: boolean, data: unknown): string[] {
 
 /**
  * Whether the bar of a read-only chat adds the line that the chat model may not plan a bulk run,
- * from `GET /api/config`: only where bulk runs are on and the engine locks their planning on this
- * model (`bulk_runs.plan_locked`). "Plan in a new chat" stays offered either way: the new chat
+ * from `GET /api/config`: only where bulk runs are on, the Shopify read is on, and the engine
+ * locks their planning on this model (`bulk_runs.plan_locked`) — the same three the opened chat's
+ * line reads ({@link originLineKeys}), so the two never disagree. "Plan in a new chat" stays offered either way: the new chat
  * still works for everything else, and after the switch for a bulk run too. A config that could
  * not be read gives no line.
  */
@@ -133,7 +134,7 @@ export function planLockLineShown(ok: boolean, data: unknown): boolean {
 	const cfg = ok && typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
 	const bulk = cfg !== null && typeof cfg['bulk_runs'] === 'object' && cfg['bulk_runs'] !== null
 		? (cfg['bulk_runs'] as Record<string, unknown>) : null;
-	return bulk !== null && bulk['on'] === true && bulk['plan_locked'] === true;
+	return bulk !== null && bulk['on'] === true && bulk['shopify'] === true && bulk['plan_locked'] === true;
 }
 
 /** The keys whose sentence names where the chat model is switched, filled in from these labels so
