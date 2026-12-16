@@ -2019,8 +2019,9 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
    WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
-  // v99: the erasure's last step closes the connection in every container that held it with the
-  // erased store host `!` (`Containment.scrubStoreHost`), while the connection's mark is open. The
+  // v99: `Containment.scrubStoreHost`, meant as the erasure's last step (no production path calls it
+  // yet), closes the connection in every container that held it with the erased store host `!`,
+  // while the connection's mark is open. The
   // trigger of v98 refused that row too; it now refuses every host but `!` while the mark stands, the
   // unknown host `?` included. A second trigger refuses `!` whenever no mark is open and the
   // connection holds no `!` yet, so only the erasure writes it first; after that a copy (a run planned
