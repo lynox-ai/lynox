@@ -35,7 +35,10 @@
 			// Bulk runs off (404) is no run, not a failure; a chat the person may not read shows none.
 			if (res.status === 404 || res.status === 403) { runs = []; failed = false; return; }
 			if (!res.ok) { failed = true; return; }
-			runs = ((await res.json()) as { runs: BulkRun[] }).runs;
+			// An answer without a list of runs is read as none, never as a list to count.
+			const body = (await res.json().catch(() => null)) as { runs?: unknown } | null;
+			if (mine !== asked) return;
+			runs = Array.isArray(body?.runs) ? (body.runs as BulkRun[]) : [];
 			failed = false;
 		} catch {
 			if (mine === asked) failed = true;

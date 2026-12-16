@@ -160,6 +160,17 @@ describe('the bulk runs planned from a chat that read store data', () => {
 		});
 	}
 
+	it('shows no block and throws nothing when the answer holds no list of runs', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+		await renderCards();
+		expect(target.innerHTML.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('');
+		unmount(component!);
+		component = undefined;
+		vi.stubGlobal('fetch', vi.fn(async () => new Response('nicht json', { status: 200 })));
+		await renderCards();
+		expect(target.innerHTML.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('');
+	});
+
 	it('shows no block at all without runs, with bulk runs off, or where the chat may not be read', async () => {
 		for (const [runs, status] of [[[], 200], [[makeRun()], 404], [[makeRun()], 403]] as const) {
 			listed = [...runs];
