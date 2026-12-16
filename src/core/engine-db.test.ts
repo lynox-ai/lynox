@@ -1051,7 +1051,7 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
   });
 
   it('v100 migration, from a v99 database, leaves every plan and workflow as made by no chat, keeps them as they were, and a second start changes nothing', () => {
-    // A v99 database: the current schema with v100's columns and version taken back out.
+    // A v99 database: the current schema with v100's and v101's columns and versions taken back out.
     const dir = mkdtempSync(join(tmpdir(), 'lynox-mig100-'));
     tmpDirs.push(dir);
     const dbPath = join(dir, 'engine.db');

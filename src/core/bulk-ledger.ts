@@ -1203,7 +1203,7 @@ interface RunRow {
   id: string; created_at: string; target_system: string; phase: BulkPhase; undo: UndoKind | 'mixed';
   targets_total: number; targets_applied: number; targets_failed: number; halt_reason: string | null;
   atomic: number; kind: BulkRunKind; source_run_id: string | null; superseded_by: string | null; target_collection: string | null;
-  /** The id of the data-store collection a run was planned on (v100); NULL before that and for every other target. */
+  /** The id of the data-store collection a run was planned on (v101); NULL before that and for every other target. */
   target_collection_id: string | null;
   /** The phase an undo took this run back from (v79); NULL before that or when not undone. */
   phase_before_undo: BulkPhase | null;
