@@ -950,94 +950,90 @@ export const CONSENT_ACTION_LABELS: Readonly<Record<DialogLanguage, Readonly<Rec
 
 /**
  * The confirmation before a mail goes out (`mail_send`, `mail_reply`). Every `${…}` is a value,
- * as in any `pv`: addresses, subject, body and persona are shown as they are, never translated.
+ * as in any `pv`: addresses, subject and body are shown as they are, never translated.
  * The sending line (`account`, `from`) comes built (`previewSendingAccount`): the address, then
- * the display name in brackets and the marks of the language, which are frame.
+ * the display name in brackets and the marks of the language, which are frame. The account's
+ * persona is not on the card: it is an instruction to the model when it writes, not a detail of
+ * the sender, and shown here it read as part of the address and could contradict the mail below.
+ * The body comes built too (`buildBodyBlock`): one quoted line per line of the mail.
  */
 export interface MailDialog {
-  readonly massSend: (count: string, account: PromptText, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
-  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, persona: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
-  readonly persona: (persona: string) => PromptText;
+  readonly massSend: (count: string, account: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
+  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
+  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
   readonly cc: (list: string) => PromptText;
   readonly bcc: (list: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
-  readonly replyPersona: (persona: string) => PromptText;
   readonly emptyBody: PromptText;
-  readonly bodyCut: (shown: string, total: string, shownChars: string) => PromptText;
+  /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
+  readonly bodyCut: (shown: PromptText, total: string, shownChars: string) => PromptText;
   readonly noSubject: string;
 }
 
 export const MAIL_DIALOG: Readonly<Record<DialogLanguage, MailDialog>> = {
   en: {
-    massSend: (count, account, persona, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
+    massSend: (count, account, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
 
-**Account:** ${account}${persona}
+**Account:** ${account}
 **Recipients:**
 ${recipients}
 **Subject:** ${subject}
 
 ${body}`,
-    send: (to, copies, subject, from, persona, body) => pv`**Send email?**
+    send: (to, copies, subject, from, body) => pv`**Send email?**
 
 **To:** ${to}${copies}
 **Subject:** ${subject}
-**From:** ${from}${persona}
+**From:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, persona, body) => pv`**Reply to “${escapeQuoted(original)}”?**
+    reply: (original, to, cc, subject, from, smart, body) => pv`**Reply to “${escapeQuoted(original)}”?**
 
 **To:** ${to}${cc}
 **Subject:** ${subject}
-**From:** ${from}${smart}${persona}
+**From:** ${from}${smart}
 
 ${body}`,
-    persona: (persona) => pv`
-**Persona:** ${persona}`,
     cc: (list) => pv`
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
-    replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(empty body)_`,
-    bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
+    bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
     noSubject: '(no subject)',
   },
   de: {
-    massSend: (count, account, persona, recipients, subject, body) => pv`⚠ **MASSENVERSAND** — ${count} Empfänger
+    massSend: (count, account, recipients, subject, body) => pv`⚠ **MASSENVERSAND** — ${count} Empfänger
 
-**Konto:** ${account}${persona}
+**Konto:** ${account}
 **Empfänger:**
 ${recipients}
 **Betreff:** ${subject}
 
 ${body}`,
-    send: (to, copies, subject, from, persona, body) => pv`**E-Mail senden?**
+    send: (to, copies, subject, from, body) => pv`**E-Mail senden?**
 
 **An:** ${to}${copies}
 **Betreff:** ${subject}
-**Von:** ${from}${persona}
+**Von:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, persona, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
+    reply: (original, to, cc, subject, from, smart, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
 
 **An:** ${to}${cc}
 **Betreff:** ${subject}
-**Von:** ${from}${smart}${persona}
+**Von:** ${from}${smart}
 
 ${body}`,
-    persona: (persona) => pv`
-**Persona:** ${persona}`,
     cc: (list) => pv`
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
-    replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(leerer Text)_`,
-    bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
+    bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
     noSubject: '(kein Betreff)',
   },
 };

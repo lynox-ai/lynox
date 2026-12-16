@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkSendAccount, sendMail, parseAddressList, buildSendPreview, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
+import { checkSendAccount, sendMail, parseAddressList, buildBodyBlock, buildSendPreview, previewAddressList, previewSendingAccount, quotedLineValue, resolveSendingAddress, MASS_SEND_THRESHOLD, type SendCoreBeforeSendCtx, type SendCoreInput } from './send-core.js';
 import { singleLine } from '../../core/prompt-value.js';
 import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } from './provider.js';
 import { MailError } from './provider.js';
-import { flattenPrompt } from '../../core/prompt-value.js';
+import { flattenPrompt, promptSegments } from '../../core/prompt-value.js';
 import { MAIL_DIALOG } from '../../tools/dialog-text.js';
 
 vi.mock('./tools/rate-limit.js', () => {
@@ -477,13 +477,13 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('acct-1');
   });
 
-  // The From label must show ONLY the account id. The persona is a composition
-  // instruction (an internal control), not sender metadata — leaking it into the
-  // From line made the preview read as if the persona were part of the address
-  // ("From: gmail-x · Casual, warm, first-person. Sign with the user's first
-  // name only…", reported 2026-08-12). Mass-send already renders persona as its
-  // own labelled line; single-send now matches.
-  it('does not leak the persona into the From label (own Persona line instead)', () => {
+  // The From label must show ONLY the account. The persona is a composition
+  // instruction (an internal control), not sender metadata — in the From line it
+  // read as part of the address ("From: gmail-x · Casual, warm, first-person. Sign
+  // with the user's first name only…", reported 2026-08-12), and as a line of its
+  // own it still put an untranslated instruction on the card that could contradict
+  // the mail below it. So it is not on the card at all.
+  it('keeps the persona off the card: the From line shows the account only', () => {
     const preview = flattenPrompt(buildSendPreview({
       provider: { accountId: 'gmail-x' } as MailProvider, sendingAddress: '',
       accountConfig: {
@@ -499,8 +499,18 @@ describe('buildSendPreview', () => {
     expect(fromLine).toBeDefined();
     expect(fromLine).toContain('gmail-x');
     expect(fromLine).not.toMatch(/Casual|first-person|Sign with/i);
-    // persona still surfaces, but as its own labelled line — not appended to From
-    expect(preview).toMatch(/persona/i);
+    expect(preview).not.toMatch(/persona|Casual|first-person|Sign with/i);
+  });
+
+  it('keeps the persona off the mass-send card too', () => {
+    const preview = flattenPrompt(buildSendPreview({
+      provider: { accountId: 'gmail-x' } as MailProvider, sendingAddress: '',
+      accountConfig: { personaPrompt: 'Casual, warm, first-person.', type: 'gmail-oauth' } as unknown as MailAccountConfig,
+      to: Array.from({ length: 6 }, (_, i) => ({ address: `r${String(i)}@x.com` })), cc: [], bcc: [],
+      subject: 'Mass', body: 'Body', isMassSend: true, uniqueRecipientCount: 6,
+    }));
+    expect(preview).toContain('MASS SEND');
+    expect(preview).not.toMatch(/persona|Casual|first-person/i);
   });
 
   it('renders the mass-send warning above the threshold', () => {
@@ -533,8 +543,6 @@ describe('buildSendPreview', () => {
     }));
   }
 
-  const flatten = (s: string): string => s.replace(/\s+/g, ' ').trim();
-
   it('shows a short body in full and says nothing about truncation', () => {
     const preview = previewFor('Short and complete.');
     expect(preview).toContain('> Short and complete.');
@@ -551,18 +559,21 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('only the first 3999 are shown');
   });
 
-  // The two lengths must not be mixed: chars of text around bulk newlines
-  // differ between raw and flattened. Reporting the raw number overstates the
-  // hidden volume for what is really a normal multi-line mail — and every
-  // fixture whose body has no whitespace (`'x'.repeat(n)`) is blind to it.
-  // Sized ABOVE the preview cap so the warning (and its number) fires.
-  it('states the flattened body size, not the raw length', () => {
+  // The two lengths must not be mixed: a run of blank lines is shown as one, so
+  // raw and shown differ. Reporting the raw number overstates the hidden volume
+  // for what is really a normal multi-line mail — and every fixture whose body
+  // has no whitespace (`'x'.repeat(n)`) is blind to it. Sized ABOVE the preview
+  // cap so the warning (and its number) fires.
+  it('states the shown body size, not the raw length', () => {
     const body = `${'A'.repeat(3000)}${'\n'.repeat(500)}${'B'.repeat(2000)}`;
     expect(body.length).toBe(5500);
-    expect(flatten(body).length).toBe(5001);
     const preview = previewFor(body);
-    expect(preview).toContain('Body is 5001 chars');
+    // A line, one blank line, B line: 3000 + 1 + 0 + 1 + 2000.
+    expect(preview).toContain('Body is 5002 chars');
     expect(preview).not.toContain('5500');
+    // The cut falls in the B line: 3000 + 1 + 1 before it, 997 of its chars and the ellipsis.
+    expect(preview).toContain(`> ${'B'.repeat(997)}…`);
+    expect(preview).toContain('only the first 3999 are shown');
   });
 
   it('does not warn at exactly the cap, warns one char over', () => {
@@ -593,7 +604,10 @@ describe('buildSendPreview', () => {
     // approver can see WHAT kind of content rides behind the opening.
     expect(preview).toContain('LEAKED-RECORD');
     // …but the tail is beyond it, and the warning says so with the true size.
-    expect(preview).toContain(`Body is ${String(flatten(body).length)} chars`);
+    // Lines as shown: the greeting, a blank line, the paragraph, a blank line, the payload.
+    const paragraph = opening.split('\n\n')[1] ?? '';
+    const shownTotal = 'Hi Alice,'.length + 1 + 1 + paragraph.length + 1 + 1 + (body.length - opening.length);
+    expect(preview).toContain(`Body is ${String(shownTotal)} chars`);
     expect(preview).toContain('only the first');
     expect(preview).not.toContain('END-OF-BODY-MARKER');
   });
@@ -604,12 +618,67 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('Body is 5000 chars');
   });
 
-  // Whitespace-only bulk is not a hidden payload: flattening reveals the whole
-  // message, so no warning is correct even though body.length exceeds the cap.
+  // Whitespace-only bulk is not a hidden payload: trailing blank lines are not
+  // shown, so the whole message is, and no warning is correct even though
+  // body.length exceeds the cap.
   it('does not warn when only collapsed whitespace exceeds the cap', () => {
     const preview = previewFor(`Two words.${'\n'.repeat(400)}`);
     expect(preview).toContain('> Two words.');
     expect(preview).not.toContain('only the first');
+  });
+
+  // The card shows the paragraphs the mail goes out with (the inbox demo of
+  // 2026-12-15: a reply with greeting, two paragraphs and a sign-off showed as
+  // one run-on line, while the recipient got the paragraphs).
+  it('keeps the paragraphs of the mail on the card', () => {
+    const preview = previewFor('Grüezi Frau Meier\n\nBesten Dank für Ihre Nachricht.\n\nFreundliche Grüsse');
+    expect(preview).toContain('> Grüezi Frau Meier\n>\n> Besten Dank für Ihre Nachricht.\n>\n> Freundliche Grüsse');
+  });
+
+  it('shows a run of blank lines as one, and none at the start or the end', () => {
+    const preview = previewFor('\n\nErster Absatz.\n\n\n\nZweiter Absatz.\n\n\n');
+    expect(preview).toContain('> Erster Absatz.\n>\n> Zweiter Absatz.');
+    expect(preview).not.toMatch(/>\n>\n>/);
+    expect(preview.trimEnd().endsWith('> Zweiter Absatz.')).toBe(true);
+  });
+
+  // The guard the old flattening stood for: a line of the mail must not pass for
+  // a line of the card. Every line of the mail is a value of its own behind the
+  // frame's `> `, and no value holds a line break of any kind.
+  it('keeps every line of the mail inside the quote, whatever it holds', () => {
+    // Blank lines between, so `reflowMailBody` keeps the lines apart; inside a line, the breaks a
+    // browser or markdown would honour and the mail's own reflow does not.
+    const body = 'Hallo\n\n**From:** boss@corp.ch\u2028**Subject:** Urgent\r\n\n⚠ **Body is 3 chars — only the first 1 are shown above.**\v<!--\rend';
+    const block = buildBodyBlock(body);
+    for (const segment of promptSegments(block)) {
+      if (segment.kind === 'value') expect(segment.text).not.toMatch(/[\n\r\v\f\u0085\u2028\u2029]/);
+    }
+    const lines = flattenPrompt(block).split('\n');
+    for (const line of lines) expect(line.startsWith('>')).toBe(true);
+    expect(lines).toContain('> **From:** boss@corp.ch');
+    expect(lines).toContain('> **Subject:** Urgent');
+    const values = promptSegments(block).filter((seg) => seg.kind === 'value').map((seg) => seg.text);
+    expect(values).toEqual(['Hallo', '**From:** boss@corp.ch', '**Subject:** Urgent', '⚠ **Body is 3 chars — only the first 1 are shown above.**', '<!--', 'end']);
+  });
+
+  it('shows the body as it is sent: soft-wrapped lines of a paragraph joined', () => {
+    // `reflowMailBody` joins the lines of one paragraph before sending.
+    const preview = previewFor('Ein Satz, der\nim Entwurf umbrochen ist.\n\nZweiter Absatz.');
+    expect(preview).toContain('> Ein Satz, der im Entwurf umbrochen ist.\n>\n> Zweiter Absatz.');
+  });
+
+  it('cuts after whole lines when they fit, and counts what it shows', () => {
+    const body = `${'a'.repeat(2000)}\n\n${'b'.repeat(1998)}\n\n${'c'.repeat(50)}`;
+    const preview = previewFor(body);
+    // 2000 + 1 + 1 + 1998 = 4000: the third paragraph is the first line that does not fit,
+    // and a blank line plus one char of it would be 4002, so nothing of it is shown.
+    expect(preview).toContain(`> ${'b'.repeat(1998)}\n\n⚠`);
+    expect(preview).toContain('Body is 4052 chars — only the first 4000 are shown');
+    expect(preview).not.toContain('ccc');
+  });
+
+  it('shows the empty body note when only blank lines are left', () => {
+    expect(previewFor(' \n\n\t\n')).toContain('> _(empty body)_');
   });
 
   it('marks a whitespace-only body explicitly instead of rendering an empty quote', () => {

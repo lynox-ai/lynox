@@ -24,7 +24,6 @@ import { mailTargets, UnknownSendTargetError, type SendTarget } from '../../core
 import {
   MailError,
   isReceiveOnlyType,
-  personaFor,
   type MailAccountConfig,
   type MailAddress,
   type MailErrorCode,
@@ -412,18 +411,46 @@ export function writeSentLog(ctx: MailContext | MailAccountLookup | undefined, e
   }
 }
 
-/** Chars of the whitespace-flattened body rendered inline in the preview.
+/** Chars of the body rendered inline in the preview, counted over its lines
+ *  joined by one line feed each (`bodyLines`).
  *  4000 since 2026-08-14: at 200 the approver saw almost none of what they
  *  were approving (owner feedback: „damit der user auch sehen kann was er freigibt"),
  *  and the web preview's scroll container (max-h-64 + overflow-y-auto, which
- *  already exists for this prompt) never engaged. The flattening stays: a
- *  line break in a value is a block-level markdown opener (`\n\n<!--` would
- *  swallow the warning below), and the body on mail_reply can carry
- *  remote-authored quoted text — same rule the subject flattening pins. */
+ *  already exists for this prompt) never engaged. */
 const BODY_PREVIEW_CHARS = 4000;
 
+/** Every character that ends a line somewhere: in the mail, in markdown or in a browser. */
+const LINE_ENDS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+
 /**
- * Render the body block for the confirmation preview.
+ * The body as the approver should read it: the text that goes out (`reflowMailBody`, as
+ * `sendMail` sends it), one entry per line. Each line is made one line (`singleLine`), so no
+ * entry holds a break of any kind; an empty entry is a blank line between paragraphs. Blank lines
+ * at the start and the end go, and a run of them becomes one: a run says nothing a single blank
+ * line does not, and it would only push the rest of the mail out of the card.
+ */
+function bodyLines(body: string): string[] {
+  const lines: string[] = [];
+  for (const raw of reflowMailBody(body).split(LINE_ENDS)) {
+    const line = singleLine(raw).trim();
+    if (line === '' && (lines.length === 0 || lines[lines.length - 1] === '')) continue;
+    lines.push(line);
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines;
+}
+
+/** The lines as a quote: each line a value behind the frame's own `> `, a blank line the bare `>`.
+ *  A value never holds a line break (`bodyLines`), so every line on the card that is not inside the
+ *  quote is the frame's: a line of the mail cannot pass for the card's `**From:**` or its warning,
+ *  on the web (a value is text, set apart by the quote) and in the flattened text of the CLI (every
+ *  line of the mail starts with `> `). */
+function quotedLines(lines: readonly string[]): PromptText {
+  return joinPrompts(lines.map((line) => (line === '' ? pv`>` : pv`> ${line}`)), '\n');
+}
+
+/**
+ * Render the body block for the confirmation preview, with the paragraphs it is sent with.
  *
  * The gate exists so a human approves the RESOLVED send rather than the
  * agent's description of it — so the preview must not silently hide most of
@@ -437,17 +464,33 @@ const BODY_PREVIEW_CHARS = 4000;
  */
 export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): PromptText {
   const said = MAIL_DIALOG[language];
-  const flat = body.replace(/\s+/g, ' ').trim();
-  if (flat.length === 0) return said.emptyBody;
-  if (flat.length <= BODY_PREVIEW_CHARS) return pv`> ${flat}`;
-  const shown = truncate(flat, BODY_PREVIEW_CHARS);
-  // Count from the rendered string (minus the ellipsis truncate appends) rather
-  // than re-deriving truncate's own `max - 1`: a change there would otherwise
-  // make this sentence quietly lie. Both numbers are `flat` lengths — mixing in
-  // the raw `body.length` would overstate the hidden volume for any normal
-  // multi-line mail, since collapsing only ever shortens.
-  const shownChars = shown.length - 1;
-  return said.bodyCut(shown, String(flat.length), String(shownChars));
+  const lines = bodyLines(body);
+  const total = lines.join('\n').length;
+  if (total === 0) return said.emptyBody;
+  if (total <= BODY_PREVIEW_CHARS) return quotedLines(lines);
+  // Whole lines while they fit, then the line the limit falls in, cut. Both numbers count the
+  // joined lines, so the sentence compares like with like (the raw `body.length` would count
+  // white space the card does not show).
+  const shown: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const cost = (shown.length > 0 ? 1 : 0) + line.length;
+    if (used + cost <= BODY_PREVIEW_CHARS) {
+      shown.push(line);
+      used += cost;
+      continue;
+    }
+    const room = BODY_PREVIEW_CHARS - used - (shown.length > 0 ? 1 : 0);
+    // Count from the rendered string (minus the ellipsis truncate appends) rather than
+    // re-deriving truncate's own `max - 1`: a change there would otherwise make the sentence lie.
+    if (room > 1) {
+      const cut = truncate(line, room);
+      shown.push(cut);
+      used += (shown.length > 1 ? 1 : 0) + cut.length - 1;
+    }
+    break;
+  }
+  return said.bodyCut(quotedLines(shown), String(total), String(used));
 }
 
 // Two mechanisms, and they cover DIFFERENT surfaces — this is the rule, not a
@@ -535,18 +578,17 @@ export function previewSendingAccount(provider: MailProvider, sendingAddress: st
  */
 export function buildSendPreview(ctx: SendCoreBeforeSendCtx, language: DialogLanguage = 'en'): PromptText {
   const said = MAIL_DIALOG[language];
-  const persona = ctx.accountConfig ? said.persona(truncate(personaFor(ctx.accountConfig), 120)) : pv``;
   const bodyPreview = buildBodyBlock(ctx.body, language);
   const from = previewSendingAccount(ctx.provider, ctx.sendingAddress, language);
   if (ctx.isMassSend) {
     const recipients = [...ctx.to, ...ctx.cc, ...ctx.bcc].map((a) => `  • ${singleLine(a.address)}`).join('\n');
-    return said.massSend(String(ctx.uniqueRecipientCount), from, persona, recipients, singleLine(ctx.subject), bodyPreview);
+    return said.massSend(String(ctx.uniqueRecipientCount), from, recipients, singleLine(ctx.subject), bodyPreview);
   }
   const copies = joinPrompts([
     ctx.cc.length > 0 ? said.cc(previewAddressList(ctx.cc)) : pv``,
     ctx.bcc.length > 0 ? said.bcc(previewAddressList(ctx.bcc)) : pv``,
   ], '');
-  return said.send(previewAddressList(ctx.to), copies, singleLine(ctx.subject), from, persona, bodyPreview);
+  return said.send(previewAddressList(ctx.to), copies, singleLine(ctx.subject), from, bodyPreview);
 }
 
 /**
