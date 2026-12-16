@@ -551,6 +551,19 @@ describe('mail_send tool', () => {
     expect(provider.send).not.toHaveBeenCalled();
   });
 
+  // The card shows a direction override as its code point; the mail goes out with the character
+  // itself. Approver and recipient then see the same thing: why the digits read reordered.
+  it('marks a direction override on the card and sends it unchanged', async () => {
+    provider.send.mockResolvedValue({ messageId: '<sent-rlo@x>', accepted: ['a@x.com'], rejected: [] });
+    let prompt = '';
+    const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
+    const body = 'Bitte überweisen Sie auf IBAN CH93 0076 2011 \u202E6238 5295 7\u202C.\n\nDanke';
+    await createMailSendTool(registry).handler({ to: 'bob@example.com', subject: 'Rechnung', body }, agent);
+    expect(prompt).toContain('> Bitte überweisen Sie auf IBAN CH93 0076 2011 ⟨U+202E⟩6238 5295 7⟨U+202C⟩.');
+    expect(prompt).not.toContain('\u202E');
+    expect(provider.send.mock.calls[0]![0].text).toBe(body);
+  });
+
   it('sends after confirmation and reports the result', async () => {
     provider.send.mockResolvedValue({ messageId: '<sent-1@x>', accepted: ['a@x.com'], rejected: [] });
     const tool = createMailSendTool(registry);

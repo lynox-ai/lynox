@@ -88,6 +88,7 @@ export function accountLookupOnly(accounts: MailAccountLookup): MailAccountLooku
   return { getAccountConfig: (id) => accounts.getAccountConfig(id) };
 }
 import { reflowMailBody } from './body-reflow.js';
+import { printCodePoint, visibleText } from '../../core/hidden-chars.js';
 import type { MailProvider } from './provider.js';
 import type { SentMailLogInput } from './state.js';
 import { resolveProvider, type MailRegistry } from './tools/registry.js';
@@ -419,20 +420,34 @@ export function writeSentLog(ctx: MailContext | MailAccountLookup | undefined, e
  *  already exists for this prompt) never engaged. */
 const BODY_PREVIEW_CHARS = 4000;
 
-/** Every character that ends a line somewhere: in the mail, in markdown or in a browser. */
-const LINE_ENDS = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+/** The line ends of the mail, as `reflowMailBody` splits it. */
+const LINE_ENDS = /\r?\n/;
+
+/**
+ * One line of the mail as the card shows it, marked by the same function as the approval list
+ * (`visibleText`): a character that shows nothing, reorders what is shown or breaks a line
+ * (`hidden-chars.ts`: format and control characters, the line and paragraph separators and the
+ * rest of the class) is printed as its code point, never removed. The mail goes out with it, so an
+ * approver who sees `1234⟨U+202E⟩5678` sees why the recipient reads the digits in another order.
+ * A carriage return left inside a line (`reflowMailBody` splits at `\r?\n` only) is marked too:
+ * a terminal would start the line again at it. White space shows as one space, as the web shows
+ * it anyway.
+ */
+function shownLine(raw: string): string {
+  return visibleText(raw).replace(/\r/g, printCodePoint('\r', true)).replace(/[ \t]+/g, ' ').trim();
+}
 
 /**
  * The body as the approver should read it: the text that goes out (`reflowMailBody`, as
- * `sendMail` sends it), one entry per line. Each line is made one line (`singleLine`), so no
- * entry holds a break of any kind; an empty entry is a blank line between paragraphs. Blank lines
- * at the start and the end go, and a run of them becomes one: a run says nothing a single blank
- * line does not, and it would only push the rest of the mail out of the card.
+ * `sendMail` sends it), one entry per line (`shownLine`), so no entry holds a break of any kind;
+ * an empty entry is a blank line between paragraphs. Blank lines at the start and the end go, and
+ * a run of them becomes one: a run says nothing a single blank line does not, and it would only
+ * push the rest of the mail out of the card.
  */
 function bodyLines(body: string): string[] {
   const lines: string[] = [];
   for (const raw of reflowMailBody(body).split(LINE_ENDS)) {
-    const line = singleLine(raw).trim();
+    const line = shownLine(raw);
     if (line === '' && (lines.length === 0 || lines[lines.length - 1] === '')) continue;
     lines.push(line);
   }
@@ -480,15 +495,23 @@ export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): P
       used += cost;
       continue;
     }
-    const room = BODY_PREVIEW_CHARS - used - (shown.length > 0 ? 1 : 0);
-    // Count from the rendered string (minus the ellipsis truncate appends) rather than
-    // re-deriving truncate's own `max - 1`: a change there would otherwise make the sentence lie.
-    if (room > 1) {
-      const cut = truncate(line, room);
-      shown.push(cut);
-      used += (shown.length > 1 ? 1 : 0) + cut.length - 1;
+    const separator = shown.length > 0 ? 1 : 0;
+    // Room for the cut part and its ellipsis. The cut never ends inside a code point mark (it
+    // would read as a broken one) or between the halves of a surrogate pair.
+    let kept = line.slice(0, Math.max(0, BODY_PREVIEW_CHARS - used - separator - 1));
+    const open = kept.lastIndexOf('\u27E8');
+    if (open > kept.lastIndexOf('⟩')) kept = kept.slice(0, open);
+    if (/[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1);
+    if (kept !== '') {
+      shown.push(`${kept}…`);
+      used += separator + kept.length;
     }
     break;
+  }
+  // A blank line the limit left last says nothing, and its line feed is no shown character.
+  while (shown.length > 0 && shown[shown.length - 1] === '') {
+    shown.pop();
+    used -= 1;
   }
   return said.bodyCut(quotedLines(shown), String(total), String(used));
 }

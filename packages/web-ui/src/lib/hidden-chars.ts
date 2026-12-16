@@ -21,7 +21,9 @@
  *
  * This file exists twice, byte for byte: `src/core/hidden-chars.ts` in the engine and
  * `packages/web-ui/src/lib/hidden-chars.ts` in the web UI, which is a package of its own.
- * `tests/hidden-chars-drift.test.ts` fails when the two differ.
+ * `tests/hidden-chars-drift.test.ts` fails when the two differ. The printer at the end
+ * (`visibleText`) lives here for the same reason: the engine's mail confirmation and the web UI's
+ * pages mark with one function, so the two can never show the same text differently.
  */
 
 const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\u2800]/u;
@@ -125,3 +127,26 @@ function inPlace(chars: string[], hidden: boolean[], i: number, cp: number): boo
   }
   return false;
 }
+
+/** Text the reader acts on, with every hidden character shown as its code point, `⟨U+XXXX⟩`.
+ *  Not removed: what acts on the text reads it as it is, so what the reader sees must be that
+ *  text too: a removed character would be one the reader never saw and the model or the
+ *  recipient still gets. `inPlace: false` for a value that is not running text, such as an
+ *  address. */
+export function visibleText(text: string, opts: { inPlace?: boolean } = {}): string {
+  const hidden = new Set(hiddenCharIndexes(text, opts));
+  if (hidden.size === 0 && !text.includes(OPEN)) return text;
+  return Array.from(text, (c, i) => printCodePoint(c, hidden.has(i))).join('');
+}
+
+/** One character as a view that prints hidden characters shows it: a hidden one (`hidden`) as its
+ *  code point, `⟨U+XXXX⟩`, and every `⟨` too, wherever it stands. So every `⟨` that is left starts
+ *  a mark, and typed text that spells one (`⟨U+202E⟩`) never reads as the real character, also with
+ *  a character inside it that draws nothing and is not printed. Brackets of other scripts that look
+ *  alike are not covered. The one printer of this form. */
+export function printCodePoint(c: string, hidden: boolean): string {
+  return hidden || c === OPEN ? `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩` : c;
+}
+
+/** The first character of a mark. */
+const OPEN = '\u27E8';
