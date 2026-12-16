@@ -527,6 +527,12 @@ describe('a judged translation run', () => {
     expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
   });
 
+  it('names a German text within the characters whose context is too long by its context, not by the number', async () => {
+    const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = '"'.repeat(3990); } });
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_context_too_long']]);
+    expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
   it('sends nothing for a target the store answers no German text for', async () => {
     const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = ''; } });
     expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_no_source']]);

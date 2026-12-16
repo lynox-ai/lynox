@@ -248,8 +248,10 @@ export type BulkInvalidReason =
   | 'translation_empty'
   /** the store answered no text to translate, or an empty one */
   | 'translation_no_source'
-  /** the text to translate is longer than a judge is sent one text (`translationSourceFits`): never cut, so not translated */
+  /** the text to translate is longer than a judge is sent one text (`translationSourceRefusal`): never cut, so not translated */
   | 'translation_source_too_long'
+  /** the text to translate is within that, but its context as sent is longer than a judge is sent (`translationSourceRefusal`) */
+  | 'translation_context_too_long'
   /** a value adds a hidden character its field did not hold as often (M5) */
   | 'hidden_char'
   /** an HTML value adds an element outside the allowlist */

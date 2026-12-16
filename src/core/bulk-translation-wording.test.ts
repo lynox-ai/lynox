@@ -38,3 +38,25 @@ describe('the sentence of a text to translate that is too long', () => {
     expect(entry![2]).toContain(JUDGE_CONTEXT_MAX_CHARS.toLocaleString('en-US'));
   });
 });
+
+describe('the two sentences of a text to translate that is not sent', () => {
+  const entry = (key: string): [string, string] => {
+    const line = readFileSync(I18N, 'utf8').split('\n').filter((l) => l.includes(`'${key}':`));
+    expect(line).toHaveLength(1);
+    const m = /de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)'/.exec(line[0]!);
+    expect(m).not.toBeNull();
+    return [m![1]!, m![2]!.replaceAll("\\'", "'")];
+  };
+  it('says the number only where the text holds more characters than it', () => {
+    expect(entry('bulk.invalid.translation_source_too_long')).toEqual([
+      'Der Text in der Hauptsprache des Shops hat mehr als 4000 Zeichen samt Formatierung. So viel übersetzt lynox nicht auf einmal, und gekürzt käme auch die Übersetzung gekürzt heraus. Darum übersetzt lynox dieses Feld nicht und schreibt nichts.',
+      "The text in the store's main language has more than 4,000 characters including formatting. lynox does not translate that much at once, and a shortened text would give a shortened translation. So lynox does not translate this field and writes nothing.",
+    ]);
+  });
+  it('says no number where the text is too long only with its formatting as sent', () => {
+    expect(entry('bulk.invalid.translation_context_too_long')).toEqual([
+      'Der Text in der Hauptsprache des Shops ist samt Formatierung zu lang, um ihn auf einmal zu übersetzen. Gekürzt käme auch die Übersetzung gekürzt heraus. Darum übersetzt lynox dieses Feld nicht und schreibt nichts.',
+      "The text in the store's main language is too long, including formatting, to translate at once. A shortened text would give a shortened translation. So lynox does not translate this field and writes nothing.",
+    ]);
+  });
+});

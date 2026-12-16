@@ -31,7 +31,7 @@ import {
   listQueryParams, listReadContract, maxListPages,
 } from './bulk-list.js';
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
-import { shownLinkDomain, runsShortcodesOf, translationSourceFits, verdictTextRefusalOf } from './bulk-judge.js';
+import { shownLinkDomain, runsShortcodesOf, translationSourceRefusal, verdictTextRefusalOf } from './bulk-judge.js';
 import { translationLanguageOf } from './bulk-judge-rule.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
 import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyProductHandleOf, shopifyReadWithoutHandle, shopifyTargetBeforeImage, shopifyTranslationBeforeImage, shopifyTranslationListItems } from './bulk-shopify.js';
@@ -452,7 +452,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         if (markup !== null) ledger.recordRead(runId, seq, markup);
         else if (contextFields.length > 0 && language === null) return halt(BULK_HALT_REASONS.contract);
         else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' });
-        else if (contextFields.length > 0 && !translationSourceFits(source!)) ledger.recordRead(runId, seq, { invalid: 'translation_source_too_long' });
+        else if (contextFields.length > 0 && translationSourceRefusal(source!, language!) !== null) ledger.recordRead(runId, seq, { invalid: translationSourceRefusal(source!, language!)! });
         else {
           ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after,
             undefined, contextFields.length > 0 ? { source, language } : undefined);

@@ -662,11 +662,23 @@ describe('a bulk_plan in the translation form', () => {
   const runs = () => engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get();
   const RULES_START = ' Form shopify_translation plans translations of the products of target_host';
 
-  it('records a judged plan into a language the code names, its locale stored with the list', async () => {
-    const answer = await plan({ source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_title: { type: 'string', maxLength: 255 }, tr_meta_description: { type: 'string', maxLength: 320 } }) });
+  it('records a judged plan of one field into a language the code names, its locale stored with the list', async () => {
+    const answer = await plan({ source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_meta_description: { type: 'string', maxLength: 320 } }) });
     expect(answer, answer).toMatch(/^List dry run recorded/);
     const row = engineDb.getDb().prepare('SELECT id FROM bulk_runs').get() as { id: string };
-    expect(ledger.getListRun(row.id)?.source).toMatchObject({ form: 'shopify_translation', locale: 'fr', after: { tr_title: null, tr_meta_description: null }, filters: {} });
+    expect(ledger.getListRun(row.id)?.source).toEqual(expect.objectContaining({ form: 'shopify_translation', locale: 'fr', after: { tr_meta_description: null }, filters: {} }));
+  });
+
+  it('refuses a run of several fields and tells the planner to plan one run per field', async () => {
+    for (const schema of [
+      { tr_title: { type: 'string', maxLength: 255 }, tr_meta_description: { type: 'string', maxLength: 320 } },
+      { tr_title: { type: 'string', maxLength: 255 }, tr_meta_title: { type: 'string', maxLength: 70 }, tr_meta_description: { type: 'string', maxLength: 320 } },
+    ]) {
+      const answer = await plan({ source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(schema) });
+      expect(answer.startsWith('Error: A shopify_translation run translates one field: plan one run per field'), answer).toBe(true);
+      expect(answer).toContain('plan one run per field and tell the user they follow one after another');
+    }
+    expect(runs()).toEqual({ n: 0 });
   });
 
   it.each([
