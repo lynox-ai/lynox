@@ -498,13 +498,6 @@ export function applyPluginToolGate(entries: ToolEntry[], pluginManager: PluginM
  * Created via engine.createSession().
  */
 /**
- * The tier a new session starts on — the one derivation, shared by the constructor and
- * by a caller that needs the tier before the session exists (`Engine.resolveWorkerRunModel`).
- * A requested tier is CLAMPED to the tenant's ceiling through the run-path chokepoint,
- * reading the FRESH user config; no request means the engine default, which is already
- * clamped at engine init.
- */
-/**
  * Whether an agent on `tier` (with a profile or a background slot, as a session holds them) may not
  * plan a bulk run (`bulk-plan-model-lock.ts`): bulk runs on and the endpoint its client gets, which
  * is a hybrid slot's own where the tier runs on another provider. One reading for the session's
@@ -527,6 +520,13 @@ export function chatBulkPlanLocked(
     : (profile?.api_base_url ?? engine.getUserConfig().api_base_url));
 }
 
+/**
+ * The tier a new session starts on — the one derivation, shared by the constructor and
+ * by a caller that needs the tier before the session exists (`Engine.resolveWorkerRunModel`).
+ * A requested tier is CLAMPED to the tenant's ceiling through the run-path chokepoint,
+ * reading the FRESH user config; no request means the engine default, which is already
+ * clamped at engine init.
+ */
 export function sessionInitialTier(
   engine: { readonly config: { model?: ModelTier | undefined }; getUserConfig(): import('../types/index.js').LynoxUserConfig },
   requested: ModelTier | undefined,

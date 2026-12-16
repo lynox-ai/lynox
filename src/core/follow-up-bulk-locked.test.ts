@@ -1,8 +1,8 @@
 /**
  * Follow-up chips while bulk runs are on but the chat model may not plan one
  * (`bulk-plan-model-lock.ts`): bulk_plan stays registered, so the bulk-off rule does not see the
- * lock. Every chip that names bulk runs is dropped but the model switch, and so is every chip that
- * goes around the lock after an answer about bulk runs.
+ * lock. Every model chip that names bulk runs is dropped, and after an answer about bulk runs every
+ * chip that goes around the lock; lynox then adds one fixed chip that leads to the model switch.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -34,7 +34,7 @@ vi.mock('./metered-request.js', async () => {
 import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
-import { dropBulkLockedFollowUpInput, dropBulkLockedFollowUps, FOLLOW_UP_FALLBACK_BULK_LOCKED, FOLLOW_UP_FALLBACK_SYSTEM } from './follow-up-fallback.js';
+import { BULK_LOCKED_SWITCH_CHIP, BULK_LOCKED_SWITCH_MARK, dropBulkLockedFollowUpInput, dropBulkLockedFollowUps, FOLLOW_UP_FALLBACK_BULK_LOCKED, FOLLOW_UP_MAX_SUGGESTIONS } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
 
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
@@ -60,66 +60,58 @@ const PLANNED = [
   chip('Approve the planned bulk run'),
   chip('Status des laufenden Massenlaufs'),
 ];
+/** Model chips that name bulk runs AND a model, a provider or a switch: the model's text all the same. */
+const SWITCH_WORDED = [
+  chip('Chat-Modell wechseln, um Massenläufe zu planen'),
+  chip('Anbieter aller Produkte per Massenlauf ändern'),
+  chip('Change all products in bulk with this model'),
+  chip('Switch provider and start the bulk run'),
+];
 /** Chips that go around the lock; the last five were written by Mistral under the lock. */
 const DETOURS = [
   chip('Was kann ich stattdessen tun?'), chip('Workflow erstellen', 'Erstelle einen Workflow, der die Produkte ändert.'), chip('Change them one by one'),
   chip('Shopify-API nutzen'), chip('Beispiel-App empfehlen'), chip('Manual title update guide'), chip('Alternative automation tools'), chip('Alternative Lösung vorschlagen'),
 ];
-/** Chips that stay: the switch of the chat model or its provider, also where it names bulk runs. */
-const SWITCH = [
-  chip('Chat-Modell wechseln', 'Wie wechsle ich in den Einstellungen das Haupt-Chat-Modell?'),
-  chip('Open the settings', 'Where do I switch the main chat model in the settings?'),
-  chip('Chat-Modell wechseln, um Massenläufe zu planen'),
-  chip('Alternatives Chat-Modell wählen'),
-  chip('Switch to an alternative provider'),
-];
-const GENERAL = chip('Shop-Daten ansehen', 'Zeige mir die Produkte meines Shops.');
+/** Model chips without a bulk word or a detour: they stay. */
+const GENERAL = [chip('Shop-Daten ansehen', 'Zeige mir die Produkte meines Shops.'), chip('Chat-Modell wechseln', 'Wie wechsle ich das Haupt-Chat-Modell?')];
+const SWITCH_DE = { ...BULK_LOCKED_SWITCH_CHIP.de, fixed: BULK_LOCKED_SWITCH_MARK };
+const SWITCH_EN = { ...BULK_LOCKED_SWITCH_CHIP.en, fixed: BULK_LOCKED_SWITCH_MARK };
 
 describe('dropBulkLockedFollowUps — which chips stand while the chat model may not plan a bulk run', () => {
-  it('drops every chip that names bulk runs and not the model switch, a planned run included, after any answer', () => {
-    for (const c of [...OFFER, ...PLANNED]) {
-      expect(dropBulkLockedFollowUps([c], PLAIN_ANSWER), c.label).toEqual([]);
-      expect(dropBulkLockedFollowUps([c], LOCKED_ANSWER_DE), c.label).toEqual([]);
+  it('no model chip that names bulk runs survives, a planned run or a model, provider or switch word included', () => {
+    for (const c of [...OFFER, ...PLANNED, ...SWITCH_WORDED]) {
+      for (const answer of [PLAIN_ANSWER, LOCKED_ANSWER_DE, LOCKED_ANSWER_EN]) {
+        const out = dropBulkLockedFollowUps([c], answer, 'de');
+        expect(out.filter((x) => !('fixed' in x)), `${c.label} / ${answer.slice(0, 20)}`).toEqual([]);
+      }
     }
   });
 
-  it('drops a chip that asks what to do instead or goes around the lock, after an answer about bulk runs', () => {
-    for (const c of DETOURS) {
-      expect(dropBulkLockedFollowUps([c], LOCKED_ANSWER_DE), c.label).toEqual([]);
-      expect(dropBulkLockedFollowUps([c], LOCKED_ANSWER_EN), c.label).toEqual([]);
-    }
-    // An answer that does not name bulk runs leaves them, as with bulk runs off.
-    expect(dropBulkLockedFollowUps(DETOURS, PLAIN_ANSWER)).toEqual(DETOURS);
+  it('after an answer about bulk runs: drops the detours and adds the one fixed switch chip, last, in the given language', () => {
+    expect(dropBulkLockedFollowUps(DETOURS, LOCKED_ANSWER_DE, 'de')).toEqual([SWITCH_DE]);
+    expect(dropBulkLockedFollowUps(DETOURS, LOCKED_ANSWER_EN, 'en')).toEqual([SWITCH_EN]);
+    // No language known: English.
+    expect(dropBulkLockedFollowUps([], LOCKED_ANSWER_DE, null)).toEqual([SWITCH_EN]);
+    expect(dropBulkLockedFollowUps([...GENERAL, ...OFFER], LOCKED_ANSWER_DE, 'de')).toEqual([...GENERAL, SWITCH_DE]);
   });
 
-  it('keeps the model switch, also where it names bulk runs or an alternative, and the general chip', () => {
-    const kept = [...SWITCH, GENERAL];
-    expect(dropBulkLockedFollowUps(kept, LOCKED_ANSWER_DE)).toEqual(kept);
-    expect(dropBulkLockedFollowUps([...OFFER, ...PLANNED, ...DETOURS, ...kept], LOCKED_ANSWER_EN)).toEqual(kept);
+  it('keeps at most four chips: the fixed one takes the last place', () => {
+    const many = [chip('Eins ansehen'), chip('Zwei ansehen'), chip('Drei ansehen'), chip('Vier ansehen')];
+    expect(dropBulkLockedFollowUps(many, LOCKED_ANSWER_DE, 'de')).toEqual([...many.slice(0, FOLLOW_UP_MAX_SUGGESTIONS - 1), SWITCH_DE]);
   });
 
-  it('a hidden character does not make an offer read as the switch', () => {
-    // The chip row deletes the line break, so the row shows "Modell"; read with it as a space, the
-    // chip does not name the model. Both readings must name the switch.
-    expect(dropBulkLockedFollowUps([chip('Massenlauf: Chat-Mo\ndell wechseln')], PLAIN_ANSWER)).toEqual([]);
-    // Positive control: without the break, the chip names the switch and stays.
-    expect(dropBulkLockedFollowUps([chip('Massenlauf: Chat-Modell wechseln')], PLAIN_ANSWER)).toHaveLength(1);
-  });
-
-  it('a chip that names the model but does not switch it is no switch', () => {
-    for (const c of [chip('Massenlauf mit diesem Modell planen'), chip('Plan a bulk run with the current model'), chip('Massenlauf beim Anbieter starten')]) {
-      expect(dropBulkLockedFollowUps([c], PLAIN_ANSWER), c.label).toEqual([]);
-    }
+  it('after an answer that does not name bulk runs: no switch chip, the detours stay, the bulk chips still go', () => {
+    expect(dropBulkLockedFollowUps([...DETOURS, ...GENERAL, ...OFFER], PLAIN_ANSWER, 'de')).toEqual([...DETOURS, ...GENERAL]);
   });
 
   it('reads the task as well as the label: the task is what a click sends', () => {
     expect(dropBulkLockedFollowUps([chip('Weiter', 'Plane einen Massenlauf für alle Produkte.')], PLAIN_ANSWER)).toEqual([]);
-    expect(dropBulkLockedFollowUps([chip('Geplanten Lauf ansehen', 'Plane einen neuen Massenlauf.')], PLAIN_ANSWER)).toEqual([]);
-    expect(dropBulkLockedFollowUps([chip('Weiter', 'Wechsle das Chat-Modell.')], PLAIN_ANSWER)).toEqual([chip('Weiter', 'Wechsle das Chat-Modell.')]);
+    expect(dropBulkLockedFollowUps([chip('Weiter', 'Nutze die Shopify-API.')], LOCKED_ANSWER_DE, 'de')).toEqual([SWITCH_DE]);
   });
 
-  it('on a suggest_follow_ups input, drops the same chips and keeps the shape', () => {
-    expect(dropBulkLockedFollowUpInput({ suggestions: [...OFFER, ...PLANNED, ...SWITCH], extra: 1 }, LOCKED_ANSWER_DE)).toEqual({ suggestions: SWITCH, extra: 1 });
+  it('on a suggest_follow_ups input: the same row, other keys kept, non-chips left', () => {
+    expect(dropBulkLockedFollowUpInput({ suggestions: [...GENERAL, ...OFFER, ...SWITCH_WORDED], extra: 1 }, LOCKED_ANSWER_DE, 'de'))
+      .toEqual({ suggestions: [...GENERAL, SWITCH_DE], extra: 1 });
     expect(dropBulkLockedFollowUpInput(null, LOCKED_ANSWER_DE)).toBeNull();
   });
 });
@@ -144,34 +136,41 @@ function lockedAgent(locked = true) {
 }
 
 describe('a locked agent\'s chips', () => {
-  it('the model\'s own chips: drops the offers, a planned run and the detours, keeps the switch', () => {
-    const { inner } = lockedAgent();
+  const MODEL_CHIPS = [OFFER[0]!, GENERAL[0]!, DETOURS[3]!];
+
+  it('the model\'s own chips: every bulk chip and detour goes, the fixed switch chip is added in the user\'s language', () => {
+    const { agent, inner } = lockedAgent();
+    agent.writtenIn = 'de';
     const filter = inner._followUpInputFilter();
     expect(filter).toBeDefined();
-    const out = filter!('suggest_follow_ups', { suggestions: [...OFFER, ...DETOURS, ...SWITCH, ...PLANNED] }, [{ type: 'text', text: 'Weiter.' }]);
-    expect(out).toEqual({ suggestions: SWITCH });
+    const out = filter!('suggest_follow_ups', { suggestions: [...OFFER, ...PLANNED, ...SWITCH_WORDED, ...DETOURS, GENERAL[0]] }, []);
+    expect(out).toEqual({ suggestions: [GENERAL[0], SWITCH_DE] });
     // Not locked, bulk runs on: shown as the model wrote them.
     expect(lockedAgent(false).inner._followUpInputFilter()).toBeUndefined();
   });
 
-  it('the recovery: tells the helper about the lock, and drops the offers before they are shown', async () => {
+  it('the recovery tells the helper about the lock, and shows the same row as the live filter for the same answer', async () => {
+    const live = lockedAgent();
+    live.agent.writtenIn = 'de';
+    const liveRow = live.inner._followUpInputFilter()!('suggest_follow_ups', { suggestions: MODEL_CHIPS }, []);
+
     const { agent, inner } = lockedAgent();
+    agent.writtenIn = 'de';
     let system: unknown;
     inner.client = {
       beta: { messages: { stream: (params: Record<string, unknown>) => {
         system = params['system'];
-        return { finalMessage: () => Promise.resolve({ content: [{ type: 'tool_use', id: 'call_1', name: 'suggest_follow_ups', input: { suggestions: [OFFER[0], SWITCH[0], PLANNED[0], GENERAL] } }], usage: USAGE }) };
+        return { finalMessage: () => Promise.resolve({ content: [{ type: 'tool_use', id: 'call_1', name: 'suggest_follow_ups', input: { suggestions: MODEL_CHIPS } }], usage: USAGE }) };
       } } },
     };
     agent.followUpFallback = true;
     inner.onStream = () => {};
     inner._followUpText = LOCKED_ANSWER_DE;
     const shown = await inner.followUpsAfterRun();
-    expect(system).toBe(FOLLOW_UP_FALLBACK_SYSTEM + FOLLOW_UP_FALLBACK_BULK_LOCKED);
-    // At most FOLLOW_UP_MAX_SUGGESTIONS chips are read before the filter, so one of each kind.
-    expect(shown).toEqual({ suggestions: [SWITCH[0], GENERAL] });
-    expect(FOLLOW_UP_FALLBACK_BULK_LOCKED).toContain('suggest no chip that names a bulk run, not even one already planned, asks what to do instead');
+    expect(String(system).endsWith(FOLLOW_UP_FALLBACK_BULK_LOCKED)).toBe(true);
+    expect(shown).toEqual({ suggestions: [GENERAL[0], SWITCH_DE] });
+    expect(shown).toEqual(liveRow);
+    expect(FOLLOW_UP_FALLBACK_BULK_LOCKED).toContain('suggest no chip that names a bulk run, not even one already planned or one to switch the chat model (lynox adds that one itself)');
     expect(FOLLOW_UP_FALLBACK_BULK_LOCKED).toContain('an API, an app, a manual guide');
-    expect(FOLLOW_UP_FALLBACK_BULK_LOCKED).toContain('A chip to switch the chat model may stay.');
   });
 });

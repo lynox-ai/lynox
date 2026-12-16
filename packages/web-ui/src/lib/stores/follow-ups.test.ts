@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, taskPreview, type FollowUpHistoryMessage } from './follow-ups.js';
+import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFollowUpsFromHistory, taskPreview, withFixedText, type FollowUpHistoryMessage } from './follow-ups.js';
 
 describe('parseFollowUps', () => {
 	it('parses the wrapped <follow_ups> form and strips it from the text', () => {
@@ -324,3 +324,18 @@ describe('followUpsFromToolCalls', () => {
 		expect(followUpsFromToolCalls(undefined)).toEqual([]);
 	});
 });
+
+describe('a chip lynox adds itself', () => {
+	const t = (key: string): string => `<${key}>`;
+	it('keeps the mark it arrives with, and only the known one', () => {
+		expect(followUpsFromToolInput({ suggestions: [{ label: 'A', task: 'a', fixed: 'bulk_model_switch' }, { label: 'B', task: 'b', fixed: 'other' }] }))
+			.toEqual([{ label: 'A', task: 'a', fixed: 'bulk_model_switch' }, { label: 'B', task: 'b' }]);
+	});
+	it('is shown and sent in the UI language; any other chip as it came', () => {
+		expect(withFixedText({ label: 'A', task: 'a', fixed: 'bulk_model_switch' }, t))
+			.toEqual({ label: '<follow_up.bulk_model_switch_label>', task: '<follow_up.bulk_model_switch_task>', fixed: 'bulk_model_switch' });
+		const plain = { label: 'B', task: 'b' };
+		expect(withFixedText(plain, t)).toBe(plain);
+	});
+});
+

@@ -8,6 +8,23 @@
 export interface FollowUpSuggestion {
 	label: string;
 	task: string;
+	/** A chip lynox adds itself, always with the same text: shown in the UI's language
+	 *  ({@link withFixedText}), not in the words it arrived with. */
+	fixed?: FixedFollowUp;
+}
+
+/** The chips lynox adds itself. `bulk_model_switch`: under the chat model's lock on bulk runs, the
+ *  one way out (the engine's `BULK_LOCKED_SWITCH_CHIP`). */
+export type FixedFollowUp = 'bulk_model_switch';
+const FIXED_TEXT: Record<FixedFollowUp, { label: string; task: string }> = {
+	bulk_model_switch: { label: 'follow_up.bulk_model_switch_label', task: 'follow_up.bulk_model_switch_task' },
+};
+
+/** A chip as it is shown and sent: a fixed one in the UI's language, any other as it came. */
+export function withFixedText(fu: FollowUpSuggestion, t: (key: string) => string): FollowUpSuggestion {
+	if (fu.fixed === undefined) return fu;
+	const keys = FIXED_TEXT[fu.fixed];
+	return { label: t(keys.label), task: t(keys.task), fixed: fu.fixed };
 }
 
 const FOLLOW_UP_RE = /<follow_ups>\s*([\s\S]*?)\s*<\/follow_ups>/;
@@ -118,7 +135,7 @@ function normalizeSuggestions(parsed: unknown): FollowUpSuggestion[] {
 		if (!label || !task) continue;
 		if (seen.has(label)) continue;
 		seen.add(label);
-		out.push({ label, task });
+		out.push(obj['fixed'] === 'bulk_model_switch' ? { label, task, fixed: 'bulk_model_switch' } : { label, task });
 		if (out.length >= MAX_FOLLOW_UPS) break;
 	}
 	return out;

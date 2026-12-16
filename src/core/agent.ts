@@ -2256,11 +2256,11 @@ export class Agent implements IAgent {
    */
   private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
     // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
-    // registered, so "off" does not see it. Its own filter keeps the switch and a planned run.
+    // registered, so "off" does not see it. Its own filter drops every bulk chip and adds the switch.
     if (this._entryFor('bulk_plan') !== undefined) {
       if (!this.bulkPlanModelLocked) return undefined;
       return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
-        ? dropBulkLockedFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
+        ? dropBulkLockedFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()), this.writtenIn)
         : input;
     }
     return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
@@ -2411,7 +2411,7 @@ export class Agent implements IAgent {
       if (!call) return null;
       const normalized = normalizeFollowUpSuggestions(call.input);
       const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
-        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()), this.writtenIn)
         : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a

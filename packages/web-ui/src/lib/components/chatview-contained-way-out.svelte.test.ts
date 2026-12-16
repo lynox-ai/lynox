@@ -439,3 +439,34 @@ describe('ChatView while the chat model may not plan a bulk run', () => {
 		expect(originLine()).toBe(t('contained.origin_line'));
 	});
 });
+
+describe('the chip lynox adds under the lock on bulk runs', () => {
+	/** The engine's chip, as it arrives: its own English text, and the mark. */
+	const FIXED = { label: 'Chat model for bulk runs', task: 'How do I switch the chat model so lynox can plan bulk runs?', fixed: 'bulk_model_switch' };
+	const turn = (): Array<[string, Record<string, unknown>]> => [
+		['text', { text: 'lynox plant keinen Massenlauf mit Mistral.' }],
+		['tool_call', { name: 'suggest_follow_ups', input: { suggestions: [{ label: 'Shop-Daten ansehen', task: 'Zeige mir die Produkte.' }, FIXED] } }],
+	];
+	const chips = (): HTMLButtonElement[] => [...target.querySelectorAll('button')].filter((b) => b.title !== '' && b.closest('.flex-wrap') !== null) as HTMLButtonElement[];
+
+	it('shows it in the UI language, whatever text it arrived with, and a click sends that language\'s task', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		for (const [lang, label, task] of [
+			['de', 'Chat-Modell für Massenläufe', 'Wie wechsle ich das Chat-Modell, damit lynox Massenläufe planen kann?'],
+			['en', 'Chat model for bulk runs', 'How do I switch the chat model so lynox can plan bulk runs?'],
+		] as const) {
+			setLocale(lang);
+			await turnThenRender('Ändere alle Titel', turn());
+			const chip = chips().find((b) => b.textContent?.includes(label));
+			expect(chip, lang).toBeDefined();
+			// Positive control: the model's own chip keeps its words.
+			expect(chips().some((b) => b.textContent?.includes('Shop-Daten ansehen')), lang).toBe(true);
+			runBodies = [];
+			chip!.click();
+			await settle();
+			expect(runBodies.at(-1)?.['task'], lang).toBe(task);
+			svelte.unmount(component!); component = undefined; store.newChat();
+		}
+	});
+});
+
