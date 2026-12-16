@@ -111,6 +111,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'contained.origin_line_draft': { de: 'Bis dahin kann lynox dir neue Texte hier vorbereiten; in Shopify überträgst du sie selbst.', en: 'Until then, lynox can draft new texts for you here; you copy them into Shopify yourself.' },
 	'contained.placeholder': { de: 'Schreib, was lynox im Shop ändern soll, zum Beispiel: Verbessere die Produktbeschreibungen, die kürzer als drei Sätze sind.', en: 'Write what lynox should change in your store, for example: Improve the product descriptions shorter than three sentences.' },
 	'contained.plan_new_chat_note': { de: 'In den neuen Chat kommt nur mit, was du geschrieben hast. Brauchst du einen Text von lynox, kopiere ihn vorher.', en: 'Only what you wrote goes to the new chat. If you need a text from lynox, copy it first.' },
+	'contained.runs.title': { de: 'Von hier aus geplante Massenläufe', en: 'Bulk runs planned from here' },
+	'contained.runs.sub': { de: 'Geplant in einem neuen Chat, der von diesem Chat aus geöffnet wurde.', en: 'Planned in a new chat opened from this one.' },
+	'contained.runs.show': { de: 'Details anzeigen', en: 'Show details' },
+	'contained.runs.hide': { de: 'Details ausblenden', en: 'Hide details' },
+	'contained.runs.load_error': { de: 'Die von hier aus geplanten Massenläufe lassen sich gerade nicht laden. Versuch es später noch einmal.', en: 'The bulk runs planned from here cannot be loaded right now. Try again later.' },
 	'contained.new_chat_input_note': { de: 'Im Eingabefeld stehen deine Nachrichten aus dem vorigen Chat, nicht die Antworten von lynox.', en: "The input holds your messages from the previous chat, not lynox's answers." },
 	'contained.removed_hidden': { de: 'lynox hat unsichtbare Zeichen aus dem übernommenen Text entfernt.', en: 'lynox removed invisible characters from the copied text.' },
 	'threads.error_contained': { de: 'Der Privat-Modus bleibt an, weil dieser Chat Daten über eine Shop-Verbindung gelesen hat. Für alles andere starte einen neuen Chat.', en: 'Private mode stays on because this chat read data through a store connection. Start a new chat for anything else.' },
@@ -730,6 +735,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.approve.write_one': { de: 'Ein Ziel schreiben', en: 'Write one target' },
 	'bulk.approve.write_only': { de: 'Das Ziel schreiben', en: 'Write the target' },
 	'bulk.approve.approve': { de: 'Freigeben', en: 'Approve' },
+	'bulk.shop_data.public': { de: 'Was du freigibst, steht danach öffentlich in deinem Shop.', en: 'What you approve is then public in your store.' },
+	'bulk.shop_data.check': { de: 'Die neuen Werte beruhen auf Daten, die aus deinem Shop gelesen wurden. Sie können darum Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.', en: 'The new values are based on data read from your store, so they can contain text from orders or from customers. Check each value before you approve.' },
+	'bulk.shop_data.check_planner': { de: 'Der Lauf wurde in einem Chat geplant, der aus einem Chat mit Shop-Daten geöffnet wurde. Was in diesen Chat kopiert wurde, kann Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.', en: 'This run was planned in a chat opened from a chat that read store data. What was copied into it can contain text from orders or from customers. Check each value before you approve.' },
+	'bulk.shop_data.disconnect': { de: 'Trennst du die Verbindung zum Shop, bleiben veröffentlichte Werte dort stehen.', en: 'If you disconnect the store, published values stay there.' },
 	// One sentence for every run, without a list of fields: a run may write descriptions too (U-101).
 	'bulk.approve.shopify_visible': { de: 'Bei veröffentlichten Produkten ist alles, was dieser Lauf schreibt, sofort live in deinem Shop.', en: 'For published products, everything this run writes is live in your shop right away.' },
 	// U-301: over whose connection a Shopify run writes, where a mandate set it up; above the approve button.

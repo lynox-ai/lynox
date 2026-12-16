@@ -122,6 +122,7 @@
 	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import ChatBulkRuns from './ChatBulkRuns.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
@@ -4147,6 +4148,10 @@
 		{#if threadReadRefusal !== null && messages.length > 0}
 			<!-- The history is shown, its live part is not: say why, where it shows at 390px too. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-thread-read-refused-bar>{t(threadReadRefusal)}</div>
+		{/if}
+		{#if threadContained && currentSessionId}
+			<!-- The bulk runs planned from this chat, in a new chat opened from it: above the composer. -->
+			<ChatBulkRuns threadId={currentSessionId} />
 		{/if}
 		{#if threadContained}
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at

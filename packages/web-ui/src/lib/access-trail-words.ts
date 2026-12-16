@@ -28,6 +28,8 @@ const WORDS: Readonly<Record<string, string>> = {
 	'GET /api/history/runs': 'history_runs',
 	'GET /api/workflows': 'workflows',
 	'GET /api/bulk/runs': 'bulk_runs',
+	// The same list, of the runs planned from one chat.
+	'GET /api/threads/:id/bulk-runs': 'bulk_runs',
 	'GET /api/merges': 'merges',
 	'GET /api/bulk/runs/:id': 'bulk_run',
 	'GET /api/bulk/runs/:id/targets': 'bulk_run_targets',
@@ -200,6 +202,7 @@ export const CARRIES: Readonly<Record<string, readonly Carry[]>> = {
 	'GET /api/history/runs': ['task', 'answer', 'cost'],
 	'GET /api/workflows': ['workflow', 'result', 'cost'],
 	'GET /api/bulk/runs': ['cost', 'names', 'values'],
+	'GET /api/threads/:id/bulk-runs': ['cost', 'names', 'values'],
 	'GET /api/merges': ['names'],
 	'GET /api/bulk/runs/:id': ['cost', 'names', 'values'],
 	'GET /api/bulk/runs/:id/targets': ['values'],

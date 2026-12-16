@@ -2050,6 +2050,24 @@ const MIGRATIONS: string[] = [
   // starts.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
    ALTER TABLE bulk_runs ADD COLUMN target_collection_id TEXT;`,
+  // v102: the shop chat a clean planner chat was opened from. Written by the server once, when the
+  // planner's first run names that chat and the server has checked that it is contained and that the
+  // person may read it; never from an id the client or the model sends later. A bulk run planned in
+  // the planner is shown in that chat through this row: by `created_by`, or for a run a sub-agent or
+  // a workflow step planned, which has no chat of its own, by `planning_thread_id`, the chat it ran
+  // for (NULL on a run from before).
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (102);
+   CREATE TABLE IF NOT EXISTS planner_origin (
+     thread_id        TEXT PRIMARY KEY,
+     origin_thread_id TEXT NOT NULL,
+     created_at       TEXT NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS idx_planner_origin_origin ON planner_origin(origin_thread_id);
+   CREATE TRIGGER IF NOT EXISTS planner_origin_written_once BEFORE UPDATE ON planner_origin
+   BEGIN SELECT RAISE(ABORT, 'a planner origin is written once'); END;
+   CREATE INDEX IF NOT EXISTS idx_bulk_runs_created_by ON bulk_runs(created_by);
+   ALTER TABLE bulk_runs ADD COLUMN planning_thread_id TEXT;
+   CREATE INDEX IF NOT EXISTS idx_bulk_runs_planning_thread ON bulk_runs(planning_thread_id);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

@@ -77,6 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -3818,6 +3819,29 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * Records the shop chat a planner chat was opened from (`planner_origin`), only when all hold: the
+   * planner is a new chat of the person (no message yet), the named chat exists, it is contained as
+   * the containment store reads it (a store that cannot be read counts as contained, so the row is
+   * recorded and the notice shown rather than left out), and the person may read it
+   * (`_containedReadRefusal`). Otherwise nothing is recorded and the planner shows its runs nowhere
+   * else. Written once: a later id never moves it.
+   */
+  private _recordPlannerOrigin(principal: RequestPrincipal, plannerThreadId: string, originThreadId: string): boolean {
+    const engine = this.engine;
+    const db = engine?.getEngineDb() ?? null;
+    const threads = engine?.getThreadStore() ?? null;
+    const containment = engine?.getToolContext().containment ?? null;
+    if (!engine || db === null || threads === null || containment === null) return false;
+    if (plannerThreadId === originThreadId) return false;
+    const planner = threads.getThread(plannerThreadId);
+    if (!planner || threads.getMessageCount(plannerThreadId) !== 0 || !ownedBy(planner, principal)) return false;
+    if (!threads.getThread(originThreadId)) return false;
+    if (!containment.isContained({ threadId: originThreadId })) return false;
+    if (this._containedReadRefusal(principal, { thread: originThreadId }) !== null) return false;
+    try { return recordPlannerOrigin(db, plannerThreadId, originThreadId); } catch { return false; }
+  }
+
+  /**
    * Register 1112: whether `principal` may read the chat a `readsThread` route names. The text of a
    * contained chat (`threadIsContained`, which reads an unknown state as contained) goes to the
    * owner and to whoever started the chat (`ownedBy`; the owner owns every row). A chat whose row
@@ -6177,6 +6201,9 @@ export class LynoxHTTPApi {
           // An approval draft that does not load is said to be missing, never passed over in silence.
           const loaded = preamble ?? (ref.kind === 'approval' ? APPROVAL_DRAFT_UNAVAILABLE : null);
           if (loaded) contextPreamble = closeLoadedContext(loaded);
+          // A planner opened from a shop chat: the server records that chat, after its own checks,
+          // so the runs planned here are shown there. The id is not taken as it comes.
+          if (ref.kind === 'contained-origin') this._recordPlannerOrigin(this._principalOf(req), sessionId, ref.id);
         }
       }
       // Defense-in-depth: the client sanitises chat-over-bespoke framings, but
@@ -12232,6 +12259,15 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
+    // The runs a chat shows: those planned in a chat the server recorded as opened from it
+    // (`planner_origin`). Read as the chat is: a chat with shop data only by the owner and whoever
+    // started it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/bulk-runs', async (_req, res, params) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      jsonResponse(res, 200, { runs: ledger.listRunsShownIn(params['id']!, 50).map(withBinding) });
+    }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
+
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
@@ -12278,6 +12314,10 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
+        // Whether the values can come from shop data: the approval then says they become public,
+        // may hold text from orders or customers, and stay after disconnecting the store.
+        valuesFromShopData: valuesFromShopData(engine.getToolContext().containment ?? null, ledger.plannedIn(params['id']!), params['id']!),
+        plannedFromShopChat: plannedFromShopChat(engine.getEngineDb() ?? null, ledger.plannedIn(params['id']!)),
         // The targets that add hidden characters the page marks but does not otherwise show: a
         // line wherever the run is approved or its probe confirmed.
         ...(() => {

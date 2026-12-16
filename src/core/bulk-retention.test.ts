@@ -921,15 +921,19 @@ describe('the planner of an emptied run, once the trail no longer names them', (
   /** A day past the time the trail keeps a row, counted from {@link OLD}. */
   const TRAIL_PAST = (): number => Date.parse(OLD) + AUDIT_RETENTION_MS + DAY;
 
-  it('clears a delegated planner\'s address and grant from every run of a family idle longer than the trail keeps a row', () => {
+  it('clears a delegated planner\'s address, grant and chat from every run of a family idle longer than the trail keeps a row', () => {
     const src = writtenLocalRun(HELPER);
     const undo = plannedUndo(src);
     db().prepare('UPDATE bulk_runs SET principal = ?, mandate_id = ? WHERE id = ?').run('mandate:helper@example.invalid', 'grant-1', undo);
+    // The chat a run was planned in, as a run a sub-agent planned names it.
+    db().prepare('UPDATE bulk_runs SET planning_thread_id = ? WHERE id IN (?, ?)').run('helper-chat', src, undo);
     backdate([src, undo], OLD);
     expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(2);
     expect(everyCell()).toContain('helper@example.invalid');
     ledger.purgeIdleRuns(TRAIL_PAST());
-    for (const id of [src, undo]) expect(rawRun(id)).toMatchObject({ principal: BULK_PLANNER_CLEARED, mandate_id: null, created_by: null });
+    for (const id of [src, undo]) expect(rawRun(id)).toMatchObject({ principal: BULK_PLANNER_CLEARED, mandate_id: null, created_by: null, planning_thread_id: null });
+    for (const id of [src, undo]) expect(ledger.plannedIn(id)).toBeNull();
+    expect(everyCell()).not.toContain('helper-chat');
     expect(everyCell()).not.toContain('helper@example.invalid');
     expect(everyCell()).not.toContain('grant-1');
     // Still a mandate's run, never the owner's: who planned it is gone, not turned into the owner.
@@ -938,13 +942,14 @@ describe('the planner of an emptied run, once the trail no longer names them', (
 
   it('keeps the address while the family\'s last activity is within the time the trail keeps a row', () => {
     const src = writtenLocalRun(HELPER);
+    db().prepare('UPDATE bulk_runs SET planning_thread_id = ? WHERE id = ?').run('helper-chat', src);
     backdate([src], OLD);
     const now = TRAIL_PAST();
     expect(ledger.purgeIdleRuns(Date.parse(OLD) + BULK_IDLE_RETENTION_MS + DAY)).toBe(1);
     // A target of the run was taken back a day inside the trail's time before `now`.
     db().prepare('UPDATE bulk_targets SET undone_at = ? WHERE run_id = ?').run(new Date(now - AUDIT_RETENTION_MS + DAY).toISOString(), src);
     ledger.purgeIdleRuns(now);
-    expect(rawRun(src)).toMatchObject({ principal: 'mandate:helper@example.invalid', mandate_id: 'grant-1', created_by: 't' });
+    expect(rawRun(src)).toMatchObject({ principal: 'mandate:helper@example.invalid', mandate_id: 'grant-1', created_by: 't', planning_thread_id: 'helper-chat' });
   });
 
   it('leaves an owner\'s run of the same family as it is', () => {
