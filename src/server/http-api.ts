@@ -6320,12 +6320,14 @@ export class LynoxHTTPApi {
         const MAX_FILE_B64_BYTES = CHAT_FILE_B64_MAX;
         const MAX_TEXT_FILE_DECODED_CHARS = 200_000;
         // Above this the text uploads of a message become real files in the tenant's file
-        // area instead of message content: one upload past it alone, or all of them when
-        // together they pass it (see `pendingText`).
+        // area instead of message content: one upload past it alone, or, for a message of at
+        // most BUDGET_AREA_MAX_UPLOADS text uploads, all of them when together they pass it
+        // (see `pendingText`).
         const INLINE_FILE_MAX_CHARS = 20_000;
-        // How many text uploads of one message may be moved to the files area for the shared
-        // budget alone. Past it they ride inline as before, so a message of many tiny files
-        // cannot turn into as many writes. An upload past the threshold on its own still goes.
+        // The shared budget applies only to a message with at most this many text uploads,
+        // counting all of them, also those past the threshold on their own. With more, each
+        // upload is decided alone as before, so a message of many tiny files cannot turn into
+        // as many writes; an upload past the threshold on its own still goes.
         const BUDGET_AREA_MAX_UPLOADS = 10;
         const INLINE_FILE_PREVIEW_CHARS = 2_000;
         // A capped upload says so in its FIRST line. The cap's own marker sits at the end of
@@ -6341,8 +6343,8 @@ export class LynoxHTTPApi {
         // or an unsupported format that we should reject before forwarding.
         const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
         // Whether a text upload rides inline or lands in the files area is decided AFTER the
-        // loop, once the message is accepted, over all text uploads of the message together. Decided per file, two lists of
-        // ~15k chars each both rode inline (~30k in the message), and to compare them with a
+        // loop, once the message is accepted, over all text uploads of the message together.
+        // Decided per file, two lists of ~15k chars each both rode inline (~30k in the message), and to compare them with a
         // tool the model had to retype both into tool inputs. A retyped copy dropped a line,
         // and the answer reported a present article as removed. Each text upload leaves a slot
         // here; the loop pushes a placeholder at that position, so the block order is kept.
@@ -6550,9 +6552,10 @@ export class LynoxHTTPApi {
             content.push(null);
           }
         }
-        // One budget for all text uploads of the message. Past it, every text upload goes to
-        // the files area, also one that would fit alone: tools then read each file from disk,
-        // and none has to be retyped into a tool input. A file-area write that fails falls
+        // One budget for all text uploads of the message. Past it, and with at most
+        // BUDGET_AREA_MAX_UPLOADS of them, every text upload goes to the files area, also one
+        // that would fit alone: tools then read each file from disk, and none has to be
+        // retyped into a tool input. A file-area write that fails falls
         // back to inline for that upload rather than losing it — the old behavior is the
         // fallback, not the void.
         const textTotal = pendingText.reduce((sum, p) => sum + p.chars, 0);

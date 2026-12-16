@@ -26212,6 +26212,18 @@ describe('mail custom-server defaults are the same on both routes', () => {
           expect(taskArg[5]!.text).toContain('files area');
         });
 
+        it('exactly ten text uploads over the sum still all move to the files area', async () => {
+          const files = Array.from({ length: 10 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
+          expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
+          const taskArg = await runWith(files);
+          for (const f of files) {
+            const block = taskArg.find(b => b.text?.includes(`[File: ${f.name}]`))!;
+            expect(block.text).toContain('too large to inline together with the other uploads of this message');
+            expect(block.text).not.toContain(f.text);
+          }
+          expect(readdirSync(join(tmpArea, 'uploads'))).toHaveLength(10);
+        });
+
         it('past ten text uploads the shared budget moves none of them, so many small files are not as many writes', async () => {
           const files = Array.from({ length: 11 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
           expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
