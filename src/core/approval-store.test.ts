@@ -10,6 +10,7 @@ import {
   APPROVAL_TTL_MS, APPROVAL_LIST_LIMIT, APPROVAL_MAX_BODY_BYTES, APPROVAL_MAX_PAYLOAD_BYTES, APPROVAL_RETRY_DELAY_MS, APPROVAL_CLAIM_WINDOW_MS, APPROVAL_CLAIM_STALE_MS, APPROVAL_PURGE_AFTER_MS, APPROVAL_DEDUP_WINDOW_MS,
   type ApprovalOrigin, type MailReplyPayload, type MailSendPayload, type FileApprovalInput,
 } from './approval-store.js';
+import { ERASED_PLANS } from './erased-plans.js';
 
 const T0 = Date.parse('2026-10-21T08:00:00.000Z');
 const H = 60 * 60_000;
@@ -366,6 +367,35 @@ describe('ApprovalStore.file', () => {
     const b = fileOk(sendFiling({ subject: 'Offerte' }));
     store.decide(b, { action: 'reject', reason: 'moved_to_chat' }, 'owner', T0 + H);
     expect(store.file(sendFiling({ subject: 'Offerte', bodyText: 'neu' }, T0 + 2 * H, { runId: 'run-3' }))).toEqual({ ok: false, reason: 'discarded', existingId: b });
+  });
+
+  it('refuses a filing whose plan an erasure in another process records while the filing is under way', () => {
+    // The other process: its own connection to the same engine.db.
+    const other = new Database(join(dir, 'engine.db'));
+    const keyedHash = engine.keyedHash.bind(engine);
+    let recorded = false;
+    // The dedup key is hashed after the filing has started and before its write lock is taken:
+    // the other process records the plan in that gap.
+    engine.keyedHash = (parts: Iterable<string>): string => {
+      const all = [...parts];
+      if (!recorded && all[0] === 'approval-dedup-v1') {
+        recorded = true;
+        other.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, sinks_json)
+          VALUES ('er-1', 'api', 'shop-a', 'owner_remove', 'own_done', 5, 'running', '2026-10-21T08:00:00.000Z', '2026-11-20T08:00:00.000Z', ?)`)
+          .run(JSON.stringify({ [ERASED_PLANS]: { state: 'done', count: 1, held: ['trg-1'] } }));
+      }
+      return keyedHash(all);
+    };
+    try {
+      expect(store.file(sendFiling())).toEqual({ ok: false, reason: 'plan_erased' });
+    } finally {
+      engine.keyedHash = keyedHash;
+      other.close();
+    }
+    expect(recorded).toBe(true);
+    expect(raw().prepare('SELECT COUNT(*) AS n FROM approval_entries').get()).toEqual({ n: 0 });
+    // A filing of another plan still goes.
+    expect(store.file(sendFiling({}, T0, { triggerId: 'trg-2' })).ok).toBe(true);
   });
 });
 

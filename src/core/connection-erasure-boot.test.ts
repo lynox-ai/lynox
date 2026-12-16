@@ -156,4 +156,20 @@ describe('Engine boot — erasure by connection', () => {
       restore();
     }
   });
+
+  it('the store erasure the boot wires reaches the worker loop\'s plan runs, once the loop runs', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    prevDataDir = process.env['LYNOX_DATA_DIR'];
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-erasure-boot-'));
+    dirs.push(dir);
+    const engine = await boot(dir);
+    const erasure = engine.getToolContext().containmentErasure;
+    expect(erasure).toBeTruthy();
+    // Read through the erasure's own deps: what its stop of a recorded plan's runs reaches.
+    const planRuns = (): unknown => (erasure as unknown as { deps: { planRuns?: () => unknown } }).deps.planRuns?.();
+    expect(planRuns()).toBeNull();
+    engine.startWorkerLoop(3_600_000);
+    expect(engine.getWorkerLoop()).not.toBeNull();
+    expect(planRuns()).toBe(engine.getWorkerLoop());
+  });
 });

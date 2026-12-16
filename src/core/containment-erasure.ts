@@ -321,6 +321,13 @@ export interface ErasureRunStopper {
   isActive(runId: string): boolean;
 }
 
+/** What the run stops of the plans it records (`ERASED_PLANS`): their runs in this process, by the plan's id. */
+export interface ErasurePlanRunStopper {
+  /** Asks the run in flight of each plan to stop, unless its stop was requested already; returns the plans a stop was requested for now. */
+  stopPlanRuns(planIds: readonly string[]): string[];
+  isPlanRunning(planId: string): boolean;
+}
+
 export interface ContainmentErasureDeps {
   readonly db: Database.Database;
   readonly mirror: ContainmentMirror | null;
@@ -330,6 +337,8 @@ export interface ContainmentErasureDeps {
   readonly containment: () => Pick<Containment, 'namesConnection'> | null;
   readonly secretStore: () => SecretStoreLike | null;
   readonly runs?: (() => ErasureRunStopper | null) | undefined;
+  /** The runs of the plans it records; `null` leaves them to the queue's refusal and the sinks. */
+  readonly planRuns?: (() => ErasurePlanRunStopper | null) | undefined;
   /** The connection's bulk runs: their triggers and the ledger's stop; `null` leaves them to the sinks. */
   readonly bulk?: (() => ErasureBulkFence | null) | undefined;
   /** history.db, where the chats and their runs are. */
@@ -873,6 +882,28 @@ export class ContainmentErasure {
     this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
   }
 
+  /**
+   * A run of a plan the record holds has a chat of its own, which no store connection contains,
+   * so step (2) does not reach it: it may still be going and carry what the sinks erase into a
+   * table, a report or the web. Before the sinks delete, the run of each such plan in this
+   * process is asked to stop, by the plan's id. Every poll asks again: a run in a phase that
+   * reads no abort yet, and a run of the plan that started after one stopped, are asked too,
+   * until no run of them is left or the wait runs out.
+   */
+  private async stopErasedPlanRuns(id: string): Promise<void> {
+    const runs = this.deps.planRuns?.() ?? null;
+    const held = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+    if (runs === null || held.length === 0) return;
+    const running = (): string[] => held.filter((planId) => runs.isPlanRunning(planId));
+    await waitUntil(() => {
+      const now = running();
+      if (now.length > 0) runs.stopPlanRuns(now);
+      return now.length === 0;
+    }, this.deps.waitBoundMs ?? ERASURE_WAIT_BOUND_MS);
+    const left = running().length;
+    if (left > 0) process.stderr.write(`[lynox] containment erasure ${id}: ${String(left)} run(s) of a recorded plan still going after the wait\n`);
+  }
+
   /** Records how many plans and workflows a contained chat wrote into the erasure keeps (`plansKept`). Read before the sinks delete. */
   private countKeptPlans(id: string, ids: ContainedSinkIds): void {
     const { kept } = containedPlanRows(this.deps.db, ids.threads);
@@ -931,6 +962,7 @@ export class ContainmentErasure {
     const allCovered = registry.all().every((s) => covers(s, covered[s.name], first));
     if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return { kind: 'done' };
     this.recordErasedPlans(id, first);
+    await this.stopErasedPlanRuns(id);
     if (this.awaitApprovals(id, first)) return { kind: 'waiting', step: 'approvals' };
     this.countKeptPlans(id, first);
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
