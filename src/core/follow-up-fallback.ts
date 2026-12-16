@@ -131,6 +131,11 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
 export const FOLLOW_UP_FALLBACK_BULK_OFF =
   '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one).';
 
+/** The fallback's rule while bulk runs are on but the chat model may not plan one
+ *  (`bulk-plan-model-lock.ts`): no new run offered, the model switch and a planned run's page kept. */
+export const FOLLOW_UP_FALLBACK_BULK_LOCKED =
+  '\n- The chat model cannot plan a bulk run ("Massenlauf") on this instance: suggest no chip that offers, plans or starts a new bulk run, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one). A chip to switch the chat model, or to look at, approve or start a bulk run that is already planned, may stay.';
+
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last
  * user text and the answer, and the language the user wrote in where the engine could tell
@@ -146,14 +151,15 @@ export function buildFollowUpRequest(
   answer: string,
   tool: BetaTool,
   writtenIn?: MessageLanguage | null | undefined,
-  opts: { bulkRunsOff?: boolean } = {},
+  opts: { bulkRunsOff?: boolean; bulkPlanLocked?: boolean } = {},
 ): {
   system: string;
   messages: Array<{ role: 'user'; content: string }>;
   tools: BetaTool[];
 } {
   return {
-    system: followUpFallbackSystem(writtenIn) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF : ''),
+    system: followUpFallbackSystem(writtenIn) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF
+      : opts.bulkPlanLocked === true ? FOLLOW_UP_FALLBACK_BULK_LOCKED : ''),
     messages: [{ role: 'user', content: buildFollowUpExcerpt(question, answer) }],
     tools: [tool],
   };
@@ -225,6 +231,44 @@ export function dropBulkOffFollowUpInput(input: unknown, answer: string): unknow
     const { label, task } = item as { label?: unknown; task?: unknown };
     if (typeof label !== 'string' || typeof task !== 'string') return true;
     return dropBulkOffFollowUps([{ label, task }], answer).length === 1;
+  });
+  return { ...(input as Record<string, unknown>), suggestions: kept };
+}
+
+/** A chip about a run that already exists: its page, its status, its approval or its start. */
+const BULK_RUN_EXISTING = /geplant\p{L}*|(?<!\p{L})planned(?!\p{L})|bestehend\p{L}*|vorhanden\p{L}*|\bexisting\b|laufend\p{L}*|\brunning\b|(?<!\p{L})status(?!\p{L})|fortschritt|\bprogress\b|freigeb|freigab|\bapprov/iu;
+/** A chip that asks for a new run to be planned. */
+const BULK_RUN_NEW = /(?<!\p{L})(plan|plane|planen|plant|planst|planning)(?!\p{L})|erstell|(?<!\p{L})anleg|\bcreate\b|(?<!\p{L})(neu|neue[nmrs]?|new)(?!\p{L})/iu;
+
+/**
+ * The follow-up chips that may stand while bulk runs are on but the chat model may not plan one.
+ * Kept: a chip to switch the model, and one about a run already planned (its page, status,
+ * approval or start). Dropped: a chip that names bulk runs and does not name a run that exists, or
+ * names a new one (fail closed: "Start a bulk run" goes); and, when the answer names bulk runs, a
+ * chip that asks what to do instead or offers another way to change many entries at once. Unlike
+ * {@link dropBulkOffFollowUps}, a chip that names a setting stays: the setting is where the model
+ * is switched. Call it only while the lock holds.
+ */
+export function dropBulkLockedFollowUps<T extends { label: string; task: string }>(suggestions: readonly T[], answer: string): T[] {
+  const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
+  const detours = BULK_OFF_DETOURS.slice(1);
+  return suggestions.filter((s) => {
+    const readings = [withoutInvisibleChars, asTheChipRowShowsIt].map((read) => `${read(s.label)} ${read(s.task)}`);
+    if (readings.some((chip) => BULK_RUNS_NAMED.test(chip) && (!BULK_RUN_EXISTING.test(chip) || BULK_RUN_NEW.test(chip)))) return false;
+    return !(answerNamesBulk && readings.some((chip) => detours.some((re) => re.test(chip))));
+  });
+}
+
+/** {@link dropBulkLockedFollowUps} on a `suggest_follow_ups` input, as {@link dropBulkOffFollowUpInput}. */
+export function dropBulkLockedFollowUpInput(input: unknown, answer: string): unknown {
+  if (typeof input !== 'object' || input === null) return input;
+  const raw = (input as { suggestions?: unknown }).suggestions;
+  if (!Array.isArray(raw)) return input;
+  const kept = raw.filter((item: unknown) => {
+    if (typeof item !== 'object' || item === null) return true;
+    const { label, task } = item as { label?: unknown; task?: unknown };
+    if (typeof label !== 'string' || typeof task !== 'string') return true;
+    return dropBulkLockedFollowUps([{ label, task }], answer).length === 1;
   });
   return { ...(input as Record<string, unknown>), suggestions: kept };
 }

@@ -63,6 +63,8 @@ import {
   buildFollowUpRequest,
   dropBulkOffFollowUpInput,
   dropBulkOffFollowUps,
+  dropBulkLockedFollowUpInput,
+  dropBulkLockedFollowUps,
   normalizeFollowUpSuggestions,
   turnAssistantText,
   turnHasReplyText,
@@ -2253,7 +2255,14 @@ export class Agent implements IAgent {
    * and removes it (`Engine._applyBulkSwitch`).
    */
   private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
-    if (this._entryFor('bulk_plan') !== undefined) return undefined;
+    // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
+    // registered, so "off" does not see it. Its own filter keeps the switch and a planned run.
+    if (this._entryFor('bulk_plan') !== undefined) {
+      if (!this.bulkPlanModelLocked) return undefined;
+      return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
+        ? dropBulkLockedFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
+        : input;
+    }
     return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
       ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
       : input;
@@ -2349,7 +2358,9 @@ export class Agent implements IAgent {
       // Bulk runs are off when their planning tool is not in this agent's list: the switch
       // registers and removes it (`Engine._applyBulkSwitch`).
       const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff });
+      // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
+      const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
       const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
@@ -2399,7 +2410,9 @@ export class Agent implements IAgent {
       );
       if (!call) return null;
       const normalized = normalizeFollowUpSuggestions(call.input);
-      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts())) : normalized)
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous

@@ -105,7 +105,10 @@ export function originLineKeys(ok: boolean, data: unknown): string[] {
 	if (bulk === null) return [];
 	const bulkRuns = bulk['on'] === true;
 	const shopify = bulk['shopify'] === true;
-	if (bulkRuns && shopify) return ['contained.origin_line'];
+	if (bulkRuns && shopify) {
+		// The chat model may not plan a bulk run: no promise of one, but the switch that lifts it.
+		return bulk['plan_locked'] === true ? ['contained.origin_line_locked', 'contained.origin_line_draft'] : ['contained.origin_line'];
+	}
 	const managed = !!cfg!['managed'];
 	const mandate = bulk['viewer'] === 'mandate';
 	const keys = ['contained.origin_line_off'];
@@ -117,4 +120,28 @@ export function originLineKeys(ok: boolean, data: unknown): string[] {
 	}
 	keys.push('contained.origin_line_draft');
 	return keys;
+}
+
+/**
+ * Whether the bar of a read-only chat adds the line that the chat model may not plan a bulk run,
+ * from `GET /api/config`: only where bulk runs are on and the engine locks their planning on this
+ * model (`bulk_runs.plan_locked`). "Plan in a new chat" stays offered either way: the new chat
+ * still works for everything else, and after the switch for a bulk run too. A config that could
+ * not be read gives no line.
+ */
+export function planLockLineShown(ok: boolean, data: unknown): boolean {
+	const cfg = ok && typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
+	const bulk = cfg !== null && typeof cfg['bulk_runs'] === 'object' && cfg['bulk_runs'] !== null
+		? (cfg['bulk_runs'] as Record<string, unknown>) : null;
+	return bulk !== null && bulk['on'] === true && bulk['plan_locked'] === true;
+}
+
+/** The keys whose sentence names where the chat model is switched, filled in from these labels so
+ *  the path reads as the settings pages name it. */
+const PLAN_LOCK_KEYS: ReadonlySet<string> = new Set(['contained.plan_lock_line', 'contained.origin_line_locked']);
+export const MODEL_SWITCH_PATH_KEYS: readonly string[] = ['settings.title', 'settings.config', 'llm.main_model.heading'];
+
+/** A contained line's text: the plan-lock sentences get the path to the model switch. */
+export function containedLineText(key: string, t: (key: string) => string, tf: (key: string, vars: Record<string, string>) => string): string {
+	return PLAN_LOCK_KEYS.has(key) ? tf(key, { path: MODEL_SWITCH_PATH_KEYS.map((k) => t(k)).join(' → ') }) : t(key);
 }

@@ -366,3 +366,76 @@ describe('ChatView in a chat that only reads', () => {
 		expect(target.querySelector('[data-contained-removed-hidden]')).not.toBeNull();
 	});
 });
+
+describe('ChatView while the chat model may not plan a bulk run', () => {
+	const LOCKED = { managed: 'managed', bulk_runs: { on: true, source: 'control-plane', shopify: true, plan_locked: true } };
+	const OPEN = { managed: 'managed', bulk_runs: { on: true, source: 'control-plane', shopify: true, plan_locked: false } };
+	const lockLine = (): string | null => target.querySelector('[data-contained-bar] [data-plan-lock-line]')?.textContent ?? null;
+	const originLine = (): string | null => target.querySelector('[data-contained-origin-line]')?.textContent ?? null;
+	const DE_LOCK = 'Massenläufe plant lynox mit Mistral als Chat-Modell nicht. Wähle dafür unter Einstellungen → Konfiguration → Haupt-Chat-Modell einen anderen Anbieter.';
+	const EN_LOCK = 'lynox does not plan bulk runs with Mistral as the chat model. To plan one, pick another provider under Settings → Configuration → Main chat model.';
+
+	it('the bar keeps "Plan in a new chat" and adds the line that names the switch, in German and in English', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		for (const [lang, text] of [['de', DE_LOCK], ['en', EN_LOCK]] as const) {
+			setLocale(lang);
+			contained = true;
+			config = LOCKED;
+			await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+			expect(target.querySelector('[data-contained-bar] [data-plan-new-chat]'), lang).not.toBeNull();
+			expect(lockLine(), lang).toBe(text);
+			svelte.unmount(component!); component = undefined; store.newChat();
+		}
+	});
+
+	it('the bar adds no such line when the model may plan one, or when bulk runs are off', async () => {
+		for (const cfg of [OPEN, { managed: 'managed', bulk_runs: { on: false, source: 'control-plane', shopify: true, plan_locked: false } }]) {
+			contained = true;
+			config = cfg;
+			await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+			expect(target.querySelector('[data-contained-bar] [data-plan-new-chat]'), 'positive control: the bar is there').not.toBeNull();
+			expect(lockLine()).toBeNull();
+			svelte.unmount(component!); component = undefined; store.newChat();
+		}
+	});
+
+	it('the opened chat names the lock and the switch, then the draft line, instead of promising a bulk run', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		contained = true;
+		config = LOCKED;
+		await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+		(target.querySelector('[data-contained-bar] [data-plan-new-chat]') as HTMLButtonElement).click();
+		svelte.flushSync();
+		await settle();
+		expect(originLine()).toBe(`From a chat that only reads the store. ${EN_LOCK} ${t('contained.origin_line_draft')}`);
+	});
+
+	it('after a saved switch of the model, the bar and the opened chat\'s line are as usual without a reload', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		const { bumpConfigEpoch } = await import('../stores/config-epoch.svelte.js');
+		setLocale('en');
+		contained = true;
+		config = LOCKED;
+		await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+		expect(lockLine()).toBe(EN_LOCK);
+		config = OPEN;
+		bumpConfigEpoch();
+		svelte.flushSync();
+		await settle();
+		expect(lockLine()).toBeNull();
+		// The opened chat too: first under the lock, then as usual after the next save.
+		config = LOCKED;
+		bumpConfigEpoch();
+		await settle();
+		(target.querySelector('[data-contained-bar] [data-plan-new-chat]') as HTMLButtonElement).click();
+		svelte.flushSync();
+		await settle();
+		expect(originLine()).toBe(`From a chat that only reads the store. ${EN_LOCK} ${t('contained.origin_line_draft')}`);
+		config = OPEN;
+		bumpConfigEpoch();
+		svelte.flushSync();
+		await settle();
+		expect(originLine()).toBe(t('contained.origin_line'));
+	});
+});
