@@ -26165,6 +26165,82 @@ describe('mail custom-server defaults are the same on both routes', () => {
           expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
         });
 
+        // The exact threshold: a sum of 20000 stays inline, 20001 moves both lists.
+        const exactly = (total: number): [string, string] => {
+          const head = 'nr;preis\n';
+          const a = `${head}${'x'.repeat(10_000 - head.length)}`;
+          const b = `${head}${'y'.repeat(total - 10_000 - head.length)}`;
+          expect(a.length + b.length).toBe(total);
+          return [a, b];
+        };
+        it('a message whose text uploads sum to exactly the threshold rides inline', async () => {
+          const [a, b] = exactly(20_000);
+          const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
+          expect(taskArg.find(bl => bl.text?.includes('[File: a.csv]'))!.text).toContain(a);
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+        it('one character past the threshold moves both uploads to the files area', async () => {
+          const [a, b] = exactly(20_001);
+          const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
+          expect(taskArg.find(bl => bl.text?.includes('[File: a.csv]'))!.text).toContain('(20001 chars in all)');
+          expect(taskArg.find(bl => bl.text?.includes('[File: b.csv]'))!.text).toContain('(20001 chars in all)');
+        });
+
+        it('each text upload keeps its place between images', async () => {
+          const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+          const alt = list(1_100, 'A');
+          const neu = list(1_100, 'N');
+          mockSessionRun.mockResolvedValueOnce('ok');
+          const res = await jsonFetch('/api/sessions/test/run', {
+            method: 'POST',
+            body: JSON.stringify({
+              task: 'compare the lists',
+              files: [
+                { name: 'eins.png', type: 'image/png', data: png },
+                { name: 'alt.csv', type: 'text/csv', data: Buffer.from(alt).toString('base64') },
+                { name: 'zwei.png', type: 'image/png', data: png },
+                { name: 'neu.csv', type: 'text/csv', data: Buffer.from(neu).toString('base64') },
+              ],
+            }),
+          });
+          expect(res.status).toBe(200);
+          const taskArg = mockSessionRun.mock.calls.at(-1)?.[0] as Array<{ type: string; text?: string }>;
+          const label = (b: { type: string; text?: string }): string => b.type === 'image' ? 'image'
+            : b.text?.match(/\[(?:File|Image): ([\w.]+)\]/)?.[1] ?? (b.text?.includes('compare the lists') ? 'task' : '?');
+          expect(taskArg.map(label)).toEqual(['image', 'eins.png', 'alt.csv', 'image', 'zwei.png', 'neu.csv', 'task']);
+          expect(taskArg[2]!.text).toContain('files area');
+          expect(taskArg[5]!.text).toContain('files area');
+        });
+
+        it('past ten text uploads the shared budget moves none of them, so many small files are not as many writes', async () => {
+          const files = Array.from({ length: 11 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
+          expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
+          const taskArg = await runWith(files);
+          for (const f of files) expect(taskArg.find(b => b.text?.includes(`[File: ${f.name}]`))!.text).toContain(f.text);
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+
+        it('a message refused because an erasure runs writes nothing into the files area', async () => {
+          const flag = api as unknown as { erasureInProgress: boolean };
+          flag.erasureInProgress = true;
+          try {
+            const res = await jsonFetch('/api/sessions/test/run', {
+              method: 'POST',
+              body: JSON.stringify({
+                task: 'compare the lists',
+                files: [
+                  { name: 'alt.csv', type: 'text/csv', data: Buffer.from(list(1_100, 'A')).toString('base64') },
+                  { name: 'neu.csv', type: 'text/csv', data: Buffer.from(list(1_100, 'N')).toString('base64') },
+                ],
+              }),
+            });
+            expect(res.status).toBe(409);
+          } finally {
+            flag.erasureInProgress = false;
+          }
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+
         it('a file-area write that fails keeps each upload inline instead of losing it', async () => {
           const asFile = join(tmpArea, 'not-a-dir');
           writeFileSync(asFile, '');

@@ -6305,6 +6305,10 @@ export class LynoxHTTPApi {
       // Build multimodal content if files are attached
       const files = Array.isArray(b?.['files']) ? b['files'] as { name: string; type: string; data: string }[] : [];
       let task: string | unknown[];
+      // Fills the text-upload slots of `task` (see `pendingText`). Run only after the refusal
+      // checks below: it may write into the files area, and a refused message must leave
+      // nothing there.
+      let resolveTextUploads: (() => void) | null = null;
       if (files.length > 0) {
         const content: unknown[] = [];
         // 5 MB base64-payload cap (not decoded bytes), applied to every provider
@@ -6315,9 +6319,14 @@ export class LynoxHTTPApi {
         const MAX_IMAGE_B64_BYTES = CHAT_IMAGE_B64_MAX;
         const MAX_FILE_B64_BYTES = CHAT_FILE_B64_MAX;
         const MAX_TEXT_FILE_DECODED_CHARS = 200_000;
-        // Above this the upload becomes a real file in the tenant's file area
-        // instead of message content.
+        // Above this the text uploads of a message become real files in the tenant's file
+        // area instead of message content: one upload past it alone, or all of them when
+        // together they pass it (see `pendingText`).
         const INLINE_FILE_MAX_CHARS = 20_000;
+        // How many text uploads of one message may be moved to the files area for the shared
+        // budget alone. Past it they ride inline as before, so a message of many tiny files
+        // cannot turn into as many writes. An upload past the threshold on its own still goes.
+        const BUDGET_AREA_MAX_UPLOADS = 10;
         const INLINE_FILE_PREVIEW_CHARS = 2_000;
         // A capped upload says so in its FIRST line. The cap's own marker sits at the end of
         // the text, and an agent that works from the preview, or reads a file only as far as
@@ -6332,7 +6341,7 @@ export class LynoxHTTPApi {
         // or an unsupported format that we should reject before forwarding.
         const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
         // Whether a text upload rides inline or lands in the files area is decided AFTER the
-        // loop, over all text uploads of the message together. Decided per file, two lists of
+        // loop, once the message is accepted, over all text uploads of the message together. Decided per file, two lists of
         // ~15k chars each both rode inline (~30k in the message), and to compare them with a
         // tool the model had to retype both into tool inputs. A retyped copy dropped a line,
         // and the answer reported a present article as removed. Each text upload leaves a slot
@@ -6401,7 +6410,7 @@ export class LynoxHTTPApi {
                 // get — before it is framed to the model AND persisted+recalled.
                 const safeBody = stripUntrustedSeparators(extracted.text);
                 // Same file-area rule as decoded text files below: an extracted
-                // document body past the inline threshold becomes a real file
+                // document body can become a real file, decided after the loop
                 // (the knowledge-layer ingest below still runs — recall is not
                 // affected by how the model receives the text).
                 const docCut = extracted.truncated ? cutNote(MAX_EXTRACTED_CHARS, extracted.omittedChars) : null;
@@ -6547,14 +6556,17 @@ export class LynoxHTTPApi {
         // back to inline for that upload rather than losing it — the old behavior is the
         // fallback, not the void.
         const textTotal = pendingText.reduce((sum, p) => sum + p.chars, 0);
-        for (const p of pendingText) {
-          const why = p.chars > INLINE_FILE_MAX_CHARS
-            ? 'too large to inline into the message'
-            : textTotal > INLINE_FILE_MAX_CHARS
-              ? `too large to inline together with the other uploads of this message (${String(textTotal)} chars in all)`
-              : null;
-          content[p.slot] = (why !== null ? p.toArea(why) : null) ?? p.inline();
-        }
+        const overBudget = textTotal > INLINE_FILE_MAX_CHARS && pendingText.length <= BUDGET_AREA_MAX_UPLOADS;
+        resolveTextUploads = () => {
+          for (const p of pendingText) {
+            const why = p.chars > INLINE_FILE_MAX_CHARS
+              ? 'too large to inline into the message'
+              : overBudget
+                ? `too large to inline together with the other uploads of this message (${String(textTotal)} chars in all)`
+                : null;
+            content[p.slot] = (why !== null ? p.toArea(why) : null) ?? p.inline();
+          }
+        };
         content.push({ type: 'text', text: composedTask });
         task = content;
       } else {
@@ -6581,6 +6593,9 @@ export class LynoxHTTPApi {
         errorResponse(res, 410, ERASED_DURING_REQUEST);
         return;
       }
+      // After the refusals, and with no await between them and here: a refused message
+      // writes nothing into the files area, and an erasure cannot end in between.
+      resolveTextUploads?.();
       // A document archived with this turn spends in the turn's run group: the archive is
       // started here, before the run, and its chunks can still be reporting after the run has
       // ended, so the group is chosen now and handed to the run. Only when there is something to
