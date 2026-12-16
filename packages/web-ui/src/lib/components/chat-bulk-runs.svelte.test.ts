@@ -251,7 +251,7 @@ describe('the notice above every button that writes the values into the store', 
 		return { notice, button: button! };
 	};
 
-	it('stands above writing on past the probe, tied to its button, and only where the values can come from shop data', async () => {
+	it('stands above writing on past the probe, tied to its button, and only where the run has a reason for it', async () => {
 		const probe = { phase: 'writing', haltKey: 'probeRequired', haltReason: 'x', applied: 1, probe: { key: 'gid://shopify/Product/1', fields: ['title'] } } as Partial<BulkRunDetailData>;
 		detail = makeRun({ ...probe, plannedFromShopChat: true });
 		await renderDetail();

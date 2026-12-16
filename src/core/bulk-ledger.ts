@@ -1205,7 +1205,7 @@ interface RunRow {
   list_last_id: number;
   cost_usd: number; cost_cap_usd: number | null;
   judge_rule: string | null; judge_rule_hash: string | null; judge_started_at: string | null;
-  start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null;
+  start_domains: string | null; planner_grants: string | null; planner_untrusted: number | null; planning_thread_id: string | null;
   /** When the run's contents were emptied (v91); NULL: never. */
   purged_at: string | null;
   /** The form its list read, kept once `list_source` is emptied (v91). */
@@ -5888,7 +5888,7 @@ export class BulkLedger {
           if (!idle(root)) return;
           const family = (db.prepare(FAMILY_SQL).all(root) as { id: string }[]).map((r) => r.id);
           db.prepare(
-            `UPDATE bulk_runs SET principal = ?, mandate_id = NULL, created_by = NULL WHERE id IN (${family.map(() => '?').join(',')})
+            `UPDATE bulk_runs SET principal = ?, mandate_id = NULL, created_by = NULL, planning_thread_id = NULL WHERE id IN (${family.map(() => '?').join(',')})
                AND purged_at IS NOT NULL AND substr(principal, 1, ?) = ?`,
           ).run(BULK_PLANNER_CLEARED, ...family, MANDATE_TAG_PREFIX.length, MANDATE_TAG_PREFIX);
         }).immediate();

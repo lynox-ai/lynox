@@ -6,7 +6,8 @@ import type { Containment } from './containment.js';
  *
  * The server writes the row once, when the planner's first run names that chat and its checks pass
  * (the chat is contained, the person may read it, the planner is new). A bulk run planned in the
- * planner (`bulk_runs.created_by`) is shown in that chat through this row; no id the client or the
+ * planner (`bulk_runs.created_by`, or `planning_thread_id` for a sub-agent's or a workflow step's run)
+ * is shown in that chat through this row; no id the client or the
  * model sends afterwards changes it (the table refuses an update, and a second write is ignored).
  */
 export function recordPlannerOrigin(db: EngineDb, plannerThreadId: string, originThreadId: string, now: Date = new Date()): boolean {
