@@ -736,6 +736,18 @@ export function containRunFromRun(db: Database.Database, sourceRunId: string, ru
   for (const c of storeConnectionsOf(db, null, 'bulk_run', sourceRunId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
+/**
+ * Contain a new bulk run for every connection of the stamps on what it reads: its source
+ * collection, its target collection and the artifact its rule comes from, each with the host its
+ * stamp holds. The caller reads those stamps after the rows and the rule, and refuses the plan when
+ * one cannot be read; an empty set (all clean) contains nothing. Same transaction rule as
+ * {@link containRunFromThread}: the run is contained by its planning thread and by its sources
+ * together, and the target lock judges the whole set.
+ */
+export function containRunFromSource(db: Database.Database, runId: string, stamp: Stamp): void {
+  for (const c of stamp) insertContained(db, 'bulk_run', runId, c, c.host);
+}
+
 /** Why a contained bulk run may not write: see {@link runTargetLock}. */
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
@@ -999,8 +1011,8 @@ export function containedCallAllowed(name: string, input: unknown): boolean {
  * Why a contained chat's call is refused: `contained_call` for a call outside
  * {@link CONTAINED_TOOLS} (or a request to a host that is not a store's), `contained_write` for a
  * write to a store, `contained_plan` for planning a bulk run. It travels with the refusal to the
- * chat's own view (`tool_result.contained`), which offers to plan the change in a new chat for the
- * last two, and keys on this, never on the text.
+ * chat's own view (`tool_result.contained`), which offers a new chat under each of them and keys
+ * on this, never on the text.
  */
 export type ContainedRefusalReason = 'contained_call' | 'contained_write' | 'contained_plan';
 
@@ -1087,9 +1099,10 @@ export const CONTAINED_CALL_REFUSAL =
 /**
  * The answer a contained chat gets for a request to another service, such as a keyword lookup
  * after the store was read. It names the way on (a new chat, through the button the chat's view
- * shows in its bar), and the user as the one who opens it. No place: over the API there is no
- * button. A wording that said the request "runs in a new chat" made a model promise to open
- * that chat itself (tests/online/contained-way-out-eval.test.ts, case d).
+ * shows in its bar and under this answer), and the user as the one who opens it. No place: after
+ * a reload it may stand only in the bar, and over the API there is none. A wording that said the
+ * request "runs in a new chat" made a model promise to open that chat itself
+ * (tests/online/contained-way-out-eval.test.ts, case d).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL =
   'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
@@ -1098,7 +1111,7 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL =
 /**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only
  * reads. It names the way (a new chat) and the button the chat's view shows for it, without a
- * place: after a reload the button stands only in the bar, and over the API there is none. The
+ * place: after a reload it may stand only in the bar, and over the API there is none. The
  * user is the one who opens it: in a passive wording a model offered to open or plan it itself.
  */
 const CONTAINED_WRITE_HEAD =
@@ -1128,6 +1141,7 @@ const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contain
 const REFUSED_WRITE: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
 const REFUSED_PLAN: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_REFUSAL });
 // On a model that may not plan a bulk run (`bulk-plan-model-lock.ts`) the way on names the model
-// switch instead of a run planned in a new chat; the reason, and so the chat view's button, stays.
+// switch first and the new chat after it, since the switch does not end containment; the reason,
+// and so the chat view's button, stays.
 const REFUSED_WRITE_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', true) });
 const REFUSED_PLAN_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', true) });

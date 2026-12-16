@@ -35,11 +35,11 @@ let ledger: BulkLedger;
 let artifacts: ArtifactStore;
 let data: DataStore;
 
-function agent(principal: RequestPrincipal = OWNER_PRINCIPAL, store: Pick<ArtifactStore, 'get'> | null = artifacts): IAgent {
+function agent(principal: RequestPrincipal = OWNER_PRINCIPAL, store: Pick<ArtifactStore, 'get' | 'stampOf'> | null = artifacts): IAgent {
   return { toolContext: { bulkLedger: ledger, artifactStore: store, dataStore: data }, currentThreadId: 'thread-1', principal } as unknown as IAgent;
 }
 
-const plan = (judge: Record<string, unknown>, principal?: RequestPrincipal, store?: Pick<ArtifactStore, 'get'> | null): Promise<string> => bulkPlanAnswer({
+const plan = (judge: Record<string, unknown>, principal?: RequestPrincipal, store?: Pick<ArtifactStore, 'get' | 'stampOf'> | null): Promise<string> => bulkPlanAnswer({
   target_system: 'http', target_host: 'shop.example.com',
   source_list: { path: '/wp-json/wc/v3/products' },
   judge: { schema: { description: { type: 'string', maxLength: 2000 } }, ...judge },
@@ -142,7 +142,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
 
   it('keeps no title for an artifact without one, and at most 200 characters of a long one', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
-    const titled = (title: unknown): Pick<ArtifactStore, 'get'> => ({ get: (id: string) => ({ ...artifacts.get(saved.id, { kind: 'owner' })!, id, title: title as string }) });
+    const titled = (title: unknown): Pick<ArtifactStore, 'get' | 'stampOf'> => ({ get: (id: string) => ({ ...artifacts.get(saved.id, { kind: 'owner' })!, id, title: title as string }), stampOf: (id: string) => artifacts.stampOf(id) });
     for (const none of ['', undefined]) {
       const stored = ledger.getJudgeRuleForOwner(runId(await plan({ rule_artifact: saved.id }, OWNER_PRINCIPAL, titled(none))))!;
       expect(stored.source).toEqual({ artifact: saved.id, version: saved.version, sha256: sha(RULE_TEXT) });
@@ -176,7 +176,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
   it('under an access the rule is typed: an artifact\'s content is not read for a mandate, and nothing is planned', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: RULE_TEXT, type: 'markdown' }, { kind: 'owner' });
     const reads: string[] = [];
-    const watched = { get: (id: string) => { reads.push(id); return artifacts.get(id, { kind: 'owner' }); } };
+    const watched = { get: (id: string) => { reads.push(id); return artifacts.get(id, { kind: 'owner' }); }, stampOf: (id: string) => artifacts.stampOf(id) };
     expect(await plan({ rule_artifact: saved.id }, MANDATE, watched)).toContain('judge.rule_artifact is for the owner: under an access, type the rule as judge.rule.');
     expect(reads).toEqual([]);
     expect(ledger.listRuns(10)).toHaveLength(0);
@@ -197,7 +197,7 @@ describe('bulk_plan takes a judge rule from a saved artifact', () => {
     expect(await plan({ rule_artifact: empty.id })).toContain(`Artifact ${empty.id} is empty; a rule needs text.`);
     const hidden = artifacts.save({ title: 'Versteckt', content: 'R1\u200Bsachlich', type: 'text' }, { kind: 'owner' });
     expect(await plan({ rule_artifact: hidden.id })).toContain(`Artifact ${hidden.id} holds a character a reader does not see`);
-    const lost = { get: (id: string) => ({ ...artifacts.get(empty.id, { kind: 'owner' })!, id, content: 'R1', lostOnSave: true as const }) };
+    const lost = { get: (id: string) => ({ ...artifacts.get(empty.id, { kind: 'owner' })!, id, content: 'R1', lostOnSave: true as const }), stampOf: (id: string) => artifacts.stampOf(id) };
     expect(await plan({ rule_artifact: 'a1b2c3d4' }, OWNER_PRINCIPAL, lost)).toContain('Artifact a1b2c3d4 lost its document on a save');
     expect(await plan({ rule_artifact: 'a1b2c3d4' }, OWNER_PRINCIPAL, null)).toContain('Saved artifacts are not available on this instance: type the rule as judge.rule.');
     expect(ledger.listRuns(10)).toHaveLength(0);

@@ -2819,6 +2819,7 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup',
 	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
 	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
+	translation_source_too_long: 'translation_source_too_long', translation_context_too_long: 'translation_context_too_long',
 };
 /** The rule a model's answer broke, as the engine keeps it with `verdict_invalid`. */
 export interface BulkRefusalDetail {

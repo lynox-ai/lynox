@@ -44,8 +44,8 @@ const PLAN_WAY: Readonly<Record<PlanWaySource, { readonly open: string; readonly
 - The user names one product, or a few (up to 5), to change by its title, for example to try lynox on one product first: do not read the store. Plan the bulk run with source_list.filters.title set to each product's whole title as the user wrote it, and say "I plan a run for just this product. Its preview shows the current and the new text before anything is written; if the store has no product with this title, the preview says so."
 - The user asks to change other products (titles, descriptions, SEO fields, or the products' own metafields): before your first read of the store, say "For this I read your store first. After that this chat can only read; you then plan the change in a new chat with one click." Not when the user only wants to read or understand something.`, locked: '' },
   'origin-context': { open: "If the user wants to change the store, plan it as a bulk run (bulk_plan), which reads the store itself and shows a preview. ", locked: '' },
-  'write-refusal': { open: "Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with \"Plan in a new chat\" (you cannot open it for them); there it runs as a bulk run that reads the store itself and shows a preview before anything is written.", locked: `Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}.` },
-  'plan-refusal': { open: "Tell the user in one sentence that this chat only reads now, and that they plan the run in a new chat, which they open themselves with \"Plan in a new chat\" (you cannot open it for them); there the run reads the store itself and shows a preview before anything is written.", locked: `Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}.` },
+  'write-refusal': { open: "Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with \"Plan in a new chat\" (you cannot open it for them); there it runs as a bulk run that reads the store itself and shows a preview before anything is written.", locked: `Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}, and that they then plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).` },
+  'plan-refusal': { open: "Tell the user in one sentence that this chat only reads now, and that they plan the run in a new chat, which they open themselves with \"Plan in a new chat\" (you cannot open it for them); there the run reads the store itself and shows a preview before anything is written.", locked: `Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}, and that they then plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).` },
   'request-limit': { open: 'for many changes of the same kind they can plan a bulk run, which they approve before it writes; for the rest of the work they can start a new chat.', locked: 'they can start a new chat for the rest of the work.' },
 };
 
@@ -55,9 +55,10 @@ export const PLAN_WAY_SOURCES: readonly PlanWaySource[] = Object.keys(PLAN_WAY) 
 /**
  * The one place a model-facing text gets the way to a change through a bulk run planned in a new
  * chat. Each source that names that way takes its sentence from here, so a turn whose model may
- * not plan one (`bulkPlanLocked`) is told no such way by any of them: not in the system
- * prompt, not in a chat's loaded context, not in a tool's refusal. Where the user needs a reason
- * (a refused write or plan), the locked form names the model switch instead.
+ * not plan one (`bulkPlanLocked`) is told no such way by any of them before a model switch: not
+ * in the system prompt, not in a chat's loaded context, not in a tool's refusal. Where the user
+ * needs a reason (a refused write or plan), the locked form names the model switch first; in a
+ * contained chat it then names the new chat, which the switch does not make unnecessary.
  */
 export function planWayFor(source: PlanWaySource, locked: boolean): string {
   const way = PLAN_WAY[source];

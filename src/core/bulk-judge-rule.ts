@@ -190,10 +190,31 @@ export const SHOPIFY_CONTEXT_FIELDS: readonly string[] = Object.freeze([
   'title', 'descriptionHtml', 'seo_title', 'seo_description', 'productType', 'vendor', 'tags',
 ]);
 
+/** The context a translation run reads, and the only one it may: the text the target translates
+ *  (`source`, as the store holds it in its primary locale) and the language to translate it into
+ *  (`language`, a name from {@link TRANSLATION_LANGUAGES}, never the store's or the plan's text). */
+export const TRANSLATION_CONTEXT_FIELDS: readonly string[] = Object.freeze(['source', 'language']);
+
+/** The languages a translation run writes, by the locale code the store names them with. A code
+ *  not in it has no language: a target in it is not sent to a model. */
+export const TRANSLATION_LANGUAGES: Readonly<Record<string, string>> = Object.freeze({ fr: 'French', it: 'Italian' });
+
+/** The language a translation into `locale` is written in, or null for a locale outside {@link TRANSLATION_LANGUAGES}. */
+export function translationLanguageOf(locale: string): string | null {
+  return Object.hasOwn(TRANSLATION_LANGUAGES, locale) ? TRANSLATION_LANGUAGES[locale]! : null;
+}
+
+/** Whether a judge on a list of this form translates: it reads {@link TRANSLATION_CONTEXT_FIELDS}
+ *  as its context, all of it, and writes nothing literal. */
+export function judgesTranslationOfListForm(form: unknown): boolean {
+  return form === 'shopify_translation';
+}
+
 /** The names a context may take on a list of this form, or undefined where the form does not
  *  bound them (a list that is not a store's: its elements' fields are the API's). A store form
  *  that takes no judge yet takes no context either. */
 export function contextFieldsOfListForm(form: unknown): readonly string[] | undefined {
+  if (judgesTranslationOfListForm(form)) return TRANSLATION_CONTEXT_FIELDS;
   // A filtered product list (`shopify_filtered`) reads its products with the same document.
   // A metafield list reads its products' texts beside their metafields (`SHOPIFY_METAFIELD_READ_DOCUMENTS`).
   if (form === 'shopify' || form === 'shopify_filtered' || form === 'shopify_metafields') return SHOPIFY_CONTEXT_FIELDS;
@@ -335,7 +356,7 @@ function normalizeContext(
  */
 export function normalizeJudgeRule(
   input: unknown,
-  opts: { idField?: string | undefined; contextFields?: readonly string[] | undefined; htmlFields?: readonly string[] | undefined; source?: JudgeRuleSource | undefined; metafields?: boolean | undefined } = {},
+  opts: { idField?: string | undefined; contextFields?: readonly string[] | undefined; htmlFields?: readonly string[] | undefined; source?: JudgeRuleSource | undefined; metafields?: boolean | undefined; translation?: boolean | undefined } = {},
 ): JudgeRule {
   if (!isPlainObject(input)) throw new BulkSourceError('judge must be an object with rule and schema.');
   const rule = input['rule'];
@@ -405,11 +426,28 @@ export function normalizeJudgeRule(
   const context = normalizeContext(input['context'], names, opts.idField, opts.contextFields);
   const literal = normalizeLiteral(input['literal'], properties, context, opts.htmlFields ?? []);
   if (opts.metafields === true) refuseMetafieldRule(names, context, literal);
+  if (opts.translation === true) refuseTranslationRule(context, literal);
   // Left out, never `undefined`: `canonicalJson` writes an undefined key as null, and the rule's
   // hash would change for every rule planned without a context.
   // The source only as the caller read it (`judgeRuleFromArtifact`), never from the input: a
   // planner that wrote one itself would claim a text it typed came from a saved artifact.
   return { rule, schema, tier, verdict: 'envelope2', ...(context !== undefined ? { context } : {}), ...(literal !== undefined ? { literal } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}) };
+}
+
+/**
+ * What a judge on a translation run holds to beyond any rule: it reads the whole of
+ * {@link TRANSLATION_CONTEXT_FIELDS}, in that order, so the text it translates and the language
+ * are always in front of it, and it writes nothing literal — a translation is never found word
+ * for word in the context.
+ */
+function refuseTranslationRule(context: readonly string[] | undefined, literal: readonly string[] | undefined): void {
+  const want = TRANSLATION_CONTEXT_FIELDS;
+  if (context === undefined || context.length !== want.length || context.some((c, i) => c !== want[i])) {
+    throw new BulkSourceError(`judge.context must be exactly ${JSON.stringify(want)} on form shopify_translation: the judge translates the source into the language.`);
+  }
+  if (literal !== undefined) {
+    throw new BulkSourceError('judge.literal is not taken on form shopify_translation: a translation is not found word for word in the context.');
+  }
 }
 
 /**

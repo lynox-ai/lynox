@@ -463,6 +463,8 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-judge-rule.ts | if (form === \'shopify_media\') return [];',
     // Whether a judge on this form decides metafields: only the metafield form's does.
     'core/bulk-judge-rule.ts | return form === \'shopify_metafields\';',
+    // Whether a judge on this form translates: only the translation form's does, and it reads a fixed context.
+    'core/bulk-judge-rule.ts | return form === \'shopify_translation\';',
     'core/bulk-ledger.ts | if (form === \'shopify_product\' || (form === null && this.isS',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
@@ -512,6 +514,11 @@ describe('where the stored Shopify list form is read', () => {
     // parseShopifyMetafieldListSource: the planner's metafield form and the form it is stored under.
     'core/bulk-list.ts | if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopi',
     'core/bulk-list.ts | return { form: SHOPIFY_METAFIELDS_LIST_FORM, path: \'\', filte',
+    // parseShopifyTranslationListSource: the planner's translation form and the form it is stored under.
+    'core/bulk-list.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM) return parseShop',
+    'core/bulk-list.ts | return { form: SHOPIFY_TRANSLATION_LIST_FORM, path: \'\', filt',
+    // A translation judge decides text only: the planner's form, before its list is parsed.
+    'tools/builtin/bulk.ts | const translates = raw[\'form\'] === SHOPIFY_TRANSLATION_LIST_',
     // The translation check names the product form for the SEO fields of a key; it reads no stored form.
     'core/bulk-translation-checks.ts | const seo = checkSeoText(\'shopify\', SEO_FIELD_OF[key], targe',
   ];
@@ -523,6 +530,8 @@ describe('where the stored Shopify list form is read', () => {
     'core/webhook-verifiers.ts | return profile.auth?.type === \'oauth2\' && profile.auth.oauth',
     // The shop report checks the connection's OAuth preset, not a list form.
     'core/shopify-shop-report.ts | if (profile.auth?.oauth?.preset_id !== \'shopify\') return nul',
+    // The owner's read of a store's GraphQL API needs a store connected through the Shopify provider.
+    'tools/builtin/http.ts | && presetOnHost.some((p) => p.auth?.oauth?.preset_id === \'sh',
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
