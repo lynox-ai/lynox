@@ -166,7 +166,7 @@ describe('a run is contained for the stamps on what it reads', () => {
     const clean = runIdOf(await list());
     expect(runConnections(clean)).toEqual([]);
     // The rule is read from the clean index; its stamp, as a reader of stamped artifacts would give it.
-    const stamped = { get: (id: string) => artifacts.get(id), stampOf: () => normalizeStamp([{ ...X, host: 'shop.example.com' }]) };
+    const stamped = { get: (id: string, reader: StampAccess) => artifacts.get(id, reader), stampOf: () => normalizeStamp([{ ...X, host: 'shop.example.com' }]) };
     const runId = runIdOf(await list(stamped));
     expect(runConnections(runId)).toEqual(['shop-x@shop.example.com']);
     expect(runTargetLock(engineDb.getDb(), runId, 'http:shop.example.com')).toEqual({ kind: 'held', host: 'shop.example.com' });
@@ -186,7 +186,7 @@ describe('every planning path reads the stamps of what it reads', () => {
     if (writer.kind === 'chat') expect(data.stampOf(name)).not.toBeNull();
   };
   const stampedRule = (host: string): Pick<ArtifactStore, 'get' | 'stampOf'> =>
-    ({ get: (id: string) => artifacts.get(id), stampOf: () => normalizeStamp([{ ...X, host }]) });
+    ({ get: (id: string, reader: StampAccess) => artifacts.get(id, reader), stampOf: () => normalizeStamp([{ ...X, host }]) });
 
   it('a stamped source table contains a workspace run, which the lock refuses; control: a clean table plans it', async () => {
     stage('staged', chat('shop-chat'));
@@ -267,7 +267,7 @@ describe('no run when a stamp cannot be read or its connection is being erased',
 
   it('a rule artifact whose stamp cannot be read, for an http list, plans no run', async () => {
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
-    const unreadable = { get: (id: string) => artifacts.get(id), stampOf: () => 'unreadable' as const };
+    const unreadable = { get: (id: string, reader: StampAccess) => artifacts.get(id, reader), stampOf: () => 'unreadable' as const };
     const out = await plan({
       target_system: 'http', target_host: 'shop.example.com', source_list: { path: '/wp-json/wc/v3/products' },
       judge: { rule_artifact: saved.id, schema: { description: { type: 'string', maxLength: 2000 } } },
@@ -279,7 +279,7 @@ describe('no run when a stamp cannot be read or its connection is being erased',
   it('a rule artifact whose stamp cannot be read, for a list in a Shopify form, plans no run, and the refusal stands without the form\'s rules', async () => {
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
-    const unreadable = { get: (id: string) => artifacts.get(id), stampOf: () => 'unreadable' as const };
+    const unreadable = { get: (id: string, reader: StampAccess) => artifacts.get(id, reader), stampOf: () => 'unreadable' as const };
     const input = { target_system: 'http', target_host: ACME, source_list: { form: 'shopify' }, judge: { rule_artifact: saved.id, schema: { seo_title: { type: 'string', maxLength: 70 } } } };
     // Control: a refusal of the form itself carries its rules.
     expect(await plan({ ...input, write_method: 'POST' }, { artifacts: unreadable })).toContain('Form shopify plans the products of target_host');
@@ -308,7 +308,7 @@ describe('no run when a stamp cannot be read or its connection is being erased',
     // planner's own check is the second wall behind that.
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
     const saved = artifacts.save({ title: 'Regeln', content: 'Write it plainly.', type: 'markdown' }, { kind: 'owner' });
-    const stamped = { get: (id: string) => artifacts.get(id), stampOf: () => normalizeStamp([{ ...X, host: ACME }]) };
+    const stamped = { get: (id: string, reader: StampAccess) => artifacts.get(id, reader), stampOf: () => normalizeStamp([{ ...X, host: ACME }]) };
     const input = { target_system: 'http', target_host: ACME, source_list: { form: 'shopify' }, judge: { rule_artifact: saved.id, schema: { seo_title: { type: 'string', maxLength: 70 } } } };
     markErasure(X);
     // Control: a refusal of the form itself carries its rules.
