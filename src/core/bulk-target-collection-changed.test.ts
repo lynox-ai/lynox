@@ -103,6 +103,19 @@ const haltOf = (runId: string): string | null => ledger.getRunForApply(runId)!.h
 const prices = (): unknown[] => store.queryRecords({ collection: 'products', limit: 10, reader: { kind: 'owner' } }).rows.map((r) => r['price']).sort();
 
 describe('a data-store run halts on a table it may not write to', () => {
+  it('keeps the table\'s id and the chat it was planned for apart, each in its own column', () => {
+    // A run a sub-agent planned: no chat of its own, only the one it ran for.
+    const runId = ledger.recordDryRun({
+      createdBy: undefined, planningThread: 'planner-chat', principal: OWNER_PRINCIPAL,
+      targetSystem: 'data_store', scope: 'products', targetCollection: 'products', targetCollectionId: 'collection-7',
+      targets: [{ key: 'k1', before: { absent: false, value: 'a' }, after: 'b' }],
+    }).id;
+    const row = engineDb.getDb().prepare('SELECT created_by, target_collection, target_collection_id, planning_thread_id FROM bulk_runs WHERE id = ?').get(runId);
+    expect(row).toEqual({ created_by: null, target_collection: 'products', target_collection_id: 'collection-7', planning_thread_id: 'planner-chat' });
+    expect(ledger.getRunForApply(runId)!.targetCollectionId).toBe('collection-7');
+    expect(ledger.plannedIn(runId)).toBe('planner-chat');
+  });
+
   it('the plan keeps the table\'s id, and an undo keeps its source\'s', async () => {
     seed();
     const runId = await planned();
