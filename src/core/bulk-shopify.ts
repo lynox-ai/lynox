@@ -134,8 +134,9 @@ export function translationWriteAccess(grant: unknown): ShopifyTranslationWriteA
 /**
  * The fields of an apply that its connection does not cover yet, sorted; empty when it covers them
  * all. A connection covers every field once it was confirmed under the current customer text
- * ({@link SHOPIFY_CONSENT_VERSION}, recorded by the connect callback as `consent_version`). Under
- * any other version, or none recorded — a grant from before it was recorded, or no grant, or a
+ * ({@link SHOPIFY_CONSENT_VERSION}, recorded by the connect callback as `consent_version`), or
+ * under the wider text that also names translations ({@link SHOPIFY_TRANSLATION_CONSENT_VERSIONS}).
+ * Under any other version, or none recorded — a grant from before it was recorded, or no grant, or a
  * record that is no string — only {@link SHOPIFY_FIELDS_BEFORE_CONSENT_TEXT} on the product form,
  * and nothing on the image form. Every field an after-state names counts, whether or not its value
  * differs: the write sends it.
@@ -146,6 +147,9 @@ export function shopifyConsentBlock(
 ): string[] {
   const recorded: unknown = isPlainObject(grant) ? grant['consent_version'] : undefined;
   if (recorded === SHOPIFY_CONSENT_VERSION) return [];
+  // The wider text says everything the product text says, plus translations (held sentence by
+  // sentence in oauth-presets-shopify.test.ts), so a consent to it is one to that too.
+  if (typeof recorded === 'string' && SHOPIFY_TRANSLATION_CONSENT_VERSIONS.includes(recorded)) return [];
   const allowed = new Set(apply.form === 'shopify_product' ? SHOPIFY_FIELDS_BEFORE_CONSENT_TEXT : []);
   const fields = new Set<string>();
   for (const w of apply.writes) for (const f of Object.keys(w.after)) if (!allowed.has(f)) fields.add(f);

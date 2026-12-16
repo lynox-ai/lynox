@@ -3,13 +3,14 @@
  * (measured against a dev store 2026-12-15): the product list, the store's locales, then each product read once per
  * text the run writes, in the run's locale — under the run's stored contract, the in-memory copies
  * that grant each exact body, and the real client. Its apply and undo then write only where a
- * confirmed customer text covers translations: none in the engine yet, so the tests that write
- * name one in its list themselves.
+ * confirmed customer text covers translations. The tests that write name the version in its list
+ * themselves, so a run's writes do not hang on that text's wording; the real version is held in
+ * shopify-translation-form.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// The customer texts that cover writing translations: none in the engine until one is written
-// (P4). Here a test may name one, to drive a run's writes against the store as documented.
+// The customer texts that cover writing translations. Here a test names its own, to drive a
+// run's writes against the store as documented whatever the engine's text says.
 const consent = vi.hoisted(() => ({ versions: [] as string[] }));
 vi.mock('./oauth-presets.js', async (original) => ({
   ...await original<typeof import('./oauth-presets.js')>(),

@@ -1,7 +1,7 @@
 /**
- * A Shopify translation run in the ledger, before translations may be written: whatever its
- * connection's app granted, and under the customer text confirmed today, its apply halts before
- * a writer is built, so nothing is sent.
+ * A Shopify translation run in the ledger whose connection may not write translations: whatever
+ * its app granted, under a confirmed customer text that does not name translations its apply
+ * halts before a writer is built, so nothing is sent.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
@@ -88,7 +88,7 @@ describe('a translation run in the ledger', () => {
     expect(ledger.shopifyApplyOf(id)).toMatchObject({ reads: [expect.any(String), expect.any(String)], writes: [] });
   });
 
-  it('halts before a writer is built, with every scope granted and the current text confirmed', async () => {
+  it('halts before a writer is built, with every scope granted and the product text confirmed', async () => {
     const id = approved();
     const writerFor = vi.fn(() => null);
     const out = await runBulkEffect(id, 'bulk_apply', {

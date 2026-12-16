@@ -54,6 +54,31 @@ vi.mock('../../core/oauth-presets.js', async (importOriginal) => {
     requiredScopes: [],
     allowedScopes: [],
   }, {
+    // A provider whose two customer texts each name one write scope: a link asking for both has
+    // no page that shows them all, so the connect route would refuse it.
+    id: 'split-shop',
+    label: 'Split Shop',
+    host: { kind: 'template', param: 'shop', template: '{shop}.shops.example.com' },
+    apiHosts: [], authorizePath: '/admin/oauth/authorize',
+    tokenPath: '/admin/oauth/access_token',
+    params: [{ name: 'shop', pattern: /[a-z0-9][a-z0-9-]{0,59}/, describe: 'the shop name' }],
+    requiredScopes: [],
+    allowedScopes: ['read_orders', 'write_orders', 'write_files'],
+    consentNotice: { lang: 'de', writeScopes: ['write_orders'], paragraphs: ['Bestellungen.'] },
+    wideConsentNotices: [{ lang: 'de', writeScopes: ['write_files'], paragraphs: ['Dateien.'] }],
+  }, {
+    // A provider with only a wider customer text and no own one: no link may go to it, as no
+    // page is chosen for any of them.
+    id: 'wide-only-shop',
+    label: 'Wide Only Shop',
+    host: { kind: 'template', param: 'shop', template: '{shop}.shops.example.com' },
+    apiHosts: [], authorizePath: '/admin/oauth/authorize',
+    tokenPath: '/admin/oauth/access_token',
+    params: [{ name: 'shop', pattern: /[a-z0-9][a-z0-9-]{0,59}/, describe: 'the shop name' }],
+    requiredScopes: [],
+    allowedScopes: ['read_orders', 'write_files'],
+    wideConsentNotices: [{ lang: 'de', writeScopes: ['write_files'], paragraphs: ['Dateien.'] }],
+  }, {
     // Written wrongly on purpose: no leading slash, so the path would merge
     // into the authority. The operator cannot fix this one.
     id: 'broken-path',
@@ -159,6 +184,36 @@ function agentWith(store: ApiStore, secrets: Record<string, string> = { EXAMPLE_
 
 const connect = (agent: never, id = 'shop-api'): Promise<string> =>
   apiSetupTool.handler({ action: 'connect', id }, agent) as Promise<string>;
+
+// The route asks which customer text a link is shown before it goes; asked here as well, a link
+// whose write scopes no single text names is not handed out, and none of the others is held back.
+describe('connect hands out no link whose write scopes no single customer text names', () => {
+  const asking = (scope: string, preset = 'split-shop'): ApiStore => {
+    const store = new ApiStore();
+    const p = shopProfile();
+    store.register({ ...p, auth: { ...p.auth!, oauth: { ...p.auth!.oauth!, preset_id: preset, scope } } });
+    return store;
+  };
+
+  it('refuses both write scopes at once, as a defect in lynox', async () => {
+    const result = await connect(agentWith(asking('read_orders write_orders write_files')));
+    expect(result).toBe('Error: the built-in provider of profile "shop-api" has no customer text for every write scope the profile asks for, so the connect page would refuse this link. This is a defect in lynox, not in the profile.');
+  });
+
+  it('refuses every link to a provider with a wider text and no own one, as a defect in lynox', async () => {
+    for (const scope of ['write_files', 'read_orders']) {
+      expect(await connect(agentWith(asking(scope, 'wide-only-shop'))), scope).toBe('Error: the built-in provider of profile "shop-api" has no customer text for every write scope the profile asks for, so the connect page would refuse this link. This is a defect in lynox, not in the profile.');
+    }
+  });
+
+  it('hands out the link for each write scope on its own', async () => {
+    for (const scope of ['write_orders', 'write_files', 'read_orders']) {
+      const result = await connect(agentWith(asking(scope)));
+      expect(result, scope).not.toContain('has no customer text');
+      expect(result, scope).toContain('https://tenant.lynox.example/api/oauth/connect/shop-api');
+    }
+  });
+});
 
 // A profile can enter the store without passing a save, and the refusal for a
 // non-oauth2 profile names the type it found, in the engine's voice.
@@ -1590,7 +1645,7 @@ describe('connect and fetch_token in a locked turn send the model to no ask_secr
   // Word for word: the locked texts are U-185's (connect decided 08.11.); the owner's are today's.
   const expected: Record<string, readonly [owner: string, locked: string]> = {
     "1 · no ORIGIN, a profile of its own app": ["Error: this engine has no public address configured (ORIGIN), so there is nowhere to send the user back to. Set it, or collect the credentials with ask_secret and use action=fetch_token.", "Error: this engine has no public address configured (ORIGIN), so there is nowhere to send the user back to. Only the owner of this instance can set it or store the credentials: tell the user so, and use action=fetch_token once the credentials are stored."],
-    "2 · no built-in provider": ["Error: profile \"shop-api\" names no built-in provider, so there is no authorization page to send the user to. Known providers: broken-path, example-shop, lan-shop, vetted-shop. Set auth.oauth.preset_id with api_setup update, or keep using a credential the user pastes with ask_secret.", "Error: profile \"shop-api\" names no built-in provider, so there is no authorization page to send the user to. Known providers: broken-path, example-shop, lan-shop, vetted-shop. Set auth.oauth.preset_id with api_setup update, or use a key instead and tell the user that the owner of this instance has to store it."],
+    "2 · no built-in provider": ["Error: profile \"shop-api\" names no built-in provider, so there is no authorization page to send the user to. Known providers: broken-path, example-shop, lan-shop, split-shop, vetted-shop, wide-only-shop. Set auth.oauth.preset_id with api_setup update, or keep using a credential the user pastes with ask_secret.", "Error: profile \"shop-api\" names no built-in provider, so there is no authorization page to send the user to. Known providers: broken-path, example-shop, lan-shop, split-shop, vetted-shop, wide-only-shop. Set auth.oauth.preset_id with api_setup update, or use a key instead and tell the user that the owner of this instance has to store it."],
     "4 · the vault has no value": ["Error: profile \"shop-api\" cannot authorize yet — the vault has no value for EXAMPLE_SHOP_CLIENT_ID and EXAMPLE_SHOP_CLIENT_SECRET. \"EXAMPLE_SHOP_CLIENT_SECRET\" is the OAuth client secret of a built-in provider. The owner of this lynox instance enters it in the connection form of the profile under Settings → API Profiles — not in the chat and not through ask_secret, and it is not referenced in a request. The engine sends it to the provider itself, for a profile that names \"EXAMPLE_SHOP_CLIENT_SECRET\" as its client secret and may read it. \"EXAMPLE_SHOP_CLIENT_ID\" is the client id of a built-in provider's app. The owner enters it in the connection form of the profile under Settings → API Profiles, together with the client secret — not in the chat. Then connect.", "Error: profile \"shop-api\" cannot authorize yet — the vault has no value for EXAMPLE_SHOP_CLIENT_ID and EXAMPLE_SHOP_CLIENT_SECRET. \"EXAMPLE_SHOP_CLIENT_SECRET\" is the OAuth client secret of a built-in provider. The owner of this lynox instance enters it in the connection form of the profile under Settings → API Profiles — not in the chat and not through ask_secret, and it is not referenced in a request. The engine sends it to the provider itself, for a profile that names \"EXAMPLE_SHOP_CLIENT_SECRET\" as its client secret and may read it. \"EXAMPLE_SHOP_CLIENT_ID\" is the client id of a built-in provider's app. The owner enters it in the connection form of the profile under Settings → API Profiles, together with the client secret — not in the chat. Once they are stored, connect."],
     "5 · fetch_token, the vault has no value": ["Error: vault is missing the OAuth credentials for profile \"shop-api\": \"OWN_ID\", \"OWN_SECRET\". Call `ask_secret` for \"OWN_ID\", \"OWN_SECRET\" first. Then retry fetch_token.", "Error: vault is missing the OAuth credentials for profile \"shop-api\": \"OWN_ID\", \"OWN_SECRET\". The owner of this instance has to store \"OWN_ID\", \"OWN_SECRET\"; tell the user so. Once they are stored, retry fetch_token."],
   };

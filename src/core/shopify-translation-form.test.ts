@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { shopifyReadRequest, shopifyTranslationReadBodies, shopifyTranslationTargetKey, shopifyTranslationReadBody, shopifyTranslationRegisterBody, shopifyTranslationRemoveBody, shopifyShopLocalesReadBody, shopifyWriteRequest } from './shopify-graphql.js';
-import { SHOPIFY_TRANSLATION_SCOPES, shopifyTargetBeforeImage, shopifyTargetIo, shopifyTranslationBeforeImage, shopifyTranslationListItems, shopifyTranslationTargetIo, translationWriteAccess } from './bulk-shopify.js';
+import { SHOPIFY_TRANSLATION_SCOPES, shopifyConsentBlock, shopifyTargetBeforeImage, shopifyTargetIo, shopifyTranslationBeforeImage, shopifyTranslationListItems, shopifyTranslationTargetIo, translationWriteAccess } from './bulk-shopify.js';
 import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
@@ -323,17 +323,36 @@ describe('the halt on writing translations', () => {
     expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).not.toContain(SHOPIFY_CONSENT_VERSION);
   });
 
-  it('writes nothing under any text yet: no customer text names translations', () => {
-    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).toEqual([]);
+  it('writes only under the one text that names translations', () => {
+    expect(SHOPIFY_TRANSLATION_CONSENT_VERSIONS).toHaveLength(1);
     expect(Object.isFrozen(SHOPIFY_TRANSLATION_CONSENT_VERSIONS)).toBe(true);
-    for (const consent of [undefined, null, '', 'bd121d2355d89db5x', 7, ['bd121d2355d89db5']]) {
+    expect(translationWriteAccess(grant(ALL, ALL, SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]))).toBe('writable');
+    const wide = SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]!;
+    for (const consent of [undefined, null, '', 'bd121d2355d89db5x', `${wide}x`, wide.toUpperCase(), 7, [wide]]) {
       expect(translationWriteAccess(grant(ALL, ALL, consent)), JSON.stringify(consent)).toBe('consent_not_covering');
     }
   });
 
-  it('is never asked for by a connection today', () => {
+  // The wider text says every sentence the product text says, plus translations, so a connection
+  // confirmed under it may write what one confirmed under the product text may: its fields and its
+  // images.
+  it('opens product and image fields under the text that names translations, as under the product text', () => {
+    const wide = SHOPIFY_TRANSLATION_CONSENT_VERSIONS[0]!;
+    const product = { form: 'shopify_product' as const, writes: [{ after: { descriptionHtml: '<p>a</p>', title: 'a' } }] };
+    const image = { form: 'shopify_media_alt' as const, writes: [{ after: { alt: 'a' } }] };
+    const translation = { form: 'shopify_product_translation' as const, writes: [{ after: { tr_title: 'a' } }] };
+    for (const apply of [product, image, translation]) {
+      expect(shopifyConsentBlock(apply, { consent_version: wide }), apply.form).toEqual([]);
+      expect(shopifyConsentBlock(apply, { consent_version: SHOPIFY_CONSENT_VERSION }), apply.form).toEqual([]);
+    }
+    expect(shopifyConsentBlock(product, { consent_version: `${wide}x` })).toEqual(['descriptionHtml']);
+    expect(shopifyConsentBlock(translation, {})).toEqual(['tr_title']);
+  });
+
+  it('is asked for only when the profile names it', () => {
     const shopify = OAUTH_PRESETS.get('shopify')!;
-    for (const scope of SHOPIFY_TRANSLATION_SCOPES) expect(shopify.allowedScopes, scope).not.toContain(scope);
+    for (const scope of SHOPIFY_TRANSLATION_SCOPES) expect(shopify.allowedScopes, scope).toContain(scope);
+    expect(shopify.requiredScopes).toEqual([]);
   });
 });
 
