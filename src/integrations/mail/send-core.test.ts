@@ -683,6 +683,26 @@ describe('buildSendPreview', () => {
     expect(preview).toContain('Body is 4103 chars — only the first 3995 are shown');
   });
 
+  it('never cuts between the two halves of a character outside the basic plane', () => {
+    // 3998 chars, then emoji of two code units each: the limit (3999 and the ellipsis) falls
+    // between the halves of the first one.
+    const preview = previewFor(`${'x'.repeat(3998)}${'\u{1F600}'.repeat(60)}`);
+    expect(preview).toContain(`> ${'x'.repeat(3998)}…`);
+    expect(preview).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(preview).toContain('Body is 4118 chars — only the first 3998 are shown');
+  });
+
+  // The approval list's card marks the whole body in one call (`ApprovalCard`), so this card does
+  // too: the allowance for characters real text puts in place counts per mail, not per line.
+  it('marks over the whole mail, as the approval list does, not line by line', () => {
+    const word = 'a\u200Cb ';
+    const body = Array.from({ length: 40 }, () => word).join('\n\n');
+    const shown = flattenPrompt(buildBodyBlock(body));
+    const marked = (shown.match(/⟨U\+200C⟩/g) ?? []).length;
+    // 32 in place are taken as text (HIDDEN_ALLOWED_MAX), the other 8 are marked.
+    expect(marked).toBe(8);
+  });
+
   it('ends the shown part on text, not on a blank line the limit left last', () => {
     const body = `${'a'.repeat(3999)}\n\n${'b'.repeat(50)}`;
     const preview = previewFor(body);

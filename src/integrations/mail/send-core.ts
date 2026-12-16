@@ -424,30 +424,26 @@ const BODY_PREVIEW_CHARS = 4000;
 const LINE_ENDS = /\r?\n/;
 
 /**
- * One line of the mail as the card shows it, marked by the same function as the approval list
- * (`visibleText`): a character that shows nothing, reorders what is shown or breaks a line
- * (`hidden-chars.ts`: format and control characters, the line and paragraph separators and the
- * rest of the class) is printed as its code point, never removed. The mail goes out with it, so an
- * approver who sees `1234⟨U+202E⟩5678` sees why the recipient reads the digits in another order.
- * A carriage return left inside a line (`reflowMailBody` splits at `\r?\n` only) is marked too:
- * a terminal would start the line again at it. White space shows as one space, as the web shows
- * it anyway.
- */
-function shownLine(raw: string): string {
-  return visibleText(raw).replace(/\r/g, printCodePoint('\r', true)).replace(/[ \t]+/g, ' ').trim();
-}
-
-/**
  * The body as the approver should read it: the text that goes out (`reflowMailBody`, as
- * `sendMail` sends it), one entry per line (`shownLine`), so no entry holds a break of any kind;
- * an empty entry is a blank line between paragraphs. Blank lines at the start and the end go, and
- * a run of them becomes one: a run says nothing a single blank line does not, and it would only
- * push the rest of the mail out of the card.
+ * `sendMail` sends it), marked by the same function and over the same text as the approval list's
+ * card (`visibleText` over the whole body, as `ApprovalCard` marks `bodyText`), so the two cards
+ * never mark the same mail differently. A character that shows nothing, reorders what is shown or
+ * breaks a line (`hidden-chars.ts`: format and control characters, the line and paragraph
+ * separators and the rest of the class) is printed as its code point, never removed: the mail goes
+ * out with it, so an approver who sees `1234⟨U+202E⟩5678` sees why the recipient reads the digits
+ * in another order.
+ *
+ * Then one entry per line, so no entry holds a break of any kind. A carriage return left inside a
+ * line (`reflowMailBody` splits at `\r?\n` only) is marked too: a terminal would start the line
+ * again at it. White space shows as one space, as the web shows it anyway. An empty entry is a
+ * blank line between paragraphs; blank lines at the start and the end go, and a run of them
+ * becomes one: a run says nothing a single blank line does not, and it would only push the rest of
+ * the mail out of the card.
  */
 function bodyLines(body: string): string[] {
   const lines: string[] = [];
-  for (const raw of reflowMailBody(body).split(LINE_ENDS)) {
-    const line = shownLine(raw);
+  for (const raw of visibleText(reflowMailBody(body)).split(LINE_ENDS)) {
+    const line = raw.replace(/\r/g, printCodePoint('\r', true)).replace(/[ \t]+/g, ' ').trim();
     if (line === '' && (lines.length === 0 || lines[lines.length - 1] === '')) continue;
     lines.push(line);
   }
