@@ -170,14 +170,31 @@ describe('the bulk runs planned from a chat that read store data', () => {
 	}
 
 	it('shows no block and throws nothing when the answer holds no list of runs', async () => {
-		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })));
-		await renderCards();
-		expect(target.innerHTML.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('');
-		unmount(component!);
-		component = undefined;
-		vi.stubGlobal('fetch', vi.fn(async () => new Response('nicht json', { status: 200 })));
-		await renderCards();
-		expect(target.innerHTML.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('');
+		// What a render throws after the answer comes in reaches neither the test nor the page.
+		const thrown: unknown[] = [];
+		const onError = (e: ErrorEvent): void => { thrown.push(e.error ?? e.message); };
+		const onRejection = (e: unknown): void => { thrown.push(e); };
+		window.addEventListener('error', onError);
+		process.on('uncaughtException', onRejection);
+		process.on('unhandledRejection', onRejection);
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+			await renderCards();
+			expect(target.innerHTML.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('');
+			unmount(component!);
+			component = undefined;
+			vi.stubGlobal('fetch', vi.fn(async () => new Response('nicht json', { status: 200 })));
+			await renderCards();
+			expect(target.innerHTML.replace(/<!--[\s\S]*?-->/g, '').trim()).toBe('');
+			expect(thrown).toEqual([]);
+			expect(logged).not.toHaveBeenCalled();
+		} finally {
+			window.removeEventListener('error', onError);
+			process.off('uncaughtException', onRejection);
+			process.off('unhandledRejection', onRejection);
+			logged.mockRestore();
+		}
 	});
 
 	it('shows no block at all without runs, with bulk runs off, or where the chat may not be read', async () => {

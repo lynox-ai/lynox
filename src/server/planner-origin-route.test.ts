@@ -7,6 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { BulkLedger } from '../core/bulk-ledger.js';
+import { mintBulkContract } from '../core/bulk-external.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from '../core/request-principal.js';
 import { plannerOriginOf } from '../core/planner-origin.js';
 import type { EngineDb } from '../core/engine-db.js';
@@ -109,6 +110,12 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     const p2 = await newChat();
     await firstRun(p2, 'no-such-chat');
     expect(plannerOriginOf(db(), p2)).toBeNull();
+    // Contained, but no chat of that id: the containment store alone does not make it a chat.
+    contain('gone-chat');
+    expect(engine().getToolContext().containment!.isContained({ threadId: 'gone-chat' })).toBe(true);
+    const p4 = await newChat();
+    await firstRun(p4, 'gone-chat');
+    expect(plannerOriginOf(db(), p4)).toBeNull();
     const p3 = await newChat();
     contain(p3);
     await firstRun(p3, p3);
@@ -163,11 +170,37 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     }).id;
     const fromPlanner = plan(planner);
     const elsewhere = plan(await newChat());
+    // Another shop chat with a planner of its own: its run stays with that chat.
+    const otherShop = await newChat();
+    contain(otherShop);
+    const otherPlanner = await newChat();
+    await firstRun(otherPlanner, otherShop);
+    const fromOtherPlanner = plan(otherPlanner);
     const res = await call(`/api/threads/${shop}/bulk-runs`);
     expect(res.status).toBe(200);
     const ids = ((await res.json()) as { runs: Array<{ id: string }> }).runs.map((r) => r.id);
     expect(ids).toEqual([fromPlanner]);
     expect(ids).not.toContain(elsewhere);
+    expect(ids).not.toContain(fromOtherPlanner);
+    const otherIds = ((await (await call(`/api/threads/${otherShop}/bulk-runs`)).json()) as { runs: Array<{ id: string }> }).runs.map((r) => r.id);
+    expect(otherIds).toEqual([fromOtherPlanner]);
+  });
+
+  it('lists for the shop chat a run planned against a web address by a sub-agent of its planner', async () => {
+    const shop = await newChat();
+    contain(shop);
+    const planner = await newChat();
+    await firstRun(planner, shop);
+    const ledger = new BulkLedger(db(), null);
+    const key = 'https://shop-b.example/products/1';
+    // A sub-agent's run names no chat of its own, only the one it ran for.
+    const out = ledger.recordExternalPlan({
+      createdBy: undefined, planningThread: planner, principal: OWNER_PRINCIPAL, ownerWatching: true,
+      host: 'shop-b.example', targets: [{ key, invalid: 'bad_value' }], contract: mintBulkContract('shop-b.example', [key]),
+    });
+    if (!out.ok) throw new Error(out.reason);
+    const ids = ((await (await call(`/api/threads/${shop}/bulk-runs`)).json()) as { runs: Array<{ id: string }> }).runs.map((r) => r.id);
+    expect(ids).toEqual([out.status.id]);
   });
 
   it('refuses the list of a shop chat to a person who may not read it', async () => {
