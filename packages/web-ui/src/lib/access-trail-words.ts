@@ -318,6 +318,15 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The action of a read of the shop's public catalog before search terms are proposed: its own
+ * kind, not a bulk run (`CATALOG_READ_ACTION`, shop-catalog-terms.ts). Its one form has a word.
+ */
+export const CATALOG_READ_ACTION = 'catalog:read';
+const CATALOG_READ_WORDS: Readonly<Record<string, string>> = {
+	shopify_catalog_list: 'access_trail.bulk_read.catalog',
+};
+
+/**
  * What each form's query returns, field by field, as its word says it: held against the query
  * documents themselves (`access-trail-bulk-reads.svelte.test.ts`), so a field added there turns
  * the test red until the word says it too.
@@ -331,6 +340,7 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_metafield_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
 	shopify_translation_read: ['resourceId', 'translatableContent', 'translatableContent.key', 'translatableContent.value', 'translatableContent.digest', 'translatableContent.locale', 'translations', 'translations.key', 'translations.value', 'translations.outdated', 'translations.locale'],
 	shopify_shop_locales: ['locale', 'primary', 'published'],
+	shopify_catalog_list: ['id', 'title', 'productType', 'vendor', 'status', 'isGiftCard', 'onlineStoreUrl', 'category', 'category.name'],
 };
 
 /**
@@ -348,7 +358,8 @@ const UNPARSED_URL = '<unparsed url>';
  * technical details); the host stays, as it says which system was read.
  */
 export function bulkRead(action: string, target: string | null): BulkRead | null {
-	if (action !== BULK_READ_ACTION || target === null) return null;
+	const words = action === BULK_READ_ACTION ? BULK_READ_WORDS : action === CATALOG_READ_ACTION ? CATALOG_READ_WORDS : null;
+	if (words === null || target === null) return null;
 	const space = target.indexOf(' ');
 	if (space < 0) return null;
 	const method = target.slice(0, space);
@@ -359,13 +370,13 @@ export function bulkRead(action: string, target: string | null): BulkRead | null
 		host = null;
 		form = rest.slice(UNPARSED_URL.length + 1).split(' ')[0];
 	} else {
-		const words = rest.split(' ');
-		const at = words[0] ?? '';
+		const pieces = rest.split(' ');
+		const at = pieces[0] ?? '';
 		const slash = at.indexOf('/');
 		host = slash < 0 ? at : at.slice(0, slash);
 		if (host === '') return null;
-		form = words[1];
+		form = pieces[1];
 	}
-	const key = method === 'POST' ? BULK_READ_WORDS[form ?? ''] : undefined;
+	const key = method === 'POST' ? words[form ?? ''] : undefined;
 	return key === undefined ? null : { key, host };
 }
