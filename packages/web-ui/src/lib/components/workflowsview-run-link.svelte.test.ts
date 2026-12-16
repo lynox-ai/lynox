@@ -30,6 +30,8 @@ let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let listed: Record<string, unknown>[];
 let known: Record<string, unknown>[];
+/** While set, the run list answers only once it resolves; the run's own detail answers at once. */
+let holdList: Promise<void> | null;
 
 const run = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
 	id, manifest_name: `wf ${id}`, status: 'completed', total_duration_ms: 1000, total_cost_usd: 0.01, step_count: 1,
@@ -42,10 +44,14 @@ beforeEach(() => {
 	Element.prototype.scrollIntoView = vi.fn();
 	listed = [run('r-1'), run('r-2', { status: 'failed', error: 'Step fetch failed: 502' })];
 	known = [...listed, run('r-old', { status: 'failed', error: 'Step write failed: quota' })];
+	holdList = null;
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
 		const u = String(url);
 		const m = /\/workflows\/([^/?]+)(\/steps)?$/.exec(u);
-		if (!m) return new Response(JSON.stringify({ runs: listed }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		if (!m) {
+			if (holdList) await holdList;
+			return new Response(JSON.stringify({ runs: listed }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		}
 		const r = known.find((x) => x['id'] === decodeURIComponent(m[1]!));
 		if (!r) return new Response('{}', { status: 404 });
 		const body = m[2] ? { steps: [] } : { ...r, manifest_json: '{}', total_tokens_in: 1, total_tokens_out: 1, parent_run_id: null, completed_at: null };
@@ -99,6 +105,18 @@ describe('a link to one workflow run', () => {
 
 	it('puts a run older than the list on top and opens it', async () => {
 		await render('&run=r-old');
+		const rows = [...target.querySelectorAll<HTMLElement>('[data-run-id]')].map((r) => r.dataset['runId']);
+		expect(rows).toEqual(['r-old', 'r-1', 'r-2']);
+		expect(rowOf('r-old')!.textContent).toContain('Step write failed: quota');
+	});
+
+	it('waits for the list before it opens the run, so a slow list does not drop it', async () => {
+		let release!: () => void;
+		holdList = new Promise<void>((r) => { release = r; });
+		await render('&run=r-old');
+		expect(target.querySelectorAll('[data-run-id]').length, 'positive control: the list has not come yet').toBe(0);
+		release();
+		await settle();
 		const rows = [...target.querySelectorAll<HTMLElement>('[data-run-id]')].map((r) => r.dataset['runId']);
 		expect(rows).toEqual(['r-old', 'r-1', 'r-2']);
 		expect(rowOf('r-old')!.textContent).toContain('Step write failed: quota');

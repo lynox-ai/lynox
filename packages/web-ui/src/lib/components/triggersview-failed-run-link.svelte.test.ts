@@ -75,6 +75,12 @@ describe('a workflow plan whose last run failed', () => {
 		});
 	}
 
+	it('keeps the link next to a line about the plan\'s watch', async () => {
+		const line = await render('de', { blocked_reason: { kind: 'watch_allow_list', host: 'shop.example' } });
+		expect(target.querySelector('[data-blocked-reason]'), 'positive control: the watch line is shown').not.toBeNull();
+		expect(line!.querySelector('a')!.getAttribute('href')).toBe('/app/activity?tab=workflows&run=run-7');
+	});
+
 	it('has no line where the engine named no run or the run did not fail', async () => {
 		for (const over of [{ last_run_link: undefined }, { last_run_status: 'success' }, { blocked_reason: { kind: 'not_run', cause: { kind: 'hook' }, managed: false, selfHosted: true }, last_run_status: 'not_run' }]) {
 			const line = await render('de', over);
