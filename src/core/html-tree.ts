@@ -1,4 +1,4 @@
-import { defaultTreeAdapter, html, parseFragment, Parser, serialize, type DefaultTreeAdapterTypes } from 'parse5';
+import { defaultTreeAdapter, html, Parser, serialize, type DefaultTreeAdapterTypes } from 'parse5';
 
 /**
  * The one place an HTML field value is parsed (a Shopify product description, a WooCommerce
@@ -28,8 +28,25 @@ const HTML_NS = html.NS.HTML;
 // A fresh context element per parse: `parse5` reads it, a shared one would be a shared object.
 const divContext = (): HtmlElement => defaultTreeAdapter.createElement('div', HTML_NS, []);
 
+/**
+ * The fragment a parser built, taken over in one pass. `parse5`'s own `getFragment` moves the
+ * root's children one by one, and each move shifts all the children after it: quadratic in the
+ * nodes at the top of a value, seconds for a value of many. The tree is the same.
+ */
+function fragmentOf(parser: Parser<DefaultTreeAdapterTypes.DefaultTreeAdapterMap>): HtmlFragment {
+  const root = defaultTreeAdapter.getFirstChild(parser.document) as HtmlElement;
+  const fragment = defaultTreeAdapter.createDocumentFragment();
+  fragment.childNodes = root.childNodes;
+  root.childNodes = [];
+  for (const child of fragment.childNodes) child.parentNode = fragment;
+  return fragment;
+}
+
+/** `parse5`'s fragment parse of `value` in a `div`, as `parseFragment` does it. */
 export function parseHtmlFragment(value: string): HtmlFragment {
-  return parseFragment(divContext(), value, { scriptingEnabled: true });
+  const parser = Parser.getFragmentParser(divContext(), { scriptingEnabled: true, treeAdapter: defaultTreeAdapter });
+  parser.tokenizer.write(value, true);
+  return fragmentOf(parser);
 }
 
 /**
@@ -69,6 +86,16 @@ export const MARKUP_MAX_PARSE_STEPS = 20_000_000;
  *  one's attributes: one long attribute and many blocks make a tree whose walks read that
  *  attribute once per copy, far more than the bytes. Counted per element, copies included. */
 export const MARKUP_MAX_ATTRIBUTE_TEXT = MARKUP_MAX_BYTES;
+/** The characters a tag name, an attribute name, and the value of an attribute the parser compares
+ *  or folds the case of (`encoding`, `type`) may have. The parser reads them again per open
+ *  element, per end tag or per change of the current element: unbounded, each such read costs
+ *  the string's length, far more than the bytes over a whole parse. Bounded, each costs a
+ *  constant. No element or attribute HTML, SVG or MathML defines, nor a custom element a shop's
+ *  editor writes, comes near it. */
+export const MARKUP_MAX_NAME_LENGTH = 64;
+/** The attributes whose value the parser compares as a keyword (`annotation-xml`'s `encoding`,
+ *  `input`'s `type`), lower-casing it each time. */
+const KEYWORD_ATTRIBUTES: ReadonlySet<string> = new Set(['encoding', 'type']);
 
 /** The bounds a test may set smaller, to reach them quickly. */
 export interface ReadingBounds {
@@ -110,7 +137,15 @@ interface FormattingList {
   entries: unknown[];
   pushElement(element: DefaultTreeAdapterTypes.Element, token: unknown): void;
   insertElementAfterBookmark(element: DefaultTreeAdapterTypes.Element, token: unknown): void;
+  insertMarker(): void;
+  removeEntry(entry: unknown): void;
+  clearToLastMarker(): void;
+  getElementEntryInScopeWithTagName(tagName: unknown): unknown;
+  getElementEntry(element: unknown): unknown;
 }
+/** The walks over the formatting list that read it to the end or to the last marker, once per
+ *  call: one step per entry. */
+const FORMATTING_WALKS = ['insertMarker', 'removeEntry', 'clearToLastMarker', 'getElementEntryInScopeWithTagName', 'getElementEntry'] as const;
 interface OpenElements {
   stackTop: number;
   _indexOf(element: unknown): number;
@@ -120,6 +155,12 @@ interface OpenElements {
 interface TreeBuilderLists {
   activeFormattingElements: FormattingList;
   openElements: OpenElements;
+  onStartTag(token: TagToken): void;
+  onEndTag(token: TagToken): void;
+}
+interface TagToken {
+  tagName: string;
+  attrs: readonly { name: string; value: string }[];
 }
 
 /** Name and value characters of an element's attributes: what one comparison with it may read. */
@@ -129,20 +170,83 @@ function attributeText(element: DefaultTreeAdapterTypes.Element): number {
   return n;
 }
 
+/*
+ * Every walk of parse5 8.0.1's tree builder over the open elements, the formatting list or a
+ * node's children, each charged or bounded by a constant per call. "Per tag" walks are paid by the
+ * charge of `stackTop + 1` on every start and end tag: each tag walks the open elements a constant
+ * number of times. Redo this list when parse5 changes; a test fails on any other version.
+ *
+ * open-element-stack.js
+ * - _indexOf (lastIndexOf): charged at the distance searched. Through it: replace, insertAfter,
+ *   popUntilElementPopped, remove, contains, getCommonAncestor.
+ * - insertAfter, remove (splice of items and tagIDs): at most depth + 1 each, after a charged _indexOf.
+ * - popUntilTagNamePopped, _indexOfTagNames (clearBackTo*), hasInDynamicScope and its callers,
+ *   hasNumberedHeaderInScope, hasInTableScope, hasTableBodyContextInTableScope, hasInSelectScope:
+ *   per tag.
+ * - shortenToLength, generateImpliedEndTags, generateImpliedEndTagsThoroughly,
+ *   generateImpliedEndTagsWithExclusion: each step pops an element pushed before, so all of them
+ *   together are bounded by the nodes.
+ * formatting-element-list.js
+ * - _getNoahArkConditionCandidates, _ensureNoahArkCondition (every, splice), pushElement (unshift):
+ *   charged at entries × (1 + the new element's attribute text).
+ * - insertMarker (unshift), insertElementAfterBookmark (indexOf, splice), removeEntry (indexOf,
+ *   splice), clearToLastMarker (indexOf, splice), getElementEntryInScopeWithTagName (find),
+ *   getElementEntry (find): charged at entries + 1.
+ * parser/index.js
+ * - getFragmentParser: one unshift on an empty template mode stack.
+ * - _findFormInFragmentContext: the ancestors of the context element, a fresh `div`: constant.
+ * - _setDocumentType: a doctype is ignored in a fragment: not reached.
+ * - _insertCharacters (siblings.lastIndexOf): runs only with source locations, which this parse
+ *   does not ask for: not reached.
+ * - getFragment (_adoptNodes of the root): not called; `fragmentOf` takes the root's children
+ *   over in one pass.
+ * - _adoptNodes: per adoption agency step; each child moved through detachNode, charged at its
+ *   parent's children.
+ * - _reconstructActiveFormattingElements: findIndex calls contains, charged, per entry it reads;
+ *   the loop builds one element per entry, counted as a node.
+ * - _resetInsertionMode, _resetInsertionModeForSelect, listItemStartTagInBody,
+ *   genericEndTagInBody, endTagInForeignContent (names of at most MARKUP_MAX_NAME_LENGTH),
+ *   aaObtainFurthestBlock (at most 8 times per end tag), stopParsing (once): per tag.
+ * - _findFosterParentingLocation: from the top down to the nearest table or template; the parser
+ *   fosters only while a table, table section or row is current, so at most three steps.
+ * - aaInnerLoop: per element it passes, getElementEntry and remove, charged.
+ * - callAdoptionAgency: at most 8 outer steps.
+ * - startTagInHead (template mode unshift): at most the depth, per tag.
+ * - tokenInTableText: each pending text token once.
+ * - popUntilHtmlOrIntegrationPoint: pops, bounded by the nodes.
+ * - _isIntegrationPoint (via _setContextModes, on every change of the current element, and per
+ *   start tag in foreign content): at most MARKUP_MAX_ATTRIBUTES_PER_TAG attributes and one
+ *   `encoding` of at most MARKUP_MAX_NAME_LENGTH: constant, at most once per push, pop or tag.
+ * tree-adapters/default.js
+ * - insertBefore, insertTextBefore (indexOf, splice), detachNode (indexOf, splice): charged at
+ *   the parent's children.
+ * - setDocumentType: not reached, as above. adoptAttributes: the attributes of one tag.
+ * common/foreign-content.js, common/token.js
+ * - causesExit, adjustTokenMathMLAttrs, adjustTokenSVGAttrs, adjustTokenXMLAttrs, getTokenAttr
+ *   (input `type`, at most MARKUP_MAX_NAME_LENGTH): the attributes of one tag, once.
+ * tokenizer
+ * - Reads each input character a bounded number of times; the duplicate-attribute check compares
+ *   a new attribute with at most MARKUP_MAX_ATTRIBUTES_PER_TAG earlier ones of the same tag:
+ *   at most that many times the bytes.
+ */
 /**
  * A parse that stops once its tokenizer has read more than `bounds.tags` tags or one tag with more
  * than `bounds.attributesPerTag` attributes, it has built more than `bounds.nodes` nodes, given
  * one element more than `bounds.attributesPerTag` attributes, given its elements more than
  * `bounds.attributeText` characters of attributes together, held more than `bounds.depth`
- * elements open, or spent more than `bounds.parseSteps` steps on its formatting list and its
- * search of the open elements. Text appended to the text node before it builds none, so it does
+ * elements open, built an element whose name, or a MathML `annotation-xml` whose `encoding`, is
+ * longer than {@link MARKUP_MAX_NAME_LENGTH}, or spent more than `bounds.parseSteps` steps on the
+ * walks it repeats per token. Text appended to the text node before it builds none, so it does
  * not count. The tags are counted where the tokenizer makes them, so whatever state it reads them
  * in — raw text, a comment, foreign content — is its own, never a guess from the bytes.
  *
- * The steps are charged as an upper bound of the work the wrapped call is about to do, before it
- * does it: a new formatting element is compared with each entry of the list, each comparison
- * reading at most its own attribute text; a search of the open elements runs from the top down to
- * the element it finds, or through all of them.
+ * A step is an upper bound of one entry a walk reads: comparing a new formatting element with each
+ * entry of the formatting list, each comparison reading at most its own attribute text; any other
+ * walk of that list; a search of the open elements from the top down to the element it finds, or
+ * through all of them; the walk of the open elements an end tag starts (in foreign content it
+ * compares each one's name, at most {@link MARKUP_MAX_NAME_LENGTH} characters); and the search of
+ * a parent's children for the node the parser inserts before. The open elements are at most
+ * `bounds.depth` + 1, so a search of them is charged after it ran.
  */
 function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   let built = 0;
@@ -160,6 +264,19 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     for (const a of attrs) attributeChars += a.name.length + a.value.length;
     if (attributeChars > bounds.attributeText) throw new BoundExceeded();
   };
+  let steps = 0;
+  const spend = (n: number): void => {
+    steps += n;
+    if (steps > bounds.parseSteps) throw new BoundExceeded();
+  };
+  // Checked where the tokenizer hands a tag to the tree builder, before it reads anything of it.
+  const named = (token: TagToken): void => {
+    if (token.tagName.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
+    for (const a of token.attrs) {
+      if (a.name.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
+      if (KEYWORD_ATTRIBUTES.has(a.name) && a.value.length > MARKUP_MAX_NAME_LENGTH) throw new BoundExceeded();
+    }
+  };
   const treeAdapter: typeof defaultTreeAdapter = {
     ...defaultTreeAdapter,
     createElement: (tagName, namespaceURI, attrs) => {
@@ -169,7 +286,21 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     },
     createCommentNode: (...a) => { count(); return defaultTreeAdapter.createCommentNode(...a); },
     insertText: (parent, text) => { if (!appendsToText(parent)) count(); defaultTreeAdapter.insertText(parent, text); },
-    insertTextBefore: (...a) => { count(); defaultTreeAdapter.insertTextBefore(...a); },
+    // Both search the parent's children for the node they insert before.
+    insertTextBefore: (parent, text, reference) => {
+      count();
+      spend(parent.childNodes.length + 1);
+      defaultTreeAdapter.insertTextBefore(parent, text, reference);
+    },
+    insertBefore: (parent, node, reference) => {
+      spend(parent.childNodes.length + 1);
+      defaultTreeAdapter.insertBefore(parent, node, reference);
+    },
+    // Searches the parent's children for the node and shifts the ones after it.
+    detachNode: (node) => {
+      spend((node.parentNode?.childNodes.length ?? 0) + 1);
+      defaultTreeAdapter.detachNode(node);
+    },
     adoptAttributes: (recipient, attrs) => {
       if (recipient.attrs.length + attrs.length > bounds.attributesPerTag) throw new BoundExceeded();
       holds(attrs);
@@ -201,21 +332,20 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   const open = lists.openElements;
   const formattingOwn = Object.getPrototypeOf(formatting) as FormattingList;
   const openOwn = Object.getPrototypeOf(open) as OpenElements;
+  const parserOwn = Object.getPrototypeOf(parser) as TreeBuilderLists;
   if (
     !Array.isArray(formatting.entries) || typeof open.stackTop !== 'number'
     || typeof formattingOwn.pushElement !== 'function' || typeof formattingOwn.insertElementAfterBookmark !== 'function'
+    || !FORMATTING_WALKS.every((walk) => typeof formattingOwn[walk] === 'function')
     || typeof openOwn._indexOf !== 'function' || typeof openOwn.push !== 'function' || typeof openOwn.insertAfter !== 'function'
+    || typeof parserOwn.onStartTag !== 'function' || typeof parserOwn.onEndTag !== 'function'
   ) {
     throw new Error('html-tree: parse5 tree builder lists not found');
   }
-  let steps = 0;
-  const spend = (n: number): void => {
-    steps += n;
-    if (steps > bounds.parseSteps) throw new BoundExceeded();
-  };
-  // The open elements count from the root the fragment parser holds at 0, as the walk in
-  // `readWithinBounds` counts from the fragment: an element held open deeper than the walk reads
-  // is refused while the parser can still grow it.
+  // The open elements count from the root the fragment parser holds at 0. The tree is never
+  // deeper than they are, and is shallower where the parser moved a node up (the adoption agency)
+  // or out of a table: the walk in `readWithinBounds` reads the tree, this reads the stack, and
+  // refuses such a value at the depth of its stack, which errs toward refusing.
   const deepest = (): void => {
     if (open.stackTop > bounds.depth) throw new BoundExceeded();
   };
@@ -226,6 +356,38 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   formatting.insertElementAfterBookmark = (element, token) => {
     spend(formatting.entries.length + 1);
     formattingOwn.insertElementAfterBookmark.call(formatting, element, token);
+  };
+  formatting.insertMarker = () => {
+    spend(formatting.entries.length + 1);
+    formattingOwn.insertMarker.call(formatting);
+  };
+  formatting.removeEntry = (entry) => {
+    spend(formatting.entries.length + 1);
+    formattingOwn.removeEntry.call(formatting, entry);
+  };
+  formatting.clearToLastMarker = () => {
+    spend(formatting.entries.length + 1);
+    formattingOwn.clearToLastMarker.call(formatting);
+  };
+  formatting.getElementEntryInScopeWithTagName = (tagName) => {
+    spend(formatting.entries.length + 1);
+    return formattingOwn.getElementEntryInScopeWithTagName.call(formatting, tagName);
+  };
+  formatting.getElementEntry = (element) => {
+    spend(formatting.entries.length + 1);
+    return formattingOwn.getElementEntry.call(formatting, element);
+  };
+  // Every tag may walk the open elements a bounded number of times: scope checks, the search for
+  // a list item or the element an end tag closes, names compared in foreign content.
+  lists.onStartTag = (token) => {
+    named(token);
+    spend(open.stackTop + 1);
+    parserOwn.onStartTag.call(parser, token);
+  };
+  lists.onEndTag = (token) => {
+    named(token);
+    spend(open.stackTop + 1);
+    parserOwn.onEndTag.call(parser, token);
   };
   open._indexOf = (element) => {
     const at = openOwn._indexOf.call(open, element);
@@ -241,7 +403,7 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     deepest();
   };
   parser.tokenizer.write(value, true);
-  return parser.getFragment();
+  return fragmentOf(parser);
 }
 
 /** Whether a value stays within the bounds above: one counted parse and one pass over its tree.

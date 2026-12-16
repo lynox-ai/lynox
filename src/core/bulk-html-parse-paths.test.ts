@@ -75,11 +75,15 @@ describe('the bounds the parse keeps, and the depth of the tree it built', () =>
     expect(withinReadingBounds(range(6, (i) => `<html a${i}>`), { attributesPerTag: 5 })).toBe(false);
   });
 
-  it('reads the depth of a node the parser moved up, not where it stood before', () => {
-    // A misnested end tag moves a block and what it holds up a level; the tree is 402 deep.
+  it('reads the depth of the open elements while it parses, never shallower than the tree', () => {
+    // A misnested end tag moves a block and what it holds up a level: the tree is 402 deep, but
+    // the parser held 501 elements open on the way, and the depth is read there, erring toward
+    // refusing.
     const moved = '<b>' + '<span>'.repeat(300) + '<div>'.repeat(200) + '</b>' + '<div>'.repeat(200) + 'x';
     expect(withinReadingBounds(moved)).toBe(true);
-    expect(withinReadingBounds(moved, { depth: 401 })).toBe(false);
+    expect(withinReadingBounds(moved, { depth: 501 })).toBe(true);
+    expect(withinReadingBounds(moved, { depth: 500 })).toBe(false);
+    expect(withinReadingBounds(moved, { depth: 450 })).toBe(false);
   });
 
   it('ends at the depth bound', () => {

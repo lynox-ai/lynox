@@ -1,12 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
+import { defaultTreeAdapter, html, parseFragment, serialize } from 'parse5';
 import {
-  readWithinBounds, withinReadingBounds, MARKUP_MAX_ATTRIBUTE_TEXT, MARKUP_MAX_BYTES, MARKUP_MAX_DEPTH, MARKUP_MAX_PARSE_STEPS,
+  parseHtmlFragment, readWithinBounds, withinReadingBounds, MARKUP_MAX_ATTRIBUTE_TEXT, MARKUP_MAX_BYTES, MARKUP_MAX_DEPTH,
+  MARKUP_MAX_NAME_LENGTH, MARKUP_MAX_NODES, MARKUP_MAX_PARSE_STEPS,
 } from './html-tree.js';
 
-// The parser's own work grows faster than the bytes, tags and nodes it reads on two inputs: a new
-// formatting element is compared with every one still open before it, attribute by attribute, and
-// every run of text while a formatting element is open searches the open elements for it. The
-// counted parse charges both and stops past its step bound, before the work is done.
+// The parser's own work can grow faster than the bytes, tags and nodes it reads: walks it repeats
+// per token over the open elements, the formatting list or a node's children, and names and
+// keywords it reads again. The counted parse charges every such walk (listed in html-tree.ts),
+// bounds every such string, and stops past its bounds before the work is done.
 
 const timed = <T>(f: () => T): [T, number] => {
   const start = performance.now();
@@ -25,6 +28,15 @@ const searchedForm = (depth: number, runs: number): string =>
 /** Formatting elements never closed, each with a long attribute, each compared with all before it. */
 const unclosedForm = (n: number): string =>
   Array.from({ length: n }, (_, i) => '<b a="' + 'x'.repeat(190) + String(i).padStart(4, '0') + '">').join('');
+
+describe('the parser the steps are counted on', () => {
+  it('is the version whose walks html-tree.ts lists', () => {
+    // The list of walks above parseCounted is read off this version. Another one may walk where
+    // nothing counts: list its walks again, then change this version.
+    const own = JSON.parse(readFileSync(new URL('../../node_modules/parse5/package.json', import.meta.url), 'utf8')) as { version: string };
+    expect(own.version).toBe('8.0.1');
+  });
+});
 
 describe('the steps the parser may spend', () => {
   it('are a fixed bound', () => {
@@ -47,6 +59,7 @@ describe('the steps the parser may spend', () => {
     const [tree, ms] = timed(() => readWithinBounds(value));
     expect(tree).toBeNull();
     expect(ms).toBeLessThan(3000);
+    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
   }, 60_000);
 
   it('end the comparison of unclosed formatting elements before their depth is read', () => {
@@ -68,8 +81,37 @@ describe('the steps the parser may spend', () => {
   it('count each kind on its own, at a bound set small', () => {
     expect(withinReadingBounds(comparedForm(5, 5), { parseSteps: 1_000 })).toBe(false);
     expect(withinReadingBounds(searchedForm(20, 100), { parseSteps: 1_000 })).toBe(false);
-    // Neither form spends a step without a formatting element.
-    expect(withinReadingBounds('<div>'.repeat(20) + 'a '.repeat(10_000), { parseSteps: 1 })).toBe(true);
+    // Without a formatting element, text spends no step: only the tags do.
+    expect(withinReadingBounds('<div>'.repeat(20), { parseSteps: 300 })).toBe(true);
+    expect(withinReadingBounds('<div>'.repeat(20) + 'a '.repeat(10_000), { parseSteps: 300 })).toBe(true);
+  });
+
+  it('count the search of a parent\'s children for the node the parser inserts before', () => {
+    // Text the parser moves out of a table goes before the table, among many siblings.
+    const fostered = '<!>'.repeat(2_000) + '<table>' + 'a '.repeat(1_000) + 'a';
+    expect(withinReadingBounds(fostered, { parseSteps: 200_000 })).toBe(false);
+    expect(withinReadingBounds(fostered, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    // An element moved out of a table, the same.
+    const element = '<!>'.repeat(2_000) + '<table>' + '<i></i>'.repeat(1_000);
+    expect(withinReadingBounds(element, { parseSteps: 200_000 })).toBe(false);
+    expect(withinReadingBounds(element, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+  });
+
+  it('count each child the parser moves out of a block it closes early', () => {
+    // A misnested end tag moves every child of the block into a new element, one at a time.
+    const value = '<b><div>' + '<i></i>'.repeat(1_500) + '</b>';
+    expect(withinReadingBounds(value, { parseSteps: 200_000 })).toBe(false);
+    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+  });
+
+  it('count the walk of the open elements each tag starts', () => {
+    // Every end tag under deep blocks searches them for the element it closes.
+    const value = '<div>'.repeat(400) + '</span>'.repeat(1_000);
+    expect(withinReadingBounds(value, { parseSteps: 300_000 })).toBe(false);
+    expect(withinReadingBounds(value, { parseSteps: 500_000 })).toBe(true);
+    const starts = '<div>'.repeat(400) + '<br>'.repeat(1_000);
+    expect(withinReadingBounds(starts, { parseSteps: 300_000 })).toBe(false);
+    expect(withinReadingBounds(starts, { parseSteps: 500_000 })).toBe(true);
   });
 
   it('leave a description as shops write them a tenth of the bound to spare, sloppy markup included', () => {
@@ -82,6 +124,67 @@ describe('the steps the parser may spend', () => {
       expect(Buffer.byteLength(value)).toBeLessThan(MARKUP_MAX_BYTES);
       expect(withinReadingBounds(value, { parseSteps: MARKUP_MAX_PARSE_STEPS / 10 })).toBe(true);
     }
+  }, 60_000);
+});
+
+describe('the names and keywords the parser reads again', () => {
+  it('end at the name length, for tags, end tags and attributes', () => {
+    const name = (n: number): string => 'a'.repeat(n);
+    expect(withinReadingBounds(`<${name(MARKUP_MAX_NAME_LENGTH)}>x`)).toBe(true);
+    expect(withinReadingBounds(`<${name(MARKUP_MAX_NAME_LENGTH + 1)}>x`)).toBe(false);
+    expect(withinReadingBounds(`<p>x</${name(MARKUP_MAX_NAME_LENGTH)}>`)).toBe(true);
+    expect(withinReadingBounds(`<p>x</${name(MARKUP_MAX_NAME_LENGTH + 1)}>`)).toBe(false);
+    expect(withinReadingBounds(`<p ${name(MARKUP_MAX_NAME_LENGTH)}=1>x</p>`)).toBe(true);
+    expect(withinReadingBounds(`<p ${name(MARKUP_MAX_NAME_LENGTH + 1)}=1>x</p>`)).toBe(false);
+    // Other attribute values are text, of any length.
+    expect(withinReadingBounds(`<p title="${name(10_000)}">x</p>`)).toBe(true);
+  });
+
+  it('end at the name length for a keyword the parser compares, encoding and type', () => {
+    const keyword = (n: number): string => 'A'.repeat(n);
+    for (const [open, close] of [['<math><annotation-xml encoding="', '"></annotation-xml></math>'], ['<input type="', '">']] as const) {
+      expect(withinReadingBounds(open + keyword(MARKUP_MAX_NAME_LENGTH) + close)).toBe(true);
+      expect(withinReadingBounds(open + keyword(MARKUP_MAX_NAME_LENGTH + 1) + close)).toBe(false);
+    }
+  });
+
+  it('end the comparison of long foreign names with every end tag, as measured at 10.6 s', () => {
+    const value = '<svg>' + ('<' + 'a'.repeat(1948) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
+    const [within, ms] = timed(() => withinReadingBounds(value));
+    expect(within).toBe(false);
+    expect(ms).toBeLessThan(3000);
+    // At the name length the same shape costs little.
+    const short = '<svg>' + ('<' + 'a'.repeat(MARKUP_MAX_NAME_LENGTH - 1) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
+    const [, shortMs] = timed(() => withinReadingBounds(short));
+    expect(shortMs).toBeLessThan(3000);
+  }, 60_000);
+
+  it('end the long encoding read again at every change of the current element, as measured at 8.8 s', () => {
+    const value = '<math><annotation-xml encoding="' + 'a'.repeat(1_000_000) + '\u0142">' + '<x></x>'.repeat(2499);
+    const [within, ms] = timed(() => withinReadingBounds(value));
+    expect(within).toBe(false);
+    expect(ms).toBeLessThan(3000);
+  }, 60_000);
+});
+
+describe('the fragment a parse returns', () => {
+  it('is the tree parse5 returns, taken over in one pass', () => {
+    for (const value of ['', 'x', '<p>a</p><p>b</p>', '<table><tr><td>a</table>b', '<b><div>x</b>y', '<svg><title>t</title></svg>']) {
+      const ours = parseHtmlFragment(value);
+      const theirs = parseFragment(defaultTreeAdapter.createElement('div', html.NS.HTML, []), value, { scriptingEnabled: true });
+      expect(serialize(ours)).toBe(serialize(theirs));
+      for (const child of ours.childNodes) expect(child.parentNode).toBe(ours);
+    }
+  });
+
+  it('takes many nodes at the top over at the cost of reading them', () => {
+    const value = '<br>'.repeat(MARKUP_MAX_NODES - 2);
+    const [tree, ms] = timed(() => parseHtmlFragment(value));
+    expect(tree.childNodes).toHaveLength(MARKUP_MAX_NODES - 2);
+    expect(ms).toBeLessThan(1000);
+    const [within, counted] = timed(() => withinReadingBounds(value, { tags: MARKUP_MAX_NODES }));
+    expect(within).toBe(true);
+    expect(counted).toBeLessThan(1000);
   }, 60_000);
 });
 
