@@ -7,7 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import { BulkLedger } from '../core/bulk-ledger.js';
-import { OWNER_PRINCIPAL } from '../core/request-principal.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../core/request-principal.js';
 import { plannerOriginOf } from '../core/planner-origin.js';
 import type { EngineDb } from '../core/engine-db.js';
 import type { Containment } from '../core/containment.js';
@@ -218,5 +218,19 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     // The run route refuses before the record is reached; the record's own check is the second wall.
     expect(res.status).toBe(403);
     expect(plannerOriginOf(db(), planner)).toBeNull();
+  });
+
+  it('records nothing for a planner another person started, even where the route lets the run through', async () => {
+    // The shop chat is the delegate's own, so only the planner's starter stands between them.
+    const shop = await newChat(mandateCookie());
+    contain(shop);
+    const planner = await newChat();
+    const record = (api as unknown as { _recordPlannerOrigin: (p: RequestPrincipal, planner: string, origin: string) => boolean })._recordPlannerOrigin.bind(api);
+    const delegate: RequestPrincipal = { kind: 'mandate', email: MANDATE.email, mandateId: MANDATE.mandate_id };
+    expect(record(delegate, planner, shop)).toBe(false);
+    expect(plannerOriginOf(db(), planner)).toBeNull();
+    // The same planner and chat are recorded for the person who started the planner.
+    expect(record(OWNER_PRINCIPAL, planner, shop)).toBe(true);
+    expect(plannerOriginOf(db(), planner)).toBe(shop);
   });
 });
