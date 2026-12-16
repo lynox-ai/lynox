@@ -267,7 +267,8 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     defaultTreeAdapter.getChildNodes(parent).at(-1)?.nodeName === '#text';
   // Every element the parser builds holds its attributes, also a copy it makes of a formatting
   // element for each new block, which shares the first one's list: counted per element, as each
-  // later walk reads them.
+  // later walk reads them. Attributes a later tag adds to an element already built are counted
+  // all, also those the element keeps its own value for: more than it holds, never less.
   let attributeChars = 0;
   const holds = (attrs: readonly { name: string; value: string }[]): void => {
     for (const a of attrs) attributeChars += a.name.length + a.value.length;
