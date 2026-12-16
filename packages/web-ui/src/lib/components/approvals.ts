@@ -314,7 +314,7 @@ export function approvalNoteLines(code: string, ref: ApprovalNoteRef | undefined
 }
 
 /** The decide refusals the page has a sentence for; anything else reads as the general one. */
-export const APPROVAL_DECIDE_REFUSALS: readonly string[] = ['not_found', 'not_pending', 'not_unknown', 'expired', 'checksum', 'not_executable', 'mandate_ended'];
+export const APPROVAL_DECIDE_REFUSALS: readonly string[] = ['not_found', 'not_pending', 'not_unknown', 'expired', 'checksum', 'not_executable', 'mandate_ended', 'plan_erased'];
 const DECIDE_REFUSALS: ReadonlySet<string> = new Set(APPROVAL_DECIDE_REFUSALS);
 
 /** The i18n key for a decide refusal's code. The server's sentence is never shown. */
@@ -324,7 +324,7 @@ export function approvalDecideErrorKey(code: unknown): string {
 
 /** Whether a refusal means the list the owner decided from is stale and is read again. */
 export function approvalRefusalReloads(code: unknown): boolean {
-	return code === 'checksum' || code === 'not_pending' || code === 'not_unknown' || code === 'expired' || code === 'mandate_ended' || code === 'not_found';
+	return code === 'checksum' || code === 'not_pending' || code === 'not_unknown' || code === 'expired' || code === 'mandate_ended' || code === 'not_found' || code === 'plan_erased';
 }
 
 /**

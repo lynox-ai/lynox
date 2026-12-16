@@ -1,0 +1,65 @@
+import { isMistralHost } from '../types/models.js';
+
+/** The planning tool the lock withholds; `bulk_status` and the run page are not locked. */
+export const BULK_PLAN_TOOL_NAME = 'bulk_plan';
+
+/**
+ * Whether a turn may not plan a bulk run although bulk runs are on: the one predicate the agent
+ * (`Agent.bulkPlanModelLocked`, which withholds bulk_plan and picks the refusal texts) and the
+ * session (the system prompt, and the run route's loaded context) both read, each with "on" from
+ * the bulk ledger (the tool context's, the engine's: the same object), so a tool list a hook or a
+ * parent trimmed does not change the answer. With bulk runs off nothing is locked: the off text
+ * says why, and a model switch would not help.
+ *
+ * Mistral, in measurement, mostly does not call `bulk_plan` when asked for a bulk run: it
+ * describes the plan in prose or says it will read the store first, and the user gets no run.
+ * So an agent whose client points at the Mistral API is not offered `bulk_plan`; the prompt
+ * tells the model to say so and to name the way out (another chat model). Decided per agent,
+ * from the endpoint the agent's own client uses: a session rebuilds its agent when the model,
+ * the tier slot or the provider changes, so the lock follows the model in use, not the instance
+ * setting. A child agent or a workflow step gets the tools its parent may hand on, so a child
+ * of a locked agent has no bulk_plan either, whatever its own model. `bulk_status`, the approval
+ * and the run page stay: a run planned before a switch is not cut off. Only the follow-up chips
+ * are left as they are: a locked turn is not a turn with bulk runs off, and its chips may name
+ * a planned run or the model switch.
+ */
+export function bulkPlanLocked(bulkRunsOn: boolean, apiBaseURL: string | undefined): boolean {
+  return bulkRunsOn && isMistralHost(apiBaseURL);
+}
+
+/** Read by a tool handler, which gets the agent it runs under as `IAgent`. */
+export function bulkPlanLockedFor(agent: { readonly bulkPlanModelLocked?: boolean } | null | undefined): boolean {
+  return agent?.bulkPlanModelLocked === true;
+}
+
+/** What a locked turn names instead of a planned run: the model, and where to switch it. U-728. */
+export const LOCKED_WAY = 'lynox cannot plan a bulk run with Mistral as the chat model, and that it can once the user picks another provider under Settings → Configuration → Main chat model (in German: Einstellungen → Konfiguration → Haupt-Chat-Modell)';
+
+/** Every model-facing text that names a bulk run planned (in a new chat) as the way to a change. */
+export type PlanWaySource = 'shopify-change' | 'shopify-plan-steps' | 'origin-context' | 'write-refusal' | 'plan-refusal' | 'request-limit';
+
+const PLAN_WAY: Readonly<Record<PlanWaySource, { readonly open: string; readonly locked: string }>> = {
+  'shopify-change': { open: ` A change is planned as a bulk run in a chat that has not read the store; that run reads the store itself and shows the user a preview before anything is written.`, locked: '' },
+  'shopify-plan-steps': { open: `
+- The user names one product, or a few (up to 5), to change by its title, for example to try lynox on one product first: do not read the store. Plan the bulk run with source_list.filters.title set to each product's whole title as the user wrote it, and say "I plan a run for just this product. Its preview shows the current and the new text before anything is written; if the store has no product with this title, the preview says so."
+- The user asks to change other products (titles, descriptions, SEO fields, or the products' own metafields): before your first read of the store, say "For this I read your store first. After that this chat can only read; you then plan the change in a new chat with one click." Not when the user only wants to read or understand something.`, locked: '' },
+  'origin-context': { open: "If the user wants to change the store, plan it as a bulk run (bulk_plan), which reads the store itself and shows a preview. ", locked: '' },
+  'write-refusal': { open: "Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with \"Plan in a new chat\" (you cannot open it for them); there it runs as a bulk run that reads the store itself and shows a preview before anything is written.", locked: `Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}.` },
+  'plan-refusal': { open: "Tell the user in one sentence that this chat only reads now, and that they plan the run in a new chat, which they open themselves with \"Plan in a new chat\" (you cannot open it for them); there the run reads the store itself and shows a preview before anything is written.", locked: `Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}.` },
+  'request-limit': { open: 'for many changes of the same kind they can plan a bulk run, which they approve before it writes; for the rest of the work they can start a new chat.', locked: 'they can start a new chat for the rest of the work.' },
+};
+
+/** The sources, for a test that walks all of them. */
+export const PLAN_WAY_SOURCES: readonly PlanWaySource[] = Object.keys(PLAN_WAY) as PlanWaySource[];
+
+/**
+ * The one place a model-facing text gets the way to a change through a bulk run planned in a new
+ * chat. Each source that names that way takes its sentence from here, so a turn whose model may
+ * not plan one (`bulkPlanLocked`) is told no such way by any of them: not in the system
+ * prompt, not in a chat's loaded context, not in a tool's refusal. Where the user needs a reason
+ * (a refused write or plan), the locked form names the model switch instead.
+ */
+export function planWayFor(source: PlanWaySource, locked: boolean): string {
+  const way = PLAN_WAY[source];
+  return locked ? way.locked : way.open;
+}

@@ -373,7 +373,7 @@ const MIGRATIONS: string[] = [
      enabled INTEGER NOT NULL DEFAULT 1,
      next_run_at TEXT,
      last_run_at TEXT,
-     last_run_id TEXT,                         -- soft ref → the history.db run it last minted
+     last_run_id TEXT,                         -- soft ref → history.db pipeline_runs: a run_workflow trigger's last run; NULL for every other effect and a run refused before it started
      last_run_result TEXT,
      last_run_status TEXT,
      notification_channel TEXT,
@@ -2035,6 +2035,21 @@ const MIGRATIONS: string[] = [
    WHEN NEW.host = '!' AND NOT EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
      AND NOT EXISTS (SELECT 1 FROM contained_store_host h WHERE h.kind = NEW.kind AND h.connection_id = NEW.connection_id AND h.host = '!')
    BEGIN SELECT RAISE(ABORT, 'only the erasure closes a connection'); END;`,
+  // v100: whether a plan or workflow was created from a chat (1) or not (NULL: from no chat, the
+  // owner's own page or the engine, or before this version). Set only when the row is created,
+  // never by a later write. `content_chats` records the chats that wrote into a row but not a write
+  // from no chat, so this alone tells an owner's own plan a chat later edited from one a chat made:
+  // a store connection's erasure deletes only a row a chat created and only contained chats wrote
+  // (`contained-gap-sinks.ts`). A row from before reads as the owner's and is kept.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (100);
+   ALTER TABLE triggers ADD COLUMN created_from_chat INTEGER;
+   ALTER TABLE workflows ADD COLUMN created_from_chat INTEGER;`,
+  // v101: the id of the data-store collection a run was planned on (`DataStore.collectionIdOf`), so a
+  // pass that finds the name under another id (removed and created again) halts the run before it
+  // reads a row. NULL on every existing row: such a run takes the id its collection holds when a pass
+  // starts.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
+   ALTER TABLE bulk_runs ADD COLUMN target_collection_id TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

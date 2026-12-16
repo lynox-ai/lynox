@@ -94,8 +94,8 @@ function boot(): { loop: WorkerLoop; history: RunHistory; db: ReturnType<EngineD
   return { loop, history, db: engineDb.getDb(), ends };
 }
 
-function row(p: ReturnType<typeof boot>): { last_run_status: string | null; last_run_result: string | null; next_run_at: string | null; paused_at: number | null } {
-  return p.db.prepare('SELECT last_run_status, last_run_result, next_run_at, paused_at FROM triggers WHERE id = ?').get('p') as never;
+function row(p: ReturnType<typeof boot>): { last_run_status: string | null; last_run_result: string | null; next_run_at: string | null; paused_at: number | null; last_run_id: string | null } {
+  return p.db.prepare('SELECT last_run_status, last_run_result, next_run_at, paused_at, last_run_id FROM triggers WHERE id = ?').get('p') as never;
 }
 
 /** One tick, then until the run has recorded its end (a workflow run imports its runner first). */
@@ -121,6 +121,8 @@ describe('a workflow run the runner ended because an access ended mid-run (1100)
     expect(r.last_run_result).toContain('paused until the owner takes it over');
     expect(r.next_run_at).toBe(DUE);
     expect(r.paused_at).not.toBeNull();
+    // The run did start, so the paused plan still names it as its last run.
+    expect(r.last_run_id).toBe('r1');
   });
 
   it('a liveness read that throws is no end found: a failure, the plan not paused', async () => {

@@ -1342,19 +1342,52 @@ describe('who mints a Shopify read grant', () => {
     expect(scan('x.ts', "log.record({ phase: 'read', runId })").phase).toBe(0);
   });
 
-  it('is named by its definition and the worker\'s bulk client contract, and nothing else', () => {
+  it('is named by its definition, the worker\'s bulk client contract and the catalog page read, and nothing else', () => {
     // permission-guard: the definition. bulk-external-writer: the import from it and the one call
-    // in `bulkRunContract`, which only the worker's bulk client factory calls.
-    expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2 });
+    // in `bulkRunContract`, which only the worker's bulk client factory calls. shop-catalog-terms:
+    // the import and the one call in `catalogPageReader`, which mints the catalog phase only.
+    expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2, 'core/shop-catalog-terms.ts': 2 });
     const callers = sources(join(__dirname, '..')).filter((f) => /\bbulkRunContract\b/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(join(__dirname, '..').length + 1));
     expect(callers.sort()).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
   }, TREE_SCAN_MS);
 
-  it('is handed a phase written out only by the preview, for its list pages, its definitions and its reads', () => {
-    // permission-guard: the five members of the phase type (two lists, the read, a product's
-    // metafields, their definitions). bulk-preview: the list page (of products or of images), a
-    // metafield run's definitions, and the read — of a product, an image, or a product's metafields.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 5, 'core/bulk-preview.ts': 5 });
+  it('is handed a phase written out only by the preview and the catalog page read', () => {
+    // permission-guard: the seven members of the phase type (two lists, the read, a product's
+    // metafields, their definitions, a translation run's reads, a chat's catalog page).
+    // bulk-preview: the list page (of products or of images), a metafield run's definitions, and
+    // the read — of a product, an image, a product's metafields, or a product's translations.
+    // shop-catalog-terms: the catalog page, its only phase.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 7, 'core/bulk-preview.ts': 6, 'core/shop-catalog-terms.ts': 1 });
+    // And the one it writes is the catalog's: a product read or a list there would read more fields.
+    // Read from the syntax tree, never the text: a comment is no phase, and a phase that is not a
+    // string literal (a variable, a shorthand, a template) is a value this wall cannot see.
+    const path = join(__dirname, 'shop-catalog-terms.ts');
+    const sf = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const phases: string[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isShorthandPropertyAssignment(n) && n.name.text === 'phase') phases.push('<shorthand>');
+      if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === 'phase') {
+        phases.push(ts.isStringLiteral(n.initializer) ? n.initializer.text : '<not a string literal>');
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    expect(phases).toEqual(['catalog']);
+    // The one grant call there: its phase object is written out whole — the catalog phase and the
+    // cursor, no spread, no computed key, nothing that could carry another phase in from elsewhere.
+    const calls: string[] = [];
+    const visitCalls = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'withShopifyRead') {
+        const arg = n.arguments[2];
+        calls.push(arg !== undefined && ts.isObjectLiteralExpression(arg)
+          ? arg.properties.map((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isStringLiteral(p.initializer) ? `${p.name.text}=${p.initializer.text}`
+            : ts.isShorthandPropertyAssignment(p) ? p.name.text : '<other>').join(',')
+          : '<not an object literal>');
+      }
+      ts.forEachChild(n, visitCalls);
+    };
+    visitCalls(sf);
+    expect(calls).toEqual(['phase=catalog,afterId']);
   }, TREE_SCAN_MS);
 });
 

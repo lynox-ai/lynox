@@ -2243,7 +2243,7 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(entries.length, 'an entry over several lines').toBe(body.split('effect:').length - 1);
 		// Every entry is one of three classes, each named as the page names it: bexio by its host,
 		// WooCommerce by its own path, and the app for the rest, which the list below names one by one.
-		const theApp = ['path: WP_USERS,', 'path: WP_APPLICATION_PASSWORDS,', 'path: WP_PLUGINS,', 'path: WCCOM_SITE,', 'path: WC_EMAIL_EDITOR,', 'path: WP_WOO_EMAIL,', "path: WP_TEMPLATES, fields: ['woocommerce_data'],", "path: WP_TEMPLATES, fields: 'any',", 'path: WP_XMLRPC,', 'path: WP_ABILITIES,', 'path: WP_MCP,', 'path: WP_JETPACK,','path: /\\/batch\\/v\\d+$/,', "path: /\\/wp\\/v2\\/settings$/, fields: ['email'],", "path: /\\/wp\\/v2\\/settings$/, fields: ['url'],", 'path: /\\/wc-admin-test-helper(?:\\/.*)?$/,'];
+		const theApp = ["path: WP_USERS, fields: ['email'", "path: WP_USERS, fields: 'any', deleteOnly: true,", 'path: WP_APPLICATION_PASSWORDS,', 'path: WP_PLUGINS,', 'path: WCCOM_SITE,', 'path: WC_EMAIL_EDITOR,', 'path: WP_WOO_EMAIL,', "path: WP_TEMPLATES, fields: ['woocommerce_data'],", "path: WP_TEMPLATES, fields: 'any',", 'path: WP_XMLRPC,', 'path: WP_ABILITIES,', 'path: WP_MCP,', 'path: WP_JETPACK,','path: /\\/batch\\/v\\d+$/,', "path: /\\/wp\\/v2\\/settings$/, fields: ['email'],", "path: /\\/wp\\/v2\\/settings$/, fields: ['url'],", 'path: /\\/wc-admin-test-helper(?:\\/.*)?$/,'];
 		for (const e of entries) {
 			if (e.includes('host:')) expect(e, e).toContain("host: 'api.bexio.com'");
 			else if (/path: WOO\(|path: \/\\\/wc-api\(/.test(e)) continue;

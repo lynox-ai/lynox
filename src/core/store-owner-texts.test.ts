@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  storeErasureImportRefusal, storeErasureRestoreRefusal, storeRemovalSettingsText, storeRemovalSupportText, storeUnreadableText,
+  storeErasureHandStepText, storeErasureImportRefusal, storeErasureRestoreRefusal, storeRemovalSettingsText, storeRemovalSupportText, storeUnreadableText,
 } from './containment-erasure.js';
 import { shopIdHeldText, shopRebindText } from './shop-binding-text.js';
 import { OAUTH_RESULT_TEXTS } from '../server/oauth-pages.js';
@@ -49,6 +49,20 @@ describe('a store connection whose settings could not be read', () => {
   });
   it('self-hosted, names no lynox support', () => {
     expect(storeUnreadableText(false)).not.toMatch(SUPPORT);
+  });
+});
+
+describe('an erasure that kept subjects the store\'s chats wrote into', () => {
+  it('on an instance lynox runs', () => {
+    expect(storeErasureHandStepText(2, true)).toBe('The automatic part of the erasure is finished, but it is not complete: 2 subjects were kept because other data still uses them, and each may still carry names, aliases or details from the store. Within 30 days, ask lynox support to remove the store\'s names, aliases and details from each, giving the ids listed here.');
+    expect(storeErasureHandStepText(1, true)).toBe('The automatic part of the erasure is finished, but it is not complete: 1 subject was kept because other data still uses it, and it may still carry names, aliases or details from the store. Within 30 days, ask lynox support to remove the store\'s names, aliases and details from it, giving the id listed here.');
+  });
+  it('on a self-hosted instance', () => {
+    expect(storeErasureHandStepText(2, false)).toBe('The automatic part of the erasure is finished, but it is not complete: 2 subjects were kept because other data still uses them, and each may still carry names, aliases or details from the store. lynox cannot remove these from inside the app yet. Within 30 days, stop lynox and make a backup of its data first. Then, in your instance\'s engine.db, remove the store\'s names, aliases and details from each subject with an id listed here: in the subjects table and in its detail tables, such as people and organizations. Encrypted detail columns can only be cleared there, not read.');
+    expect(storeErasureHandStepText(1, false)).toBe('The automatic part of the erasure is finished, but it is not complete: 1 subject was kept because other data still uses it, and it may still carry names, aliases or details from the store. lynox cannot remove these from inside the app yet. Within 30 days, stop lynox and make a backup of its data first. Then, in your instance\'s engine.db, remove the store\'s names, aliases and details from the subject with the id listed here: in the subjects table and in its detail tables, such as people and organizations. Encrypted detail columns can only be cleared there, not read.');
+  });
+  it('self-hosted, names no lynox support', () => {
+    expect(storeErasureHandStepText(2, false)).not.toMatch(SUPPORT);
   });
 });
 

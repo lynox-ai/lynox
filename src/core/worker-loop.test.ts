@@ -2977,6 +2977,18 @@ describe('WorkerLoop', () => {
     expect(recorded).not.toContain('did not send to');
   });
 
+  it('an agent run records no run id: the trigger keeps only workflow runs as its last run', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession('All done.') }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = vi.mocked(tm.recordTaskRun).mock.calls;
+    expect(calls).toHaveLength(1);
+    // `last_run_id` is a `pipeline_runs` id, which diagnose_workflow_run opens; an agent run has none.
+    expect(calls.map((c) => (c[3] as { runId?: string } | undefined)?.runId)).toEqual([undefined]);
+  });
+
   it('records success and sends notification on successful task', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
@@ -4800,6 +4812,8 @@ describe('WorkerLoop', () => {
       task.id,
       expect.stringContaining('Workflow completed') as string,
       'success',
+      // The run's `pipeline_runs` id, which the trigger keeps as `last_run_id`.
+      { runId: 'fresh-run-monthly' },
     );
 
     // 2. Byte-identical template — neither the in-memory PlannedPipeline
@@ -4964,6 +4978,7 @@ describe('WorkerLoop', () => {
       task.id,
       expect.stringMatching(/Pipeline failed/) as string,
       'failed',
+      { runId: 'partial-1' },
     );
     // Template still re-runnable on the next tick even after a failed run.
     expect(JSON.parse(templateJson).executed).toBe(false);
@@ -5031,7 +5046,7 @@ describe('WorkerLoop', () => {
     mockRunManifest.mockResolvedValueOnce(makeRunState({ runId: 'ok', status: 'completed' }));
     const tm = await firePipeline(baseTemplate({ confirmedAt: CONFIRMED }), { id: 't-confirmed' });
     expect(mockRunManifest).toHaveBeenCalledTimes(1);
-    expect(tm.recordTaskRun).toHaveBeenCalledWith('t-confirmed', expect.stringContaining('completed') as string, 'success');
+    expect(tm.recordTaskRun).toHaveBeenCalledWith('t-confirmed', expect.stringContaining('completed') as string, 'success', { runId: 'ok' });
   });
 
   // A4, the pipeline trigger: the run's collector (opened around the dispatch, as here) holds
@@ -5046,7 +5061,7 @@ describe('WorkerLoop', () => {
     const [id, result, status, opts] = vi.mocked(tm.recordTaskRun).mock.calls.at(-1)!;
     expect([id, status]).toEqual(['t-member', 'halted']);
     // Once, apart from the result, which the owner alone reads with it (`lastRunResultFor`).
-    expect(opts).toEqual({ memberNotes: [LINE] });
+    expect(opts).toEqual({ memberNotes: [LINE], runId: 'ok' });
     expect(result).not.toContain(LINE);
   });
 
@@ -5142,7 +5157,7 @@ describe('WorkerLoop', () => {
       data: expect.objectContaining({ taskId: 't-failrun' }) as Record<string, string>,
     }));
     // The failure is still recorded on the task.
-    expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed');
+    expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed', { runId: 'r-fail' });
   });
 
   describe('a step that reported its own failure (fail_step)', () => {

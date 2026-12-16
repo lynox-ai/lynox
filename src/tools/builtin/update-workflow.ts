@@ -10,7 +10,7 @@ import { validateContractAgainstSteps } from '../../orchestrator/contract-valida
 import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
-import { noteWorkflowWordsRead, sourceChatsOf, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
+import { madeFromChatOf, noteWorkflowWordsRead, sourceChatsOf, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
 import { heldTakenIn, instructionTakenIn } from './taken-in.js';
 
 interface UpdateWorkflowInput {
@@ -261,7 +261,7 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'update_workflow_steps#change', kind: 'change', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
         // The chat the steps are rewritten in wrote its words too (`content-chats.ts`).
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, sourceChatsOf(agent), takenIn), ifReturned);
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, sourceChatsOf(agent), takenIn, madeFromChatOf(agent)), ifReturned);
       });
     } catch (err: unknown) {
       return `Error: Could not save the edited workflow: ${getErrorMessage(err)}`;

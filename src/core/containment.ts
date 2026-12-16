@@ -6,6 +6,7 @@ import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
+import { planWayFor } from './bulk-plan-model-lock.js';
 import { errorText, errorTextReduced } from './error-egress.js';
 import { effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, urlQueryStrings, writeMethodsNamed, type BodyReadings } from './outbound-write.js';
 
@@ -1025,8 +1026,8 @@ export interface ContainedRefusal {
  * dispatch, before any prompt; `tools/builtin/http.ts` reads the write again from the request as
  * it is sent.
  */
-export function containedCallRefusal(name: string, input: unknown): ContainedRefusal | null {
-  if (name === 'bulk_plan') return REFUSED_PLAN;
+export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
+  if (name === 'bulk_plan') return planLocked ? REFUSED_PLAN_LOCKED : REFUSED_PLAN;
   if (!CONTAINED_TOOLS.has(name)) return REFUSED_CALL;
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
@@ -1041,7 +1042,7 @@ export function containedCallRefusal(name: string, input: unknown): ContainedRef
   // before anything is sent when such a value names a method.
   if (typeof method !== 'string') return null;
   if (typeof headers !== 'object' || headers === null || Object.values(headers).some((v) => typeof v !== 'string')) return null;
-  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? REFUSED_WRITE : null;
+  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? (planLocked ? REFUSED_WRITE_LOCKED : REFUSED_WRITE) : null;
 }
 
 /**
@@ -1112,10 +1113,9 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL =
  * place: after a reload the button stands only in the bar, and over the API there is none. The
  * user is the one who opens it: in a passive wording a model offered to open or plan it itself.
  */
-export const CONTAINED_WRITE_REFUSAL =
-  'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. '
-  + 'Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
-  + 'there it runs as a bulk run that reads the store itself and shows a preview before anything is written.';
+const CONTAINED_WRITE_HEAD =
+  'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. ';
+export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-refusal', false);
 
 /**
  * The answer `tools/builtin/http.ts` gives when it refuses a contained store write the dispatch
@@ -1131,12 +1131,15 @@ export const CONTAINED_WRITE_REFUSAL_AT_SEND =
  * so "work that does not need it belongs in a new chat" would point the wrong way: the run is
  * planned in a new chat, and the run reads the store itself.
  */
-export const CONTAINED_PLAN_REFUSAL =
-  'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. '
-  + 'Tell the user in one sentence that this chat only reads now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
-  + 'there the run reads the store itself and shows a preview before anything is written.';
+const CONTAINED_PLAN_HEAD =
+  'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. ';
+export const CONTAINED_PLAN_REFUSAL = CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', false);
 
 const REFUSED_CALL: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
 const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL });
 const REFUSED_WRITE: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
 const REFUSED_PLAN: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_REFUSAL });
+// On a model that may not plan a bulk run (`bulk-plan-model-lock.ts`) the way on names the model
+// switch instead of a run planned in a new chat; the reason, and so the chat view's button, stays.
+const REFUSED_WRITE_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', true) });
+const REFUSED_PLAN_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', true) });

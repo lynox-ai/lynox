@@ -625,6 +625,8 @@ interface ClassHarness {
   release: () => void;
   /** Every `recordTaskRun` the run made, as [id, result, status]. */
   records: () => Array<[string, string, string]>;
+  /** The workflow run id each record carried, in order (`last_run_id`). */
+  recordedRunIds: () => Array<string | undefined>;
   /** Every halt reason written to the bulk ledger. */
   halts: () => string[];
   /** Every `updateTrigger` the handler made — a re-arm is what must NOT happen. */
@@ -687,6 +689,7 @@ function makeClassHarness(opts: {
   } as unknown as TriggerRecord;
 
   const records: Array<[string, string, string]> = [];
+  const recordedRunIds: Array<string | undefined> = [];
   const manager = {
     getDueTriggers: () => [task],
     getExpiredWaitingTriggers: () => [],
@@ -697,7 +700,7 @@ function makeClassHarness(opts: {
     getTrigger: (id: string) => (task.id === id || task.id.startsWith(id) ? task : undefined),
     // Recorded, not discarded: for the effects whose handler ENDS inside this harness
     // (a stopped preview, a run that fails on its own) the status word is the subject.
-    recordTaskRun: (id: string, result: string, status: string) => { records.push([id, result, status]); },
+    recordTaskRun: (id: string, result: string, status: string, opts?: { runId?: string }) => { records.push([id, result, status]); recordedRunIds.push(opts?.runId); },
     setEnabled: () => true,
   } as unknown as TaskManager;
 
@@ -802,6 +805,7 @@ function makeClassHarness(opts: {
     sessionCreations: () => sessions.length,
     release: () => { g.open(); },
     records: () => records,
+    recordedRunIds: () => recordedRunIds,
     halts: () => halts,
     reArms: () => reArms,
     escalations: () => escalations,
@@ -943,6 +947,7 @@ describe('what a stop can reach — one case per effect class', () => {
     h.release();
     await waitUntil('the run to settle', () => h.records().length > 0);
     expect(h.records()[0]?.[2], 'a stop is not a failure').toBe('stopped');
+    expect(h.recordedRunIds(), 'the stopped run is the trigger\'s last run').toEqual(['wf-run-1']);
     expect(h.escalations(), 'the owner asked; nothing is escalated').toBe(0);
     expect(h.sessionCreations()).toBe(0);
   });

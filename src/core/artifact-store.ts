@@ -7,17 +7,19 @@
  * contained for store connections saved in ~/.lynox/artifacts-contained/.
  */
 import { basename, dirname, join, resolve } from 'node:path';
-import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync, existsSync, readdirSync, type Stats } from 'node:fs';
+import { closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, unlinkSync, existsSync, readdirSync, type Stats } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { getLynoxDir } from './config.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { containsEvictionMarker } from './artifact-eviction.js';
 import {
-  closeAnchor, ensureSubAnchor, listDir, lstatAt, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, statEntry, unlinkAt, writeFileAt,
+  closeAnchor, ensureSubAnchor, listDir, lstatAt, onAnchorMount, openAnchor, openRead, openSubAnchor, openWrite, readFdCapped, readFileAt, rmdirAt, statEntry, unlinkAt, walk, writeFileAt,
   STAGE_PREFIX, WorkspaceAccessError, type WorkspaceAnchor,
 } from './workspace-fd.js';
 import { creatingUmask } from './workspace-rel.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
 import { StampedWriteRefused, stampAfterWrite, type StampGate } from './stamp-write-rule.js';
+import { StampedReadRefused, admitRead, listShows, type StampReader } from './stamp-read-rule.js';
 
 const SAFE_ID = /^[a-f0-9-]{8}$/;
 
@@ -52,6 +54,8 @@ export interface ArtifactMeta {
    *  Computed on read, never written to the index; absent when the file is fine, larger than a
    *  placeholder can leave, or unreadable. */
   lostOnSave?: true;
+  /** Set when the report is stamped: it lies in the stamped root, where no file tool reads. */
+  stamped?: true;
 }
 
 export interface Artifact extends ArtifactMeta {
@@ -61,8 +65,6 @@ export interface Artifact extends ArtifactMeta {
    *  replacing good content — the "v2 → v7 wrong-name clobber" failure mode
    *  (2026-06-04, lynox Marktanalyse). Absent on create. */
   overwrite?: ArtifactOverwrite;
-  /** Set when the report is stamped: it lies in the stamped root, where no file tool reads. */
-  stamped?: true;
 }
 
 export interface ArtifactOverwrite {
@@ -153,6 +155,8 @@ class ArtifactRoot {
   private index: IndexEntry[] = [];
   /** Whether a file dropped into the directory is taken in as an artifact (`reconcile`). */
   private readonly adoptOrphans: boolean;
+  /** An id whose file is never taken in here: it belongs to the other root. */
+  private readonly notAdopted: (id: string) => boolean;
   /** The index file is there and could not be read: nothing in it can be told. */
   private unreadable = false;
   /** The directory as resolved when the store was made (an operator may have linked it). */
@@ -164,9 +168,10 @@ class ArtifactRoot {
    *  Linux a folder opens only with read permission): a deleted directory is then refused. */
   private readonly parent: WorkspaceAnchor | null;
 
-  constructor(dir: string, opts: { readonly adoptOrphans: boolean }) {
+  constructor(dir: string, opts: { readonly adoptOrphans: boolean; readonly notAdopted?: (id: string) => boolean }) {
     this.dir = dir;
     this.adoptOrphans = opts.adoptOrphans;
+    this.notAdopted = opts.notAdopted ?? (() => false);
     mkdirSync(this.dir, { recursive: true });
     this.anchorDir = realpathSync(this.dir);
     ({ parent: this.parent, anchor: this.anchor } = this.openStoreAnchors());
@@ -401,6 +406,31 @@ class ArtifactRoot {
     return this.statRel(`${id}.html`) !== null;
   }
 
+  /** Whether the index holds the id. */
+  indexes(id: string): boolean {
+    return this.index.some(a => a.id === id);
+  }
+
+  /**
+   * As {@link has}, and anything under a version name of the id counts too (a file, or a link or
+   * folder a store write would fail on): what a fresh id must not meet.
+   */
+  holds(id: string): boolean {
+    if (this.has(id)) return true;
+    if (!SAFE_ID.test(id)) return false;
+    const re = new RegExp(`^${id}\\.v\\d+\\.html$`);
+    try {
+      return this.atDir(
+        'versions',
+        anchor => listDir(anchor, 'versions').some(e => re.test(e.name)),
+        () => readdirSync(this.versionsDir()).some(n => re.test(n)),
+      );
+    } catch {
+      // As listVersionNumbers: a versions folder that cannot be listed holds no version here.
+      return false;
+    }
+  }
+
   /** The index entry, as stored (with its stamp, in the stamped root). */
   entry(id: string): IndexEntry | undefined {
     return this.index.find(a => a.id === id);
@@ -412,33 +442,95 @@ class ArtifactRoot {
   }
 
   /**
+   * The names in the directory (`''`) or in its versions folder, through the store's handle, for
+   * the erasure: a folder that is not there lists as empty, a link at it or any other error throws,
+   * so the erasure never reads a listing it could not make as "nothing left". Each entry with its
+   * type; a name that cannot be told exactly is the store's to report, never to guess at.
+   */
+  private listForErasure(rel: '' | 'versions'): Array<{ name: string; type: string; exact: boolean }> {
+    try {
+      return this.atDir<Array<{ name: string; type: string; exact: boolean }>>(
+        rel,
+        anchor => listDir(anchor, rel).map(e => ({ name: e.name, type: e.type, exact: e.exactName })),
+        () => readdirSync(rel === '' ? this.dir : this.versionsDir(), { withFileTypes: true })
+          .map(e => ({ name: e.name, type: e.isDirectory() ? 'dir' : e.isSymbolicLink() ? 'symlink' : e.isFile() ? 'file' : 'other', exact: true })),
+      );
+    } catch (err) {
+      if (rel === 'versions' && (err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  /**
    * Ids with a content file or a version in the directory and no entry in the index: left by a
-   * save that ended between its file and its index, or by an index that is gone.
+   * save that ended between its file and its index, or by an index that is gone. Listed as
+   * {@link listForErasure} lists, so a listing that fails fails the erasure.
    */
   strayIds(): string[] {
     const ids = new Set<string>();
-    const read = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
-    for (const f of read(this.dir)) { const m = /^([a-f0-9-]{8})\.html$/.exec(f); if (m) ids.add(m[1]!); }
-    for (const f of read(this.versionsDir())) { const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(f); if (m) ids.add(m[1]!); }
+    // A folder under such a name is not a report's file: removeLeftovers takes it.
+    for (const e of this.listForErasure('')) { const m = /^([a-f0-9-]{8})\.html$/.exec(e.name); if (e.exact && e.type !== 'dir' && m) ids.add(m[1]!); }
+    for (const e of this.listForErasure('versions')) { const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(e.name); if (e.exact && e.type !== 'dir' && m) ids.add(m[1]!); }
     return [...ids].filter(id => !this.index.some(a => a.id === id));
   }
 
   /**
    * After {@link strayIds} went: every entry that is still not the store's own — a staged file a
-   * write left before its rename (it holds a version's content or a copy of the index), and an
-   * entry of any type (a link, say) under a version name of an id the index does not hold. Each
-   * is unlinked (a link, not its target); one that cannot be fails the erasure, which runs again.
+   * write left before its rename (it holds a version's content or a copy of the index), an entry
+   * of any type (a link, say) under a version name of an id the index does not hold, and a folder
+   * under a report's name of such an id. Each
+   * goes through the store's handle: a link is removed, not its target; a folder goes with what
+   * is in it ({@link removeFolder}). One that cannot go fails the erasure, which runs again, and
+   * a name that cannot be told exactly is named in the failure.
    */
   removeLeftovers(): void {
-    const read = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
-    const gone = (p: string): void => {
-      try { unlinkSync(p); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    const gone = (rel: string, type: string): void => {
+      try {
+        if (type === 'dir') this.removeFolder(rel);
+        else this.atDir(rel, anchor => unlinkAt(anchor, rel), () => unlinkSync(join(this.dir, rel)));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
     };
-    for (const f of read(this.dir)) if (f.startsWith(STAGE_PREFIX)) gone(join(this.dir, f));
-    for (const f of read(this.versionsDir())) {
-      const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(f);
-      if (f.startsWith(STAGE_PREFIX) || (m && !this.index.some(a => a.id === m[1]))) gone(join(this.versionsDir(), f));
+    const inexact = (e: { name: string; exact: boolean }, rel: string): void => {
+      if (!e.exact) throw new Error(`an entry whose name cannot be read exactly is in ${rel === '' ? 'the folder' : rel}: ${JSON.stringify(e.name)}`);
+    };
+    for (const e of this.listForErasure('')) {
+      const m = /^([a-f0-9-]{8})\.html$/.exec(e.name);
+      if (!e.name.startsWith(STAGE_PREFIX) && !(m && e.type === 'dir' && !this.index.some(a => a.id === m[1]))) continue;
+      inexact(e, '');
+      gone(e.name, e.type);
     }
+    for (const e of this.listForErasure('versions')) {
+      const m = /^([a-f0-9-]{8})\.v\d+\.html$/.exec(e.name);
+      if (!e.name.startsWith(STAGE_PREFIX) && !(m && !this.index.some(a => a.id === m[1]))) continue;
+      inexact(e, 'versions');
+      gone(`versions/${e.name}`, e.type);
+    }
+  }
+
+  /**
+   * Remove a folder below the directory with all it holds, through the store's handle: nothing
+   * below it is followed (a link goes as a link), the deepest entries first. A folder on another
+   * mount (the folder itself or one in it), or a name that cannot be told exactly, is not reached:
+   * the removal fails and names it, before anything is removed. An entry gone meanwhile is passed.
+   */
+  private removeFolder(rel: string): void {
+    const passGone = (fn: () => void): void => {
+      try { fn(); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    };
+    this.atDir(rel, anchor => {
+      if (!onAnchorMount(anchor, rel)) throw new Error(`${rel} is on another mount`);
+      const tree = walk(anchor, rel);
+      if (tree.mountBoundaries.length > 0) throw new Error(`${rel} holds a folder on another mount: ${tree.mountBoundaries.join(', ')}`);
+      const odd = tree.entries.find(e => !e.exactName);
+      if (odd !== undefined) throw new Error(`an entry whose name cannot be read exactly is in ${rel}: ${JSON.stringify(odd.rel)}`);
+      // Pre-order: reversed, every entry comes before the folder it is in.
+      for (const e of [...tree.entries].reverse()) {
+        passGone(() => { if (e.type === 'dir') rmdirAt(anchor, `${rel}/${e.rel}`); else unlinkAt(anchor, `${rel}/${e.rel}`); });
+      }
+      rmdirAt(anchor, rel);
+    }, () => rmSync(join(this.dir, rel), { recursive: true }));
   }
 
   /**
@@ -453,8 +545,11 @@ class ArtifactRoot {
     };
     const rel = `${id}.html`;
     gone(() => this.atDir(rel, anchor => unlinkAt(anchor, rel), () => unlinkSync(this.contentPath(id))));
-    for (const n of this.listVersionNumbers(id)) gone(() => this.unlinkVersion(id, n));
-    if (this.listVersionNumbers(id).length > 0) throw new Error(`versions of artifact ${id} are still there`);
+    // Listed strictly: a versions folder that cannot be listed fails the erasure, never reads as empty.
+    const versions = (): number[] => this.listForErasure('versions')
+      .flatMap(e => { const m = new RegExp(`^${id}\\.v(\\d+)\\.html$`).exec(e.name); return e.exact && e.type === 'file' && m ? [parseInt(m[1]!, 10)] : []; });
+    for (const n of versions()) gone(() => this.unlinkVersion(id, n));
+    if (versions().length > 0) throw new Error(`versions of artifact ${id} are still there`);
     const idx = this.index.findIndex(a => a.id === id);
     if (idx !== -1) {
       this.index.splice(idx, 1);
@@ -501,7 +596,7 @@ class ArtifactRoot {
     for (const f of entries) {
       if (!f.endsWith('.html')) continue;
       const id = f.slice(0, -'.html'.length);
-      if (!this.adoptOrphans || !SAFE_ID.test(id) || this.index.some(a => a.id === id)) continue;
+      if (!this.adoptOrphans || !SAFE_ID.test(id) || this.index.some(a => a.id === id) || this.notAdopted(id)) continue;
       // A regular file with one name only: a link named like an artifact is not adopted as one,
       // nor a file whose other name may be outside (get() would not read it).
       const st = this.statRel(f);
@@ -829,9 +924,9 @@ export type StampedArtifactMeta = ArtifactMeta & { readonly stamp: Stamp | 'unre
  * (`permission-guard.ts`, `STAMPED_DIRS`), and only the store writes there. Every other report lives where it always did.
  * A report is stamped from its first save on or never, so nothing moves between the two.
  *
- * `get`, `list`, `titleOf`, `history`, `pathFor`, `versionPathFor` and `delete` answer for the
- * first directory only; the stamped reports are read through {@link getStamped} and
- * {@link listStamped}, by a reader the caller has checked. Every save and restore goes through the
+ * `get`, `list`, `titleOf`, `history` and `delete` take their reader and hold it to the read rule
+ * for stamped data (`stamp-read-rule.ts`); `pathFor` and `versionPathFor` name files of the first
+ * directory only, since no file tool reads the stamped one. Every save and restore goes through the
  * rule for stamped data (`stamp-write-rule.ts`) with its writer.
  */
 export class ArtifactStore {
@@ -842,8 +937,11 @@ export class ArtifactStore {
 
   constructor(dir?: string, opts: { readonly containedDir?: string } = {}) {
     const cleanDir = dir ?? join(getLynoxDir(), 'artifacts');
-    this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true });
-    this.containedDir = opts.containedDir ?? join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
+    // A file put in the first directory under an id the stamped root holds is never taken in as a
+    // clean report: the id stays the stamped report's, and an erasure of it reaches no clean notes.
+    this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true, notAdopted: (id) => this.contained?.holds(id) ?? false });
+    // Beside the first directory; with no directory given, in the data dir by its own name.
+    this.containedDir = opts.containedDir ?? stampedArtifactsDir(dir);
     // Made with the first stamped report, not before.
     if (existsSync(this.containedDir)) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
   }
@@ -869,7 +967,11 @@ export class ArtifactStore {
     // report file under its id (its versions are not looked at): only an id the two roots cannot
     // tell apart is unknown.
     if (this.contained.indexUnreadable) return inClean && !this.contained.has(id) ? 'clean' : 'unreadable';
-    const inStamped = this.contained.has(id);
+    // A version left in the stamped directory without an entry counts as there: unknown, never new.
+    const inStamped = this.contained.holds(id);
+    // The first directory's file under an id the stamped index holds is not taken in there (see
+    // the constructor): the id is the stamped report's. Only an id both indexes hold is unknown.
+    if (inStamped && this.contained.indexes(id) && !this.clean.indexes(id)) return 'stamped';
     if (inClean && inStamped) return 'unreadable';
     return inClean ? 'clean' : inStamped ? 'stamped' : 'new';
   }
@@ -897,11 +999,11 @@ export class ArtifactStore {
     return e === undefined ? 'unreadable' : readStamp(e.stamp);
   }
 
-  /** A fresh id that neither root holds: not in either index, no file under its name in either directory. */
+  /** A fresh id that neither root holds: not in either index, no file or version under its name in either directory. */
   private freshId(): string {
     for (let i = 0; i < 64; i++) {
       const id = randomUUID().slice(0, 8);
-      if (!this.clean.has(id) && !(this.contained?.has(id) ?? false)) return id;
+      if (!this.clean.holds(id) && !(this.contained?.holds(id) ?? false)) return id;
     }
     throw new Error('no free artifact id was found');
   }
@@ -997,11 +1099,86 @@ export class ArtifactStore {
     this.contained?.forgetAll();
   }
 
+  /** The file of a report of the first root. A stamped report has no path a file tool may read. */
   pathFor(id: string): string { return this.clean.pathFor(id); }
+  /** The file of a prior version of a report of the first root; none for a stamped report. */
   versionPathFor(id: string, n: number): string { return this.clean.versionPathFor(id, n); }
-  history(id: string): Array<{ version: number; bytes: number; savedAt: string }> { return this.clean.history(id); }
-  get(id: string): Artifact | null { return this.clean.get(id); }
-  titleOf(id: string): string | undefined { return this.clean.titleOf(id); }
-  list(): ArtifactMeta[] { return this.clean.list(); }
-  delete(id: string): boolean { return this.clean.delete(id); }
+
+  /**
+   * Admit `reader` to the stamped report `id` by the read rule (`stamp-read-rule.ts`): true when it
+   * may be read, false for a reader without a chat, which is answered as for an id that does not
+   * exist. A chat is contained for the stamp here; throws {@link StampedReadRefused} otherwise.
+   */
+  private admitStamped(id: string, reader: StampReader): boolean {
+    if (reader.kind === 'headless') return false;
+    admitRead(this.gate, 'report', this.stampOf(id), reader);
+    return true;
+  }
+
+  /**
+   * Where `id` lives, as `reader` may learn it: an id neither root can tell apart is the owner's
+   * to see in the first root, refused to a chat, and missing to a reader without a chat.
+   */
+  private placeFor(id: string, reader: StampReader): 'clean' | 'stamped' | 'new' {
+    const where = this.whereIs(id);
+    if (where !== 'unreadable') return where;
+    if (reader.kind === 'owner') return this.clean.has(id) ? 'clean' : 'new';
+    if (reader.kind === 'headless') return 'new';
+    throw new StampedReadRefused('unreadable', 'report');
+  }
+
+  /** Prior versions of a report, newest first, as `reader` may read them. */
+  history(id: string, reader: StampReader): Array<{ version: number; bytes: number; savedAt: string }> {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.history(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return [];
+    return this.contained?.history(id) ?? [];
+  }
+
+  /** A report with its content, as `reader` may read it; null for an id it may not learn of. */
+  get(id: string, reader: StampReader): Artifact | null {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.get(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return null;
+    const a = this.contained?.get(id) ?? null;
+    return a === null ? null : { ...a, stamped: true };
+  }
+
+  /**
+   * A report's title without its content, for a reader that names reads of it (the owner's
+   * access log): a stamped report's title is shown as a list shows it ({@link listShows}).
+   */
+  titleOf(id: string, reader: StampReader): string | undefined {
+    const where = this.whereIs(id);
+    if (where === 'clean') return this.clean.titleOf(id);
+    if (where !== 'stamped' || !listShows(this.gate, this.stampOf(id), reader)) return undefined;
+    return this.contained?.entry(id)?.title;
+  }
+
+  /**
+   * Every report `reader` may see listed: the first root's, and the stamped ones the read rule
+   * shows it ({@link listShows}), newest first. Lists contain nobody.
+   */
+  list(reader: StampReader): ArtifactMeta[] {
+    const clean = this.clean.list();
+    if (this.contained === null) return clean;
+    const stamped = this.listStamped()
+      .filter((m) => listShows(this.gate, m.stamp, reader))
+      .map(({ stamp: _stamp, ...m }): ArtifactMeta => ({ ...m, stamped: true }));
+    return [...clean, ...stamped].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * Delete a report as `reader`. A stamped one is a write: the owner deletes it freely; a chat is
+   * admitted by the read rule and then held to the write rule (`stampAfterWrite`), so it holds the
+   * stamp before anything goes; a reader without a chat is answered as for an id that does not
+   * exist. Throws {@link StampedReadRefused} or {@link StampedWriteRefused} for what is refused.
+   */
+  delete(id: string, reader: StampReader): boolean {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.delete(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return false;
+    if (reader.kind !== 'owner') stampAfterWrite(this.gate, 'report', this.stampOf(id), reader, 'write');
+    return this.contained?.delete(id) ?? false;
+  }
 }

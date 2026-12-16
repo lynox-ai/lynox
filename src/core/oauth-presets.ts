@@ -100,6 +100,16 @@ export function consentNoticeVersion(notice: ConsentNotice): string {
 export const SHOPIFY_CONSENT_VERSION = 'bd121d2355d89db5';
 
 /**
+ * The versions of the Shopify customer text that name the writing of translations: only a
+ * connection confirmed under one of them may have a translation written (`translationWriteAccess`).
+ * One today, the wider text (`wideConsentNotices`), written out like {@link SHOPIFY_CONSENT_VERSION}
+ * and held equal to its {@link consentNoticeVersion} by a test. {@link SHOPIFY_CONSENT_VERSION} is
+ * not one of them: its text does not name translations. The wider text says all the product text
+ * says, so it also covers what that one does (`shopifyConsentBlock`).
+ */
+export const SHOPIFY_TRANSLATION_CONSENT_VERSIONS: readonly string[] = Object.freeze(['130283b4236f5253']);
+
+/**
  * What is wrong with a customer text's frame, empty when nothing is: a frame without names or
  * names without a frame, a write scope without a readable name, a name for a scope the text does
  * not cover, two scopes under one name, an empty title, line or button. A test holds every
@@ -120,6 +130,31 @@ export function consentFrameProblems(notice: ConsentNotice): string[] {
       .filter((field) => !frame[field].trim())
       .map((field) => `the frame's ${field} is empty`),
   ];
+}
+
+/** Whether a preset has any customer text, its own or a wider one: a link to it that no text
+ *  covers is refused, never sent without a page. */
+export function presetHasConsentText(preset: OAuthPreset): boolean {
+  return preset.consentNotice !== undefined || (preset.wideConsentNotices?.length ?? 0) > 0;
+}
+
+/**
+ * The customer text a link that asks for `scopes` is shown: the preset's own text when it names
+ * every write scope the link asks for, else the first wider text that names them all. Undefined
+ * when the preset has no own text, or when the write scopes the link asks for are split over texts
+ * so that none names them all: such a link must not be handed out, since no page could show what
+ * it asks for. A write scope is one a text names; a scope no text names is not seen as one, and
+ * the register test holds that every write scope of a preset with a text is named by one. A
+ * preset with wider texts but no own text gets undefined too, and is refused like a split one
+ * ({@link presetHasConsentText}).
+ */
+export function presetConsentNotice(preset: OAuthPreset, scopes: readonly string[]): ConsentNotice | undefined {
+  const base = preset.consentNotice;
+  if (base === undefined) return undefined;
+  const wide = preset.wideConsentNotices ?? [];
+  const writes = new Set([base, ...wide].flatMap((n) => n.writeScopes));
+  const asked = scopes.filter((s) => writes.has(s));
+  return [base, ...wide].find((n) => asked.every((s) => n.writeScopes.includes(s)));
 }
 
 /** One value a preset needs from the profile, e.g. Shopify's shop name. */
@@ -230,11 +265,19 @@ export interface OAuthPreset {
   readonly scopeNeeds?: readonly { readonly when: readonly string[]; readonly oneOf: readonly string[]; readonly why: string }[];
   /**
    * A customer text the person reads before being sent to the provider, when the link asks for
-   * any of `writeScopes`. It is binding, so it is shown from here, as approved, and nowhere
+   * any of `writeScopes` and for no write scope only a wider text names ({@link wideConsentNotices}
+   * then). It is binding, so it is shown from here, as approved, and nowhere
    * else: on a page of the connect route, which sends the person on only after they confirm it
    * there (`server/http-api.ts`). Not in the answer to the model, because the model retells.
    */
   readonly consentNotice?: ConsentNotice;
+  /**
+   * Wider customer texts, each for a link that asks for a write scope `consentNotice` does not
+   * name. A link is shown the first of them whose `writeScopes` hold every write scope it asks for
+   * ({@link presetConsentNotice}); a link that asks only for scopes of `consentNotice` is shown that
+   * one, so a connection confirmed under it keeps its version. Each is binding like `consentNotice`.
+   */
+  readonly wideConsentNotices?: readonly ConsentNotice[];
   // The four fields below describe how a provider wants its requests shaped.
   /**
    * How the scopes are to be joined on the authorize link. Absent: a space, as OAuth 2.0 says
@@ -446,11 +489,21 @@ const REGISTER_ENTRIES: readonly OAuthPreset[] = Object.freeze<OAuthPreset[]>([
     // Shopify grants a write only to the token, so the scope sits on the connection. Each is
     // asked for only when the profile names it. `write_themes` stays out: it reaches theme code
     // (Liquid and scripts in the storefront), a different class of access.
-    allowedScopes: ['read_products', 'read_orders', 'read_customers', 'read_inventory', 'read_fulfillments', 'write_products', 'write_files'],
+    // `write_translations` (with `read_translations` and `read_locales`, `scopeNeeds`) for the
+    // product translation form: asked for only when the profile names it, and then shown the wider
+    // customer text below, never the product one.
+    allowedScopes: ['read_products', 'read_orders', 'read_customers', 'read_inventory', 'read_fulfillments', 'write_products', 'write_files', 'write_translations', 'read_translations', 'read_locales'],
+    // A translation run reads the text it translates and the store's languages before it writes
+    // (`translationWriteAccess` asks for all three scopes).
+    scopeNeeds: [
+      { when: ['write_translations'], oneOf: ['read_translations'], why: 'a translation run reads the translations it replaces' },
+      { when: ['write_translations'], oneOf: ['read_locales'], why: 'a translation run reads which languages the store has' },
+    ],
     // Customer text. A change to a word needs a new approval; the test that holds this text byte
-    // for byte is the reminder. Shown before every link that asks for a write scope, a new
-    // connection's or a reconnect's. The second paragraph names no fields: a bulk run changes
-    // what its approved list holds, in any of its forms. The third says that the app, not the
+    // for byte is the reminder. Shown before every link that asks for a write scope this text names
+    // and none beyond it (those get the wider text below), a new connection's or a reconnect's.
+    // The second paragraph names no fields: a bulk run changes what its approved list holds, in
+    // any of its forms. The third says that the app, not the
     // request, decides what the token holds (Shopify grants the app's configured scopes).
     // The breadth of `write_files` under the list from shopify.dev, read 2026-11-10: the `File`
     // interface and the objects that implement it (`GenericFile`, `MediaImage`, `Video`,
@@ -479,6 +532,33 @@ const REGISTER_ENTRIES: readonly OAuthPreset[] = Object.freeze<OAuthPreset[]>([
         write_files: 'Dateien: Schreibzugriff',
       },
     },
+    // The wider text, for a link that asks for `write_translations` (approved 2026-12-15 as one
+    // text: the first sentence of the first paragraph, one more passage in `scopesNote` and one
+    // more name; the rest is the product text, word for word). The breadth under shopify.dev, read
+    // 2026-12-11 and 2026-12-15: `write_translations` covers Translation and TranslatableResource
+    // for every translatable resource type of the store, and `translationsRegister` also takes a
+    // text in the store's default language for the buyers of one market (`marketId`).
+    wideConsentNotices: [{
+      lang: 'de',
+      writeScopes: ['write_products', 'write_files', 'write_translations'],
+      paragraphs: [
+        'lynox kann in deinem Shopify-Store Produkte und Übersetzungen ändern, wenn du es beim Verbinden erlaubst. Ohne deine Erlaubnis liest lynox nur. Jeden Schreibschritt zeigt lynox vorher der Person, für die es gerade arbeitet, mit allem, was lynox an Shopify schickt. Das kann auch jemand sein, dem der Inhaber dieser lynox-Instanz Zugang gegeben hat. Der Schritt geschieht erst nach einem Ja dieser Person oder des Inhabers; das Ja einer Person mit Zugang gilt für diese Verbindung, und lynox protokolliert jede solche Anfrage. Ohne ein solches Ja schreibt lynox nicht in Shopify, auch nicht in einem geplanten Ablauf: Dort wartet der Schritt auf die Antwort, und kommt keine, unterbleibt er.',
+        'Die eine Ausnahme ist ein Massenlauf: Vorher zeigt lynox die Liste aller Änderungen, und der Inhaber bestätigt den Lauf. Danach schreibt lynox die bestätigten Änderungen, ohne bei jeder einzeln zu fragen. Ein Massenlauf ändert nur, was in dieser Liste steht.',
+        'Für Bestellungen, Kunden, Lagerbestand und Versand fragt lynox bei Shopify keine Schreibrechte an. Welche Rechte der Zugang am Ende erhält, legt die App in deinem Shopify fest. Gewährt sie mehr, als lynox anfragt, gilt auch dafür: kein Schreibschritt ohne Ja, ausser im Massenlauf wie oben.',
+      ],
+      frame: {
+        title: 'Schreibrechte für Shopify bestätigen',
+        scopesIntro: 'lynox fragt bei Shopify diese Schreibrechte an:',
+        scopesNote: 'Ein Schreibzugriff auf Produkte gilt bei Shopify für alle Produkte und Kollektionen, also etwa anlegen, ändern und löschen, auch Preise und Varianten. Ein Schreibzugriff auf Dateien gilt für alle Dateien des Stores, also Bilder, Videos, 3D-Modelle und andere Dateien, etwa hochladen, ersetzen, umbenennen, Alt-Texte ändern und löschen. Ein Schreibzugriff auf Übersetzungen gilt für alle Übersetzungen des Stores, also etwa anlegen, ändern und löschen. Das betrifft nicht nur Produkte und Kollektionen, sondern auch Seiten, Blogbeiträge, Navigation, Richtlinien, E-Mail-Vorlagen und Theme-Texte. Dazu gehören auch Texte nur für Käufer eines bestimmten Marktes, selbst in der Hauptsprache des Stores. Ist seine Sprache im Shop veröffentlicht, ist ein geschriebener Text sofort live. Ein Massenlauf ändert nur, was in seiner Liste steht. Jeder andere Schreibschritt geschieht erst nach einem Ja.',
+        button: 'Zustimmen und weiter zu Shopify',
+        afterButton: 'Willst du nicht zustimmen, schliess diese Seite. Dann bekommt lynox keine neuen Rechte in Shopify.',
+      },
+      scopeNames: {
+        write_products: 'Produkte: Schreibzugriff',
+        write_files: 'Dateien: Schreibzugriff',
+        write_translations: 'Übersetzungen: Schreibzugriff',
+      },
+    }],
     scopeSeparator: ',',
     tokenHeaderName: 'X-Shopify-Access-Token',
     tokenBodyFormat: 'form',

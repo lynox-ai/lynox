@@ -25,12 +25,12 @@ import {
   type ActualImage, type ApplyTarget, type BeforeImage, type BulkFenced, type BulkHaltReason, type BulkLease, type BulkLedger, type BulkRunForApply,
   type BulkTargetError,
 } from './bulk-ledger.js';
-import { BULK_MAX_TARGET_BYTES, BulkForeignFile, BulkLinkOnTheWay, bulkKeyRel, heldWorkspace, readBulkKey, resolveBulkFilePath } from './bulk-plan.js';
+import { BULK_MAX_TARGET_BYTES, BulkForeignFile, BulkLinkOnTheWay, bulkKeyRel, dataStoreColumns, heldWorkspace, readBulkKey, resolveBulkFilePath } from './bulk-plan.js';
 import { processUmask } from './workspace-rel.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
-import { shopifyConsentBlock, shopifyProductWriteAccess } from './bulk-shopify.js';
+import { shopifyConsentBlock, shopifyProductWriteAccess, translationWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
@@ -174,6 +174,10 @@ export interface BulkEffectOutcome {
    *  in this pass, and the probe's cap over a wider approval. A failure from an earlier pass
    *  was announced at that pass's halt; the run's summary still counts it. */
   planned?: true;
+  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
+   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
+   *  since (`bulkHaltForReaders`). */
+  haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
   /** Set where the push says the same shorter than `summary`, so that it fits the web-push cut;
@@ -350,11 +354,11 @@ async function applyRunEffect(
   }
   if (now() > expiryOf(run.expiresAt)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.expired, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.expired), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.expired, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.expired), say) };
   }
   if (run.approvalChecksum === null || ledger.computeChecksum(runId) !== run.approvalChecksum) {
     if (ledger.halt(runId, BULK_HALT_REASONS.checksum, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.checksum), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.checksum, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.checksum), say) };
   }
   // A form measured at the approval that an engine update has made unmeasured since: no approval
   // confirmed it (for an undo, neither its own nor its chain's apply run's), so nothing more is sent
@@ -362,12 +366,12 @@ async function applyRunEffect(
   // a restart is held before it sends anything.
   if (ledger.writeFormUnconfirmed(runId)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.writeFormUnconfirmed, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.writeFormUnconfirmed), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.writeFormUnconfirmed, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.writeFormUnconfirmed), say) };
   }
   // Approved before the store's bulk runs were switched off: it writes no further.
   if (ledger.isWriteSwitchedOff(runId)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.shopifyWriteOff, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.shopifyWriteOff, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.shopifyWriteOff), say) };
   }
   // A contained run writes only to the store of its one connection, at the host recorded when it
   // was contained (`runTargetLock`, containment.ts): asked once per pass, before its writer is
@@ -376,16 +380,23 @@ async function applyRunEffect(
   const lock = ledger.targetLock(runId, run.targetSystem);
   if (lock.kind === 'refused') {
     if (ledger.halt(runId, BULK_HALT_REASONS.containedTarget, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.containedTarget, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
   }
   const lockedHost = lock.kind === 'held' ? lock.host : null;
+  const host = externalHostOf(run.targetSystem);
+  // A translation run, or an undo of one, writes only through a connection whose grant and confirmed
+  // customer text cover translations (`translationWriteAccess`). Read on every call and before the
+  // hold below that lets an undo restore without it: an undo writes translations as much as a run.
+  if (ledger.writesTranslations(runId) && translationWriteAccess(host === null ? undefined : deps.shopifyGrantOf?.(host)) !== 'writable') {
+    if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.contract, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
+  }
   // A run on a store host that is not a Shopify run by its rows (`shopifyApplyOf` null) writes
   // nothing: neither the consent below nor the markup check before sending would read it.
-  const host = externalHostOf(run.targetSystem);
   const apply = ledger.shopifyApplyOf(runId);
   if (apply === null && host !== null && isShopifyStoreHostName(host)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.contract, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
   }
   // A value the markup rule now refuses, in a run previewed under an older rule: halted before its
   // writer is built, so nothing of the run is sent, on the first call and on every resume. The
@@ -397,7 +408,7 @@ async function applyRunEffect(
       status: 'refused',
       summary: summarize(ledger, runId, say.markupRuleChanged(nothingYet), say),
       // The push takes the reason's short form, which fits the web-push cut with the counts (U-516 N1).
-      pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
+      haltReason: BULK_HALT_REASONS.markupRuleChanged, pushSummary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.markupRuleChanged), say),
     };
   }
   // A Shopify run that writes a field its connection was not confirmed for writes nothing: halted
@@ -431,10 +442,19 @@ async function applyRunEffect(
       return { status: 'refused', summary: summarize(ledger, runId, say.consentOutdated(blocked, nothingYet), say) };
     }
   }
-  const writer = deps.writerFor(run);
+  // A writer that cannot be built for a reason of its own (a data-store run that may not write to its
+  // collection, `bulkWriterFor`) halts the run with it, before anything is read.
+  let writer: TargetWriter | null;
+  try {
+    writer = deps.writerFor(run);
+  } catch (err: unknown) {
+    if (!(err instanceof BulkWriterHalt)) throw err;
+    if (ledger.halt(runId, err.reason, lease) === 'lease') return displaced();
+    return { status: 'refused', haltReason: err.reason, summary: summarize(ledger, runId, say.halted('apply', err.reason), say) };
+  }
   if (!writer) {
     if (ledger.halt(runId, BULK_HALT_REASONS.unavailable, lease) === 'lease') return displaced();
-    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
+    return { status: 'refused', haltReason: BULK_HALT_REASONS.unavailable, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.unavailable), say) };
   }
   // A run stopped before its first write (the owner's stop, or bulk runs switched off while it
   // waited for its first tick) sends nothing to the host: it is halted here, before its row is
@@ -453,7 +473,7 @@ async function applyRunEffect(
       trail.begin();
     } catch {
       if (ledger.halt(runId, BULK_HALT_REASONS.runUnrecorded, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.runUnrecorded), say) };
+      return { status: 'halted', haltReason: BULK_HALT_REASONS.runUnrecorded, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.runUnrecorded), say) };
     }
     opened(trail, run);
   }
@@ -519,7 +539,7 @@ async function applyRunEffect(
       if (run.atomic && ledger.listAppliedDesc(runId).length > 0) return rollBack(ledger, writer, run, now, say, 'time', lease);
       const outOfTime = expiry < budgetEnd ? BULK_HALT_REASONS.expired : BULK_HALT_REASONS.timeBudget;
       if (ledger.halt(runId, outOfTime, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', outOfTime), say) };
+      return { status: 'halted', haltReason: outOfTime, summary: summarize(ledger, runId, say.halted('apply', outOfTime), say) };
     }
     const claimedAt = now();
     const claimed = asFenced(ledger.claimTarget(runId, seq, claimedAt, lease), 'claim');
@@ -572,7 +592,7 @@ async function applyRunEffect(
         if (halted !== true) return { status: 'halted', summary: summarize(ledger, runId, say.otherLoop, say) };
       }
       if (!taken && ledger.halt(runId, reason, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', reason), say) };
+      return { status: 'halted', haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
     };
     // The run lease went while the write ran: the loop that holds it now carries the run on, and
     // this one records nothing more, on this target or any other.
@@ -631,11 +651,11 @@ async function applyRunEffect(
     const failed = ledger.getRunForApply(runId)?.failed ?? 0;
     if (consecutive >= HALT_CONSECUTIVE) {
       if (ledger.halt(runId, BULK_HALT_REASONS.consecutiveFailures, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.consecutiveFailures), say) };
+      return { status: 'halted', haltReason: BULK_HALT_REASONS.consecutiveFailures, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.consecutiveFailures), say) };
     }
     if (failed > bulkFailureLimit(writingTotal)) {
       if (ledger.halt(runId, BULK_HALT_REASONS.failureRate, lease) === 'lease') return displaced();
-      return { status: 'halted', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.failureRate), say) };
+      return { status: 'halted', haltReason: BULK_HALT_REASONS.failureRate, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.failureRate), say) };
     }
   }
 
@@ -652,7 +672,7 @@ async function applyRunEffect(
       // The probe's cap over a wider approval (its probe stopped holding since) is not the
       // approval's bound either: something changed underneath the run.
       const planned = !cappedByProbe && (ledger.getRunForApply(runId)?.failed ?? 0) === 0;
-      return { status: 'halted', ...(planned ? { planned: true as const } : {}), summary: summarize(ledger, runId, say.halted('apply', reason), say) };
+      return { status: 'halted', ...(planned ? { planned: true as const } : {}), haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
     }
     // The stop that came during the loop's last write, with the rest held by another loop:
     // no pass between targets is left to read it, and `pending` would re-arm the trigger and
@@ -705,7 +725,7 @@ async function applyRunEffect(
   function haltStopped(): BulkEffectOutcome {
     const reason = byOperator ? BULK_HALT_REASONS.bulkRunsOff : BULK_HALT_REASONS.stoppedByOwner;
     if (ledger.halt(runId, reason, lease) === 'lease') return displaced();
-    return { status: 'stopped', summary: summarize(ledger, runId, say.halted('apply', reason), say) };
+    return { status: 'stopped', haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
   }
 
   /** One claimed target: what to record for it. */
@@ -1039,18 +1059,39 @@ export function anchoredWorkspaceWriter(): TargetWriter {
  * read raw (subject cells as stored ids, like the before-images) and written whole with
  * {@link DataStore.putRowVerbatim}, which does not re-resolve subject cells. `untrusted` marks
  * every write as written from outside content (`_written_untrusted`); `markCreated` marks every
- * write that creates a row.
+ * write that creates a row. `collectionId` is the collection the run was planned on: before every
+ * read and every write the name must still hold it, so a collection removed and created again
+ * during a pass halts the run before a row of it is read or written.
  */
-export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean): TargetWriter | null {
+export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean, collectionId: string): TargetWriter | null {
   const info = store.getCollectionInfo(collection, BULK_APPLY_WRITER);
   if (!info || !info.uniqueKey || info.uniqueKey.length !== 1) return null;
   const keyCol = info.uniqueKey[0]!;
   const keyDef = info.columns.find((c) => c.name === keyCol);
   if (!keyDef) return null;
   const meta = SYSTEM_COLUMNS;
+  // The id and the stamp, as at the start of the pass: a table a store chat writes into during the
+  // pass keeps its id, but now holds data a store chat read.
+  const sameCollection = (): void => {
+    const state = dataStoreTargetState(store, collection, collectionId);
+    if (state.kind === 'gone') throw new BulkWriterHalt(BULK_HALT_REASONS.unavailable);
+    if (state.kind === 'changed') throw new BulkWriterHalt(BULK_HALT_REASONS.targetCollectionChanged);
+  };
   const readRow = (key: string): BeforeImage => {
+    sameCollection();
     const stored = coercePlainColumnValue(key, keyDef);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2, reader: BULK_APPLY_WRITER });
+    let rows: Record<string, unknown>[];
+    try {
+      ({ rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2, reader: BULK_APPLY_WRITER }));
+    } catch (err: unknown) {
+      // The read rule refuses a stamped table to the run, also one a store chat created again since
+      // the check: such a refusal is named by what the table is now, not as the target's own failure.
+      sameCollection();
+      throw err;
+    }
+    // Again after the read: another process on the same file may have created the collection again
+    // between the check and the query. What was read then is dropped, never used.
+    sameCollection();
     const row = rows[0];
     if (!row) return { absent: true };
     const clean: Record<string, unknown> = {};
@@ -1062,6 +1103,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
       return readRow(key);
     },
     async write(key, after, _onSend, _onRefused, grants) {
+      sameCollection();
       if (after.absent) {
         store.deleteRecords({ collection, filter: { [keyCol]: coercePlainColumnValue(key, keyDef) } }, BULK_APPLY_WRITER);
         return 'deleted';
@@ -1118,7 +1160,92 @@ export function bulkWriterFor(
   if (run.targetSystem === 'workspace') return workspaceWriter();
   if (run.targetSystem === 'data_store') {
     if (!store || run.targetCollection === null) return null;
-    return dataStoreWriter(store, run.targetCollection, run.plannerUntrusted, run.kind === 'undo');
+    const target = dataStoreTargetState(store, run.targetCollection, run.targetCollectionId);
+    // A collection that is gone, or whose id cannot be read now, has nothing to read: the run halts
+    // as unavailable, as before, and may go on once it can be read again.
+    if (target.kind === 'gone') return null;
+    if (target.kind === 'changed') throw new BulkWriterHalt(BULK_HALT_REASONS.targetCollectionChanged);
+    return dataStoreWriter(store, run.targetCollection, run.plannerUntrusted, run.kind === 'undo', target.id);
   }
   return null;
+}
+
+/**
+ * Whether a data-store run may still read and write its target collection, checked once per
+ * pass before anything of the collection is read (the writer, the judge's columns). `gone`: no
+ * collection under the name, or its id cannot be read now. `changed`: another id under the name is
+ * a collection removed and created again; a stamp (or one that cannot be read) is a store chat's
+ * data: a table a store chat created again, or one that held such data when the run was planned.
+ * Either way it is not a clean table the run may read. A run planned
+ * before the id was kept (`plannedId` null) takes the id the collection holds now: the stamp covers
+ * what was created again before this pass, the id what is created again during it.
+ */
+export function dataStoreTargetState(
+  store: DataStore, collection: string, plannedId: string | null,
+): { kind: 'ok'; id: string } | { kind: 'gone' } | { kind: 'changed' } {
+  // By id, not by `getCollectionInfo`: that answers a reader without a chat about a stamped table as
+  // if it were not there (the read rule), and this check has to find that table to name it.
+  const now = collectionIdNow(store, collection);
+  if (now === undefined) return { kind: 'gone' };
+  if ((plannedId !== null && now !== plannedId) || stampOfTarget(store, collection) !== null) return { kind: 'changed' };
+  return { kind: 'ok', id: now };
+}
+
+/**
+ * A judged data-store run's collection as its judge reads it: key column and column types, read only
+ * once {@link dataStoreTargetState} found that the run may read it. Null when it is gone or cannot be
+ * read (the run halts as unavailable), `'changed'` when the run may not read it (another collection
+ * under the name, or a stamped one).
+ */
+export function dataStoreJudgeColumns(
+  store: DataStore, collection: string, plannedId: string | null,
+): ReturnType<typeof dataStoreColumns> | 'changed' | null {
+  let targetId: string;
+  try {
+    const target = dataStoreTargetState(store, collection, plannedId);
+    if (target.kind === 'gone') return null;
+    if (target.kind === 'changed') return 'changed';
+    targetId = target.id;
+  } catch {
+    return null;
+  }
+  let cols: ReturnType<typeof dataStoreColumns> | undefined;
+  try {
+    // The run reads without a chat: a stamped target is refused by the read rule here, and the check
+    // after the read finds its stamp.
+    cols = dataStoreColumns(store, collection, BULK_APPLY_WRITER);
+  } catch {
+    // A read that fails is judged by the table it met: one created again in the meantime (without the
+    // key the plan read, say) is a changed table, not an unavailable one.
+    cols = undefined;
+  }
+  try {
+    // Again after the read: another process on the same file may have created the collection again
+    // between the check and the columns. What was read then is dropped, never used.
+    const after = dataStoreTargetState(store, collection, targetId);
+    if (after.kind === 'changed') return 'changed';
+    if (after.kind === 'gone') return null;
+  } catch {
+    return null;
+  }
+  return cols ?? null;
+}
+
+/** The id the collection holds now, or undefined when it has none or cannot be read: either way the
+ *  run reads nothing of it. */
+function collectionIdNow(store: DataStore, collection: string): string | undefined {
+  try {
+    return store.collectionIdOf(collection);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The collection's stamp, `'unreadable'` included, or null for a clean one. */
+function stampOfTarget(store: DataStore, collection: string): ReturnType<DataStore['stampOf']> {
+  try {
+    return store.stampOf(collection);
+  } catch {
+    return 'unreadable';
+  }
 }
