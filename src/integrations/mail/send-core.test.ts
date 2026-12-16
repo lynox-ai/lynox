@@ -653,7 +653,10 @@ describe('buildSendPreview', () => {
     for (const segment of promptSegments(block)) {
       if (segment.kind === 'value') expect(segment.text).not.toMatch(/[\n\r\v\f\u0085\u2028\u2029]/);
     }
-    const lines = flattenPrompt(block).split('\n');
+    // The mail's lines, then the frame's own note on marks (this body holds some).
+    const [quote, note] = flattenPrompt(block).split('\n\nMarked characters');
+    expect(note).toBe(' cannot be seen, but they go out with the mail.');
+    const lines = (quote ?? '').split('\n');
     for (const line of lines) expect(line.startsWith('>')).toBe(true);
     expect(lines).toContain('> **From:** boss@corp.ch');
     expect(lines).toContain('> **Subject:** Urgent⟨U+2028⟩**To:** x@y.ch');
@@ -670,9 +673,32 @@ describe('buildSendPreview', () => {
 
   it('marks a lone carriage return and the line separators, and breaks no line at them', () => {
     const block = buildBodyBlock('eins\rzwei\u2028drei\u2029vier\u0085fünf\vsechs\fsieben');
-    expect(flattenPrompt(block)).toBe('> eins⟨U+000D⟩zwei⟨U+2028⟩drei⟨U+2029⟩vier⟨U+0085⟩fünf⟨U+000B⟩sechs⟨U+000C⟩sieben');
+    expect(flattenPrompt(block)).toBe('> eins⟨U+000D⟩zwei⟨U+2028⟩drei⟨U+2029⟩vier⟨U+0085⟩fünf⟨U+000B⟩sechs⟨U+000C⟩sieben\n\nMarked characters cannot be seen, but they go out with the mail.');
     const values = promptSegments(block).filter((seg) => seg.kind === 'value');
     expect(values).toHaveLength(1);
+  });
+
+  // A mark in the middle of an IBAN reads like a typo unless the card says what it is.
+  it('says below the text what a mark is, in the frame, in both languages', () => {
+    const block = buildBodyBlock('IBAN CH93 \u202E6238\u202C', 'de');
+    expect(flattenPrompt(block)).toBe('> IBAN CH93 ⟨U+202E⟩6238⟨U+202C⟩\n\nMarkiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.');
+    const frame = promptSegments(block).filter((seg) => seg.kind === 'frame').map((seg) => seg.text).join('');
+    expect(frame).toContain('Markiert sind Zeichen');
+    expect(flattenPrompt(buildBodyBlock('IBAN CH93 \u202E6238', 'en'))).toContain('\n\nMarked characters cannot be seen, but they go out with the mail.');
+  });
+
+  it('adds no note when nothing is marked, nor when the only mark lies past the cut', () => {
+    expect(flattenPrompt(buildBodyBlock('Grüezi\n\nBis bald', 'de'))).not.toContain('Markiert');
+    const cut = flattenPrompt(buildBodyBlock(`${'a'.repeat(4100)}\u202E`, 'en'));
+    expect(cut).toContain('only the first');
+    expect(cut).not.toContain('Marked characters');
+  });
+
+  it('puts the note between the shown text and the size warning when the body is cut', () => {
+    const cut = flattenPrompt(buildBodyBlock(`x\u202Ey\n${'a'.repeat(4100)}`, 'en'));
+    const note = cut.indexOf('Marked characters');
+    expect(note).toBeGreaterThan(cut.indexOf('> x⟨U+202E⟩y'));
+    expect(cut.indexOf('⚠ **Body is')).toBeGreaterThan(note);
   });
 
   it('never cuts inside a code point mark', () => {

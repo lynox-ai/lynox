@@ -968,6 +968,9 @@ export interface MailDialog {
   readonly emptyBody: PromptText;
   /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
   readonly bodyCut: (shown: PromptText, total: string, shownChars: string) => PromptText;
+  /** Below the quoted lines when they print at least one character as its code point: the
+   *  approver should not have to guess what `⟨U+202E⟩` means in the middle of a mail. */
+  readonly markedNote: PromptText;
   readonly noSubject: string;
 }
 
@@ -1002,6 +1005,7 @@ ${body}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
     emptyBody: pv`> _(empty body)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
+    markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
     noSubject: '(no subject)',
   },
   de: {
@@ -1034,6 +1038,7 @@ ${body}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
     emptyBody: pv`> _(leerer Text)_`,
     bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
+    markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,
     noSubject: '(kein Betreff)',
   },
 };

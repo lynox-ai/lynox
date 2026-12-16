@@ -98,7 +98,7 @@ import {
   recordMailSend,
 } from './tools/rate-limit.js';
 import { joinPrompts, pv, singleLine } from '../../core/prompt-value.js';
-import { MAIL_DIALOG, escapeQuoted, type DialogLanguage } from '../../tools/dialog-text.js';
+import { MAIL_DIALOG, escapeQuoted, type DialogLanguage, type MailDialog } from '../../tools/dialog-text.js';
 import type { PromptText } from '../../types/index.js';
 
 /**
@@ -478,7 +478,7 @@ export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): P
   const lines = bodyLines(body);
   const total = lines.join('\n').length;
   if (total === 0) return said.emptyBody;
-  if (total <= BODY_PREVIEW_CHARS) return quotedLines(lines);
+  if (total <= BODY_PREVIEW_CHARS) return withMarkedNote(lines, said);
   // Whole lines while they fit, then the line the limit falls in, cut. Both numbers count the
   // joined lines, so the sentence compares like with like (the raw `body.length` would count
   // white space the card does not show).
@@ -509,7 +509,15 @@ export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): P
     shown.pop();
     used -= 1;
   }
-  return said.bodyCut(quotedLines(shown), String(total), String(used));
+  return said.bodyCut(withMarkedNote(shown, said), String(total), String(used));
+}
+
+/** The quoted lines, and below them the note on marks when the shown lines hold one. Every mark
+ *  starts with `⟨`, and a typed `⟨` is printed as a mark too (`visibleText`), so the character is
+ *  there exactly when a mark is. */
+function withMarkedNote(lines: readonly string[], said: MailDialog): PromptText {
+  const quoted = quotedLines(lines);
+  return lines.some((line) => line.includes('\u27E8')) ? pv`${quoted}\n\n${said.markedNote}` : quoted;
 }
 
 // Two mechanisms, and they cover DIFFERENT surfaces — this is the rule, not a
