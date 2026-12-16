@@ -106,7 +106,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
     ways.length = 0;
     await runWith({ kind: 'contained-origin', id: 't-old' });
     expect(ways).toHaveLength(1);
-    expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: false, managed: false , bulkPlanLocked: false });
+    expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: false, managed: false, bulkPlanLocked: false });
     expect(ways[0]!.text).not.toContain('bulk_plan');
     expect(ways[0]!.text).toContain('LYNOX_FEATURE_SHOPIFY_BULK_READ');
   });
@@ -117,7 +117,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       JSON.parse(await post('/api/config', { bulk_runs_enabled: true }, 'PUT'));
       ways.length = 0;
       await runWith({ kind: 'contained-origin', id: 't-old' });
-      expect(ways[0]!.wayOut).toEqual({ bulkRuns: true, bulkRunsBy: 'config', shopifyBulk: true, managed: false , bulkPlanLocked: false });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: true, bulkRunsBy: 'config', shopifyBulk: true, managed: false, bulkPlanLocked: false });
       expect(ways[0]!.text).toContain('plan it as a bulk run (bulk_plan)');
     } finally {
       delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
@@ -137,7 +137,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       expect((await cfg())['shopify']).toBe(true);
       ways.length = 0;
       await runWith({ kind: 'contained-origin', id: 't-old' });
-      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'control-plane', shopifyBulk: true, managed: true , bulkPlanLocked: false });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'control-plane', shopifyBulk: true, managed: true, bulkPlanLocked: false });
       expect(ways[0]!.text).toContain('support@lynox.ai');
     } finally {
       delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
@@ -163,7 +163,7 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       await post('/api/config', { bulk_runs_enabled: false }, 'PUT');
       ways.length = 0;
       await runWith({ kind: 'contained-origin', id: 't-old' });
-      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: true, managed: true , bulkPlanLocked: false });
+      expect(ways[0]!.wayOut).toEqual({ bulkRuns: false, bulkRunsBy: 'config', shopifyBulk: true, managed: true, bulkPlanLocked: false });
       expect(ways[0]!.text).toContain('bulk runs are turned off on this instance');
       expect(ways[0]!.text).not.toContain('support@lynox.ai');
       const opened = await cfg();

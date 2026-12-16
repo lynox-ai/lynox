@@ -361,12 +361,6 @@ const BULK_RUNS_WHAT = `
 ## Bulk runs
 A bulk run ("Massenlauf" in a German interface) changes many targets at once — workspace files, rows of a data-store collection, or entries on a web API such as a shop's products. It is not a workflow and runs no sub-agents. Every run first shows a preview of each target's before and after; on an external system it can write one target first as a probe; it writes only after the owner (in a German interface: Inhaber) approves it on the Bulk runs page (in a German interface: Massenläufe). When you describe a bulk run, also in a short answer, say both that it shows this preview and that it writes only after the owner approves it. Say nothing about whether its changes can or cannot be reversed.`;
 
-/** What a bulk run is, always: without it, a model asked about bulk runs while they are off
- *  described one as a saved workflow run by sub-agents. When they are off it also says so and
- *  keeps the model from offering one, in its answer or in a follow-up suggestion (the chips a
- *  helper writes when the model wrote none get the same rule, `buildFollowUpRequest`). Unlike the
- *  bulk tools, which are absent while off, this text is present either way: off is exactly when
- *  the model has nothing else to go by. */
 /**
  * Said when bulk runs are on but the turn's model may not plan one (`bulk-plan-model-lock.ts`):
  * its bulk_plan is not offered, so the model says why and names the way out instead of asking
@@ -375,6 +369,12 @@ A bulk run ("Massenlauf" in a German interface) changes many targets at once —
 export const BULK_PLAN_MODEL_LOCKED_TEXT = `
 The current chat model cannot plan a bulk run, so bulk_plan is not offered to it. When the user asks for a bulk run or for a change to many entries at once, say in one sentence that ${LOCKED_WAY}. Answer with only that sentence, then stop. Do not describe the plan, do not read the data first, do not ask for access to the store or for a token, and suggest no other way to make the change at once. A run that is already planned can still be looked at, approved and started on its page.`;
 
+/** What a bulk run is, always: without it, a model asked about bulk runs while they are off
+ *  described one as a saved workflow run by sub-agents. When they are off it also says so and
+ *  keeps the model from offering one, in its answer or in a follow-up suggestion (the chips a
+ *  helper writes when the model wrote none get the same rule, `buildFollowUpRequest`). Unlike the
+ *  bulk tools, which are absent while off, this text is present either way: off is exactly when
+ *  the model has nothing else to go by. */
 export function bulkRunsPromptSuffix(on: boolean, planLocked = false): string {
   if (on) return planLocked ? `${BULK_RUNS_WHAT}${BULK_PLAN_MODEL_LOCKED_TEXT}` : BULK_RUNS_WHAT;
   return `${BULK_RUNS_WHAT}
