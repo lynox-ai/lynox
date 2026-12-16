@@ -254,8 +254,8 @@ function attributeText(element: DefaultTreeAdapterTypes.Element): number {
  * walk of that list; a search of the open elements from the top down to the element it finds, or
  * through all of them; the walks of the open elements each start or end tag starts (an end tag in
  * foreign content compares each one's name, charged at {@link MARKUP_MAX_NAME_LENGTH} per element);
- * and the search of a parent's children for the node the parser inserts before or detaches. The open elements are at most
- * `bounds.depth` + 1, so a search of them is charged after it ran.
+ * and the search of a parent's children for the node the parser inserts before or detaches. The
+ * open elements are at most `bounds.depth` + 1, so a search of them is charged after it ran.
  */
 function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
   let built = 0;

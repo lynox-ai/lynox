@@ -156,6 +156,15 @@ describe('the steps the parser may spend', () => {
     expect(added('<b><i><div>x</b></div></i>'.repeat(200))).toBeGreaterThan(1_250_000);
   });
 
+  it('count a search of the open elements that does not find the element, through all of them', () => {
+    // Each `</p>` closes the `b` in it, which stays on the formatting list. The text in the next
+    // `p` reopens it, after searching all the open elements for it and not finding it.
+    const blocks = '<div>'.repeat(n);
+    const reopened = steps(blocks + '<p><b></p><p>x</p>'.repeat(n)) - steps(blocks);
+    // Measured: 1,768,767 with the full search charged, 809,976 with one step for it.
+    expect(reopened).toBeGreaterThan(1_300_000);
+  });
+
   it('leave a description as shops write them a tenth of the bound to spare, sloppy markup included', () => {
     const text = 'Das kaltgepresste Öl ist naturbelassen und frisch. '.repeat(40);
     const paragraph = `<p>${text}<strong>Olivenöl</strong> aus <em>Kreta</em> <a href="https://shop.example/x" title="mehr">mehr</a> ${text}</p>`;
