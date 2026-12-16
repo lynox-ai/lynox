@@ -2082,7 +2082,7 @@ const MIGRATIONS: string[] = [
   // written since v98 is judged the same way, as the two cannot be told apart: a run not read yet is
   // planned again. Nothing is written for a connection being erased (the trigger of v99 would refuse
   // it and stop the upgrade): the target lock refuses a run while its connection's erasure is open,
-  // and the erasure closes it in every container with the erased host.
+  // and the erasure deletes the connection's runs before it releases its mark.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (103);
    INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
      SELECT h.container_kind, h.container_id, h.kind, h.connection_id, '?', h.first_at

@@ -757,7 +757,7 @@ export type ContainedTargetCause =
   | 'unknown_host'
   /** Its target is not `http:` at its one connection's host. */
   | 'target'
-  /** Its one connection is being erased: the erasure closes it in every container, so nothing is sent for it meanwhile. */
+  /** Its one connection is being erased: the erasure deletes the connection's runs before it releases its mark, so nothing is sent for it meanwhile. */
   | 'erasing'
   /** Its record could not be read. */
   | 'unreadable';

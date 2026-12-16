@@ -621,9 +621,9 @@ describe('the lock before anything is sent', () => {
     expect(state.get('k0')).toBe('w0');
   });
 
-  it('a Shopify list run at a host its connection does not hold builds no client in its preview, and halts by name', async () => {
+  it('a Shopify list run at a host its connection does not hold, or whose connection is being erased, builds no client in its preview, and halts by name', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    const preview = async (containAt: string): Promise<{ status: string; built: number; halt: string | null }> => {
+    const preview = async (containAt: string, erasing = false): Promise<{ status: string; built: number; halt: string | null }> => {
       const src = parseListSource(ACME, { form: 'shopify', after: { seo_title: 'New title' } }, 'PATCH', () => null);
       const out = ledger.recordExternalListPlan({ createdBy: undefined, principal: OWNER_PRINCIPAL, host: ACME, source: src, readContract: listReadContract(ACME, src) });
       if (!out.ok) throw new Error(out.reason);
@@ -631,6 +631,7 @@ describe('the lock before anything is sent', () => {
       const started = ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
       if (!started.ok) throw new Error(started.reason);
       chats.contain({ kind: 'bulk_run', id }, X, containAt);
+      if (erasing) db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
       let built = 0;
       const result = await runBulkPreview(id, {
         ledger, budget: new BulkHostBudget(100_000, 0), sleep: async () => {}, shopifyEnabled: () => true,
@@ -644,6 +645,8 @@ describe('the lock before anything is sent', () => {
     expect(await preview(OTHER)).toEqual({ status: 'halted', built: 0, halt: BULK_HALT_REASONS.containedTarget });
     // Control: the same run contained at its own host asks for a client.
     expect((await preview(ACME)).built).toBeGreaterThan(0);
+    // The same run at its own host, while its connection's erasure is open: halted as the erasure would.
+    expect(await preview(ACME, true)).toEqual({ status: 'halted', built: 0, halt: BULK_HALT_REASONS.connectionErasing });
   });
 });
 
