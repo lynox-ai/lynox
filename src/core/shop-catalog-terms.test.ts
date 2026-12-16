@@ -357,6 +357,17 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.notInCatalog).toEqual([long, 'speichen']);
   });
 
+  it('keeps the words around an invisible character in one title unit, so a single one of them is not accepted', async () => {
+    // A filler or zero-width character is a gap in the sent form, but it does not split the title into
+    // units: only the stretch across it matches, and each word on its own stays out of the catalog.
+    for (const gap of [0x3164, 0x200b].map((c) => String.fromCodePoint(c))) {
+      const r = await run(deps([page([node({ title: `Akku${gap}Pro Lampe`, vendor: null, productType: null, category: null })])]), ['akku pro lampe', 'akku', 'pro', 'pro lampe', 'lampe']);
+      if (!r.ok) throw new Error('refused');
+      expect(accepted(r)).toEqual({ 'akku pro lampe': 'akku pro lampe', lampe: 'lampe' });
+      expect(r.match.notInCatalog).toEqual(['akku', 'pro', 'pro lampe']);
+    }
+  });
+
   it('keeps the input order, keeps duplicates and puts an empty term among those not found', async () => {
     const r = await run(deps([page([node()])]), ['!!!', 'velomax', 'unbekannt', 'VELOMAX']);
     if (!r.ok) throw new Error('refused');
