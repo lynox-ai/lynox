@@ -6,7 +6,7 @@ import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
 import { forChatReader, taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
-import { sourceChatsOf, RUN_WORDS_UNNOTED } from './private-thread.js';
+import { notePlanWordsRead, sourceChatsOf, RUN_WORDS_UNNOTED } from './private-thread.js';
 import { diagnoseWorkflowTool } from './diagnose-workflow.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -397,6 +397,17 @@ describe('what the run of a plan creates carries the mark of the words it carrie
     expect(erasedWith(['c-made'])).toContain(id);
   });
 
+  it('leaves unmarked the plan an owner\'s plan creates after task_list listed a plan a chat made, with that chat among its chats; the erasure keeps it', async () => {
+    const id = await createIn('t-owner', 'Created after a listing', async () => {
+      const out = await taskListTool.handler({}, step());
+      expect(out).toContain('Made in a chat');
+      return out;
+    });
+    expect(history.getContentChats('trigger', id)).toContain('c-made');
+    expect(history.triggerMadeFromChat(id)).toBe(false);
+    expect(erasedWith(history.getContentChats('trigger', id))).not.toContain(id);
+  });
+
   it('CONTROL: leaves unmarked the plan created after the run was given the owner\'s plan a chat only edited; the erasure keeps it', async () => {
     const id = await createIn('t-owner', 'Created after reading an edited owner plan', async () => {
       const out = await taskUpdateTool.handler({ task_id: 't-edited', schedule: '0 10 * * 1' }, step());
@@ -421,11 +432,13 @@ describe('what the run of a plan creates carries the mark of the words it carrie
     expect(history.triggerMadeFromChat(id)).toBe(true);
   });
 
-  it('refuses to give a plan whole in a run when the row of that plan cannot be read, so who made it cannot be judged', () => {
+  it('refuses to give a plan whole in a run when the row of that plan cannot be read, so who made it cannot be judged; a listing does not judge its maker', () => {
     const gone = { id: 't-gone', title: 'A plan whose row is gone', effect: 'run_agent' as const, source: 'cron' };
-    expect(() => runAsRunOfPlan('t-owner', () => forChatReader(step(), gone))).toThrow(/cannot be judged/);
+    expect(() => runAsRunOfPlan('t-owner', () => notePlanWordsRead(step(), gone))).toThrow(/cannot be judged/);
+    // A listed line notes chats only, so a maker it cannot read refuses nothing.
+    expect(runAsRunOfPlan('t-owner', () => forChatReader(step(), gone))).toBe(gone);
     // Outside a run nothing is noted, so nothing is judged.
-    expect(forChatReader(step(), gone)).toBe(gone);
+    expect(notePlanWordsRead(step(), gone)).toBeUndefined();
   });
 
   it('CONTROL: gives the record of a run of a workflow a chat made whose row is gone, and the plan created after carries its chats but no mark from it', async () => {

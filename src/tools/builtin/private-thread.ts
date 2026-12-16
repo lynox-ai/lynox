@@ -88,12 +88,17 @@ export interface WordsReader {
  * creates after that is marked as made from a chat ({@link madeFromChatOf}). Outside a plan's run
  * (or a saved workflow's, `runCarryingWorkflowWords`) it does nothing. Throws when those chats or
  * that maker cannot be read, so the words are not given rather than given unnoted.
+ * `listed`: the plan is one line of a listing the run asked for (`task_list`), not a plan it
+ * reads on purpose. Its chats are noted, so what the run writes still hides as the plan does, but
+ * no mark: a listing names plans whether or not the run uses them, and a mark would hand what the
+ * owner's plan creates from its own instruction to the store erasure of a chat whose plan was only
+ * listed. The task overview holds to the same rule (`Session.briefingPlanWords`).
  */
-export function notePlanWordsRead(agent: WordsReader, plan: PlanEffect): void {
+export function notePlanWordsRead(agent: WordsReader, plan: PlanEffect, listed = false): void {
   noteRunReadChats(() => {
     const history = agent.toolContext.runHistory;
     if (!history) throw new Error('the plans this run reads cannot be judged, so their words are not given');
-    return { chats: planReaderChats(plan, history), madeFromChat: planMadeFromChat(plan, history) };
+    return { chats: planReaderChats(plan, history), madeFromChat: !listed && planMadeFromChat(plan, history) };
   });
 }
 
