@@ -31,7 +31,8 @@ import {
   listQueryParams, listReadContract, maxListPages,
 } from './bulk-list.js';
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
-import { shownLinkDomain, runsShortcodesOf, verdictTextRefusalOf } from './bulk-judge.js';
+import { shownLinkDomain, runsShortcodesOf, translationSourceFits, verdictTextRefusalOf } from './bulk-judge.js';
+import { translationLanguageOf } from './bulk-judge-rule.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
 import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyProductHandleOf, shopifyReadWithoutHandle, shopifyTargetBeforeImage, shopifyTranslationBeforeImage, shopifyTranslationListItems } from './bulk-shopify.js';
 import { shopifyLocaleStanding } from './shopify-translation-shape.js';
@@ -366,6 +367,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     if (stop !== null) return halt(stop);
     const standing = got.kind === 'ok' && locale !== undefined ? shopifyLocaleStanding(got.value, locale) : 'unreadable';
     if (standing !== 'published' && standing !== 'unpublished') return halt(BULK_HALT_REASONS.contract);
+    // A judged run translates into a language only the code names (`translationLanguageOf`): a
+    // locale without one is a defect of the plan, not of a target, so nothing is read for it.
+    if (ledger.judgeContextOf(runId).length > 0 && (locale === undefined || translationLanguageOf(locale) === null)) return halt(BULK_HALT_REASONS.contract);
   }
   const deadline = now() + Math.max(MIN_PREVIEW_BUDGET_MS, unread.length * BULK_TARGET_BUDGET_MS);
   let consecutive = 0;
@@ -440,8 +444,19 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       else {
         const after = { [field]: Object.hasOwn(target.after, field) ? target.after[field] : undefined };
         const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key, image.sources);
+        // A judged run's judge reads the text it translates and the language, from this same read and
+        // the code's table, as its context: the bytes `translationRefusal` later holds the verdict to.
+        // Without that text, or with one longer than a judge is sent, nothing is sent: never cut.
+        const source = image.sources?.[field] ?? null;
+        const language = contextFields.length > 0 ? translationLanguageOf(translated!.locale) : null;
         if (markup !== null) ledger.recordRead(runId, seq, markup);
-        else ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after);
+        else if (contextFields.length > 0 && language === null) return halt(BULK_HALT_REASONS.contract);
+        else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' });
+        else if (contextFields.length > 0 && !translationSourceFits(source!)) ledger.recordRead(runId, seq, { invalid: 'translation_source_too_long' });
+        else {
+          ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after,
+            undefined, contextFields.length > 0 ? { source, language } : undefined);
+        }
       }
       consecutive = 0;
       continue;

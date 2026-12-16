@@ -463,9 +463,13 @@ describe('a judged translation run', () => {
     { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), translation: true },
   );
 
+  /** What each model call was sent, as its arguments' JSON. */
+  let sent: string[];
   /** Listed, read, and judged with a model that answers `title` for every target. */
-  async function judgedWith(title: string): Promise<string> {
+  async function judgedWith(title: string, opts: { before?: () => void } = {}): Promise<string> {
     fill();
+    opts.before?.();
+    sent = [];
     const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(rule), locale: 'fr' };
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: rule });
     if (!out.ok) throw new Error(out.reason);
@@ -474,7 +478,10 @@ describe('a judged translation run', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('done');
     const started = ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 });
     if (!started.ok) throw new Error(started.reason);
-    const call = (async () => ({ data: { keep: false, after: { tr_title: title } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' })) as unknown as typeof callForStructuredJson;
+    const call = (async (...args: unknown[]) => {
+      sent.push(JSON.stringify(args));
+      return { data: { keep: false, after: { tr_title: title } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' };
+    }) as unknown as typeof callForStructuredJson;
     await runBulkJudge(id, {
       ledger,
       readTargets: () => runBulkPreview(id, deps()),
@@ -499,5 +506,46 @@ describe('a judged translation run', () => {
   it('leaves out a verdict that states a number the text it translates does not', async () => {
     const id = await judgedWith('Huile 750 ml');
     expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'invalid', 'translation_new_number'], [`${product(20)}#fr/title`, 'invalid', 'translation_new_number']]);
+  });
+
+  it('sends the judge the German text each target translates and the language from the code, in the context frame and never in the system text', async () => {
+    await judgedWith('Huile');
+    const titleCalls = sent.filter((c) => c.includes('tr_title'));
+    expect(titleCalls).toHaveLength(2);
+    for (const [call, german] of [[titleCalls[0]!, 'Huile d’olive'], [titleCalls[1]!, 'Olivenseife']] as const) {
+      const [{ system, user }] = JSON.parse(call) as [{ system: string; user: string }];
+      const contextFrame = user.slice(user.indexOf('<context-'));
+      expect(contextFrame).toContain(JSON.stringify(german).slice(1, -1));
+      expect(contextFrame).toContain('"language":"French"');
+      expect(system).not.toContain(german);
+    }
+  });
+
+  it('sends nothing for a target whose German text is longer than a judge is sent one text, and says why', async () => {
+    const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = 'a'.repeat(4001); } });
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_source_too_long']]);
+    expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
+  it('sends nothing for a target the store answers no German text for', async () => {
+    const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = ''; } });
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_no_source']]);
+    expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
+  it('halts as a plan outside its contract, before any product is read, for a locale the code has no language for', async () => {
+    fill();
+    s.locales.push({ locale: 'es', primary: false, published: true });
+    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(rule), locale: 'es' };
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: rule });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    // A judged run reads its targets once the owner started its judge, as `runBulkJudge` asks for them.
+    expect(ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 }).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('halted');
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract });
+    expect(s.requests.filter((r) => r.variables['l'] !== undefined)).toEqual([]);
   });
 });
