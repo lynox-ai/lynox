@@ -312,6 +312,10 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
     const threads = inner().engine.getThreadStore();
     if (threads === null) throw new Error('fixture: no thread store');
     threads.createThread('th-esc', { title: 'Offerte Escaped' });
+    const cards = (inner().engine as unknown as { getKeywordCardStore(): import('../core/keyword-cards.js').KeywordCardStore | null }).getKeywordCardStore();
+    if (cards === null) throw new Error('fixture: no keyword card store');
+    const proposed = cards.propose('th-esc', [{ kind: 'api', connectionId: 'shop-esc', host: 'esc.myshopify.com' }], { accepted: [{ input: 'Lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!proposed.ok) throw new Error('fixture: no keyword card');
     const artifacts = (inner().engine as unknown as { getArtifactStore(): import('../core/artifact-store.js').ArtifactStore | null }).getArtifactStore();
     if (artifacts === null) throw new Error('fixture: no artifact store');
     const art = artifacts.save({ title: 'preisliste-esc.md', content: '<p>z</p>' }, { kind: 'owner' });
@@ -343,6 +347,7 @@ describe('the owner\'s view of the actor trail (real engine)', () => {
       // The chat's search term lists, read with an escaped id: the handler lists those of the id as sent.
       expect(answers.get(reads[1]!.escaped)).toEqual({ status: 200, body: '{"cards":[]}' });
       expect(answers.get(reads[1]!.plain)?.status).toBe(200);
+      expect((JSON.parse(answers.get(reads[1]!.plain)!.body) as { cards: Array<{ id: string }> }).cards.map((c) => c.id)).toEqual([proposed.card.id]);
 
       const page = ((await (await ask('/api/access-trail', ownerCookie)).json()) as Page).entries;
       const at = (target: string): Entry | undefined => page.find((e) => e.target === target);
