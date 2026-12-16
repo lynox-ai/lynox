@@ -340,6 +340,19 @@ interface PersistedChat {
 	 * writes it any more, and the entries are inert.
 	 */
 	deferredFollowUps?: Record<string, FollowUpSuggestion[]>;
+	/** A chat opened with "Plan in a new chat" → the chat that only reads it came from, kept once
+	 *  the server took the new chat's first run: the way back. On this device only. */
+	origins?: Record<string, string>;
+}
+
+/** The `origins` of a saved root, each a pair of ids; anything else in it is dropped. */
+function readOrigins(raw: unknown): Record<string, string> | undefined {
+	if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	for (const [from, to] of Object.entries(raw as Record<string, unknown>)) {
+		if (from !== '' && typeof to === 'string' && to !== '' && to !== from) out[from] = to;
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function readPersistedRoot(): PersistedChat {
@@ -357,10 +370,12 @@ function readPersistedRoot(): PersistedChat {
 				threads: sid ? { [sid]: raw.messages } : {},
 			};
 		}
+		const origins = readOrigins(raw.origins);
 		return {
 			sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null,
 			threads: raw.threads ?? {},
 			...(raw.queues ? { queues: raw.queues } : {}),
+			...(origins ? { origins } : {}),
 		};
 	} catch { /* corrupt data */ }
 	return { sessionId: null, threads: {} };
@@ -434,15 +449,36 @@ export function forgetDroppedThread(threadId: string): void {
 	_droppedThreads.delete(threadId);
 }
 
-export function dropPersistedThread(threadId: string): void {
+/** `keepOrigin`: an archived chat keeps its way back, since restoring it cannot record it again
+ *  (its first run is long gone); a deleted or refused one loses it. */
+export function dropPersistedThread(threadId: string, opts?: { keepOrigin?: boolean }): void {
 	_droppedThreads.add(threadId);
 	const root = readPersistedRoot();
-	if (threadId in root.threads || root.queues?.[threadId]) {
+	const dropOrigin = opts?.keepOrigin !== true && root.origins?.[threadId] !== undefined;
+	if (threadId in root.threads || root.queues?.[threadId] || dropOrigin) {
 		delete root.threads[threadId];
 		if (root.queues) delete root.queues[threadId];
+		if (dropOrigin && root.origins) delete root.origins[threadId];
 		if (root.sessionId === threadId) root.sessionId = null;
 		writePersistedRoot(root);
 	}
+	if (dropOrigin && sessionId === threadId) wayBackOrigin = null;
+}
+
+/** The chat that only reads which `threadId` was opened from, if this device kept it. */
+function readOrigin(threadId: string | null): string | null {
+	if (threadId === null) return null;
+	return readPersistedRoot().origins?.[threadId] ?? null;
+}
+
+/** Keep where a chat opened with "Plan in a new chat" came from, once the server took its first
+ *  run. Not for a thread this page saw dropped or deleted: nothing writes those back. */
+function recordOrigin(threadId: string, originId: string): void {
+	if (threadId === originId || _droppedThreads.has(threadId) || _deletedOnServer.has(threadId)) return;
+	const root = readPersistedRoot();
+	root.origins = { ...(root.origins ?? {}), [threadId]: originId };
+	writePersistedRoot(root);
+	if (sessionId === threadId) wayBackOrigin = originId;
 }
 
 let _persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -724,6 +760,12 @@ let containedAtRunStart = false;
 let containedOrigin = $state<{ id: string; removedHidden: boolean } | null>(null);
 /** The input text for that chat, until its first run. */
 let containedPrefillText = $state<string | null>(null);
+/** The chat that only reads this chat was opened from, kept on this device after its first run
+ *  (`PersistedChat.origins`): "Back to the shop chat" opens it. */
+let wayBackOrigin = $state<string | null>(readOrigin(persisted.sessionId));
+/** The fixed sentence "Back to the shop chat" left for the composer of the chat it opened, until
+ *  a run is sent there or another chat opens. */
+let wayBackPrefillText = $state<string | null>(null);
 let retryStatus = $state<{ attempt: number; maxAttempts: number; reason?: 'retry' | 'busy' } | null>(null);
 // Controller for the 409 "busy" poll loop — shared so abortRun() can cut it
 // short without waiting for the 3s tick or the 6 min cap to elapse. A thread
@@ -2209,6 +2251,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		payload['context'] = { kind: 'contained-origin', id: containedOrigin.id };
 		containedPrefillText = null;
 	}
+	// A run sent in a chat "Back to the shop chat" opened spends its sentence, as any prefill.
+	wayBackPrefillText = null;
 	// User's local IANA timezone — server threads it into the per-turn
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
@@ -2671,8 +2715,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	turn.streaming = true;
 	// The server took the run, and with it where this chat came from: no later run carries it.
 	// (The prefill was spent when the payload took the origin.)
+	// This device keeps it as the chat's way back.
 	if (payload['context'] !== undefined && (payload['context'] as { kind?: unknown }).kind === 'contained-origin') {
 		containedOrigin = null;
+		const origin = (payload['context'] as { id?: unknown }).id;
+		if (typeof origin === 'string' && origin !== '') recordOrigin(sid, origin);
 	}
 	const reader = res.body.getReader();
 	const decoder = new TextDecoder();
@@ -4917,6 +4964,29 @@ export function planInNewChat(): void {
 	containedOrigin = { id: from, removedHidden: prefill.removedHidden };
 	containedPrefillText = prefill.text;
 }
+
+/** The chat that only reads this chat was opened from, if this device kept it. Whether that chat
+ *  still exists and still only reads, the thread list says (`wayBackTarget`). */
+export function getWayBackOrigin(): string | null {
+	return wayBackOrigin;
+}
+
+/** The sentence "Back to the shop chat" left for the composer, until a run is sent there. */
+export function getWayBackPrefill(): string | null {
+	return wayBackPrefillText;
+}
+
+/**
+ * "Back to the shop chat": open the chat this one came from, with `sentence` for its composer,
+ * unsent. The sentence is fixed text of the app; nothing from this chat goes with it.
+ */
+export function returnToOriginChat(sentence: string): void {
+	const origin = wayBackOrigin;
+	if (origin === null || origin === sessionId) return;
+	// The opening clears the old sentence first (synchronously), then this one takes its place.
+	void resumeThread(origin);
+	wayBackPrefillText = sentence;
+}
 export async function toggleSkipExtraction(): Promise<void> {
 	const sid = sessionId;
 	if (!sid) return;
@@ -5003,6 +5073,8 @@ export function newChat() {
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
+	wayBackOrigin = null;
+	wayBackPrefillText = null;
 	chatError = null;
 	// Detach the interrupted-run banner too — it belongs to the thread we just
 	// left, not the empty new chat (the state otherwise leaks across as a stale
@@ -5487,6 +5559,8 @@ export async function resumeThread(threadId: string): Promise<void> {
 	threadReadRefusal = null;
 	containedOrigin = null;
 	containedPrefillText = null;
+	wayBackOrigin = readOrigin(threadId);
+	wayBackPrefillText = null;
 	// Restore any pending send-queue for this thread (durable across reload).
 	messageQueue = loadPersistedQueue(threadId);
 	// Restore the deferred-follow-ups tray for this thread (durable across reload).

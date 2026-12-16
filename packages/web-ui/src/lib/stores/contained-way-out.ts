@@ -125,6 +125,26 @@ export function originLineKeys(ok: boolean, data: unknown): string[] {
 	return keys;
 }
 
+/** A chat as far as the way back reads it: an entry of the thread list. */
+export interface WayBackThread {
+	id: string;
+	is_archived?: number | undefined;
+	contained?: boolean | undefined;
+	contained_unknown?: string | undefined;
+}
+
+/**
+ * The way back from a chat opened with "Plan in a new chat": the chat it came from, while the thread
+ * list still holds it, not archived, as a chat that only reads, on a record the engine could read.
+ * Otherwise none: a chat that was deleted, archived or is no longer known gets no button.
+ */
+export function wayBackTarget(origin: string | null, threads: readonly WayBackThread[]): string | null {
+	if (origin === null) return null;
+	const thread = threads.find((th) => th.id === origin);
+	if (!thread || (thread.is_archived ?? 0) !== 0 || thread.contained !== true || thread.contained_unknown !== undefined) return null;
+	return origin;
+}
+
 /**
  * Whether the bar of a read-only chat adds the line that the chat model may not plan a bulk run,
  * from `GET /api/config`: only where bulk runs are on, the Shopify read is on, and the engine

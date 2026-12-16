@@ -120,7 +120,8 @@ export async function archiveThread(id: string, activeSessionId?: string | null)
 		return;
 	}
 	threads = threads.filter((t) => t.id !== id);
-	dropPersistedThread(id);
+	// An archived chat keeps its way back to the chat it was opened from: restoring it brings it back.
+	dropPersistedThread(id, { keepOrigin: true });
 	if (activeSessionId && activeSessionId === id) _onActiveThreadRemoved?.(id);
 }
 
