@@ -999,8 +999,8 @@ export function containedCallAllowed(name: string, input: unknown): boolean {
  * Why a contained chat's call is refused: `contained_call` for a call outside
  * {@link CONTAINED_TOOLS} (or a request to a host that is not a store's), `contained_write` for a
  * write to a store, `contained_plan` for planning a bulk run. It travels with the refusal to the
- * chat's own view (`tool_result.contained`), which offers to plan the change in a new chat for the
- * last two, and keys on this, never on the text.
+ * chat's own view (`tool_result.contained`), which offers a new chat under each of them and keys
+ * on this, never on the text.
  */
 export type ContainedRefusalReason = 'contained_call' | 'contained_write' | 'contained_plan';
 

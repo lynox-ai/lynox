@@ -88,11 +88,13 @@ describe('the reason on a refusal', () => {
 		expect(containedReason(1)).toBeUndefined();
 	});
 
-	it('offers the new chat for a store write and a bulk plan, not for another refused call', () => {
+	it('offers the new chat for every refusal with a reason, and none without one', () => {
 		expect(refusalOffersNewChat({ contained: 'contained_write' })).toBe(true);
 		expect(refusalOffersNewChat({ contained: 'contained_plan' })).toBe(true);
-		expect(refusalOffersNewChat({ contained: 'contained_call' })).toBe(false);
+		expect(refusalOffersNewChat({ contained: 'contained_call' })).toBe(true);
 		expect(refusalOffersNewChat({})).toBe(false);
+		expect(refusalOffersNewChat({ contained: undefined })).toBe(false);
+		expect(refusalOffersNewChat({ contained: 'contained_other' as never })).toBe(false);
 	});
 
 	it('is kept on the call the result closes', () => {

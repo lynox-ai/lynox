@@ -153,13 +153,12 @@ describe('ChatView in a chat that only reads', () => {
 		expect(inHistory()).toHaveLength(1);
 	});
 
-	it('puts none under another refused call, or a refusal whose text alone says so', async () => {
+	it('puts the button under a refused call of another service or tool', async () => {
 		await laterRun(refused('contained_call'));
-		expect(inHistory(), 'only the line carries one').toHaveLength(1);
-		component && svelte.unmount(component);
-		component = undefined;
-		store.newChat();
-		target.replaceChildren();
+		expect(inHistory()).toHaveLength(2);
+	});
+
+	it('puts none under a refusal whose text alone says so', async () => {
 		await laterRun(refused());
 		expect(inHistory(), 'only the line carries one').toHaveLength(1);
 	});

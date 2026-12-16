@@ -3357,9 +3357,9 @@
 								{#if threadContained && threadContainedUnknown === null}<div>{@render planNewChatButton()}</div>{/if}
 							</div>
 						{:else if msg.toolCalls?.some(refusalOffersNewChat) && threadContained && threadContainedUnknown === null}
-							<!-- The engine refused a store write or a bulk plan because this chat only
-							     reads. Keyed on the refusal's reason, never on its text; the agent's
-							     sentence names this button. -->
+							<!-- The engine refused a call because this chat only reads: a store write,
+							     a bulk plan, or a request to another service. Keyed on the refusal's
+							     reason, never on its text; the agent's sentence names the new chat. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
 						{/if}
 						{#if msg.plannedBulkRunId}
