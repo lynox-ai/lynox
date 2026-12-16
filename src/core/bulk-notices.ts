@@ -318,7 +318,7 @@ const EN_HALT_REASONS: Readonly<Record<keyof typeof BULK_HALT_REASONS, string>> 
   // owner text: a run halted because its store connection is being erased.
   connectionErasing: 'The store connection is being erased. The run cannot go on.',
   // owner text: a contained run that may not write where it is planned to (`runTargetLock`).
-  containedTarget: 'The run comes from a chat with store data and may write only to that store. Its target or connections do not allow that, so it ends.',
+  containedTarget: 'The run comes from a chat with store data and may write only to that store. Its target or connections do not allow that, so it ends. Plan it again in a new chat.',
   targetCollectionChanged: 'This run may not write to its table: the table was removed and created again, or it holds data a store chat read. The run cannot go on.',
   // True for a run and for an undo alike, which go on differently: the page says how.
   shownFormOnly: 'WooCommerce returns a field of one target only in its display form, so lynox sends nothing for it. More on this is shown on the run page.',
@@ -413,7 +413,7 @@ function deHaltReason(reason: string): string | undefined {
     [BULK_HALT_REASONS.shopifyNoApiVersion]: 'Für Shopify fehlt in lynox eine Einstellung. Beheben kann das nur lynox (support@lynox.ai).',
     // owner text: a run halted because its store connection is being erased.
     [BULK_HALT_REASONS.connectionErasing]: 'Die Shop-Verbindung wird gerade gelöscht. Der Lauf kann nicht weitergehen.',
-    [BULK_HALT_REASONS.containedTarget]: 'Der Lauf kommt aus einem Chat mit Shop-Daten und darf nur in diesen Shop schreiben. Ziel oder Verbindungen lassen das nicht zu, er endet.',
+    [BULK_HALT_REASONS.containedTarget]: 'Ein Lauf aus einem Chat mit Shop-Daten schreibt nur in diesen Shop. Ziel oder Verbindungen lassen das nicht zu, er endet. Plane ihn in einem neuen Chat neu.',
     [BULK_HALT_REASONS.targetCollectionChanged]: 'Der Lauf darf nicht in seine Tabelle schreiben: Sie wurde gelöscht und neu angelegt oder enthält Daten aus einem Shop-Chat. Er kann nicht weitergehen.',
     [BULK_HALT_REASONS.storeRequestRefused]: 'lynox hat eine Anfrage dieses Laufs nicht an den Shop gesendet: Ihre Form lässt lynox nicht zu Shopify durch. Wie es weitergeht, steht auf der Laufseite.',
     // U-281, without the fields (the outcome's summary names them, `consentOutdated`).
@@ -576,7 +576,7 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
     // owner text
     connectionErasing: 'The store connection is being erased. This run cannot be approved.',
     // owner text
-    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. This run cannot be approved.',
+    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. This run cannot be approved. To change the store, read the data from that one store in a new chat and plan the run there again.',
   },
   resume: {
     shopifySelfHosted: 'lynox reaches Shopify stores only on instances that lynox runs. This instance is self-hosted, so the run cannot go on here.',
@@ -588,7 +588,7 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
     // owner text
     connectionErasing: 'The store connection is being erased.',
     // owner text
-    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that.',
+    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. To change the store, read the data from that one store in a new chat and plan the run there again.',
   },
 });
 /**

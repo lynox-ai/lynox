@@ -2068,6 +2068,27 @@ const MIGRATIONS: string[] = [
    CREATE INDEX IF NOT EXISTS idx_bulk_runs_created_by ON bulk_runs(created_by);
    ALTER TABLE bulk_runs ADD COLUMN planning_thread_id TEXT;
    CREATE INDEX IF NOT EXISTS idx_bulk_runs_planning_thread ON bulk_runs(planning_thread_id);`,
+  // v103: a run's store host is kept only where the run itself proved it. v98 gave every connection
+  // of a run contained before hosts were recorded the host its target names, but such a run was
+  // contained by every connection its planning chat read, whatever its target: a chat that read one
+  // store could so pass the target lock for another. A connection reached the target's store only if
+  // the run read or wrote one of its targets through it (`read_connection_id`/`write_connection_id`,
+  // v43): then it pointed at that store, and its host is enough. Every other real host of a run gets
+  // the unknown host `?` beside it, so the connection counts twice and the target lock refuses the
+  // run, and its undo, which copies its hosts: they halt and write nothing more (what they wrote
+  // stays). Beside, not instead: a host row is written once and only the erasure removes one. A row
+  // written since v98 is judged the same way, as the two cannot be told apart: a run not read yet is
+  // planned again. Nothing is written for a connection being erased (the trigger of v99 would refuse
+  // it and stop the upgrade): its erasure closes it in every container with the erased host.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (103);
+   INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
+     SELECT h.container_kind, h.container_id, h.kind, h.connection_id, '?', h.first_at
+       FROM contained_store_host h
+      WHERE h.container_kind = 'bulk_run' AND h.host NOT IN ('?', '!')
+        AND NOT (h.kind = 'api' AND EXISTS (SELECT 1 FROM bulk_targets t WHERE t.run_id = h.container_id
+              AND (t.read_connection_id = h.connection_id OR t.write_connection_id = h.connection_id)))
+        AND NOT EXISTS (SELECT 1 FROM containment_erasures e
+                         WHERE e.kind = h.kind AND e.connection_id = h.connection_id AND e.released_at IS NULL);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
