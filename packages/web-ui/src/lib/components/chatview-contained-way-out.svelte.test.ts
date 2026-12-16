@@ -5,8 +5,8 @@ import { readable } from 'svelte/store';
 
 // The way out of a chat that only reads, as ChatView draws it: the line under the run that made
 // the chat read-only, the bar above the input while it stays so, the button under a refused store
-// write or bulk plan (keyed on the reason, not on the text), and the new chat it opens with the
-// user's words in the input, unsent.
+// write, bulk plan or call of another service (keyed on the reason, not on the text), and the new
+// chat it opens with the user's words in the input, unsent.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {

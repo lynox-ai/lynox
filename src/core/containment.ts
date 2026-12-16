@@ -1087,8 +1087,8 @@ export const CONTAINED_CALL_REFUSAL =
 /**
  * The answer a contained chat gets for a request to another service, such as a keyword lookup
  * after the store was read. It names the way on (a new chat, through the button the chat's view
- * shows in its bar), and the user as the one who opens it. No place: over the API there is no
- * button. A wording that said the request "runs in a new chat" made a model promise to open
+ * shows in its bar and under this answer), and the user as the one who opens it. No place: after
+ * a reload the button stands only in the bar, and over the API there is none. A wording that said the request "runs in a new chat" made a model promise to open
  * that chat itself (tests/online/contained-way-out-eval.test.ts, case d).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL =
