@@ -224,7 +224,7 @@ describe('the keyword card routes (real engine)', () => {
     });
 
     it('refuses each field that does not fit, with its own code, and keeps what was stored', async () => {
-      await ask('PUT', '/api/keyword-settings', ownerCookie, OK);
+      await ask('PUT', '/api/keyword-settings', ownerCookie, { ...OK, ownDomain: 'shop.example.ch' });
       const cases: Array<[Record<string, unknown>, string]> = [
         [{ ...OK, endpoint: 'backlinks' }, 'endpoint'],
         [{ ...OK, endpoint: undefined }, 'endpoint'],
@@ -239,7 +239,7 @@ describe('the keyword card routes (real engine)', () => {
         expect(res.status, JSON.stringify(body)).toBe(400);
         expect(((await res.json()) as { code?: string }).code, JSON.stringify(body)).toBe(code);
       }
-      expect(engine().getKeywordSettingsStore()!.params()).toEqual(OK);
+      expect(engine().getKeywordSettingsStore()!.get()).toMatchObject({ ...OK, ownDomain: 'shop.example.ch' });
     });
 
     it('answers without engine.db that the settings are not available', async () => {
