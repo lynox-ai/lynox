@@ -444,6 +444,19 @@ describe('the erasure of a store connection', () => {
     ds = new DataStore(path);
   });
 
+  it('drops nothing when the owed scrub cannot be recorded: the record is written with the drops', async () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    raw().exec('DROP TABLE stamp_scrub_owed');
+    try {
+      expect(() => ds.dropStampedFor(X)).toThrow(/stamp_scrub_owed/);
+    } finally {
+      raw().exec('CREATE TABLE IF NOT EXISTS stamp_scrub_owed (id INTEGER PRIMARY KEY CHECK (id = 1))');
+    }
+    expect(ds.getCollectionInfo('shop_report', OWNER)).not.toBeNull();
+    expect(raw().prepare('SELECT count(*) AS n FROM collection_stamps WHERE collection = ?').get('shop_report')).toEqual({ n: 1 });
+  });
+
   it('records no owed scrub when a drop throws: the drops and the record go back together', async () => {
     create('shop_report', chat('shop-chat'));
     insert('shop_report', chat('shop-chat'));
