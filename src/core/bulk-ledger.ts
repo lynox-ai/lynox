@@ -41,7 +41,7 @@ import type { CapabilityContract } from '../types/capability-contract.js';
 import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
 import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
-import { assertRunTarget, containRunFromRun, containRunFromThread, runTargetLock, type RunTargetLock } from './containment.js';
+import { assertRunTarget, containRunFromRun, containRunFromSource, containRunFromThread, runTargetLock, type RunTargetLock, type Stamp } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isSharedSuffix } from './public-suffix.js';
 import { UNKNOWN_GRANT } from './conversation-grants.js';
@@ -1933,6 +1933,11 @@ export class BulkLedger {
      *  workflow step's chat too, which `createdBy` does not carry). When it is contained, the run
      *  is contained for the same connections in the transaction that inserts it. */
     planningThread?: string | undefined;
+    /** The stamps on what the run reads (its source collection, its target collection, the
+     *  artifact its rule comes from), as one set, read by the caller after the rows and the rule
+     *  (`containRunFromSource`). The run is contained for these connections too, in the same
+     *  transaction, and the target lock judges them with the planning thread's. Absent: none. */
+    sourceStamp?: Stamp | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
     /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
@@ -1991,6 +1996,7 @@ export class BulkLedger {
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       // Contained before the row it governs, in the same transaction (`containment.ts`).
       containRunFromThread(db, this.mirror, params.planningThread, id);
+      if (params.sourceStamp !== undefined) containRunFromSource(db, id, params.sourceStamp);
       // The target lock, before the run's own row: a contained run writes only to the store of its
       // one connection, so a plan the lock refuses leaves nothing (`assertRunTarget`).
       assertRunTarget(db, id, params.targetSystem);
@@ -2144,6 +2150,11 @@ export class BulkLedger {
      *  workflow step's chat too, which `createdBy` does not carry). When it is contained, the run
      *  is contained for the same connections in the transaction that inserts it. */
     planningThread?: string | undefined;
+    /** The stamps on what the run reads (its source collection, its target collection, the
+     *  artifact its rule comes from), as one set, read by the caller after the rows and the rule
+     *  (`containRunFromSource`). The run is contained for these connections too, in the same
+     *  transaction, and the target lock judges them with the planning thread's. Absent: none. */
+    sourceStamp?: Stamp | undefined;
     /** Who planned it: the request's principal. Required, so every run says (§3.13 B7). */
     principal: RequestPrincipal;
     /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
@@ -2177,6 +2188,7 @@ export class BulkLedger {
       if (reading.n > 0) return null;
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
+      if (params.sourceStamp !== undefined) containRunFromSource(db, id, params.sourceStamp);
       // The target lock, before the run's own row: a contained run writes only to the store of its
       // one connection, so a plan the lock refuses leaves nothing (`assertRunTarget`).
       assertRunTarget(db, id, targetSystem);
@@ -2225,6 +2237,11 @@ export class BulkLedger {
      *  workflow step's chat too, which `createdBy` does not carry). When it is contained, the run
      *  is contained for the same connections in the transaction that inserts it. */
     planningThread?: string | undefined;
+    /** The stamps on what the run reads (its source collection, its target collection, the
+     *  artifact its rule comes from), as one set, read by the caller after the rows and the rule
+     *  (`containRunFromSource`). The run is contained for these connections too, in the same
+     *  transaction, and the target lock judges them with the planning thread's. Absent: none. */
+    sourceStamp?: Stamp | undefined;
     principal: RequestPrincipal;
     /** True only for a planning in a run the owner's own chat started, signed in by cookie (`IAgent.ownerWatching`).
      *  Anything else the owner plans drops only given-up runs to stay under
@@ -2248,6 +2265,7 @@ export class BulkLedger {
       if (reading.n > 0) return null;
       const own = this.capRoomFor(params.principal, params.ownerWatching !== true);
       containRunFromThread(db, this.mirror, params.planningThread, id);
+      if (params.sourceStamp !== undefined) containRunFromSource(db, id, params.sourceStamp);
       // The target lock, before the run's own row: a contained run writes only to the store of its
       // one connection, so a plan the lock refuses leaves nothing (`assertRunTarget`).
       assertRunTarget(db, id, targetSystem);
