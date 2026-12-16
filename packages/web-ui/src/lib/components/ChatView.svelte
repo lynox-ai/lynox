@@ -1867,6 +1867,20 @@
 	/** The way back is offered once this chat has an answer, and not while a run goes. */
 	const wayBackShown = $derived(wayBack !== null && !isStreaming && messages.some((m) => m.role === 'assistant' && m.content.trim() !== ''));
 
+	/** The sentence "Back to the shop chat" the composer took from the store. When the store lets
+	 *  it go (another chat opened, or a run was sent) and the composer still holds it unchanged,
+	 *  it goes from the composer too: opening a chat from the sidebar navigates first, so the
+	 *  composer may have copied it again for a chat it does not belong to. */
+	const wayBackPrefill = $derived(getWayBackPrefill());
+	let composerWayBack: string | null = null;
+	$effect(() => {
+		const sentence = wayBackPrefill;
+		untrack(() => {
+			if (sentence === null && composerWayBack !== null && composerPrefilled && inputText === composerWayBack) inputText = '';
+			composerWayBack = sentence;
+		});
+	});
+
 	/** "Remember the findings for the shop chat": a fixed request, sent as the app's text, not as typed. */
 	function rememberForShopChat() {
 		void sendMessage(t('contained.way_back_remember_task')); /* never rejects */
@@ -4179,8 +4193,9 @@
 			<!-- A chat opened with "Plan in a new chat", after its first answer: what it found can go
 			     back through memory, which the chat that only reads may read. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" data-way-back>
-				<p class="basis-full">{t('contained.way_back_note')}</p>
 				{#if !threadContained}
+					<!-- A chat that read store data itself remembers nothing: neither the promise nor the button. -->
+					<p class="basis-full">{t('contained.way_back_note')}</p>
 					<button
 						type="button"
 						class="inline-flex items-center rounded-[var(--radius-sm)] border border-border bg-bg px-2.5 py-1 text-[13px] md:text-xs text-text hover:bg-bg-muted"

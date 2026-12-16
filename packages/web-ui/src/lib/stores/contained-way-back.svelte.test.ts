@@ -149,11 +149,21 @@ describe('the way back from a chat opened with "Plan in a new chat"', () => {
 		expect(store.getWayBackOrigin()).toBe('t1');
 	});
 
-	it('goes with the chat\'s saved copy when that is dropped', async () => {
+	it('goes with the chat\'s saved copy when the chat is deleted', async () => {
 		await newChatFromContained();
 		store.dropPersistedThread('t2');
 		expect(origins()).toEqual({});
 		expect(store.getWayBackOrigin()).toBeNull();
+	});
+
+	it('stays with an archived chat, and is there again once it is restored', async () => {
+		await newChatFromContained();
+		store.dropPersistedThread('t2', { keepOrigin: true });
+		expect(origins()).toEqual({ t2: 't1' });
+		store.newChat();
+		store.forgetDroppedThread('t2');
+		void store.resumeThread('t2');
+		expect(store.getWayBackOrigin()).toBe('t1');
 	});
 
 	it('reads only pairs of ids from what was saved', async () => {

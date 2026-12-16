@@ -17,8 +17,10 @@ type SvelteClient = {
 let svelte: SvelteClient;
 
 vi.mock('$app/stores', () => ({ page: readable({ url: new URL('http://localhost/app') }) }));
+/** What ChatView handed to `afterNavigate`: a test calls it where a navigation would. */
+const nav = vi.hoisted(() => ({ after: [] as Array<() => void> }));
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn(), afterNavigate: vi.fn(), beforeNavigate: vi.fn(), onNavigate: vi.fn(), invalidate: vi.fn(), invalidateAll: vi.fn(),
+	goto: vi.fn(), afterNavigate: vi.fn((cb: () => void) => { nav.after.push(cb); }), beforeNavigate: vi.fn(), onNavigate: vi.fn(), invalidate: vi.fn(), invalidateAll: vi.fn(),
 }));
 vi.mock('./MarkdownRenderer.svelte', () => ({
 	default: (anchor: Comment, props: { content: string }) => {
@@ -83,15 +85,15 @@ const row = (id: string, on: boolean): Record<string, unknown> => ({
 });
 
 /** A chat that only reads (t1), "Plan in a new chat", the new chat's first run (t2), then ChatView. */
-async function newChatFromShopChat(shopListedAsContained = true): Promise<void> {
-	contained = { t1: true, t2: false };
+async function newChatFromShopChat(shopListedAsContained = true, newChatContained = false): Promise<void> {
+	contained = { t1: true, t2: newChatContained };
 	await store.sendMessage('Zeig mir Produkte mit schwachen Beschreibungen', undefined, undefined, { typed: true });
 	await settle();
 	store.planInNewChat();
 	await store.sendMessage(store.getContainedPrefill() ?? '', undefined, undefined, { typed: true });
 	await settle();
 	expect(store.getSessionId(), 'positive control: the new chat is t2').toBe('t2');
-	listed = [row('t2', false), row('t1', shopListedAsContained)];
+	listed = [row('t2', newChatContained), row('t1', shopListedAsContained)];
 	await (await import('../stores/threads.svelte.js')).loadThreads();
 	const { default: ChatView } = await import('./ChatView.svelte');
 	component = svelte.mount(ChatView, { target });
@@ -110,6 +112,7 @@ beforeEach(async () => {
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	runBodies = [];
+	nav.after.length = 0;
 	contained = {};
 	listed = [];
 	sessionCount = 0;
@@ -144,6 +147,52 @@ describe('ChatView in a chat opened with "Plan in a new chat"', () => {
 		expect(runBodies.length).toBe(sent);
 		// In the shop chat there is no way back of its own.
 		expect(strip()).toBeNull();
+	});
+
+	it('does not carry the sentence into the next chat opened from the sidebar', async () => {
+		await newChatFromShopChat();
+		const { t } = await import('../i18n.svelte.js');
+		click('[data-way-back-open]');
+		svelte.flushSync();
+		await settle();
+		const input = (): string => (target.querySelector('textarea') as HTMLTextAreaElement).value;
+		expect(input(), 'positive control: the sentence is in the shop chat\'s input').toBe(t('contained.way_back_prefill'));
+		// The sidebar navigates first, then opens the chat: the navigation copies what the store
+		// still holds into the composer.
+		expect(nav.after.length, 'positive control: ChatView listens for navigations').toBeGreaterThan(0);
+		for (const cb of nav.after) cb();
+		svelte.flushSync();
+		expect(input(), 'positive control: the navigation put the sentence back').toBe(t('contained.way_back_prefill'));
+		void store.resumeThread('t3');
+		svelte.flushSync();
+		await settle();
+		expect(store.getSessionId()).toBe('t3');
+		expect(input()).toBe('');
+	});
+
+	it('keeps what the user wrote over the sentence when another chat opens', async () => {
+		await newChatFromShopChat();
+		click('[data-way-back-open]');
+		svelte.flushSync();
+		await settle();
+		const area = target.querySelector('textarea') as HTMLTextAreaElement;
+		area.value = 'Meine eigenen Worte';
+		area.dispatchEvent(new Event('input', { bubbles: true }));
+		svelte.flushSync();
+		void store.resumeThread('t3');
+		svelte.flushSync();
+		await settle();
+		expect(area.value).toBe('Meine eigenen Worte');
+	});
+
+	it('in a new chat that read store data itself: only the way back, no promise to remember', async () => {
+		await newChatFromShopChat(true, true);
+		expect(store.getThreadContained(), 'positive control: the new chat only reads').toBe(true);
+		expect(strip()).not.toBeNull();
+		expect(target.querySelector('[data-way-back-open]')).not.toBeNull();
+		expect(target.querySelector('[data-way-back-remember]')).toBeNull();
+		const { t } = await import('../i18n.svelte.js');
+		expect(strip()?.textContent).not.toContain(t('contained.way_back_note'));
 	});
 
 	it('sends the fixed request to remember, as the app\'s text and without a context', async () => {

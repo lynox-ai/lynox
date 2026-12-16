@@ -449,17 +449,20 @@ export function forgetDroppedThread(threadId: string): void {
 	_droppedThreads.delete(threadId);
 }
 
-export function dropPersistedThread(threadId: string): void {
+/** `keepOrigin`: an archived chat keeps its way back, since restoring it cannot record it again
+ *  (its first run is long gone); a deleted or refused one loses it. */
+export function dropPersistedThread(threadId: string, opts?: { keepOrigin?: boolean }): void {
 	_droppedThreads.add(threadId);
 	const root = readPersistedRoot();
-	if (threadId in root.threads || root.queues?.[threadId] || root.origins?.[threadId]) {
+	const dropOrigin = opts?.keepOrigin !== true && root.origins?.[threadId] !== undefined;
+	if (threadId in root.threads || root.queues?.[threadId] || dropOrigin) {
 		delete root.threads[threadId];
 		if (root.queues) delete root.queues[threadId];
-		if (root.origins) delete root.origins[threadId];
+		if (dropOrigin && root.origins) delete root.origins[threadId];
 		if (root.sessionId === threadId) root.sessionId = null;
 		writePersistedRoot(root);
 	}
-	if (sessionId === threadId) wayBackOrigin = null;
+	if (dropOrigin && sessionId === threadId) wayBackOrigin = null;
 }
 
 /** The chat that only reads which `threadId` was opened from, if this device kept it. */
