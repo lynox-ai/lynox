@@ -2091,6 +2091,18 @@ const MIGRATIONS: string[] = [
      consumed_by TEXT
    );
    CREATE INDEX IF NOT EXISTS idx_keyword_cards_thread ON keyword_cards(thread_id);`,
+  // v104: the owner's keyword settings (`keyword-settings.ts`): which endpoint a decided keyword card
+  // goes to, with which location and language, and the shop's own domain for a search position. One
+  // row, written only through the owner's route; nothing a model writes reaches it.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (104);
+   CREATE TABLE IF NOT EXISTS keyword_settings (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     endpoint TEXT NOT NULL,
+     location_code INTEGER NOT NULL,
+     language_code TEXT NOT NULL,
+     own_domain TEXT,
+     updated_at TEXT NOT NULL
+   );`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

@@ -1,0 +1,177 @@
+/**
+ * `keyword_lookup`: sends one keyword list the owner approved to DataForSEO and gives the model the
+ * numbers that came back, and nothing else.
+ *
+ * The model names a card and nothing more. Everything that goes out is built by the engine from the
+ * card as the owner decided it (`keyword-cards.ts`): its catalog forms, endpoint, location and
+ * language, to a host that is a constant (`DATAFORSEO_HOST`), with the key of the API profile on
+ * that host attached the way `http_request` attaches it. No field of the request comes from the
+ * model: no URL, path, query, header, callback, target or free text. A redirect is refused, not
+ * followed. The card is used once, by compare-and-set, and only while the owner is watching the run
+ * from the card's own chat; a spawned agent, a workflow step or a task has no chat of the card and
+ * is refused.
+ *
+ * What comes back is numbers per decided form (`keyword-lookup.ts`); every string of the response is
+ * dropped. The result is still wrapped as data from outside: it is what a third party answered.
+ */
+import { DATAFORSEO_HOST } from '../../core/dataforseo-endpoints.js';
+import { wrapUntrustedData } from '../../core/data-boundary.js';
+import type { KeywordCardRefusal, KeywordCardStore } from '../../core/keyword-cards.js';
+import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
+import type { KeywordSettingsStore } from '../../core/keyword-settings.js';
+import { assertHostPolicy, fetchPinned } from '../../core/network-guard.js';
+import { hostPolicyOf } from '../../core/tool-context.js';
+import type { IAgent, ToolEntry } from '../../types/index.js';
+import { attachToolCredential, readBodyLimited } from './http.js';
+
+export const KEYWORD_LOOKUP_TOOL = 'keyword_lookup';
+
+/** Largest response body read per request. */
+export const KEYWORD_LOOKUP_MAX_BYTES = 4 * 1024 * 1024;
+/** Time one request may take. */
+export const KEYWORD_LOOKUP_TIMEOUT_MS = 60_000;
+
+interface KeywordLookupInput {
+  card_id?: unknown;
+}
+
+export interface KeywordLookupDeps {
+  readonly cards: () => KeywordCardStore | null;
+  readonly settings: () => KeywordSettingsStore | null;
+  /** The send; `fetchPinned` (no redirect followed). Replaceable in tests only. */
+  readonly fetch?: typeof fetchPinned;
+  /** The credential attach; `attachToolCredential`. Replaceable in tests only. */
+  readonly attach?: typeof attachToolCredential;
+}
+
+const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
+  not_found: 'Error: this keyword list is not there.',
+  stale: 'Error: this keyword list was used already or has changed. The owner can approve a new list.',
+  not_accepted: 'Error: this keyword list has no approved terms.',
+  settings_missing: 'Error: the owner has not set the location and language for keyword searches.',
+  checksum: 'Error: this keyword list no longer matches what the owner approved. The owner can approve it again.',
+  owner_absent: 'Error: an approved keyword list is sent only while the owner is in this chat. Ask the owner to send it from here.',
+  too_many: 'Error: this keyword list holds more terms than one list may.',
+};
+
+const NO_ACCESS = 'Error: no DataForSEO access is set up for this instance. The owner sets it up as an API profile on api.dataforseo.com with the login and the password stored as two secrets.';
+
+/** What a request that gave no numbers is reported as; never with the provider's own text. */
+type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'no_task' | 'failed';
+
+export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<KeywordLookupInput> {
+  const send = deps.fetch ?? fetchPinned;
+  const attach = deps.attach ?? attachToolCredential;
+  return {
+    definition: {
+      name: KEYWORD_LOOKUP_TOOL,
+      description: 'Look up search numbers (monthly searches, cost per click, competition, the shop\'s own search position) for a keyword list the owner approved on its card in this chat. Takes only the card id; the terms, the search and its location and language are the ones the owner approved. A list is used once. Returns numbers per term, nothing else.',
+      input_schema: {
+        type: 'object' as const,
+        properties: {
+          card_id: { type: 'string', description: 'The id of the approved keyword list (card) in this chat.' },
+        },
+        required: ['card_id'],
+      },
+    },
+    handler: async (input: KeywordLookupInput, agent: IAgent): Promise<string> => {
+      const cardId = typeof input.card_id === 'string' ? input.card_id : '';
+      if (cardId === '') return 'Error: name the keyword list by its card_id.';
+      const cards = deps.cards();
+      if (cards === null) return 'Error: keyword lists are not available on this instance.';
+      const threadId = agent.currentThreadId;
+      const runId = agent.currentRunId;
+      if (!threadId || !runId) return 'Error: a keyword list is sent only from the chat it belongs to.';
+      const card = cards.get(cardId);
+      // A card of another chat answers as one that is not there.
+      if (card === null || card.threadId !== threadId) return REFUSALS.not_found;
+      if (card.state !== 'decided' || card.params === null || card.decided === null || card.checksum === null) {
+        return card.state === 'proposed' ? 'Error: the owner has not approved this keyword list yet. It is sent once the owner approves it on its card.' : REFUSALS.stale;
+      }
+      // Planned and the key attached before the approval is used, so a setting or a credential that
+      // is missing does not use it up.
+      const pre = planKeywordLookup(card.params, card.decided);
+      if (!pre.ok) return `Error: this keyword list cannot be sent (${pre.reason}).`;
+      const headers: Record<string, string> = {};
+      const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
+      if (!cred.ok) return cred.refusal ?? NO_ACCESS;
+
+      const used = cards.consume(card.id, card.checksum, runId, agent.ownerWatching === true);
+      if (!used.ok) return REFUSALS[used.refusal];
+      // From here on only the card as it was checked and used: its forms and its settings.
+      const plan = planKeywordLookup(used.card.params!, used.card.decided!);
+      if (!plan.ok) return `Error: this keyword list cannot be sent (${plan.reason}).`;
+      const own = deps.settings()?.get()?.ownDomain ?? null;
+      const ownDomains = own !== null ? [own] : used.card.stamp === 'unreadable' ? [] : used.card.stamp.map((c) => c.host);
+
+      const policy = hostPolicyOf(agent.toolContext);
+      const rows: KeywordNumbers[] = [];
+      const unanswered: Array<{ terms: number; reason: Unanswered; status: number | null }> = [];
+      let stopped = false;
+      for (const post of plan.posts) {
+        if (stopped) { unanswered.push({ terms: post.forms.length, reason: 'redirect', status: null }); continue; }
+        const outcome = await sendOne(post.url, JSON.stringify(post.body), headers, agent, policy, send);
+        if (outcome.kind === 'answer') {
+          const parsed = parseKeywordLookupResponse(plan.endpoint, post.forms, outcome.json, ownDomains);
+          if (parsed.ok) { rows.push(...parsed.rows); continue; }
+          unanswered.push({ terms: post.forms.length, reason: parsed.error, status: parsed.statusCode });
+          continue;
+        }
+        unanswered.push({ terms: post.forms.length, reason: outcome.kind, status: outcome.status });
+        // A redirect means the host is not answering as itself: nothing more goes to it.
+        if (outcome.kind === 'redirect') stopped = true;
+      }
+      const result = {
+        endpoint: plan.endpoint,
+        locationCode: used.card.params!.locationCode,
+        languageCode: used.card.params!.languageCode,
+        maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000,
+        terms: rows,
+        unanswered,
+        note: 'The list is now used. Numbers are null where the search had none. Suggested or related terms of the provider are not given.',
+      };
+      return wrapUntrustedData(JSON.stringify(result), KEYWORD_LOOKUP_TOOL);
+    },
+  };
+}
+
+type SendOutcome =
+  | { readonly kind: 'answer'; readonly json: unknown }
+  | { readonly kind: 'redirect' | 'http' | 'too_large' | 'not_json' | 'failed'; readonly status: number | null };
+
+async function sendOne(
+  url: string,
+  body: string,
+  credential: Readonly<Record<string, string>>,
+  agent: IAgent,
+  policy: ReturnType<typeof hostPolicyOf>,
+  send: typeof fetchPinned,
+): Promise<SendOutcome> {
+  try {
+    // The host is the constant the plan was built on; checked against it and against the
+    // instance's network policy before each request.
+    if (new URL(url).hostname !== DATAFORSEO_HOST) return { kind: 'failed', status: null };
+    assertHostPolicy(url, { surface: 'connector', hosts: new Set([DATAFORSEO_HOST]) }, policy);
+    const signals = [AbortSignal.timeout(KEYWORD_LOOKUP_TIMEOUT_MS)];
+    if (agent.runSignal !== undefined) signals.push(agent.runSignal);
+    const res = await send(url, {
+      method: 'POST',
+      headers: { ...credential, 'Content-Type': 'application/json' },
+      body,
+      redirect: 'manual',
+      signal: AbortSignal.any(signals),
+    });
+    if (res.status >= 300 && res.status < 400) return { kind: 'redirect', status: res.status };
+    if (!res.ok) return { kind: 'http', status: res.status };
+    const read = await readBodyLimited(res, KEYWORD_LOOKUP_MAX_BYTES);
+    if (read.truncated) return { kind: 'too_large', status: res.status };
+    try {
+      return { kind: 'answer', json: JSON.parse(read.text) as unknown };
+    } catch {
+      return { kind: 'not_json', status: res.status };
+    }
+  } catch {
+    // Neither the error's text nor the address goes into the result: only that it failed.
+    return { kind: 'failed', status: null };
+  }
+}

@@ -79,6 +79,8 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal } from '../core/keyword-cards.js';
+import type { KeywordSettingsProblem } from '../core/keyword-settings.js';
+import type { DataForSeoEndpointId } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -290,6 +292,14 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
+};
+
+/** The answer to a refused write of the keyword settings. */
+const KEYWORD_SETTINGS_PROBLEMS: Readonly<Record<KeywordSettingsProblem, string>> = {
+  endpoint: 'Choose one of the listed keyword searches.',
+  location: 'Choose a location for keyword searches.',
+  language: 'Choose a language for keyword searches (two letters, such as "de").',
+  domain: 'Enter the shop\'s domain as a host name only, such as "shop.example.ch", or leave it empty.',
 };
 
 /** Rows one page of the access trail reads at most. */
@@ -8313,6 +8323,30 @@ export class LynoxHTTPApi {
       }
       jsonResponse(res, 200, { card: keywordCardView(out.card) });
     }, ownerOnly('approve a keyword list')));
+
+    // The owner's keyword settings (`keyword-settings.ts`): the endpoint, location and language a
+    // keyword list is decided for, and the shop's own domain for a search position. Only through
+    // these routes; no tool and no API profile writes them.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/keyword-settings', async (_req, res) => {
+      const store = engine.getKeywordSettingsStore();
+      if (!requireService(res, store, 'Keyword settings')) return;
+      jsonResponse(res, 200, { settings: store.get() });
+    }, ownerOnly('see the keyword settings')));
+
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'PUT', '/api/keyword-settings', async (_req, res, _params, body) => {
+      const store = engine.getKeywordSettingsStore();
+      if (!requireService(res, store, 'Keyword settings')) return;
+      const b = (body ?? {}) as Record<string, unknown>;
+      const ownDomain = b['ownDomain'] === undefined || b['ownDomain'] === null || b['ownDomain'] === '' ? null : b['ownDomain'];
+      const out = store.set({
+        endpoint: b['endpoint'] as DataForSeoEndpointId,
+        locationCode: b['locationCode'] as number,
+        languageCode: b['languageCode'] as string,
+        ownDomain: ownDomain as string | null,
+      });
+      if (!out.ok) { errorResponse(res, 400, KEYWORD_SETTINGS_PROBLEMS[out.problem], out.problem); return; }
+      jsonResponse(res, 200, { settings: out.settings });
+    }, ownerOnly('change the keyword settings')));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell
     // exportThreadJson) carries only the thread record + rendered messages;

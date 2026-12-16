@@ -161,6 +161,8 @@ import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { KeywordCardStore, keywordCardsSink, type KeywordCardSettings } from './keyword-cards.js';
+import { KeywordSettingsStore } from './keyword-settings.js';
+import { createKeywordLookupTool } from '../tools/builtin/keyword-lookup.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
@@ -2211,6 +2213,11 @@ export class Engine {
       .register(recallToolResultTool)
       .register(suggestFollowUpsTool)
       .register(mediaProcessTool);
+    // Sends a keyword list the owner approved (`keyword-lookup.ts`); its cards and settings live in
+    // engine.db, so without it there is nothing it could send.
+    if (this.engineDb !== null) {
+      this.registry.register(createKeywordLookupTool({ cards: () => this.getKeywordCardStore(), settings: () => this.getKeywordSettingsStore() }));
+    }
 
     // Calendar reading, behind `calendar_enabled`. Registering it conditionally rather than
     // refusing inside the handler is what makes OFF byte-identical: an unregistered tool is
@@ -3392,12 +3399,20 @@ export class Engine {
     return this._keywordCards;
   }
 
+  private _keywordSettings: KeywordSettingsStore | null = null;
+  /** The owner's keyword settings over engine.db, or null when engine.db is unavailable. Built on first use. */
+  getKeywordSettingsStore(): KeywordSettingsStore | null {
+    if (this.engineDb === null) return null;
+    if (this._keywordSettings === null) this._keywordSettings = new KeywordSettingsStore(this.engineDb.getDb());
+    return this._keywordSettings;
+  }
+
   /**
-   * The owner's settings a keyword card's decision binds (endpoint, location, language). None yet:
-   * they come with the owner's keyword settings, and until then every decision is refused.
+   * The owner's settings a keyword card's decision binds (endpoint, location, language). Until the
+   * owner has set them, `params()` is null and every decision is refused.
    */
   getKeywordCardSettings(): KeywordCardSettings | null {
-    return null;
+    return this.getKeywordSettingsStore();
   }
 
   /** See {@link durableStoreForRemoval}. */

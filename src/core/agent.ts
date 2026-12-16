@@ -1477,6 +1477,9 @@ export class Agent implements IAgent {
     // that sets no wrap marker, so without it here a clean-classified `import_workflow →
     // remember(pin)` launders attacker text active+pinned into the always-loaded focus block.
     'import_workflow',
+    // `keyword_lookup` returns what DataForSEO answered: numbers only, but a third party's answer
+    // all the same, read this turn.
+    'keyword_lookup',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add

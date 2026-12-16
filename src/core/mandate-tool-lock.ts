@@ -96,6 +96,9 @@ export const MANDATE_WITHHELD_TOOLS: Readonly<Record<string, string>> = Object.f
   // the account route, which only the owner may write. For a mandate the password would leave
   // their hands for an account that is never created, and there is no step to send them to.
   mail_connect: 'opens a form for a mailbox password, and only the owner adds a mail account',
+  // It sends a keyword list only the owner decided, and only while the owner watches the run, so
+  // a mandate's call would be refused anyway; withheld, it is not offered.
+  keyword_lookup: 'sends a keyword list the owner approved, only while the owner is watching',
 });
 
 /**
