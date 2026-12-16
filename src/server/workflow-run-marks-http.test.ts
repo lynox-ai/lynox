@@ -136,7 +136,7 @@ describe('POST /api/workflows/:id/run carries the workflow\'s chats and maker in
     try {
       const res = await run('wf-http-unread');
       expect(res.status).toBe(400);
-      expect(String(res.json['error'])).toContain('chats it comes from cannot be read');
+      expect(String(res.json['error'])).toContain('could not read where it was made');
       expect(step.runOfPlan).toEqual([]);
     } finally {
       spy.mockRestore();
