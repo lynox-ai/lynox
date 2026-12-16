@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { containedPrefill, containedReason, originLineKeys, refusalOffersNewChat, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
+import { containedLineText, containedPrefill, containedReason, originLineKeys, planLockLineShown, refusalOffersNewChat, PREFILL_MAX_MESSAGES } from './contained-way-out.js';
 import { recordToolResult, recordToolCall, type AttributionState } from './chat-attribution.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -185,5 +185,37 @@ describe('the sentences that name who turns bulk runs on (ux U-053 and its follo
 		const line = entry(key);
 		expect(line).toContain(`de: '${de}'`);
 		expect(line).toContain(`en: '${en}'`);
+	});
+});
+
+describe('the lines while the chat model may not plan a bulk run', () => {
+	const cfg = (bulk: Record<string, unknown>) => ({ bulk_runs: bulk });
+	const LOCKED = { on: true, source: 'config', shopify: true, plan_locked: true };
+
+	it('a chat opened from a read-only one names the lock and the switch instead of promising a bulk run, then the draft line', () => {
+		expect(originLineKeys(true, cfg(LOCKED))).toEqual(['contained.origin_line_locked', 'contained.origin_line_draft']);
+		// Bulk runs off, or the Shopify read off: today's lines, the lock plays no part.
+		expect(originLineKeys(true, cfg({ ...LOCKED, on: false }))).toEqual(['contained.origin_line_off', 'contained.way_setting', 'contained.origin_line_draft']);
+		expect(originLineKeys(true, cfg({ ...LOCKED, shopify: false }))).toEqual(['contained.origin_line_off', 'contained.way_flag', 'contained.origin_line_draft']);
+	});
+
+	it('the bar adds its line only with bulk runs on and the model locked, and not when the config is unread', () => {
+		expect(planLockLineShown(true, cfg(LOCKED))).toBe(true);
+		expect(planLockLineShown(true, cfg({ ...LOCKED, on: false }))).toBe(false);
+		expect(planLockLineShown(true, cfg({ ...LOCKED, plan_locked: false }))).toBe(false);
+		// The Shopify read off: the opened chat names the flag, not the model, so the bar does too.
+		expect(planLockLineShown(true, cfg({ ...LOCKED, shopify: false }))).toBe(false);
+		expect(planLockLineShown(true, cfg({ on: true, source: 'config', shopify: true }))).toBe(false);
+		expect(planLockLineShown(false, cfg(LOCKED))).toBe(false);
+		expect(planLockLineShown(true, null)).toBe(false);
+	});
+
+	it('fills the path to the model switch into the two lock lines only', () => {
+		const t = (k: string): string => `<${k}>`;
+		const tf = (k: string, v: Record<string, string>): string => `<${k}|${v['path']}>`;
+		const path = '<settings.title> → <settings.config> → <llm.main_model.heading>';
+		expect(containedLineText('contained.plan_lock_line', t, tf)).toBe(`<contained.plan_lock_line|${path}>`);
+		expect(containedLineText('contained.origin_line_locked', t, tf)).toBe(`<contained.origin_line_locked|${path}>`);
+		expect(containedLineText('contained.origin_line_draft', t, tf)).toBe('<contained.origin_line_draft>');
 	});
 });

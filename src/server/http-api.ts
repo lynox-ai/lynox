@@ -90,7 +90,7 @@ import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, provi
 import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
 import { SessionStore } from '../core/session-store.js';
-import { sessionInitialTier, type Session } from '../core/session.js';
+import { chatBulkPlanLocked, sessionInitialTier, type Session } from '../core/session.js';
 import { FOLLOW_UP_TIMEOUT_MS, FOLLOW_UP_TOOL_NAME } from '../core/follow-up-fallback.js';
 import { RunAbortedError, TOOL_AUDIT_INPUT_MAX_CHARS } from '../core/agent.js';
 import { StreamIncompleteError } from '../core/stream-incomplete.js';
@@ -9485,6 +9485,11 @@ export class LynoxHTTPApi {
           // Whose session asks, as in `/api/approvals`: a mandate does not see the owner's switch,
           // so the line of a chat opened from a read-only one says the owner turns it on.
           viewer: approvalScopeOf(this._principalOf(req))?.viewer ?? 'none',
+          // Whether a new chat's model may not plan a bulk run, read as its session reads it
+          // (`session.ts › chatBulkPlanLocked`, a hybrid slot's endpoint included): a read-only chat's
+          // bar and the line of a chat opened from it then name the model switch. The new chat itself
+          // stays offered.
+          plan_locked: chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null),
         };
       }
       // model-presets W4: the per-preset "Modell-Strategie" signal the settings

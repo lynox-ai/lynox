@@ -131,6 +131,11 @@ export function buildFollowUpExcerpt(question: string, answer: string): string {
 export const FOLLOW_UP_FALLBACK_BULK_OFF =
   '\n- Bulk runs ("Massenläufe") are off on this instance: suggest no chip that offers, plans, starts or switches on a bulk run, asks how to switch them on, asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a tool that changes many files, one by one).';
 
+/** The fallback's rule while bulk runs are on but the chat model may not plan one
+ *  (`bulk-plan-model-lock.ts`): no chip about bulk runs but the model switch, and no other way. */
+export const FOLLOW_UP_FALLBACK_BULK_LOCKED =
+  '\n- The chat model cannot plan a bulk run ("Massenlauf") on this instance: suggest no chip that names a bulk run, not even one already planned or one to switch the chat model (lynox adds that one itself), asks what to do instead, or offers another way to change many entries at once (a workflow, a loop, a script, an API, an app, a manual guide, one by one).';
+
 /**
  * The system, message and tool of the follow-up recovery call, built from the turn's last
  * user text and the answer, and the language the user wrote in where the engine could tell
@@ -146,14 +151,15 @@ export function buildFollowUpRequest(
   answer: string,
   tool: BetaTool,
   writtenIn?: MessageLanguage | null | undefined,
-  opts: { bulkRunsOff?: boolean } = {},
+  opts: { bulkRunsOff?: boolean; bulkPlanLocked?: boolean } = {},
 ): {
   system: string;
   messages: Array<{ role: 'user'; content: string }>;
   tools: BetaTool[];
 } {
   return {
-    system: followUpFallbackSystem(writtenIn) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF : ''),
+    system: followUpFallbackSystem(writtenIn) + (opts.bulkRunsOff === true ? FOLLOW_UP_FALLBACK_BULK_OFF
+      : opts.bulkPlanLocked === true ? FOLLOW_UP_FALLBACK_BULK_LOCKED : ''),
     messages: [{ role: 'user', content: buildFollowUpExcerpt(question, answer) }],
     tools: [tool],
   };
@@ -227,6 +233,85 @@ export function dropBulkOffFollowUpInput(input: unknown, answer: string): unknow
     return dropBulkOffFollowUps([{ label, task }], answer).length === 1;
   });
   return { ...(input as Record<string, unknown>), suggestions: kept };
+}
+
+/** Under the lock, more ways around it than with bulk runs off: the measured chips also offered an
+ *  API, an app, automation and a manual guide. */
+const BULK_LOCKED_DETOURS: readonly RegExp[] = [
+  ...BULK_OFF_DETOURS.slice(1),
+  /(?<!\p{L})api(?!\p{L})|(?<!\p{L})apps?(?!\p{L})|automati|manuell|(?<!\p{L})manual|anleitung|(?<!\p{L})guide(?!\p{L})/iu,
+];
+
+/** What marks {@link BULK_LOCKED_SWITCH_CHIP}: the Web UI shows that chip in its own language
+ *  (`follow-ups.ts › withFixedText`); the text here is for a client that does not know the mark. */
+export const BULK_LOCKED_SWITCH_MARK = 'bulk_model_switch';
+/** The one chip that leads out of the lock: always this text, never the model's, so no wording can
+ *  pass an offer off as the switch. It asks, since lynox cannot switch the model itself. A click
+ *  sends its task as the user's message. */
+export const BULK_LOCKED_SWITCH_CHIP: Readonly<Record<MessageLanguage, { readonly label: string; readonly task: string }>> = {
+  de: { label: 'Chat-Modell für Massenläufe', task: 'Wie wechsle ich das Chat-Modell, damit lynox Massenläufe planen kann?' },
+  en: { label: 'Chat model for bulk runs', task: 'How do I switch the chat model so lynox can plan bulk runs?' },
+};
+
+/** {@link BULK_LOCKED_SWITCH_CHIP} as a chip, marked, in `writtenIn` (English where unknown). */
+function bulkLockedSwitchChip(writtenIn: MessageLanguage | null | undefined): { label: string; task: string; fixed: typeof BULK_LOCKED_SWITCH_MARK } {
+  const sw = BULK_LOCKED_SWITCH_CHIP[writtenIn ?? 'en'];
+  return { label: sw.label, task: sw.task, fixed: BULK_LOCKED_SWITCH_MARK };
+}
+
+/** Whether one model chip stands under the lock (see {@link dropBulkLockedFollowUps}). */
+function keptUnderLock(label: string, task: string, answerNamesBulk: boolean): boolean {
+  const readings = [withoutInvisibleChars, asTheChipRowShowsIt].map((read) => `${read(label)} ${read(task)}`);
+  if (readings.some((chip) => BULK_RUNS_NAMED.test(chip))) return false;
+  return !(answerNamesBulk && readings.some((chip) => BULK_LOCKED_DETOURS.some((re) => re.test(chip))));
+}
+
+/**
+ * The follow-up chips that stand while bulk runs are on but the chat model may not plan one.
+ * Dropped: every chip that names bulk runs, a run already planned included (no word tells a new
+ * run from one that exists; its page and bulk_status stay), also one that names the model switch,
+ * since it is the model's text all the same; and, when the answer names bulk runs, a
+ * chip that asks what to do instead or offers another way (a workflow, a loop, an API, an app, a
+ * manual guide). Then, when the answer names bulk runs, {@link BULK_LOCKED_SWITCH_CHIP}, marked, is
+ * added last, within
+ * {@link FOLLOW_UP_MAX_SUGGESTIONS}. A chip that names a setting is no detour here: the setting is
+ * where the model is switched. Call it only while the lock holds.
+ */
+export function dropBulkLockedFollowUps<T extends { label: string; task: string }>(
+  suggestions: readonly T[], answer: string, writtenIn?: MessageLanguage | null | undefined,
+): Array<T | ReturnType<typeof bulkLockedSwitchChip>> {
+  const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
+  const kept = suggestions.filter((s) => keptUnderLock(s.label, s.task, answerNamesBulk));
+  if (!answerNamesBulk) return kept;
+  return [...kept.slice(0, FOLLOW_UP_MAX_SUGGESTIONS - 1), bulkLockedSwitchChip(writtenIn)];
+}
+
+/** {@link dropBulkLockedFollowUps} on a `suggest_follow_ups` input as the model wrote it: read as the
+ *  recovery reads its chips ({@link normalizeFollowUpSuggestions}), so live and recovery show the
+ *  same row for the same chips; the input's other keys are kept. */
+export function dropBulkLockedFollowUpInput(input: unknown, answer: string, writtenIn?: MessageLanguage | null | undefined): unknown {
+  if (typeof input !== 'object' || input === null) return input;
+  if (!Array.isArray((input as { suggestions?: unknown }).suggestions)) return input;
+  return { ...(input as Record<string, unknown>), suggestions: dropBulkLockedFollowUps(normalizeFollowUpSuggestions(input), answer, writtenIn) };
+}
+
+/**
+ * A `suggest_follow_ups` input as the model wrote it, without the mark of a chip lynox adds itself
+ * (`fixed`, {@link BULK_LOCKED_SWITCH_MARK}): the Web UI shows a marked chip in its own words, so
+ * only lynox may set it. Applied to every input the model writes, before any other filter.
+ */
+export function withoutFollowUpMarks(input: unknown): unknown {
+  if (typeof input !== 'object' || input === null) return input;
+  const raw = (input as { suggestions?: unknown }).suggestions;
+  if (!Array.isArray(raw)) return input;
+  return {
+    ...(input as Record<string, unknown>),
+    suggestions: raw.map((item: unknown) => {
+      if (typeof item !== 'object' || item === null || !('fixed' in item)) return item;
+      const { fixed: _fixed, ...rest } = item as Record<string, unknown>;
+      return rest;
+    }),
+  };
 }
 
 /**

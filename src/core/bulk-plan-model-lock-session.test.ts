@@ -15,6 +15,7 @@ vi.mock('@anthropic-ai/sdk', () => {
 });
 
 import { Engine } from './engine.js';
+import { chatBulkPlanLocked, sessionInitialTier } from './session.js';
 import { reloadConfig } from './config.js';
 import { BULK_PLAN_MODEL_LOCKED_TEXT } from './prompts.js';
 import type { Agent } from './agent.js';
@@ -41,7 +42,7 @@ afterEach(async () => {
   reloadConfig();
 }, 30_000);
 
-async function builtAgent(config: Record<string, unknown>, shopifyExchange = false, bulkRunsOn = true): Promise<{ agent: Agent; prompt: string; routeSaysLocked: boolean }> {
+async function builtAgent(config: Record<string, unknown>, shopifyExchange = false, bulkRunsOn = true): Promise<{ agent: Agent; prompt: string; routeSaysLocked: boolean; configSaysLocked: boolean }> {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-bulklock-'));
   dirs.push(dir);
   for (const k of ENV_KEYS) setEnv(k, undefined);
@@ -59,10 +60,12 @@ async function builtAgent(config: Record<string, unknown>, shopifyExchange = fal
   const session = engine.createSession();
   // What the run route reads before the agent exists, for a chat's loaded context.
   const routeSaysLocked = session.bulkPlanLocked();
+  // What GET /api/config answers as `bulk_runs.plan_locked`: a new chat, no profile.
+  const configSaysLocked = chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null);
   const inner = session as unknown as { _createAgent(): void; agent: Agent | null };
   inner._createAgent();
   const agent = inner.agent!;
-  return { agent, prompt: (agent as unknown as { systemPrompt: string }).systemPrompt, routeSaysLocked };
+  return { agent, prompt: (agent as unknown as { systemPrompt: string }).systemPrompt, routeSaysLocked, configSaysLocked };
 }
 
 describe('the session builds a locked agent on Mistral, an unlocked one elsewhere', { timeout: 120_000 }, () => {
@@ -102,7 +105,24 @@ describe('the session builds a locked agent on Mistral, an unlocked one elsewher
       const label = `bulk runs ${bulkOn ? 'on' : 'off'}, ${config === MISTRAL ? 'Mistral' : 'Anthropic'}`;
       expect(built.agent.bulkPlanModelLocked, label).toBe(locked);
       expect(built.routeSaysLocked, label).toBe(locked);
+      expect(built.configSaysLocked, label).toBe(locked);
       expect(built.prompt.includes(BULK_PLAN_MODEL_LOCKED_TEXT), label).toBe(locked);
+    }
+  });
+
+  it('the config answer reads a hybrid slot as the agent does: Mistral on the chat tier locks, Mistral on another tier does not', async () => {
+    const MISTRAL_SLOT = { provider: 'openai', model_id: 'mistral-large-2512', api_key: 'test-key-not-real', api_base_url: 'https://api.mistral.ai/v1' };
+    const ANTHROPIC_SLOT = { provider: 'anthropic', model_id: 'claude-sonnet-5', api_key: 'test-key-not-real' };
+    const MISTRAL = { provider: 'openai', api_base_url: 'https://api.mistral.ai/v1', openai_model_id: 'mistral-large-2512' };
+    for (const [label, config, locked] of [
+      ['Anthropic base, chat tier on Mistral', { routing_mode: 'hybrid', tier_set: { balanced: MISTRAL_SLOT } }, true],
+      ['Anthropic base, only another tier on Mistral', { routing_mode: 'hybrid', tier_set: { fast: MISTRAL_SLOT } }, false],
+      ['Mistral base, chat tier on Anthropic', { ...MISTRAL, routing_mode: 'hybrid', tier_set: { balanced: ANTHROPIC_SLOT } }, false],
+    ] as const) {
+      const built = await builtAgent(config);
+      expect(built.agent.bulkPlanModelLocked, label).toBe(locked);
+      expect(built.configSaysLocked, label).toBe(locked);
+      expect(built.routeSaysLocked, label).toBe(locked);
     }
   });
 });
