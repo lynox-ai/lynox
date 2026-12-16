@@ -25,6 +25,7 @@ import {
   type StampAccess,
 } from './containment.js';
 import type { ThreadStore } from './thread-store.js';
+import { isProvisionedInstance } from './wire-capture.js';
 
 /** What the write rule reads of the engine, asked at each write. */
 export interface StampGate {
@@ -156,7 +157,11 @@ function stampByRule(
   if (writer.kind === 'headless') return current !== null ? refuse('no_chat') : null;
   const containment = gate?.containment() ?? null;
   if (containment === null) {
-    // Nothing can be contained without the store: a chat is clean, and cannot be stamped.
+    // Without the store no chat can be told apart. Where the dispatch counts every chat as contained
+    // for it (a provisioned instance, `threadIsContained`), the store does too and refuses its write:
+    // a chat that read a store in an earlier boot would otherwise write that data clean. Elsewhere a
+    // chat is clean, and cannot be stamped.
+    if (isProvisionedInstance()) refuse('unreadable');
     return current !== null ? refuse('not_stampable') : null;
   }
   if (current !== null && current.some((c) => containment.erasing(c))) refuse('erasing');

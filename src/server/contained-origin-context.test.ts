@@ -31,7 +31,7 @@ vi.mock('../core/chat-context.js', async (importOriginal) => {
 });
 
 const { LynoxHTTPApi } = await import('./http-api.js');
-const { originLineKeys } = await import('../../packages/web-ui/src/lib/stores/contained-way-out.js');
+const { originLineKeys, planLockLineShown } = await import('../../packages/web-ui/src/lib/stores/contained-way-out.js');
 const { reloadConfig } = await import('../core/config.js');
 
 describe('the run route takes a contained-origin context (real engine)', () => {
@@ -208,6 +208,33 @@ describe('the run route takes a contained-origin context (real engine)', () => {
       expect(outbound.every(h => h.endsWith('.mistral.ai'))).toBe(true);
     } finally {
       globalThis.fetch = realFetch;
+      delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
+      await post('/api/config', { bulk_runs_enabled: false, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
+    }
+  });
+
+  it('the config says when the chat model may not plan a bulk run, and the UI reads the same lines from it', async () => {
+    const bulk = async (): Promise<Record<string, unknown>> => {
+      const res = await fetch(`${baseUrl}/api/config`, { headers: { Authorization: `Bearer ${SECRET}` } });
+      return ((await res.json()) as Record<string, unknown>)['bulk_runs'] as Record<string, unknown>;
+    };
+    process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = 'true';
+    try {
+      await post('/api/config', { bulk_runs_enabled: true, provider: 'openai', api_base_url: 'https://api.mistral.ai/v1', openai_model_id: 'mistral-large-2512' }, 'PUT');
+      const locked = await bulk();
+      expect(locked['plan_locked']).toBe(true);
+      expect(originLineKeys(true, { bulk_runs: locked })).toEqual(['contained.origin_line_locked', 'contained.origin_line_draft']);
+      expect(planLockLineShown(true, { bulk_runs: locked })).toBe(true);
+      // Bulk runs off: no lock, today's lines.
+      await post('/api/config', { bulk_runs_enabled: false }, 'PUT');
+      expect((await bulk())['plan_locked']).toBe(false);
+      // Another provider: no lock.
+      await post('/api/config', { bulk_runs_enabled: true, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
+      const open = await bulk();
+      expect(open['plan_locked']).toBe(false);
+      expect(originLineKeys(true, { bulk_runs: open })).toEqual(['contained.origin_line']);
+      expect(planLockLineShown(true, { bulk_runs: open })).toBe(false);
+    } finally {
       delete process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
       await post('/api/config', { bulk_runs_enabled: false, provider: 'anthropic', api_base_url: '', openai_model_id: '' }, 'PUT');
     }

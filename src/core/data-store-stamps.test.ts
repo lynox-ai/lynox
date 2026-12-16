@@ -5,7 +5,7 @@
  * before a write answers it; a writer without a chat writes clean tables only; and the erasure of
  * a connection drops every table stamped with it.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import ts from 'typescript';
 import { join } from 'node:path';
@@ -63,6 +63,7 @@ beforeEach(() => {
   containment.contain({ kind: 'thread', id: 'other-shop-chat' }, Y, OTHER);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   ds.close();
   engineDb.close();
   mirrorDb.close();
@@ -222,6 +223,27 @@ describe('a chat that is not contained for a stamped table', () => {
     raw().prepare("UPDATE ds_collections SET record_count = 100000 WHERE name = 'shop_report'").run();
     expect(() => insert('shop_report', chat('clean-chat'))).toThrow(/current: 100000/);
     expect(containment.writerStamp('clean-chat')).toEqual([{ ...X, host: ACME }]);
+  });
+});
+
+describe('a provisioned instance booted without containment', () => {
+  it('refuses every chat write to a table, as its dispatch holds every chat; the owner and a run without a chat write as before', () => {
+    create('kpis', OWNER);
+    insert('kpis', OWNER);
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
+    ds.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
+    for (const who of ['shop-chat', 'clean-chat']) {
+      expect(refusal(() => create(`t_${who.replace('-', '_')}`, chat(who)))).toBe('unreadable');
+      expect(refusal(() => insert('kpis', chat(who), 'b'))).toBe('unreadable');
+      expect(refusal(() => ds.deleteRecords({ collection: 'kpis', filter: { sku: 'a' } }, chat(who)))).toBe('unreadable');
+      expect(refusal(() => ds.dropCollection('kpis', chat(who)))).toBe('unreadable');
+    }
+    expect(count('kpis')).toBe(1);
+    insert('kpis', OWNER, 'c');
+    insert('kpis', HEADLESS, 'd');
+    create('owner_table', OWNER);
+    expect(count('kpis')).toBe(3);
+    expect(ds.stampOf('kpis')).toBeNull();
   });
 });
 

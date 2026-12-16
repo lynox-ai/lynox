@@ -535,6 +535,7 @@ describe('where the stored Shopify list form is read', () => {
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
+    'web-ui/lib/stores/contained-way-out.ts | return bulk !== null && bulk[\'on\'] === true && bulk[\'shopify',
   ];
   const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_|TRANSLATION_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields|_translation)?'|isListForm\(/;
 
@@ -555,7 +556,7 @@ describe('where the stored Shopify list form is read', () => {
       }
     };
     walk(join(__dirname, '..'), join(__dirname, '..'), '');
-    // The web UI compares no list form today (its two lines above name a setting); a place there would be sorted here too.
+    // The web UI compares no list form today (its lines above read a setting); a place there would be sorted here too.
     const ui = join(__dirname, '..', '..', 'packages', 'web-ui', 'src');
     walk(ui, ui, 'web-ui/');
     return out.filter((p) => !NOT_A_LIST_FORM.includes(p)).sort();

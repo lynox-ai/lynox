@@ -319,7 +319,6 @@ export function mandateNamer(scope: ApprovalScope, displayNameOf: DisplayNameOf)
 export interface ApprovalCardMail {
   accountId: string;
   from: string;
-  persona?: string | undefined;
   to: StoredAddress[];
   cc: StoredAddress[];
   bcc: StoredAddress[];
@@ -394,7 +393,6 @@ function cardMail(entry: ApprovalEntry): ApprovalCardMail | null {
     const r = f.payload;
     return {
       ...common, bcc: [],
-      ...(r.persona !== undefined ? { persona: r.persona } : {}),
       original: { from: r.original.from, subject: r.original.subject, date: r.original.date },
     };
   }

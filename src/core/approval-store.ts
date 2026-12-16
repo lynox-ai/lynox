@@ -104,6 +104,8 @@ export interface MailReplyPayload {
   /** `replyTo`: the original's Reply-To addresses. Stored from this field's introduction on; an
    *  entry filed before has none. */
   original: { from: string; to: string[]; cc: string[]; replyTo?: string[] | undefined; subject: string; date: string };
+  /** The sending account's persona. No longer written and never shown: it is an instruction for
+   *  writing, not a detail of the sender. Kept readable for entries filed before. */
   persona?: string | undefined;
 }
 

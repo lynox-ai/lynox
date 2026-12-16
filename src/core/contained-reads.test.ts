@@ -12,7 +12,7 @@ import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import {
-  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_READ_REFUSAL, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
+  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_READ_REFUSAL, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedStoreToolsOpen, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
 } from './containment.js';
 import { createToolContext } from './tool-context.js';
 import { CONTAINED_ORIGIN_CONTEXT, containedOriginContext, resolveChatContext, type ContainedWayOutState } from './chat-context.js';
@@ -41,6 +41,47 @@ describe('the calls a contained chat may make', () => {
     for (const name of ['memory_recall', 'memory_list', 'recall', 'archive_search', 'recall_tool_result', 'suggest_follow_ups', 'ask_user', 'spawn_agent', 'run_workflow', 'bulk_status']) {
       expect(containedCallAllowed(name, {}), name).toBe(true);
     }
+  });
+
+  describe('tables and reports, behind the contained-tools switch', () => {
+    const FLAG = 'LYNOX_FEATURE_CONTAINED_TOOLS';
+    let prev: string | undefined;
+    beforeEach(() => { prev = process.env[FLAG]; delete process.env[FLAG]; });
+    afterEach(() => { if (prev === undefined) delete process.env[FLAG]; else process.env[FLAG] = prev; });
+    const STORE_TOOLS = [
+      'artifact_delete', 'artifact_history', 'artifact_list', 'artifact_restore', 'artifact_save',
+      'data_store_create', 'data_store_delete', 'data_store_drop', 'data_store_insert', 'data_store_list', 'data_store_query',
+    ];
+
+    it('are exactly these names, none of them on the list that holds without the switch', () => {
+      expect([...CONTAINED_STORE_TOOLS].sort()).toEqual(STORE_TOOLS);
+      expect(Object.isFrozen(CONTAINED_STORE_TOOLS)).toBe(true);
+      for (const name of STORE_TOOLS) expect(CONTAINED_TOOLS.has(name), name).toBe(false);
+    });
+
+    it('are refused while the switch is unset or off, as every tool not on the list', () => {
+      for (const value of [undefined, '0', 'false', 'yes', '']) {
+        if (value === undefined) delete process.env[FLAG]; else process.env[FLAG] = value;
+        expect(containedStoreToolsOpen(), String(value)).toBe(false);
+        for (const name of STORE_TOOLS) expect(containedCallRefusal(name, {}), `${name} ${String(value)}`).toEqual({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
+      }
+    });
+
+    it('are let through with the switch on, and nothing else is', () => {
+      for (const value of ['1', 'true']) {
+        process.env[FLAG] = value;
+        expect(containedStoreToolsOpen(), value).toBe(true);
+        for (const name of STORE_TOOLS) {
+          expect(containedCallRefusal(name, {}), name).toBeNull();
+          expect(containedCallRefusal(name, {}, true), `${name} plan-locked`).toBeNull();
+        }
+        for (const name of ['write_file', 'read_file', 'memory_store', 'mail_send', 'data_store_export', 'artifact_publish', 'mcp__x__data_store_insert', 'Data_Store_Insert']) {
+          expect(containedCallRefusal(name, {})?.reason, name).toBe('contained_call');
+        }
+        expect(containedCallRefusal('bulk_plan', {})?.reason).toBe('contained_plan');
+        expect(containedCallRefusal('http_request', { url: 'https://api.example.com/x' })?.reason).toBe('contained_call');
+      }
+    });
   });
 
   it('http_request only over https to a store host', () => {

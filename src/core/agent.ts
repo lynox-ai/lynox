@@ -63,6 +63,9 @@ import {
   buildFollowUpRequest,
   dropBulkOffFollowUpInput,
   dropBulkOffFollowUps,
+  dropBulkLockedFollowUpInput,
+  withoutFollowUpMarks,
+  dropBulkLockedFollowUps,
   normalizeFollowUpSuggestions,
   turnAssistantText,
   turnHasReplyText,
@@ -2246,18 +2249,35 @@ export class Agent implements IAgent {
   }
 
   /**
-   * While bulk runs are off, the chips the model writes itself lose the ones that offer a bulk
-   * run, ask how to switch it on, or offer a detour around it (`dropBulkOffFollowUpInput`). Set on
+   * The chips the model writes itself lose the mark only lynox sets, and, while bulk runs are off
+   * or this model may not plan one, the chips the bulk rule drops (`dropBulkOffFollowUpInput`,
+   * `dropBulkLockedFollowUpInput`). Set on
    * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
    * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
    * and removes it (`Engine._applyBulkSwitch`).
    */
   private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
-    if (this._entryFor('bulk_plan') !== undefined) return undefined;
-    return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
-      ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
-      : input;
+    // Every chip the model writes loses the mark of a chip lynox adds itself (`withoutFollowUpMarks`):
+    // the Web UI shows a marked chip in its own words, so only lynox may set it.
+    const bulk = this._bulkFollowUpInputFilter();
+    return (name, input, content) => {
+      if (name !== FOLLOW_UP_TOOL_NAME) return input;
+      const unmarked = withoutFollowUpMarks(input);
+      return bulk ? bulk(unmarked, turnAssistantText(this.messages, content, this._continuationPrompts())) : unmarked;
+    };
   }
+
+  /** The bulk rule on the model's chips, or none while bulk runs are on and this model may plan one. */
+  private _bulkFollowUpInputFilter(): ((input: unknown, answer: string) => unknown) | undefined {
+    // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
+    // registered, so "off" does not see it. Its own filter drops every bulk chip and adds the switch.
+    if (this._entryFor('bulk_plan') !== undefined) {
+      if (!this.bulkPlanModelLocked) return undefined;
+      return (input, answer) => dropBulkLockedFollowUpInput(input, answer, this.writtenIn);
+    }
+    return dropBulkOffFollowUpInput;
+  }
+
 
   /** The user messages the engine writes itself to go on with a turn: they do not end it. */
   private _continuationPrompts(): ReadonlySet<string> {
@@ -2349,7 +2369,9 @@ export class Agent implements IAgent {
       // Bulk runs are off when their planning tool is not in this agent's list: the switch
       // registers and removes it (`Engine._applyBulkSwitch`).
       const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff });
+      // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
+      const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
       const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
@@ -2399,7 +2421,9 @@ export class Agent implements IAgent {
       );
       if (!call) return null;
       const normalized = normalizeFollowUpSuggestions(call.input);
-      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts())) : normalized)
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()), this.writtenIn)
+        : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous

@@ -77,7 +77,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     tool_http_per_day tool_http_per_hour tool_name tool_use_id total total_duration_ms totalDurationMs total_runs
     triggerId trigger_origin triggers truncated type tz unchanged unclear unclearStays undo undoable undoableParts undone
     undoneBy undoOpen undoUntil uniqueKey unit_label unread unsnoozeOnReply unsourced update updatedAt _updated_at
-    updated_at user_turn_runs user_turns user_wait_ms version viewer viewer_tag window wooProductsOnly
+    updated_at user_turn_runs user_turns user_wait_ms valuesFromShopData plannedFromShopChat version viewer viewer_tag window wooProductsOnly
     workflow_awaits_stamp workflow_id writeForm writeFormAsks writeFormConfirmation writeFormNote writeMethod written
     api_key api_base_url bugsink google api_cost_source avg_duration_ms default_context_window_tokens
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt
@@ -152,6 +152,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/bulk/runs/:id/targets': { diff: 'values', 'targets.error': 'values' },
   // A data-store run's table is named by the owner, free text; a title run's titles no product holds are the owner's filter values.
   'GET /api/bulk/runs': { ...listOf('runs.list'), 'runs.targetCollection': 'names' },
+  'GET /api/threads/:id/bulk-runs': { ...listOf('runs.list'), 'runs.targetCollection': 'names' },
   'GET /api/bulk/runs/:id': {
     ...listOf('list'), 'listFilters.product_type': 'values', 'listFilters.vendor': 'values', 'listFilters.status': 'values',
     'listFilters.title': 'values', listTitlesNotFound: 'values', targetCollection: 'names',
@@ -789,6 +790,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     if (!ledger.finishPreview(titledId)) throw new Error('fixture: title run not previewed');
     paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${titledId}`;
     paths['GET /api/bulk/runs/:id/targets'] = `/api/bulk/runs/${planned.status.id}/targets`;
+    // The runs planned in 't' show in the chat it was opened from, the chat asked at below.
+    engineDb.getDb().prepare('INSERT INTO planner_origin (thread_id, origin_thread_id, created_at) VALUES (?, ?, ?)').run('t', THREAD, new Date().toISOString());
 
     // A connection with everything the owner can write into one, and one this mandate connected with its own login.
     const apis = need(e.getApiStore(), 'api store');
