@@ -1,7 +1,7 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, externalHostOf, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
-import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
+import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
@@ -15,7 +15,7 @@ import {
   dataStoreColumns,
 } from '../../core/bulk-plan.js';
 import { htmlFieldsOfFormName } from '../../core/bulk-html.js';
-import { JUDGE_MAX_HTML, SHOPIFY_CONTEXT_FIELDS, contextFieldsOfListForm, judgeFields, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
+import { JUDGE_MAX_HTML, SHOPIFY_CONTEXT_FIELDS, TRANSLATION_LANGUAGES, contextFieldsOfListForm, judgeFields, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
 import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
 import { chatThreadOf, stampWriterOf } from './private-thread.js';
 import { StampedReadRefused } from '../../core/stamp-read-rule.js';
@@ -266,8 +266,8 @@ function refusePlannerStartDomains(input: BulkPlanInput): void {
 
 /** The Shopify forms a planner may name. The stored `shopify_filtered` is not one: parseListSource
  *  refuses it, and it has no rules of its own to say. */
-function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM {
-  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM;
+function isPlannerShopifyForm(form: unknown): form is typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM | typeof SHOPIFY_TRANSLATION_LIST_FORM {
+  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM || form === SHOPIFY_TRANSLATION_LIST_FORM;
 }
 
 /** What a Shopify form takes, said with every refusal of a plan in that form: its checks stop at
@@ -277,6 +277,7 @@ const SHOPIFY_FORM_RULES: Record<string, string> = {
   shopify: `Form shopify plans the products of target_host (<store>.myshopify.com), all of them, those of some product types and/or vendors and/or statuses, or a few named by title: no path, id_field or write_method. All of them means every product in every status, gift cards included. To leave out drafts and archived products, name status active — it leaves out unlisted products too, an active product is not always published, and a gift card can be active, so a status does not leave gift cards out. source_list.filters may name product_type, vendor, status or several, or title alone; title names 1 to ${String(SHOPIFY_LIST_TITLE_MAX)} products by their whole title as the store shows it (one as text, 2 to ${String(SHOPIFY_LIST_TITLE_MAX)} as a list), with no other filter beside it, and a title no product holds is named in the preview, never matched to a similar one; status is one of ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} as written, or a list of 2 or more of them; a status narrows a group, it never replaces it: for the products of one type or vendor, name that too, with the status beside it; product_type and vendor each take one value as text or several (2 to ${String(SHOPIFY_LIST_FILTER_MAX_VALUES)}) as a list, of which a product matches any one — one run for several groups, not a run per group; each value (a title too) as the store shows it (letter case of A-Z aside, nothing else), which may hold ${SHOPIFY_FILTER_VALUE_RULE} (a value that does not fit is refused, never changed); source_list.after sets only ${SHOPIFY_WRITABLE_FIELDS.join(', ')}, each as text or null, descriptionHtml only as text that is not empty; a judge (then without after) sets only the same fields, each of type "string".`,
   shopify_media: `Form shopify_media plans the images of the products of target_host (<store>.myshopify.com): no path, filters, id_field, write_method or judge; source_list.after sets only ${SHOPIFY_MEDIA_WRITABLE_FIELDS.join(', ')}, as text of at most ${String(SHOPIFY_ALT_MAX_CHARS)} characters or null. For product fields, use form shopify.`,
   shopify_metafields: `Form shopify_metafields plans metafields of the products of target_host (<store>.myshopify.com), every product: no path, filters, id_field or write_method; source_list.after sets 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, each named metafield:custom.<key> (the key as the store's metafield definition names it: lower-case letters, digits and _) and set to text that is not empty. Only a metafield the store has a definition for, of a plain type (text, number, true/false, date, dimension, weight or volume), can be written: lynox reads its type from the store when the run is started, and a field without one stops the run before anything is written. A judge (then without after) decides 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} such metafields per product, each of type "string", from the product's own data: judge.context names what it reads (${SHOPIFY_CONTEXT_FIELDS.join(', ')}), judge.literal names every metafield it decides, and a value is written only where it stands word for word in that context. A judged run writes only text metafields (single or multi line): a field of another type stops it before anything is judged.`,
+  shopify_translation: `Form shopify_translation plans translations of the products of target_host (<store>.myshopify.com), every product, into one language: no path, filters, id_field, write_method or after. source_list.locale is the language's code, one of ${Object.keys(TRANSLATION_LANGUAGES).join(', ')}, and the store must have it as a language that is not its main one. Only with a judge: its schema sets 1 to 3 of tr_title, tr_meta_title, tr_meta_description, each of type "string"; judge.context is exactly ["source", "language"] (the text in the store's main language and the language to translate into, both read by lynox, never given by you); no judge.literal. judge.rule says how to translate (tone, terms to keep). Nothing is written until the store connection covers translations and the user approved the run.`,
 };
 
 /** Record a run whose targets come from a list on the host (PRD bulk-loop §3.2): nothing
@@ -494,7 +495,7 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
         throw new ShopifyAccessRefusal(SHOPIFY_MEDIA_NO_SCOPE[access.kind](access.host, form === 'shopify_media' ? 'image alt texts' : "this store's products", access.cause ?? 'unbound'));
       }
     }
-    if (judgeInput !== undefined && form !== 'shopify' && form !== 'shopify_metafields') throw new BulkSourceError(`source_list.form ${form} does not take judge yet: give the fields to set in source_list.after.`);
+    if (judgeInput !== undefined && form !== 'shopify' && form !== 'shopify_metafields' && form !== SHOPIFY_TRANSLATION_LIST_FORM) throw new BulkSourceError(`source_list.form ${form} does not take judge yet: give the fields to set in source_list.after.`);
     if (input.write_method !== undefined) throw new BulkSourceError(`source_list.form ${form} does not take write_method: the engine writes a store with its own form.`);
     // The planner's own after-state only: a judge's template plans every field as null until its
     // verdict, which the step that settles it holds to the same rule (`emptiesDescription`).
@@ -517,7 +518,10 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     // written is left to the Shopify parse below, which names the fields that can.
     if (isPlannerShopifyForm(raw['form'])) {
       const rule = judge;
-      const notText = judgeFields(rule).find((f) => SHOPIFY_WRITABLE_FIELDS.includes(f) && rule.schema.properties[f]!.type !== 'string');
+      // A translation is text whatever field it translates: every field it decides is a string.
+      const translates = raw['form'] === SHOPIFY_TRANSLATION_LIST_FORM;
+      const notText = judgeFields(rule).find((f) => (translates || SHOPIFY_WRITABLE_FIELDS.includes(f)) && rule.schema.properties[f]!.type !== 'string');
+      if (notText !== undefined && translates) throw new BulkSourceError(`judge.schema.${notText} must be type "string" for form shopify_translation: a translation is text.`);
       if (notText !== undefined) throw new BulkSourceError(`judge.schema.${notText} must be type "string" for form shopify: the store takes its product fields as text.`);
     }
     // Every listed element is planned with the rule's template — its fields F, null — until its verdict.
@@ -703,7 +707,8 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
           // keyword lookup in a chat opened from a read-only one. A plan that breaks one gets them all
           // with its refusal (`SHOPIFY_FORM_RULES`), since the checks name only the first they meet.
           properties: {
-            form: { type: 'string', enum: ['woocommerce', 'shopify', 'shopify_media', 'shopify_metafields'], description: 'The API\'s list form. Default woocommerce. shopify: the products of the store at target_host (<store>.myshopify.com); shopify_media: the images of its products, only where the store connection may write files (scope write_files or write_themes); shopify_metafields: metafields of its products, named metafield:custom.<key> in after.' },
+            form: { type: 'string', enum: ['woocommerce', 'shopify', 'shopify_media', 'shopify_metafields', 'shopify_translation'], description: 'The API\'s list form. Default woocommerce. shopify: the products of the store at target_host (<store>.myshopify.com); shopify_media: the images of its products, only where the store connection may write files (scope write_files or write_themes); shopify_metafields: metafields of its products, named metafield:custom.<key> in after; shopify_translation: translations of its products into one language, only with judge.' },
+            locale: { type: 'string', description: 'Form shopify_translation only: the code of the language to translate into.' },
             path: { type: 'string', description: 'The list\'s path, e.g. /wp-json/wc/v3/products. Not for the Shopify forms.' },
             filters: { type: 'object', description: `Filter name → value, names of the form only (woocommerce: category, tag, status, sku, type, stock_status; values are 1–64 letters, digits, - or _). shopify: product_type, vendor, status or several, or title alone (1–${String(SHOPIFY_LIST_TITLE_MAX)} whole product titles). product_type and vendor each one value, or a list of 2–${String(SHOPIFY_LIST_FILTER_MAX_VALUES)} values of which a product matches any one; each value as the store shows it (letter case of A-Z aside, nothing else). status: ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} or a list of them; without it every status is read, gift cards included. Not for shopify_media.` },
             id_field: { type: 'string', description: 'The top-level field of an element holding its id. Default id.' },

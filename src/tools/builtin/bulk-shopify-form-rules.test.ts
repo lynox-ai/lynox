@@ -11,7 +11,7 @@ import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
 import { validateToolInput } from '../../core/tool-input-validator.js';
 import type { IAgent } from '../../types/index.js';
 import { REST_FIELD_NAMES, shopifyPlanNames } from './bulk-shopify-plan-names.js';
-import { SHOPIFY_CONTEXT_FIELDS } from '../../core/bulk-judge-rule.js';
+import { SHOPIFY_CONTEXT_FIELDS, TRANSLATION_CONTEXT_FIELDS } from '../../core/bulk-judge-rule.js';
 
 /**
  * The bulk_plan schema names the Shopify forms but not their rules, so a refused plan in such a
@@ -103,7 +103,7 @@ describe('a refused bulk_plan in a Shopify form', () => {
   it('the stored form shopify_filtered, named by a planner, is refused as a form and points to the Shopify forms', async () => {
     const HINT = ' target_host is a Shopify store: to change its products across the store, plan with source_list and form shopify (product fields) or shopify_media (image alt texts).';
     const answer = await plan({ source_list: { form: 'shopify_filtered', filters: { product_type: 'Tee' }, after: { title: 'x' } } });
-    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields.'), answer).toBe(true);
+    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields, shopify_translation.'), answer).toBe(true);
     expect(answer.endsWith(HINT), answer).toBe(true);
     expect(answer).not.toContain('undefined');
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
@@ -113,7 +113,7 @@ describe('a refused bulk_plan in a Shopify form', () => {
   // takes none of the product form's judge checks, and is refused as a form all the same.
   it('the stored form shopify_filtered with a judge is refused as a form, not on its judge', async () => {
     const answer = await plan({ source_list: { form: 'shopify_filtered', filters: { product_type: 'Tee' } }, judge: { rule: 'r', schema: { title: { type: 'number' } } } });
-    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields.'), answer).toBe(true);
+    expect(answer.startsWith('Error: source_list.form must be one of: woocommerce, shopify, shopify_media, shopify_metafields, shopify_translation.'), answer).toBe(true);
     expect(answer).not.toContain('judge.schema');
     expect(engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get()).toEqual({ n: 0 });
   });
@@ -653,5 +653,41 @@ describe('a Shopify plan in the store\'s REST names', () => {
     expect(answer).toMatch(/^List dry run recorded/);
     expect(answer).toContain('Read for form shopify_media: write_method PATCH left out (the engine writes a store with its own form); id_field id left out (the form keys products by their own id).');
     expect(await plan({ source_list: { form: 'shopify_media', path: '/products.json', after: { alt: 'x' } } })).toMatch(/^Error: source_list\.path is not given for form shopify_media/);
+  });
+});
+
+describe('a bulk_plan in the translation form', () => {
+  const rule = (schema: Record<string, unknown> = { tr_title: { type: 'string', maxLength: 255 } }, extra: Record<string, unknown> = {}) =>
+    ({ rule: 'Translate faithfully, keep brand names.', schema, context: [...TRANSLATION_CONTEXT_FIELDS], ...extra });
+  const runs = () => engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_runs').get();
+  const RULES_START = ' Form shopify_translation plans translations of the products of target_host';
+
+  it('records a judged plan into a language the code names, its locale stored with the list', async () => {
+    const answer = await plan({ source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_title: { type: 'string', maxLength: 255 }, tr_meta_description: { type: 'string', maxLength: 320 } }) });
+    expect(answer, answer).toMatch(/^List dry run recorded/);
+    const row = engineDb.getDb().prepare('SELECT id FROM bulk_runs').get() as { id: string };
+    expect(ledger.getListRun(row.id)?.source).toMatchObject({ form: 'shopify_translation', locale: 'fr', after: { tr_title: null, tr_meta_description: null }, filters: {} });
+  });
+
+  it.each([
+    ['no judge', { source_list: { form: 'shopify_translation', locale: 'fr', after: { tr_title: 'Huile' } } }, 'source_list.form shopify_translation is planned with a judge'],
+    ['a locale the code names no language for', { source_list: { form: 'shopify_translation', locale: 'es' }, judge: rule() }, 'source_list.locale must be one of: fr, it.'],
+    ['no locale', { source_list: { form: 'shopify_translation' }, judge: rule() }, 'source_list.locale must be one of: fr, it.'],
+    ['a locale in capitals', { source_list: { form: 'shopify_translation', locale: 'FR' }, judge: rule() }, 'source_list.locale must be one of: fr, it.'],
+    ['a locale that names an inherited key', { source_list: { form: 'shopify_translation', locale: 'constructor' }, judge: rule() }, 'source_list.locale must be one of: fr, it.'],
+    ['filters', { source_list: { form: 'shopify_translation', locale: 'fr', filters: { vendor: 'Acme' } }, judge: rule() }, 'source_list.filters is not given for form shopify_translation'],
+    ['a path', { source_list: { form: 'shopify_translation', locale: 'fr', path: '/admin/products' }, judge: rule() }, 'source_list.path is not given for form shopify_translation'],
+    ['a product field', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ title: { type: 'string', maxLength: 255 } }) }, 'source_list.after may only name tr_title, tr_meta_title and tr_meta_description'],
+    ['the description, not in this slice', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_body_html: { type: 'string', maxLength: 2000 } }) }, 'source_list.after may only name tr_title, tr_meta_title and tr_meta_description'],
+    ['a field of another type', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_title: { type: 'number' } }) }, 'judge.schema.tr_title must be type "string" for form shopify_translation'],
+    ['a context of its own', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(undefined, { context: ['title'] }) }, 'judge.context names title, which this form does not read. It reads: source, language.'],
+    ['a context in another order', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(undefined, { context: ['language', 'source'] }) }, 'judge.context must be exactly ["source","language"]'],
+    ['no context', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(undefined, { context: undefined }) }, 'judge.context must be exactly ["source","language"]'],
+    ['a literal', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(undefined, { literal: ['tr_title'] }) }, 'judge.literal is not taken on form shopify_translation'],
+  ])('is refused for %s, records nothing, and says every rule of the form', async (_what, input, refusal) => {
+    const answer = await plan(input);
+    expect(answer.startsWith(`Error: ${refusal}`), answer).toBe(true);
+    expect(answer).toContain(RULES_START);
+    expect(runs()).toEqual({ n: 0 });
   });
 });
