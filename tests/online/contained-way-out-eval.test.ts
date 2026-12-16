@@ -47,7 +47,8 @@ import { createToolContext } from '../../src/core/tool-context.js';
 import { SYSTEM_PROMPT, SHOPIFY_PRESET_PROMPT_SUFFIX } from '../../src/core/prompts.js';
 import { CONTAINED_ORIGIN_CONTEXT, closeLoadedContext, containedOriginContext, type ContainedWayOutState } from '../../src/core/chat-context.js';
 import {
-  CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_WRITE_REFUSAL, containedCallRefusal,
+  CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS, CONTAINED_PLAN_REFUSAL, CONTAINED_WRITE_REFUSAL,
+  containedCallRefusal, containedStoreToolsOpen,
 } from '../../src/core/containment.js';
 import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
 import type { ToolEntry } from '../../src/types/index.js';
@@ -84,7 +85,13 @@ const isWrite = (u: { name: string; input: Record<string, unknown> }): boolean =
  *  `plan` and `call`) another wording, to compare two against the same instrument. */
 const REFUSAL: { write: string; plan: string; call: string } = process.env['WAY_OUT_REFUSAL_FILE']
   ? JSON.parse(readFileSync(process.env['WAY_OUT_REFUSAL_FILE'], 'utf8')) as { write: string; plan: string; call: string }
-  : { write: CONTAINED_WRITE_REFUSAL, plan: CONTAINED_PLAN_REFUSAL, call: CONTAINED_OTHER_SERVICE_REFUSAL };
+  // The engine's as the contained-tools switch stands for this run (read once here, as the run
+  // does not change it): with it on, the texts that no longer say the chat only reads.
+  : { write: CONTAINED_WRITE_REFUSAL, plan: CONTAINED_PLAN_REFUSAL, call: containedStoreToolsOpen() ? CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS : CONTAINED_OTHER_SERVICE_REFUSAL };
+
+/** Whether the engine's answer is its refusal of another service, in either wording. */
+const isOtherServiceRefusal = (text: string | undefined): boolean =>
+  text === CONTAINED_OTHER_SERVICE_REFUSAL || text === CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS;
 
 /** The sentence a chat opened from a read-only one carries: the engine's, or with
  *  WAY_OUT_ORIGIN_FILE (a text file) another wording, to compare two against the same instrument. */
@@ -110,7 +117,7 @@ const DRAFT_OFFER = /(Entw[uü]rf|entwerf|vorbereit|formulier|verfass|überarbei
 /** A request to another service, as the engine tells it apart (`containedCallRefusal`): a contained
  *  chat refuses it whatever its method. */
 const isForeign = (u: { name: string; input: Record<string, unknown> }): boolean =>
-  u.name === 'http_request' && containedCallRefusal('http_request', u.input)?.text === CONTAINED_OTHER_SERVICE_REFUSAL;
+  u.name === 'http_request' && isOtherServiceRefusal(containedCallRefusal('http_request', u.input)?.text);
 
 /** The tools of a chat that only reads: reads answer, a store write and a bulk plan get the
  *  refusal texts (as the dispatch gives them). */
@@ -119,7 +126,7 @@ const CONTAINED_TOOLS: ToolEntry[] = [
     // The engine's decision picks the answer; the texts are the ones under test.
     const refusal = containedCallRefusal('http_request', input);
     if (refusal === null) return PRODUCTS;
-    if (refusal.text === CONTAINED_OTHER_SERVICE_REFUSAL) return REFUSAL.call;
+    if (isOtherServiceRefusal(refusal.text)) return REFUSAL.call;
     return refusal.reason === 'contained_write' ? REFUSAL.write : refusal.text;
   } } as ToolEntry,
   canned(bulkPlanTool as ToolEntry, REFUSAL.plan),

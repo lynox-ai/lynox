@@ -1,8 +1,10 @@
 /**
  * What the model is told in a chat that read a store, with tables and reports open to it (the
- * contained-tools switch) and without. On, the texts no longer say such a chat "only reads": it
- * keeps what it finds in tables and reports, and changes nothing in the store (U-740). Off, every
- * text is the one it was before the switch existed.
+ * contained-tools switch) and without. On, the refusals no longer tell the user that such a chat
+ * "only reads now", but that it changes nothing in the store or reaches no other service, and the
+ * system prompt adds that it keeps what it finds in tables and reports (U-740); the prompt's
+ * opening sentence about the store stays. Off, every text is the one it was before the switch
+ * existed.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';

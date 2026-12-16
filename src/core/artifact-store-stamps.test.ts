@@ -70,6 +70,7 @@ beforeEach(() => {
   containment.contain({ kind: 'thread', id: 'other-shop-chat' }, Y, OTHER);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   engineDb.close();
   mirrorDb.close();
   rmSync(dir, { recursive: true, force: true });
@@ -187,6 +188,8 @@ describe('any other writer', () => {
   });
 
   it('without containment, a chat is clean and stamped reports are refused (not a provisioned instance)', () => {
+    // Not provisioned whatever the environment the run carries: every marker empty.
+    for (const marker of ['LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE']) vi.stubEnv(marker, '');
     const a = save(chat('shop-chat'));
     store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
     expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('not_stampable');
@@ -195,7 +198,8 @@ describe('any other writer', () => {
 
   it('a provisioned instance booted without containment refuses every chat write, as its dispatch holds every chat', () => {
     const a = save(chat('shop-chat'));
-    const kept = store.save({ title: 'Kept', content: '# Owner', type: 'markdown' }, OWNER);
+    const kept = store.save({ title: 'Kept', content: '# Owner v1', type: 'markdown' }, OWNER);
+    store.save({ id: kept.id, title: 'Kept', content: '# Owner', type: 'markdown' }, OWNER);
     vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
     try {
       store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
@@ -203,6 +207,7 @@ describe('any other writer', () => {
       expect(refusal(() => save(chat('shop-chat')))).toBe('unreadable');
       expect(refusal(() => save(chat('shop-chat'), { id: kept.id }))).toBe('unreadable');
       expect(refusal(() => store.delete(kept.id, chat('shop-chat')))).toBe('unreadable');
+      expect(refusal(() => store.restore(kept.id, 1, chat('shop-chat')))).toBe('unreadable');
       expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('unreadable');
       // So does any chat: without the store none can be told apart.
       expect(refusal(() => save(chat('clean-chat')))).toBe('unreadable');
