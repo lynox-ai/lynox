@@ -32,7 +32,7 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { listReadContract, SHOPIFY_TRANSLATION_LIST_FORM, type BulkListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
-import { contextFieldsOfListForm, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { TRANSLATION_CONTEXT_FIELDS, contextFieldsOfListForm, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import { runBulkJudge } from './bulk-judge.js';
 import type { callForStructuredJson } from './llm-helper.js';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -459,8 +459,8 @@ describe('applying a translation run, and taking it back', () => {
 
 describe('a judged translation run', () => {
   const rule = normalizeJudgeRule(
-    { rule: 'Translate the title into French.', schema: { tr_title: { type: 'string', maxLength: 255 } } },
-    { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM) },
+    { rule: 'Translate the title into French.', schema: { tr_title: { type: 'string', maxLength: 255 } }, context: TRANSLATION_CONTEXT_FIELDS },
+    { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), translation: true },
   );
 
   /** Listed, read, and judged with a model that answers `title` for every target. */

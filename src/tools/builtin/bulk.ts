@@ -15,7 +15,7 @@ import {
   dataStoreColumns,
 } from '../../core/bulk-plan.js';
 import { htmlFieldsOfFormName } from '../../core/bulk-html.js';
-import { JUDGE_MAX_HTML, SHOPIFY_CONTEXT_FIELDS, contextFieldsOfListForm, judgeFields, judgesMetafieldsOfListForm, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
+import { JUDGE_MAX_HTML, SHOPIFY_CONTEXT_FIELDS, contextFieldsOfListForm, judgeFields, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeRuleFromArtifact, judgeTemplate, judgedTargets, normalizeJudgeRule, type JudgeRule, type JudgeRuleSource } from '../../core/bulk-judge-rule.js';
 import { SHOPIFY_ALT_MAX_CHARS, SHOPIFY_FILTER_VALUE_RULE, SHOPIFY_LIST_FILTER_MAX_VALUES, SHOPIFY_LIST_STATUS_VALUES, SHOPIFY_LIST_TITLE_MAX, SHOPIFY_MEDIA_WRITABLE_FIELDS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_WRITABLE_FIELDS, isShopifyStoreHostName } from '../../core/shopify-graphql.js';
 import { chatThreadOf, stampWriterOf } from './private-thread.js';
 import { StampedReadRefused } from '../../core/stamp-read-rule.js';
@@ -510,7 +510,7 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     const idField = typeof raw['id_field'] === 'string' ? raw['id_field'] : 'id';
     judge = normalizeJudgeRule(judgeInput, {
       idField, contextFields: contextFieldsOfListForm(raw['form']), htmlFields: htmlFieldsOfFormName(raw['form']), source: ruleSource,
-      metafields: judgesMetafieldsOfListForm(raw['form']),
+      metafields: judgesMetafieldsOfListForm(raw['form']), translation: judgesTranslationOfListForm(raw['form']),
     });
     // A store takes its product fields as text: a verdict of another type would be judged and paid
     // for, then refused by the write document for the whole run. A field the store cannot be

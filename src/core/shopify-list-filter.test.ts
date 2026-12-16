@@ -463,6 +463,8 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-judge-rule.ts | if (form === \'shopify_media\') return [];',
     // Whether a judge on this form decides metafields: only the metafield form's does.
     'core/bulk-judge-rule.ts | return form === \'shopify_metafields\';',
+    // Whether a judge on this form translates: only the translation form's does, and it reads a fixed context.
+    'core/bulk-judge-rule.ts | return form === \'shopify_translation\';',
     'core/bulk-ledger.ts | if (form === \'shopify_product\' || (form === null && this.isS',
     'server/http-api.ts | import { BULK_LIST_NOTE, hasListPageUrl, isShopifyListSource',
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',

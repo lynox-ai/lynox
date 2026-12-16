@@ -39,7 +39,7 @@ import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
-import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
+import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
 import { assertRunTarget, containRunFromRun, containRunFromThread, runTargetLock, type RunTargetLock } from './containment.js';
 import type { ContainmentMirror } from './history-markers.js';
@@ -3170,7 +3170,7 @@ export class BulkLedger {
       const source = row.list_source === null ? null : JSON.parse(this.engineDb.dec(row.list_source)) as BulkListSource;
       normalizeJudgeRule(this.judgeRuleOf(row), source === null ? {} : {
         idField: source.idField, contextFields: contextFieldsOfListForm(source.form), htmlFields: htmlFieldsOfFormName(source.form),
-        metafields: judgesMetafieldsOfListForm(source.form),
+        metafields: judgesMetafieldsOfListForm(source.form), translation: judgesTranslationOfListForm(source.form),
       });
       return null;
     } catch (err: unknown) {
