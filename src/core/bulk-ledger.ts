@@ -2436,13 +2436,13 @@ export class BulkLedger {
     })();
   }
 
-  /** Counters and phase of one run. No target key, value or diff. */
   /** The chat a run was planned in (`created_by`), or `null` when it names none or there is no such run. */
   plannedIn(runId: string): string | null {
     const row = this.engineDb.getDb().prepare('SELECT created_by FROM bulk_runs WHERE id = ?').get(runId) as { created_by: string | null } | undefined;
     return row?.created_by ?? null;
   }
 
+  /** Counters and phase of one run. No target key, value or diff. */
   getStatus(runId: string, now: number = Date.now()): BulkRunStatus | null {
     this.freeDeadReads(runId);
     const row = this.engineDb.getDb().prepare('SELECT * FROM bulk_runs WHERE id = ?').get(runId) as RunRow | undefined;
