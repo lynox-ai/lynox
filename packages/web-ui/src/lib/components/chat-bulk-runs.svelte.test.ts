@@ -263,15 +263,25 @@ describe('the notice above every button that writes the values into the store', 
 		expect(target.querySelector('[data-bulk-shop-data-notice]')).toBeNull();
 	});
 
+	const halted = { phase: 'writing', total: 3, changes: { update: 3, create: 0, delete: 0, unchanged: 0, invalid: 0 }, applied: 1, resumeOpen: 2, resumeTries: 2 } as Partial<BulkRunDetailData>;
+
 	it('stands above writing on after a halt, tied to its button', async () => {
-		detail = makeRun({
-			phase: 'writing', total: 3, changes: { update: 3, create: 0, delete: 0, unchanged: 0, invalid: 0 }, haltKey: 'shopifyWriteOff', haltReason: 'x',
-			maxTargets: 1, failedOnce: 0, sentUnknown: 1, resumeOpen: 3, resumeTries: 1, valuesFromShopData: true,
-		});
+		detail = makeRun({ ...halted, haltKey: 'stoppedByOwner', haltReason: 'x', valuesFromShopData: true });
 		await renderDetail();
-		const { notice, button } = noticeAbove(t('bulk.resume.check'));
-		expect(notice.id).toBe('bulk-resume-shop-data');
+		const notice = target.querySelector('#bulk-resume-shop-data');
+		expect(notice?.hasAttribute('data-bulk-shop-data-notice')).toBe(true);
+		const button = notice!.nextElementSibling!.querySelector('button')!;
+		expect(button.textContent?.trim()).not.toBe(t('bulk.resume.check'));
 		expect((button.getAttribute('aria-describedby') ?? '').split(' ')).toContain('bulk-resume-shop-data');
+	});
+
+	it('stands not above checking again, which sends nothing, and the button is not tied to it', async () => {
+		detail = makeRun({ ...halted, haltKey: 'unavailable', haltReason: 'x', maxTargets: 1, sentUnknown: 1, valuesFromShopData: true, plannedFromShopChat: true });
+		await renderDetail();
+		const button = [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('bulk.resume.check'));
+		expect(button).toBeDefined();
+		expect(target.querySelector('[data-bulk-shop-data-notice]')).toBeNull();
+		expect((button!.getAttribute('aria-describedby') ?? '').split(' ')).not.toContain('bulk-resume-shop-data');
 	});
 });
 

@@ -2024,10 +2024,13 @@
 								<span>{t(undoWords('bulk.resume.unmeasured_confirm'))}</span>
 							</label>
 						{/if}
-						{@render shopDataNotice('bulk-resume-shop-data')}
+						{#if resumeKind !== 'check'}
+							<!-- Checking again reads the unclear targets and sends nothing: no notice above it. -->
+							{@render shopDataNotice('bulk-resume-shop-data')}
+						{/if}
 						<div class="flex flex-wrap gap-2">
 							<button type="button" class={btnPrimary} disabled={busy || (resumeKind === 'max' && bulkResumeMax(maxTargets, run.maxTargets, bulkApproveMost(run)) === null) || (resumeSample && sampleOpen) || (resumeConfirm && !unmeasuredOk)}
-								aria-describedby={[shopDataCheck !== null ? 'bulk-resume-shop-data' : '', resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : '', resumeConfirm && !unmeasuredOk ? 'bulk-resume-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
+								aria-describedby={[shopDataCheck !== null && resumeKind !== 'check' ? 'bulk-resume-shop-data' : '', resumeSample && (sampleOpen || sampleRefusal) ? 'bulk-resume-sample-first' : '', resumeConfirm && !unmeasuredOk ? 'bulk-resume-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined} onclick={resume}>{resumeKind === 'check' ? t('bulk.resume.check') : resumeWords!.button}</button>
 							<button type="button" class={btnPlain} onclick={onBack}>{t('bulk.not_now')}</button>
 						</div>
 						{#if resumeConfirm && !unmeasuredOk}
