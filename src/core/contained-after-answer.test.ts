@@ -59,6 +59,7 @@ import type { MailEnvelope, MailMessage, MailProvider, MailSendInput, MailSendRe
 import { createSheetsTool } from '../integrations/google/google-sheets.js';
 import { FULL_SCOPES, type GoogleAuth } from '../integrations/google/google-auth.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
+import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 
 const CHAT = 'chat-late';
 const STORE_HOST = 'acme.myshopify.com';
@@ -143,8 +144,8 @@ function expectContainedByHandlersQuestion(asked: Asked[], consent: string): voi
  * that sentence and the refusal), recorded as a failed call, and streamed as an error with its
  * reason.
  */
-function expectHeld(r: ToolResult, events: Array<Record<string, unknown>>, name: string, input: unknown): void {
-  const refusal = containedCallRefusal(name, input)!;
+function expectHeld(r: ToolResult, events: Array<Record<string, unknown>>, name: string, input: unknown, planLocked = false): void {
+  const refusal = containedCallRefusal(name, input, planLocked)!;
   expect(refusal).not.toBeNull();
   expect(String(r.content)).toBe(`${CONTAINED_AFTER_ANSWER} ${refusal.text}`);
   expect(r.is_error).toBe(true);
@@ -423,8 +424,8 @@ describe('http_request in a contained chat, at the handler alone', () => {
 
   /** The handler inside a slot as the agent builds it for a call it dispatched: it knows what the
    *  call contained its own chat for, and nothing turns the stub's answers into a no. */
-  async function send(input: { url: string; method: string; headers?: Record<string, string>; body?: string }, inCall = true): Promise<string> {
-    const agent = owner();
+  async function send(input: { url: string; method: string; headers?: Record<string, string>; body?: string }, inCall = true, planLocked = false): Promise<string> {
+    const agent = planLocked ? { ...owner(), bulkPlanModelLocked: true } as IAgent : owner();
     const slot: CallSlot = {};
     slot.containedBeyondOwn = () => chatContainedBeyond(agent, slot.ownContainment ?? []);
     try {
@@ -462,6 +463,15 @@ describe('http_request in a contained chat, at the handler alone', () => {
     expect(sent).toEqual([]);
   });
 
+  it('on a model that may not plan a bulk run, refuses that write before the send with the text that names the model switch', async () => {
+    containOtherDuringQuestion = true;
+    const out = await send(STORE_WRITE, true, true);
+    expect(asked).toBe(1);
+    expect(out).toBe(containedCallRefusal('http_request', STORE_WRITE, true)!.text);
+    expect(out).toContain(LOCKED_WAY);
+    expect(sent).toEqual([]);
+  });
+
   it('sends the POST to another service outside a dispatched call, where the check before the send does not run (control)', async () => {
     containDuringQuestion = true;
     const out = await send(OTHER_SERVICE_POST, false);
@@ -471,9 +481,14 @@ describe('http_request in a contained chat, at the handler alone', () => {
 
   /** The real agent over the same store: its answer wrapper and its slot decide, with the
    *  containment the call's own store request causes. */
-  function storeAgent(containOther: boolean): { agent: Agent; asked: Asked[]; events: Array<Record<string, unknown>> } {
+  function storeAgent(containOther: boolean, planLocked = false): { agent: Agent; asked: Asked[]; events: Array<Record<string, unknown>> } {
+    // Locked only on Mistral while bulk runs are on: the tool context holds their ledger.
+    if (planLocked) ctx.bulkLedger = {} as NonNullable<typeof ctx.bulkLedger>;
     const agent = new Agent({
-      name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools: [httpRequestTool as unknown as ToolEntry], toolContext: ctx,
+      name: 'test', tools: [httpRequestTool as unknown as ToolEntry], toolContext: ctx,
+      ...(planLocked
+        ? { model: 'mistral-large-2512', provider: 'openai' as const, apiBaseURL: 'https://api.mistral.ai/v1', apiKey: 'k' }
+        : { model: 'claude-sonnet-4-6', provider: 'anthropic' as const }),
       secretStore: {
         resolve: (n: string) => (n === accessTokenKey('shop-a') ? TOKEN : null),
         containsSecret: () => false,
@@ -512,6 +527,16 @@ describe('http_request in a contained chat, at the handler alone', () => {
     const r = await dispatch(agent, 'http_request', STORE_WRITE);
     expect(asked.filter((a) => a.inCall)).toHaveLength(1);
     expectHeld(r, events, 'http_request', STORE_WRITE);
+    expect(sent).toEqual([]);
+  });
+
+  it('through the agent on a model that may not plan a bulk run, holds that write with the text that names the model switch', async () => {
+    const { agent, asked, events } = storeAgent(true, true);
+    expect(agent.bulkPlanModelLocked).toBe(true);
+    const r = await dispatch(agent, 'http_request', STORE_WRITE);
+    expect(asked.filter((a) => a.inCall)).toHaveLength(1);
+    expectHeld(r, events, 'http_request', STORE_WRITE, true);
+    expect(String(r.content)).toContain(LOCKED_WAY);
     expect(sent).toEqual([]);
   });
 

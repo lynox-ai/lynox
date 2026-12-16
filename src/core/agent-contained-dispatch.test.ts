@@ -315,6 +315,8 @@ describe('a chat contained while a call waits for its answer', () => {
   });
 
   it.each(outside)('holds %s with the contained answer: its handler does not run', async (name) => {
+    // Tables and reports run in a contained chat only with this switch on (see the case above).
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
     const entry = tool(name);
     const { agent, prompt } = agentWith([entry], { current: 'chat-late' });
     prompt.mockImplementation(async () => { containLate(); return 'allow'; });
