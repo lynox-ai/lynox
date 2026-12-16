@@ -28,8 +28,9 @@ export type KeywordSettingsProblem = 'endpoint' | 'location' | 'language' | 'dom
 const LANGUAGE_CODE = /^[a-z]{2}$/;
 const MAX_LOCATION_CODE = 9_999_999;
 // A host name in lower case: labels of letters, digits and inner hyphens, at least two labels, a
-// last label of letters. No scheme, port, path, user, IP literal or trailing dot.
-const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+// last label of letters or a punycode label (`xn--…`). No scheme, port, path, user, IP literal or
+// trailing dot.
+const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 
 /** The first problem of `input`, or null when it may be stored. */
 export function keywordSettingsProblem(input: KeywordSettingsInput): KeywordSettingsProblem | null {

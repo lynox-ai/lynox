@@ -133,6 +133,13 @@ describe('parseKeywordLookupResponse: only numbers, keyed by the forms we sent',
     const task = parseKeywordLookupResponse('search_volume', ['a'], { status_code: 20000, tasks: [{ status_code: 40501, status_message: CANARY }] }, []);
     expect(task).toEqual({ ok: false, error: 'status', statusCode: 40501 });
     expect(parseKeywordLookupResponse('search_volume', ['a'], { status_code: CANARY }, [])).toEqual({ ok: false, error: 'status', statusCode: null });
+    // Only the provider's five-digit codes pass, so no other number rides out on a status.
+    for (const code of [9999, 60000, 2 ** 53 - 1, -40100, 40100.5]) {
+      expect(parseKeywordLookupResponse('search_volume', ['a'], { status_code: code }, []), String(code)).toEqual({ ok: false, error: 'status', statusCode: null });
+      expect(parseKeywordLookupResponse('search_volume', ['a'], { status_code: 20000, tasks: [{ status_code: code }] }, []), String(code)).toEqual({ ok: false, error: 'status', statusCode: null });
+    }
+    expect(parseKeywordLookupResponse('search_volume', ['a'], { status_code: 10000 }, [])).toEqual({ ok: false, error: 'status', statusCode: 10000 });
+    expect(parseKeywordLookupResponse('search_volume', ['a'], { status_code: 59999 }, [])).toEqual({ ok: false, error: 'status', statusCode: 59999 });
     expect(parseKeywordLookupResponse('search_volume', ['a'], CANARY, [])).toEqual({ ok: false, error: 'not_json', statusCode: null });
     expect(parseKeywordLookupResponse('search_volume', ['a'], { status_code: 20000, tasks: [] }, [])).toEqual({ ok: false, error: 'no_task', statusCode: null });
   });

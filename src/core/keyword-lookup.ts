@@ -160,6 +160,14 @@ export type KeywordLookupParse =
 const STATUS_OK = 20000;
 
 /**
+ * A provider status as reported: one of its five-digit codes, or null. Checked like every number of
+ * the answer, so whoever writes the answer cannot pass an arbitrary number through it.
+ */
+function statusCodeOf(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 10000 && v <= 59999 ? v : null;
+}
+
+/**
  * The numbers one response holds for the forms its request sent. `ownDomains` are the shop's own
  * hosts, used for the SERP position only. A form the response says nothing usable about keeps a row
  * of `null`s, so every sent form has exactly one row, in the order it was sent.
@@ -168,11 +176,11 @@ export function parseKeywordLookupResponse(endpoint: DataForSeoEndpointId, sentF
   const top = record(response);
   if (top === null) return { ok: false, error: 'not_json', statusCode: null };
   const topStatus = own(top, 'status_code');
-  if (topStatus !== STATUS_OK) return { ok: false, error: 'status', statusCode: typeof topStatus === 'number' && Number.isInteger(topStatus) ? topStatus : null };
+  if (topStatus !== STATUS_OK) return { ok: false, error: 'status', statusCode: statusCodeOf(topStatus) };
   const task = record(list(own(top, 'tasks'))[0]);
   if (task === null) return { ok: false, error: 'no_task', statusCode: null };
   const taskStatus = own(task, 'status_code');
-  if (taskStatus !== STATUS_OK) return { ok: false, error: 'status', statusCode: typeof taskStatus === 'number' && Number.isInteger(taskStatus) ? taskStatus : null };
+  if (taskStatus !== STATUS_OK) return { ok: false, error: 'status', statusCode: statusCodeOf(taskStatus) };
 
   const rows = new Map<string, Record<string, string | number | null>>();
   for (const f of sentForms) rows.set(f, emptyRow(f));

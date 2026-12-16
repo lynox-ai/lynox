@@ -43,6 +43,9 @@ describe('KeywordSettingsStore', () => {
     for (const ownDomain of ['https://shop.ch', 'shop.ch/x', 'shop.ch:443', 'user@shop.ch', 'Shop.ch', 'localhost', '10.0.0.1', 'shop.ch.', '']) {
       expect(keywordSettingsProblem({ ...OK, ownDomain }), ownDomain).toBe('domain');
     }
+    for (const ownDomain of ['shop.example.ch', 'xn--bcher-kva.ch', 'shop.xn--p1ai', 'a-b.c-d.example']) {
+      expect(keywordSettingsProblem({ ...OK, ownDomain }), ownDomain).toBeNull();
+    }
     expect(store.set({ ...OK, languageCode: 'DE' })).toEqual({ ok: false, problem: 'language' });
     expect(store.get()).toBeNull();
   });

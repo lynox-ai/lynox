@@ -54,7 +54,7 @@ const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   too_many: 'Error: this keyword list holds more terms than one list may.',
 };
 
-const NO_ACCESS = 'Error: no DataForSEO access is set up for this instance. The owner sets it up as an API profile on api.dataforseo.com with the login and the password stored as two secrets.';
+const NO_ACCESS = 'Error: no DataForSEO access is set up in the form this search needs. It needs an API profile on api.dataforseo.com with basic sign-in, the login and the password stored as two separate secrets; a profile holding one pre-encoded secret is not used. The owner sets it up.';
 
 /** What a request that gave no numbers is reported as; never with the provider's own text. */
 type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'no_task' | 'failed';

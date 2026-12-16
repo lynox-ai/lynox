@@ -8325,14 +8325,8 @@ export class LynoxHTTPApi {
     }, ownerOnly('approve a keyword list')));
 
     // The owner's keyword settings (`keyword-settings.ts`): the endpoint, location and language a
-    // keyword list is decided for, and the shop's own domain for a search position. Only through
-    // these routes; no tool and no API profile writes them.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/keyword-settings', async (_req, res) => {
-      const store = engine.getKeywordSettingsStore();
-      if (!requireService(res, store, 'Keyword settings')) return;
-      jsonResponse(res, 200, { settings: store.get() });
-    }, ownerOnly('see the keyword settings')));
-
+    // keyword list is decided for, and the shop's own domain for a search position. Written only
+    // here; no tool and no API profile writes them. The read comes with the settings form.
     this.dynamicRoutes.push(parseDynamicRoute('user', 'PUT', '/api/keyword-settings', async (_req, res, _params, body) => {
       const store = engine.getKeywordSettingsStore();
       if (!requireService(res, store, 'Keyword settings')) return;
