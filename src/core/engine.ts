@@ -39,6 +39,7 @@ import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { registerContainedGapSinks } from './contained-gap-sinks.js';
+import { registerContainedKnowledgeSinks } from './contained-knowledge-sink.js';
 import { erasureBulkLedger } from './store-erasure-bulk.js';
 import { TriggerStore } from './trigger-store.js';
 import { WorkflowStore } from './workflow-store.js';
@@ -3358,6 +3359,14 @@ export class Engine {
           const reads = history.workflowRunReads();
           return { removeExact: (id: string) => store.removeExact(id, reads) };
         },
+      });
+      // What the contained chats learned, and the subjects their writes created.
+      registerContainedKnowledgeSinks(this._containedSinks, {
+        durableStore: () => this.durableStoreForRemoval(),
+        knowledgeLayer: () => this.knowledgeLayer,
+        threadStore: () => this._threadStore,
+        recordStore: () => this._dataStore,
+        sweepsDir: () => join(getLynoxDir(), 'sweeps'),
       });
       // Tables a contained chat wrote, stamped with its store connections.
       this._containedSinks.register(datastoreStampedSink(() => this._dataStore));
