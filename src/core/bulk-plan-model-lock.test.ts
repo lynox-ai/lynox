@@ -159,13 +159,26 @@ describe('under the lock, no instruction to plan a bulk run is generated', () =>
 /** A sentence that sends the user to plan a bulk run, or to plan the change in a new chat. */
 const PLANNING_WAY = /plan (?:it|the change|the run|a run|the bulk run|a bulk run)\b(?! with Mistral)|planned as a bulk run|new chat with one click|in a new chat/i;
 
+// A locked refusal in a contained chat names the new chat only after the model switch: the switch
+// is the step this model cannot skip, and containment still needs the new chat after it. So the
+// planning way is checked on the text up to the switch, and the rest must start with "then".
+const THEN_NEW_CHAT = /^, and that they then plan the (?:change|run) in a new chat, which they open themselves with "Plan in a new chat" \(you cannot open it for them\)\.$/;
+function beforeSwitch(text: string): string {
+  const at = text.indexOf(LOCKED_WAY);
+  if (at < 0) return text;
+  const rest = text.slice(at + LOCKED_WAY.length);
+  if (rest === '.' || rest === '') return text;
+  expect(rest).toMatch(THEN_NEW_CHAT);
+  return text.slice(0, at + LOCKED_WAY.length);
+}
+
 describe('planWayFor: no source names a planned bulk run as the way when the model may not plan one', () => {
   it('each source names that way when open and not when locked', () => {
     expect(PLAN_WAY_SOURCES).toHaveLength(6);
     for (const source of PLAN_WAY_SOURCES) {
       expect(planWayFor(source, false), source).toMatch(PLANNING_WAY);
       const locked = planWayFor(source, true);
-      expect(locked, source).not.toMatch(PLANNING_WAY);
+      expect(beforeSwitch(locked), source).not.toMatch(PLANNING_WAY);
       expect(locked, source).not.toContain('bulk_plan');
       expect(locked === '' || locked.includes(LOCKED_WAY) || !locked.includes('bulk run'), source).toBe(true);
     }
@@ -182,7 +195,7 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
       requestLimitMessage(true),
     ];
     for (const text of locked) {
-      expect(text).not.toMatch(PLANNING_WAY);
+      expect(beforeSwitch(text)).not.toMatch(PLANNING_WAY);
       expect(text).not.toContain('bulk_plan');
     }
     expect(containedCallRefusal('http_request', WRITE, true)!.text).toContain(LOCKED_WAY);
@@ -198,7 +211,14 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
     expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
     expect(sha(requestLimitMessage())).toBe('07934419f70d4ca7a05b89c2efa42423fa42df03e1cd2ee671b708a258bc6e0f');
     expect(BULK_PLAN_MODEL_LOCKED_TEXT).toContain(LOCKED_WAY);
-    expect(containedCallRefusal('http_request', WRITE, true)!.text).toContain(`Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}.`);
+  });
+
+  // Containment holds after a model switch, so the locked forms still name the new chat.
+  it('locked, a contained refusal names the model switch and then the new chat, per form', () => {
+    expect(planWayFor('write-refusal', true)).toBe(`Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}, and that they then plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
+    expect(planWayFor('plan-refusal', true)).toBe(`Tell the user in one sentence that this chat only reads now, that ${LOCKED_WAY}, and that they then plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
+    expect(containedCallRefusal('http_request', WRITE, true)!.text.endsWith(planWayFor('write-refusal', true))).toBe(true);
+    expect(containedCallRefusal('bulk_plan', {}, true)!.text.endsWith(planWayFor('plan-refusal', true))).toBe(true);
   });
 });
 
