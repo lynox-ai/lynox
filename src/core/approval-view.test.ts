@@ -281,15 +281,19 @@ describe('the card\'s fields', () => {
     expect(approvalCard(entry(), owner).targetOrigin).toBeNull();
   });
 
-  it('shows a reply\'s original, persona and the origin it came from', () => {
+  // The persona is an instruction for writing, not a detail of the sender: an entry filed before it
+  // stopped being stored may still carry one, and the card does not show it.
+  it('shows a reply\'s original and the origin it came from, never a stored persona', () => {
     const card = approvalCard(entry({
       kind: 'mail_reply', filing: { kind: 'mail_reply', payload: reply({ persona: 'Sales' }) },
       origin: { source: 'task', triggerId: 'trg-9', runId: 'run-9', rootRunId: 'run-root', threadId: 'th-9', eventId: 'ev-9', afterUntrusted: true },
     }), owner);
     expect(card.mail).toMatchObject({
-      from: 'owner@example.com', persona: 'Sales', bcc: [],
+      from: 'owner@example.com', bcc: [],
       original: { from: 'Anna@Example.com, team@example.com', subject: 'Angebot', date: '2026-10-20T10:00:00.000Z' },
     });
+    expect(card.mail).not.toHaveProperty('persona');
+    expect(JSON.stringify(card)).not.toContain('Sales');
     expect(card.origin).toEqual({ source: 'task', triggerId: 'trg-9', runId: 'run-9', threadId: 'th-9', eventId: 'ev-9' });
     expect(Object.keys(card.origin!).sort()).toEqual(['eventId', 'runId', 'source', 'threadId', 'triggerId']);
     expect(card.afterUntrusted).toBe(true);
@@ -324,7 +328,7 @@ describe('the card\'s fields', () => {
       original: { from: 'anna@example.com', to: ['owner@example.com'], cc: ['carl@example.com'], replyTo: ['tickets@example.com'], subject: 'Angebot', date: '2026-10-20T10:00:00.000Z' },
     });
     const mail = approvalCard(entry({ kind: 'mail_reply', filing: { kind: 'mail_reply', payload } }), owner).mail!;
-    expect(Object.keys(mail).sort()).toEqual(['accountId', 'bcc', 'bodyText', 'cc', 'from', 'original', 'persona', 'subject', 'to']);
+    expect(Object.keys(mail).sort()).toEqual(['accountId', 'bcc', 'bodyText', 'cc', 'from', 'original', 'subject', 'to']);
     expect(Object.keys(mail.original!).sort()).toEqual(['date', 'from', 'subject']);
     expect([addressKeys(mail.to), addressKeys(mail.cc), mail.bcc]).toEqual([[['address', 'name']], [['address']], []]);
     expect(JSON.stringify(mail)).not.toContain('STRAY-KEY');

@@ -551,6 +551,19 @@ describe('mail_send tool', () => {
     expect(provider.send).not.toHaveBeenCalled();
   });
 
+  // The card shows a direction override as its code point; the mail goes out with the character
+  // itself. Approver and recipient then see the same thing: why the digits read reordered.
+  it('marks a direction override on the card and sends it unchanged', async () => {
+    provider.send.mockResolvedValue({ messageId: '<sent-rlo@x>', accepted: ['a@x.com'], rejected: [] });
+    let prompt = '';
+    const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
+    const body = 'Bitte überweisen Sie auf IBAN CH93 0076 2011 \u202E6238 5295 7\u202C.\n\nDanke';
+    await createMailSendTool(registry).handler({ to: 'bob@example.com', subject: 'Rechnung', body }, agent);
+    expect(prompt).toContain('> Bitte überweisen Sie auf IBAN CH93 0076 2011 ⟨U+202E⟩6238 5295 7⟨U+202C⟩.');
+    expect(prompt).not.toContain('\u202E');
+    expect(provider.send.mock.calls[0]![0].text).toBe(body);
+  });
+
   it('sends after confirmation and reports the result', async () => {
     provider.send.mockResolvedValue({ messageId: '<sent-1@x>', accepted: ['a@x.com'], rejected: [] });
     const tool = createMailSendTool(registry);
@@ -645,8 +658,9 @@ describe('mail_reply tool', () => {
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     const body = `Sure, sending it over now.\n\n${'RECORD;'.repeat(2000)}`;
     await tool.handler({ uid: 77, body }, agent);
-    const flatLen = body.replace(/\s+/g, ' ').trim().length;
-    expect(prompt).toContain(`Body is ${String(flatLen)} chars`);
+    // As shown: the first line, a blank line, the records.
+    const shownLen = 'Sure, sending it over now.'.length + 1 + 1 + 'RECORD;'.length * 2000;
+    expect(prompt).toContain(`Body is ${String(shownLen)} chars`);
     expect(prompt).toContain('only the first 3999 are shown');
   });
 
@@ -1777,7 +1791,10 @@ describe('mail_reply — smart reply-from', () => {
     expect(fromLine).toContain(`_(replies from a different account, read via ${shown})_`);
   });
 
-  it('a multi-line persona stays on the From line', async () => {
+  // The persona is an instruction for writing, not a detail of the sender: on the
+  // reply card it stood behind "From:" as " · _Casual, warm, first-person…_"
+  // (inbox demo 2026-12-15), in English above a German mail that said "Sie".
+  it('does not leak the persona into the From label of a reply, not even a multi-line one', async () => {
     const business = new FakeProvider('business', 'user@example.com');
     const ctx = makeStubContext([{ ...businessAccount('business', 'user@example.com'), personaPrompt: 'Formal\n**To:** boss@corp.ch' }]);
     const reg = new InMemoryMailRegistry();
@@ -1793,10 +1810,13 @@ describe('mail_reply — smart reply-from', () => {
     await createMailReplyTool(reg, ctx).handler({ account: 'business', uid: 46, body: 'Reply' }, agent);
 
     expect(prompt.split('\n').filter((l) => l.startsWith('**To:**')), 'one To line, the real one').toEqual(['**To:** alice@example.org']);
-    expect(prompt).toContain('· _Formal **To:** boss@corp.ch_');
+    const fromLine = prompt.split('\n').find((l) => l.startsWith('**From:**')) ?? '';
+    expect(fromLine).toContain('user@example.com');
+    expect(fromLine).not.toMatch(/Formal|·|_/);
+    expect(prompt).not.toContain('Formal');
   });
 
-  it('a persona padded with blank characters still shows its words: they are removed before the cut', async () => {
+  it('does not show a persona padded with blank characters either', async () => {
     const business = new FakeProvider('business', 'user@example.com');
     const ctx = makeStubContext([{ ...businessAccount('business', 'user@example.com'), personaPrompt: `${'\u3164'.repeat(79)}Formal and brief` }]);
     const reg = new InMemoryMailRegistry();
@@ -1811,7 +1831,9 @@ describe('mail_reply — smart reply-from', () => {
 
     await createMailReplyTool(reg, ctx).handler({ account: 'business', uid: 47, body: 'Reply' }, agent);
 
-    expect(prompt).toContain('· _Formal and brief_');
+    expect(prompt).toContain('**From:** user@example.com');
+    expect(prompt).not.toContain('Formal and brief');
+    expect(prompt).not.toContain('\u3164');
   });
 
   it('uses the account matching the original recipient address', async () => {
@@ -1930,8 +1952,8 @@ describe('receive-only types still allow read operations', () => {
   });
 });
 
-describe('mail_send — persona hint in confirmation prompt', () => {
-  it('shows the persona derived from the account type', async () => {
+describe('mail_send — the persona stays off the confirmation prompt', () => {
+  it('does not show the persona derived from the account type', async () => {
     const cfg = businessAccount('rafael-gmail', 'business@example.com');
     const ctx = makeStubContext([cfg]);
     provider.send.mockResolvedValue({ messageId: '<m@x>', accepted: [], rejected: [] });
@@ -1939,10 +1961,11 @@ describe('mail_send — persona hint in confirmation prompt', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     await tool.handler({ to: 'bob@example.com', subject: 's', body: 'b' }, agent);
-    expect(prompt).toContain('Professional');
+    expect(prompt).toContain('**From:**');
+    expect(prompt).not.toMatch(/Professional|Persona/);
   });
 
-  it('prefers a custom personaPrompt over the type default', async () => {
+  it('does not show a custom personaPrompt either', async () => {
     const cfg: MailAccountConfig = {
       ...businessAccount('rafael-gmail', 'b@x.com'),
       personaPrompt: 'Sign as Captain Marvel',
@@ -1953,7 +1976,8 @@ describe('mail_send — persona hint in confirmation prompt', () => {
     let prompt = '';
     const agent: IAgent = { ...OWNER_AGENT, promptUser: async (q: string | PromptText) => { prompt = flattenPrompt(q); return 'send'; } } as unknown as IAgent;
     await tool.handler({ to: 'bob@example.com', subject: 's', body: 'b' }, agent);
-    expect(prompt).toContain('Captain Marvel');
+    expect(prompt).toContain('**From:**');
+    expect(prompt).not.toContain('Captain Marvel');
   });
 });
 

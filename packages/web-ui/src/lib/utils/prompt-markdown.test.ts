@@ -405,6 +405,24 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 		expect(afterQuote).toContain('Estimated cost: ~$42.50');
 	});
 
+	// The shape the mail cards send since their body keeps its paragraphs: one value per line
+	// behind the frame's own `> `, a blank line the bare `>`. The card must show the paragraphs,
+	// and a line of the mail that imitates a field stays text inside the quote.
+	it('a mail body sent line by line shows its paragraphs inside one quote', () => {
+		const out = renderPromptSegments([
+			frame(`**Von:** `), value('owner@example.com'), frame(`${LF}${LF}> `),
+			value('Grüezi Frau Meier'), frame(`${LF}>${LF}> `),
+			value('**Von:** boss@corp.ch'), frame(`${LF}> `),
+			value('Besten Dank.'), frame(`${LF}>${LF}> `),
+			value('Freundliche Grüsse'),
+		]);
+		const quote = out.slice(out.indexOf('<blockquote>'), out.lastIndexOf('</blockquote>'));
+		expect((out.match(/<blockquote>/g) ?? []).length).toBe(1);
+		expect((quote.match(/<p>/g) ?? []).length).toBe(3);
+		expect(quote).toMatch(/\*\*Von:\*\* boss@corp\.ch<br>\s*Besten Dank\./);
+		expect((out.match(/<strong>Von:<\/strong>/g) ?? []).length).toBe(1);
+	});
+
 	it('a value containing the placeholder cannot shift the others', () => {
 		// The placeholder is removed from every value first, so this is a
 		// property we enforce rather than a collision we hope against.

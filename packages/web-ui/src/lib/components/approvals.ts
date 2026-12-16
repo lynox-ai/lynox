@@ -10,7 +10,6 @@ export interface ApprovalAddress {
 export interface ApprovalMail {
 	accountId: string;
 	from: string;
-	persona?: string | undefined;
 	to: ApprovalAddress[];
 	cc: ApprovalAddress[];
 	bcc: ApprovalAddress[];
