@@ -360,6 +360,8 @@ describe('the owner\'s stop reaches the run through its ledger', () => {
     expect(loop.isPlanRunning(two.tid)).toBe(true);
     expect(loop.isPlanRunning('plan-not-running')).toBe(false);
     expect(loop.stopPlanRuns([one.tid, 'plan-not-running'])).toEqual([one.tid]);
+    // Its stop was requested already: asked again, the run is not stopped a second time.
+    expect(loop.stopPlanRuns([one.tid])).toEqual([]);
     expect(ledger.isStopRequested(one.runId)).toBe(true);
     expect(ledger.isStopRequested(two.runId)).toBe(false);
     release();

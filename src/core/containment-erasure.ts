@@ -323,7 +323,7 @@ export interface ErasureRunStopper {
 
 /** What the run stops of the plans it records (`ERASED_PLANS`): their runs in this process, by the plan's id. */
 export interface ErasurePlanRunStopper {
-  /** Asks the run in flight of each plan to stop; returns the plans a stop was requested for. */
+  /** Asks the run in flight of each plan to stop, unless its stop was requested already; returns the plans a stop was requested for now. */
   stopPlanRuns(planIds: readonly string[]): string[];
   isPlanRunning(planId: string): boolean;
 }
@@ -886,19 +886,18 @@ export class ContainmentErasure {
    * A run of a plan the record holds has a chat of its own, which no store connection contains,
    * so step (2) does not reach it: it may still be going and carry what the sinks erase into a
    * table, a report or the web. Before the sinks delete, the run of each such plan in this
-   * process is asked to stop, by the plan's id. A run in a phase that reads no abort is asked
-   * again on every poll, until no run of them is left or the wait runs out.
+   * process is asked to stop, by the plan's id. Every poll asks again: a run in a phase that
+   * reads no abort yet, and a run of the plan that started after one stopped, are asked too,
+   * until no run of them is left or the wait runs out.
    */
   private async stopErasedPlanRuns(id: string): Promise<void> {
     const runs = this.deps.planRuns?.() ?? null;
     const held = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
     if (runs === null || held.length === 0) return;
-    const asked = new Set<string>();
     const running = (): string[] => held.filter((planId) => runs.isPlanRunning(planId));
     await waitUntil(() => {
       const now = running();
-      const ask = now.filter((planId) => !asked.has(planId));
-      if (ask.length > 0) for (const planId of runs.stopPlanRuns(ask)) asked.add(planId);
+      if (now.length > 0) runs.stopPlanRuns(now);
       return now.length === 0;
     }, this.deps.waitBoundMs ?? ERASURE_WAIT_BOUND_MS);
     const left = running().length;

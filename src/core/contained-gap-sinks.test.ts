@@ -85,35 +85,43 @@ function erasure(planRuns: ErasurePlanRunStopper | null = null, waitBoundMs = 30
 }
 
 /**
- * Runs of plans in flight, as the worker loop holds them: a stop is requested for a run only once
- * it reads aborts (`readsAbortAfter` asks), and the run ends at the next poll after that. Each
- * asked run records whether the trigger row was still there, i.e. whether the stop came before
- * the sinks deleted.
+ * Runs of plans in flight, as the worker loop holds them: one run per plan at a time; a stop is
+ * requested for a run only once it reads aborts (`readsAbortAfter` asks of that run) and only
+ * once per run, and a stopped run has ended by the next look. `restartsAfterStop` new runs of
+ * each plan start as a stopped one ends. Each stop records whether the trigger row was still
+ * there, i.e. whether it came before the sinks deleted.
  */
-function planRunsInFlight(ids: readonly string[], readsAbortAfter = 0): ErasurePlanRunStopper & { asked: string[]; rowAtStop: Record<string, number> } {
-  const running = new Set(ids);
-  const stopping = new Set<string>();
-  const seen = new Map<string, number>();
+function planRunsInFlight(ids: readonly string[], readsAbortAfter = 0, restartsAfterStop = 0): ErasurePlanRunStopper & { asked: string[]; stops: string[]; rowAtStop: Record<string, number> } {
+  const runs = new Map(ids.map((p) => [p, { asks: 0, stopRequested: false }]));
+  const restarts = new Map(ids.map((p) => [p, restartsAfterStop]));
   const asked: string[] = [];
+  const stops: string[] = [];
   const rowAtStop: Record<string, number> = {};
   return {
-    asked, rowAtStop,
+    asked, stops, rowAtStop,
     stopPlanRuns(planIds) {
       const stopped: string[] = [];
       for (const p of planIds) {
         asked.push(p);
-        const n = (seen.get(p) ?? 0) + 1;
-        seen.set(p, n);
-        if (!running.has(p) || n <= readsAbortAfter) continue;
+        const run = runs.get(p);
+        if (run === undefined || run.stopRequested || ++run.asks <= readsAbortAfter) continue;
+        run.stopRequested = true;
         rowAtStop[p] = count('SELECT COUNT(*) AS n FROM triggers WHERE id = ?', p);
-        stopping.add(p);
+        stops.push(p);
         stopped.push(p);
       }
       return stopped;
     },
     isPlanRunning(planId) {
-      if (stopping.has(planId)) { running.delete(planId); stopping.delete(planId); return true; }
-      return running.has(planId);
+      const run = runs.get(planId);
+      if (run === undefined) return false;
+      if (!run.stopRequested) return true;
+      runs.delete(planId);
+      const left = restarts.get(planId) ?? 0;
+      if (left === 0) return false;
+      restarts.set(planId, left - 1);
+      runs.set(planId, { asks: 0, stopRequested: false });
+      return true;
     },
   };
 }
@@ -332,8 +340,21 @@ describe('the mails a contained chat\'s runs queued', () => {
     const id = await erase(erasure(runs, 5_000));
     expect(state(id)).toBe('done');
     expect(runs.asked).toEqual(['plan-x', 'plan-x', 'plan-x']);
+    expect(runs.stops).toEqual(['plan-x']);
     expect(runs.rowAtStop).toEqual({ 'plan-x': 1 });
     expect(runs.isPlanRunning('plan-x')).toBe(false);
+  });
+
+  it('stops a run of the plan that started after its first run stopped, too', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const runs = planRunsInFlight(['plan-x'], 0, 1);
+    const id = await erase(erasure(runs, 5_000));
+    expect(state(id)).toBe('done');
+    expect(runs.stops).toEqual(['plan-x', 'plan-x']);
+    expect(runs.rowAtStop).toEqual({ 'plan-x': 1 });
+    expect(runs.isPlanRunning('plan-x')).toBe(false);
+    expect(stderr.mock.calls.map((c) => String(c[0])).join('')).not.toContain('still going after the wait');
   });
 
   it('a run still going when the wait runs out is said on stderr, and the sinks delete all the same', async () => {
