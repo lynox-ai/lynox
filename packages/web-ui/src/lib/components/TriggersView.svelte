@@ -870,9 +870,9 @@
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
 							{/if}
-							<!-- A failed run whose cause lynox does not know: its error is the run's own text, which this
-							     list never shows; the line points to the run, where it is shown. Only where the engine
-							     named a run the reader may open. -->
+							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
+							     line points to the run, where it is shown. Only where the engine named a run the reader
+							     may open. -->
 							{#if failedRunLink(trigger)}
 								{@const runHref = failedRunLink(trigger)!}
 								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>

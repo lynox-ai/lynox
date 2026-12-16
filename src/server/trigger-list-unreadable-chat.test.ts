@@ -328,33 +328,52 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     shown((await triggers(asMandate())).get('p-reuse-2')!);
   });
 
-  it('links a workflow plan to its last run only where the reader may read that run and it is there', async () => {
-    const raw = (api as unknown as Inner).engine.getEngineDb()!.getDb();
-    const setRun = (id: string, runId: string | null): void => { raw.prepare('UPDATE triggers SET last_run_id = ? WHERE id = ?').run(runId, id); };
+  it('links a workflow plan to its failed last run only where the reader may read that run and it is there', async () => {
+    const engine = (api as unknown as Inner).engine;
+    const raw = engine.getEngineDb()!.getDb();
+    const setRun = (id: string, runId: string | null, status: string | null): void => {
+      raw.prepare('UPDATE triggers SET last_run_id = ?, last_run_status = ? WHERE id = ?').run(runId, status, id);
+    };
     // An open chat's run; a run from another person's contained chat under a plan the reader reads
-    // whole; a run under a plan whose words are kept from the reader; a run that is gone; and an
-    // agent's plan, which never names a workflow run, given one anyway.
-    const named: Array<[string, string]> = [['p-open', 'r-open'], ['p-own', 'r-mixed-closed'], ['p-mixed', 'r-mixed-open'], ['p-scheduled-open', 'r-gone'], ['a-open', 'r-open']];
-    for (const [id, runId] of named) setRun(id, runId);
+    // whole; a readable run under a plan whose words are kept from the reader; a run that is gone; a
+    // run that did not fail; and an agent's plan, which never names a workflow run, given one anyway.
+    const named: Array<[string, string, string]> = [
+      ['p-open', 'r-open', 'failed'], ['p-own', 'r-mixed-closed', 'failed'], ['p-mixed', 'r-open', 'failed'],
+      ['p-scheduled-open', 'r-gone', 'failed'], ['p-saved', 'r-saved', 'success'], ['a-open', 'r-open', 'failed'],
+    ];
+    for (const [id, runId, status] of named) setRun(id, runId, status);
     try {
       const owner = await triggers(asOwner());
       expect(owner.get('p-open')!['last_run_link']).toBe('r-open');
       expect(owner.get('p-own')!['last_run_link']).toBe('r-mixed-closed');
-      expect(owner.get('p-mixed')!['last_run_link']).toBe('r-mixed-open');
+      expect(owner.get('p-mixed')!['last_run_link']).toBe('r-open');
       expect(owner.get('p-scheduled-open')).not.toHaveProperty('last_run_link');
+      expect(owner.get('p-saved')).not.toHaveProperty('last_run_link');
       expect(owner.get('a-open')).not.toHaveProperty('last_run_link');
 
       const mandate = await triggers(asMandate());
       expect(mandate.get('p-open')!['last_run_link']).toBe('r-open');
       shown(mandate.get('p-own')!);
       expect(mandate.get('p-own')).not.toHaveProperty('last_run_link');
+      // The run itself is one the reader may open; the plan's words are not, the link goes with them.
       hidden(mandate.get('p-mixed')!);
       expect(mandate.get('p-mixed')).not.toHaveProperty('last_run_link');
 
       // The stored id itself never leaves the engine; only the link does.
       for (const rows of [owner, mandate]) for (const row of rows.values()) expect(row).not.toHaveProperty('last_run_id');
+
+      // A read of who may read the runs that fails gives a person with access no link at all.
+      const history = engine.getRunHistory()!;
+      const spy = vi.spyOn(history, 'getPipelineRunWorkflows').mockImplementation(() => { throw new Error('read failed'); });
+      try {
+        const failing = await triggers(asMandate());
+        expect(spy, 'positive control: the read was asked').toHaveBeenCalled();
+        for (const row of failing.values()) expect(row).not.toHaveProperty('last_run_link');
+      } finally {
+        spy.mockRestore();
+      }
     } finally {
-      for (const [id] of named) setRun(id, null);
+      for (const [id] of named) setRun(id, null, null);
     }
   });
 

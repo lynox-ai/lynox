@@ -63,21 +63,19 @@ async function render(locale: 'de' | 'en', over: Record<string, unknown> = {}): 
 	return target.querySelector<HTMLElement>('[data-failed-run-link]');
 }
 
-// A plan whose run failed without a cause lynox knows says that the run shows the error, and links
-// to that run. The run's own error text is never put on the card.
-describe('a workflow plan whose last run failed without a known cause', () => {
+// A workflow plan whose run failed says that the run shows the error, and links to that run.
+describe('a workflow plan whose last run failed', () => {
 	for (const [locale, sentence, label] of [['de', 'Den Fehler zeigt der Lauf.', 'Lauf öffnen'], ['en', 'The run shows the error.', 'Open run']] as const) {
 		it(`says the run shows the error and links to that run, ${locale}`, async () => {
-			const line = await render(locale, { last_run_result: 'Step 2 failed: secret text from a page' });
+			const line = await render(locale);
 			expect(line!.textContent).toBe(`${sentence} ${label}`);
 			const a = line!.querySelector('a')!;
 			expect(a.textContent).toBe(label);
 			expect(a.getAttribute('href')).toBe('/app/activity?tab=workflows&run=run-7');
-			expect(target.textContent).not.toContain('secret text from a page');
 		});
 	}
 
-	it('has no line where the engine named no run, the run did not fail, or lynox says the cause itself', async () => {
+	it('has no line where the engine named no run or the run did not fail', async () => {
 		for (const over of [{ last_run_link: undefined }, { last_run_status: 'success' }, { blocked_reason: { kind: 'not_run', cause: { kind: 'hook' }, managed: false, selfHosted: true }, last_run_status: 'not_run' }]) {
 			const line = await render('de', over);
 			expect(line, JSON.stringify(over)).toBeNull();

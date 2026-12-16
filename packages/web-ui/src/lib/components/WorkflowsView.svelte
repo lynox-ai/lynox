@@ -87,8 +87,8 @@
 		expandedSteps = new Set();
 		try {
 			const [runRes, stepsRes] = await Promise.all([
-				fetch(`${getApiBase()}/workflows/${id}`),
-				fetch(`${getApiBase()}/workflows/${id}/steps`),
+				fetch(`${getApiBase()}/workflows/${encodeURIComponent(id)}`),
+				fetch(`${getApiBase()}/workflows/${encodeURIComponent(id)}/steps`),
 			]);
 			if (!runRes.ok || !stepsRes.ok) throw new Error();
 			selectedRun = (await runRes.json()) as PipelineRunDetail;
@@ -141,7 +141,8 @@
 
 	// A link to one run (`?run=<id>`, from a plan whose run failed, `failedRunLink`): that run opens
 	// with its error, once the list is loaded. A run older than the list's last is put on top, so its
-	// detail has a row to open in. Each linked id opens once; a click closes it as any other.
+	// detail has a row to open in. The link is then taken out of the address, so coming back to this
+	// tab does not open the run again; a click closes it as any other.
 	let linkedRun: string | null = null;
 	$effect(() => {
 		const id = $page.url.searchParams.get('run');
@@ -155,6 +156,9 @@
 		const shown = selectedRun;
 		if (shown === null || shown.id !== id) return;
 		if (!runs.some((r) => r.id === id)) runs = [shown, ...runs];
+		const url = new URL($page.url);
+		url.searchParams.delete('run');
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
 		await tick();
 		[...document.querySelectorAll<HTMLElement>('[data-run-id]')].find((el) => el.dataset['runId'] === id)?.scrollIntoView({ block: 'start' });
 	}

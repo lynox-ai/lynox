@@ -9,7 +9,8 @@ vi.mock('$app/stores', async () => {
 	pageHolder.set = (url) => { page.set({ url }); };
 	return { page };
 });
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+const nav = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => nav);
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -45,7 +46,7 @@ beforeEach(() => {
 		const u = String(url);
 		const m = /\/workflows\/([^/?]+)(\/steps)?$/.exec(u);
 		if (!m) return new Response(JSON.stringify({ runs: listed }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-		const r = known.find((x) => x['id'] === m[1]);
+		const r = known.find((x) => x['id'] === decodeURIComponent(m[1]!));
 		if (!r) return new Response('{}', { status: 404 });
 		const body = m[2] ? { steps: [] } : { ...r, manifest_json: '{}', total_tokens_in: 1, total_tokens_out: 1, parent_run_id: null, completed_at: null };
 		return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -57,6 +58,7 @@ afterEach(() => {
 	component = undefined;
 	target.remove();
 	vi.unstubAllGlobals();
+	nav.goto.mockClear();
 });
 
 async function settle(): Promise<void> {
@@ -82,6 +84,17 @@ describe('a link to one workflow run', () => {
 		expect(rowOf('r-2')!.textContent).toContain('Step fetch failed: 502');
 		expect(rowOf('r-1')!.textContent).not.toContain('Step');
 		expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+		// The link leaves the address once it opened its run: back on this tab, the run is not opened again.
+		expect(nav.goto).toHaveBeenLastCalledWith('/app/activity?tab=workflows', expect.objectContaining({ replaceState: true }));
+	});
+
+	it('asks for the linked run by its id as one path segment', async () => {
+		known.push(run('a/b?c', { status: 'failed', error: 'Step x failed' }));
+		await render('&run=a%2Fb%3Fc');
+		const urls = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0]));
+		expect(urls).toContain('/api/workflows/a%2Fb%3Fc');
+		expect(urls).toContain('/api/workflows/a%2Fb%3Fc/steps');
+		expect(rowOf('a/b?c')!.textContent).toContain('Step x failed');
 	});
 
 	it('puts a run older than the list on top and opens it', async () => {

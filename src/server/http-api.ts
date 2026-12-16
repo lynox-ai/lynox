@@ -11199,20 +11199,22 @@ export class LynoxHTTPApi {
         const reason = refused ?? storedRunCause(trigger);
         return reason === null ? null : { blocked_reason: reason };
       };
-      // The run a workflow plan last started, for a link to where that run shows its error: only a
-      // run the reader may read by the rule `GET /api/workflows` lists by, and only while it is
-      // there. Every other effect, and a read that fails, gives no link.
-      const lastRunIds = rows.flatMap((t) => (t.effect === 'run_workflow' && typeof t.last_run_id === 'string' && t.last_run_id !== '' ? [t.last_run_id] : []));
+      // The run a workflow plan's failed last run is, for a link to where that run shows its error:
+      // only a run the reader may read by the rule `GET /api/workflows` lists by, and only while it
+      // is there (read by its exact id). Every other effect and status, and a read that fails, gives
+      // no link. Read for failed runs only: the list reloads every few seconds.
+      const linksRun = (t: TriggerRecord): t is TriggerRecord & { last_run_id: string } =>
+        t.effect === 'run_workflow' && t.last_run_status === 'failed' && typeof t.last_run_id === 'string' && t.last_run_id !== '';
+      const lastRunIds = rows.filter(linksRun).map((t) => t.last_run_id);
       let unreadableRuns: ReadonlySet<string> | null = new Set();
       if (lastRunIds.length > 0) {
         try { unreadableRuns = this._unreadableChats(principal, lastRunIds); } catch { unreadableRuns = null; }
       }
       const lastRunLinkOf = (trigger: TriggerRecord): { last_run_link: string } | null => {
-        const id = trigger.last_run_id;
-        if (trigger.effect !== 'run_workflow' || typeof id !== 'string' || id === '' || unreadableRuns === null || unreadableRuns.has(id)) return null;
-        let run: { id: string } | undefined;
-        try { run = history?.getPipelineRun(id, principal); } catch { run = undefined; }
-        return run?.id === id ? { last_run_link: id } : null;
+        if (!linksRun(trigger) || unreadableRuns === null || unreadableRuns.has(trigger.last_run_id)) return null;
+        let there = false;
+        try { there = history?.getPipelineRunOrigin(trigger.last_run_id) !== undefined; } catch { there = false; }
+        return there ? { last_run_link: trigger.last_run_id } : null;
       };
       // The chats the runs of the list's workflows started from, read once for the whole list
       // rather than once for each plan (the list reloads every few seconds). Only a reader who is
