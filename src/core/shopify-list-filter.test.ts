@@ -549,7 +549,7 @@ describe('where the stored Shopify list form is read', () => {
       }
     };
     walk(join(__dirname, '..'), join(__dirname, '..'), '');
-    // The web UI compares no list form today (its two lines above name a setting); a place there would be sorted here too.
+    // The web UI compares no list form today (its lines above read a setting); a place there would be sorted here too.
     const ui = join(__dirname, '..', '..', 'packages', 'web-ui', 'src');
     walk(ui, ui, 'web-ui/');
     return out.filter((p) => !NOT_A_LIST_FORM.includes(p)).sort();
