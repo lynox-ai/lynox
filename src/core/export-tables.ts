@@ -29,6 +29,11 @@ export interface ExportTable {
   readonly strip?: readonly string[];
   readonly stripJson?: Readonly<Record<string, readonly string[]>>;
   readonly encrypted?: readonly string[];
+  /**
+   * Every row holds data read through a store connection: the archive's manifest names the table
+   * under "store_connection_data", as it names a stamped data-store table.
+   */
+  readonly fromStoreConnections?: true;
 }
 
 export interface ExportTableList {
@@ -92,6 +97,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       planner_origin: { about: 'which conversation each list-job planning conversation was opened from' },
       pending_prompts: { about: 'questions the assistant asked you and is waiting on' },
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
+      keyword_cards: { about: 'search terms a chat that read data through a store connection proposed and checked against your product catalog, which of them were chosen, and whether they were used', fromStoreConnections: true },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
       bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },

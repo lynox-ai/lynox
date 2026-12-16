@@ -77,8 +77,14 @@ import type { CostGuardConfig } from '../types/index.js';
 /** A workflow in these tests counts as stamped when it carries `confirmedAt`, as before the stamp
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
-/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
-const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [] };
+/** The reads a run of a workflow outside a plan's frame notes its words with (`runCarryingWorkflowWords`):
+ *  these tests call `executePipeline` directly, without the frame the dispatch puts around it, so a
+ *  stub history needs them to answer with nothing; the history's own entries come after and win. */
+const NOTE_READS = { getContentChats: (): string[] => [], getWorkflowExact: (): undefined => undefined, getWorkflowOriginChats: (): string[] => [], workflowMadeFromChat: (): undefined => undefined };
+/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`).
+ *  No chat made a plan or a workflow in it, so a run of a workflow outside a plan's frame has
+ *  nothing to note (`runCarryingWorkflowWords`). */
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [], triggerMadeFromChat: (): boolean => false, workflowMadeFromChat: (): undefined => undefined };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -4256,6 +4262,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         // No saved-workflow row, no in-memory entry — getPipeline returns
         // undefined and executePipeline records a benign skip via
@@ -4357,6 +4364,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-not-template', manifest_json: nonTemplatePlanned })),
         insertPipelineRun: vi.fn(),
@@ -4397,6 +4405,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
@@ -4439,6 +4448,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
@@ -4496,6 +4506,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: () => 'awaits_owner_stamp',
         workflowStampDigest: () => 'digest-1',
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
@@ -4538,6 +4549,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-moved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
@@ -4616,6 +4628,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
@@ -4664,6 +4677,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden-name', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
@@ -4713,6 +4727,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-seeded', manifest_json: JSON.stringify(template) })),
         insertPipelineRun: vi.fn(),
@@ -4775,6 +4790,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-monthly-report', manifest_json: stored.manifest_json })),
         // 2a: the fresh pipeline_runs row is written by runManifest (mocked in
@@ -4875,6 +4891,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'recurring-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
@@ -4946,6 +4963,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'partial-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
@@ -5001,6 +5019,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
@@ -5097,6 +5116,7 @@ describe('WorkerLoop', () => {
       getMemory: vi.fn(() => null),
       getToolContext: vi.fn(() => ({ tools: [], containment: null })),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'hv-wf', manifest_json: JSON.stringify(template) })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
@@ -5134,6 +5154,7 @@ describe('WorkerLoop', () => {
       getMemory: vi.fn(() => null),
       escalateToUser: escalateSpy,
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
@@ -5180,6 +5201,7 @@ describe('WorkerLoop', () => {
         getMemory: vi.fn(() => null),
         escalateToUser: escalateSpy,
         getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
           workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
           insertPipelineRun: vi.fn(),
           insertPipelineStepResult: vi.fn(),
@@ -5474,6 +5496,7 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         // Pipeline lookup goes through getPlannedPipeline (manifest_json blob).
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-interactive', manifest_json: interactivePlanned })),
@@ -5509,6 +5532,7 @@ describe('WorkerLoop', () => {
       getSecretStore: vi.fn(() => null), getContext: vi.fn(() => null), getHooks: vi.fn(() => []),
       getToolContext: vi.fn(() => ({ tools: [] })), getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-asks', manifest_json: planned })),
         getPipelineRunManifest: vi.fn(() => null),
@@ -6000,6 +6024,7 @@ describe('WorkerLoop', () => {
     // The park masks the question for the OFF-BOX copy, so this method is on the path now.
     getSecretStore: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
@@ -6033,6 +6058,7 @@ describe('WorkerLoop', () => {
       getSecretStore: vi.fn(() => null),
       getMandateEnds: vi.fn(() => ({ isLive: () => true })),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
@@ -7824,6 +7850,7 @@ describe('hand runs carry the starter\'s principal', () => {
       getToolContext: vi.fn(() => ({ tools })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'rf1-wf', manifest_json: JSON.stringify(template) })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),

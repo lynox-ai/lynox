@@ -1,7 +1,8 @@
 import type { IAgent } from '../../types/index.js';
 import type { StampAccess } from '../../core/containment.js';
-import { currentRunOfPlan, noteRunReadChats, runReadChats } from '../../core/plan-run-context.js';
-import { planReaderChats, type PlanEffect } from '../../core/plan-chat-words.js';
+import type { ToolContext } from '../../core/tool-context.js';
+import { currentRunOfPlan, noteRunReadChats, runReadChats, runReadMadeFromChat } from '../../core/plan-run-context.js';
+import { planMadeFromChat, planReaderChats, type PlanEffect } from '../../core/plan-chat-words.js';
 
 /**
  * The chat a memory write belongs to: the agent's own thread, or for a workflow step or a
@@ -16,22 +17,28 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
 
 /**
  * Whether a chat makes the plan or workflow an agent creates: the agent has a chat of its own
- * ({@link chatThreadOf}), or within the run of a plan, the plan itself was made from a chat.
- * Such a run writes for its plan and carries the plan's chats only along ({@link sourceChatsOf}):
- * a row it creates has the plan's maker, so the owner's plan a chat only edited makes the owner's
- * rows, and a plan a chat made makes the chat's. Marks the row as made from a chat
- * (`created_from_chat`), which a store connection's erasure reads (`contained-gap-sinks.ts`).
- * Throws when the running plan cannot be read, as {@link sourceChatsOf} does.
+ * ({@link chatThreadOf}), or within the run of a plan, the plan itself was made from a chat, or the
+ * workflow that plan runs was (`planMadeFromChat`). Such a run writes for its plan and carries the
+ * plan's chats only along ({@link sourceChatsOf}): a row it creates has the plan's maker, so the
+ * owner's plan a chat only edited makes the owner's rows, and a plan a chat made makes the chat's.
+ * Either way, words a chat made that the run was given whole ({@link notePlanWordsRead},
+ * {@link noteWorkflowWordsRead}, {@link noteRunWordsRead}; for a saved workflow run outside a plan,
+ * that workflow's own, `runCarryingWorkflowWords`) make the chat a maker too: the row carries them.
+ * Marks the row as made from a chat (`created_from_chat`), which a store connection's erasure reads
+ * (`contained-gap-sinks.ts`). Throws when the running plan cannot be read, as {@link sourceChatsOf}
+ * does.
  */
 export function madeFromChatOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): boolean {
+  const madeRead = runReadMadeFromChat();
   const running = currentRunOfPlan();
   if (running === undefined) {
     const own = chatThreadOf(agent);
-    return own !== undefined && own !== '';
+    return (own !== undefined && own !== '') || madeRead;
   }
-  const made = agent.toolContext.runHistory?.triggerMadeFromChat(running);
-  if (made === undefined) throw new Error('the plan this run belongs to cannot be read, so what it creates cannot be judged');
-  return made;
+  const history = agent.toolContext.runHistory;
+  const trigger = history?.getTrigger(running);
+  if (!history || trigger === undefined) throw new Error('the plan this run belongs to cannot be read, so what it creates cannot be judged');
+  return planMadeFromChat(trigger, history) || madeRead;
 }
 
 /**
@@ -52,33 +59,46 @@ export function stampWriterOf(agent: Pick<IAgent, 'currentThreadId' | 'originThr
  * plan on a saved workflow those are the chats that wrote the workflow, not the ones it ran from.
  * The same holds for every other plan or workflow whose words the run was given whole
  * (`noteRunReadChats`, {@link notePlanWordsRead}, {@link noteWorkflowWordsRead}): their chats are
- * recorded too.
+ * recorded too, also in a saved workflow run outside a plan, which is given its own workflow's words
+ * whole (`runCarryingWorkflowWords`).
  * Throws when the running plan or its chats cannot be read, so the write is refused rather than
  * recorded without them.
  */
 export function sourceChatsOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): string[] {
   const own = chatThreadOf(agent);
-  const chats = own !== undefined && own !== '' ? [own] : [];
+  const chats = [...(own !== undefined && own !== '' ? [own] : []), ...runReadChats()];
   const plan = currentRunOfPlan();
-  if (plan === undefined) return chats;
+  if (plan === undefined) return [...new Set(chats)];
   const history = agent.toolContext.runHistory;
   const trigger = history?.getTrigger(plan);
   if (!history || trigger === undefined) throw new Error('the plan this run belongs to cannot be read, so what it writes cannot be judged');
-  return [...new Set([...chats, ...planReaderChats(trigger, history), ...runReadChats()])];
+  return [...new Set([...chats, ...planReaderChats(trigger, history)])];
+}
+
+/** What the notes below read the run history from: an agent's tool context, or a runner's own. */
+export interface WordsReader {
+  readonly toolContext: Pick<ToolContext, 'runHistory'>;
 }
 
 /**
  * Within the run of a plan, notes that the run is given the words of plan `plan` whole: the chats
  * whose reader decides whether those words show (`planReaderChats`) go with what the run writes
  * after that ({@link sourceChatsOf}), so a plan it writes from them hides from every reader `plan`
- * hides from. Outside a plan's run it does nothing. Throws when those chats cannot be read, so the
- * words are not given rather than given unnoted.
+ * hides from; and where a chat made the plan or its workflow (`planMadeFromChat`), what the run
+ * creates after that is marked as made from a chat ({@link madeFromChatOf}). Outside a plan's run
+ * (or a saved workflow's, `runCarryingWorkflowWords`) it does nothing. Throws when those chats or
+ * that maker cannot be read, so the words are not given rather than given unnoted.
+ * `listed`: the plan is one line of a listing the run asked for (`task_list`), not a plan it
+ * reads on purpose. Its chats are noted, so what the run writes still hides as the plan does, but
+ * no mark: a listing names plans whether or not the run uses them, and a mark would hand what the
+ * owner's plan creates from its own instruction to the store erasure of a chat whose plan was only
+ * listed. The task overview holds to the same rule (`Session.briefingPlanWords`).
  */
-export function notePlanWordsRead(agent: Pick<IAgent, 'toolContext'>, plan: PlanEffect): void {
+export function notePlanWordsRead(agent: WordsReader, plan: PlanEffect, listed = false): void {
   noteRunReadChats(() => {
     const history = agent.toolContext.runHistory;
     if (!history) throw new Error('the plans this run reads cannot be judged, so their words are not given');
-    return planReaderChats(plan, history);
+    return { chats: planReaderChats(plan, history), madeFromChat: !listed && planMadeFromChat(plan, history) };
   });
 }
 
@@ -88,7 +108,7 @@ export function notePlanWordsRead(agent: Pick<IAgent, 'toolContext'>, plan: Plan
  * words show (`planReaderChats`): those that wrote it and, for one that is not saved, those it ran
  * from. Throws as that does.
  */
-export function noteWorkflowWordsRead(agent: Pick<IAgent, 'toolContext'>, workflowId: string): void {
+export function noteWorkflowWordsRead(agent: WordsReader, workflowId: string): void {
   notePlanWordsRead(agent, { effect: 'run_workflow', pipeline_id: workflowId });
 }
 
@@ -99,20 +119,23 @@ export const WORKFLOW_WORDS_UNNOTED = 'Error: the chats this workflow comes from
  * {@link notePlanWordsRead} for a workflow run whose record the run is given: its steps' errors and
  * the name of its workflow. Its chats are the ones that decide whether a person with access reads it
  * (`runUnreadableFor`): the chat it was started from, and the chats of every workflow above it
- * (`planReaderChats`). Throws when those cannot be read, a run whose workflows cannot be found
- * included, so the record is not given rather than given unnoted.
+ * (`planReaderChats`). Where a chat made one of those workflows (`planMadeFromChat`), what the run
+ * creates after that is marked as made from a chat ({@link madeFromChatOf}). Throws when those cannot
+ * be read, a run whose workflows cannot be found included, so the record is not given rather than
+ * given unnoted.
  */
-export function noteRunWordsRead(agent: Pick<IAgent, 'toolContext'>, runId: string): void {
+export function noteRunWordsRead(agent: WordsReader, runId: string): void {
   noteRunReadChats(() => {
     const history = agent.toolContext.runHistory;
     if (!history) throw new Error('the run this run reads cannot be judged, so its words are not given');
     const workflows = history.getPipelineRunWorkflows([runId]).get(runId);
     if (workflows === null) throw new Error('the workflows of the run this run reads cannot be found, so its words are not given');
     const origin = history.getPipelineRunOrigins([runId]).get(runId);
-    return [
-      ...(origin !== undefined ? [origin] : []),
-      ...(workflows ?? []).flatMap((id) => planReaderChats({ effect: 'run_workflow', pipeline_id: id }, history)),
-    ];
+    const above = (workflows ?? []).map((id) => ({ effect: 'run_workflow', pipeline_id: id }) as const);
+    return {
+      chats: [...(origin !== undefined ? [origin] : []), ...above.flatMap((w) => planReaderChats(w, history))],
+      madeFromChat: above.some((w) => planMadeFromChat(w, history)),
+    };
   });
 }
 

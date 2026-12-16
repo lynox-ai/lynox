@@ -1,0 +1,350 @@
+/**
+ * Keyword cards: the list of search terms a shop chat proposes, the owner's decision over it, and
+ * the one use of that decision.
+ *
+ * A card is its own row in engine.db, never an approval entry: the approval store is built for
+ * mails, keeps hashed tombstones that would outlive an erasure, and refuses a second equal entry.
+ * Here the same list a week later is a new card; nothing is deduplicated across cards and nothing
+ * is kept once a card is erased.
+ *
+ * What a card holds of the shop is only what the catalog match (`shop-catalog-terms.ts`) lets
+ * across: each accepted term's catalog form, the inputs that had none, whether the read was cut
+ * short and whether nothing public was found. It is stamped with the store connections of the chat
+ * that proposed it, and erased with them (`keywordCardsSink`).
+ *
+ * The life of a card: `proposed` (the owner may add typed terms) → `decided` (the owner chose a
+ * subset; the checksum covers it) → `consumed` (one run sent it). Each step is a compare-and-set,
+ * so a second click, a second run, a spawned child or a workflow step of the same chat finds the
+ * card already moved on and is refused.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import type Database from 'better-sqlite3';
+import type { ContainedSinkCtx, ContainedTxSink } from './contained-sinks.js';
+import { normalizeStamp, readStamp, type Stamp } from './containment.js';
+import { isDataForSeoEndpointId, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
+import {
+  buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, sendableCatalogForm,
+  type AcceptedTerm, type CatalogMatch,
+} from './shop-catalog-terms.js';
+
+export type KeywordCardState = 'proposed' | 'decided' | 'consumed';
+
+/** Where the decided terms go: one endpoint of the fixed list, with the owner's location and language. */
+export interface KeywordCardParams {
+  readonly endpoint: DataForSeoEndpointId;
+  readonly locationCode: number;
+  readonly languageCode: string;
+}
+
+export interface KeywordCard {
+  readonly id: string;
+  readonly threadId: string;
+  readonly stamp: Stamp | 'unreadable';
+  readonly state: KeywordCardState;
+  /** Bumped by every change; a write names the version it saw. */
+  readonly version: number;
+  /** Unique by catalog form, in the canonical order ({@link compareCatalogForms}). */
+  readonly accepted: readonly AcceptedTerm[];
+  readonly notInCatalog: readonly string[];
+  /** Products read when the read hit its cap, else null. */
+  readonly truncatedProducts: number | null;
+  readonly nothingPublic: boolean;
+  /** The chosen catalog forms in canonical order, once decided. */
+  readonly decided: readonly string[] | null;
+  readonly params: KeywordCardParams | null;
+  readonly checksum: string | null;
+  readonly createdAt: string;
+  readonly decidedAt: string | null;
+  readonly consumedAt: string | null;
+  readonly consumedBy: string | null;
+}
+
+/** Why a step on a card was refused. The route and the consumer word these; nothing here is shown as is. */
+export type KeywordCardRefusal =
+  /** No card of that id. */
+  | 'not_found'
+  /** The card is not in the state the step needs, or another write changed it first. */
+  | 'stale'
+  /** The selection is empty, or names a form the card did not accept. */
+  | 'not_accepted'
+  /** No location and language are set for keyword searches. */
+  | 'settings_missing'
+  /** The checksum does not match the decision. */
+  | 'checksum'
+  /** Nobody who could have approved is watching the run. */
+  | 'owner_absent'
+  /** More terms than one card takes. */
+  | 'too_many';
+
+export type KeywordCardResult =
+  | { readonly ok: true; readonly card: KeywordCard }
+  | { readonly ok: false; readonly refusal: KeywordCardRefusal };
+
+/** The owner's settings a decision binds; absent until they are set (a7). */
+export interface KeywordCardSettings {
+  params(): KeywordCardParams | null;
+}
+
+interface CardRow {
+  id: string;
+  thread_id: string;
+  stamp_json: string;
+  state: KeywordCardState;
+  version: number;
+  accepted_json: string;
+  not_in_catalog_json: string;
+  truncated_products: number | null;
+  nothing_public: number;
+  decided_json: string | null;
+  params_json: string | null;
+  checksum: string | null;
+  created_at: string;
+  decided_at: string | null;
+  consumed_at: string | null;
+  consumed_by: string | null;
+}
+
+/**
+ * The checksum of a decision: sha256 over a canonical serialization of the endpoint, the location,
+ * the language and the chosen catalog forms in canonical order. The forms are hashed exactly as
+ * stored, shown and sent, so a consumer that rebuilds the list from anything else misses it.
+ */
+export function keywordCardChecksum(params: KeywordCardParams, forms: readonly string[]): string {
+  const canonical = JSON.stringify(['keyword-card-v1', params.endpoint, params.locationCode, params.languageCode, [...forms]]);
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+/**
+ * Accepted terms unique by catalog form (the first input of a form is kept, for the card only) and
+ * in canonical order. Throws when a form is not one the catalog match builds: the matcher is the
+ * only producer, so another form is a programming error, and storing it would send it.
+ */
+function canonicalAccepted(terms: readonly AcceptedTerm[]): AcceptedTerm[] {
+  const byForm = new Map<string, AcceptedTerm>();
+  for (const t of terms) {
+    // Built forms are fixed points of the build: a form the build would change (a fullwidth letter,
+    // an upper-case one) was not built, whatever else it passes.
+    const form = t.catalogForm;
+    if (typeof form !== 'string' || !sendableCatalogForm(form) || buildCatalogForm(form) !== form) throw new Error('a keyword card takes only catalog forms the catalog match built');
+    if (!byForm.has(t.catalogForm)) byForm.set(t.catalogForm, { input: String(t.input), catalogForm: t.catalogForm });
+  }
+  return [...byForm.values()].sort((a, b) => compareCatalogForms(a.catalogForm, b.catalogForm));
+}
+
+function readParams(json: string | null): KeywordCardParams | null {
+  if (json === null) return null;
+  const v = parseJson(json);
+  if (typeof v !== 'object' || v === null) return null;
+  const { endpoint, locationCode, languageCode } = v as Record<string, unknown>;
+  if (typeof endpoint !== 'string' || !isDataForSeoEndpointId(endpoint) || typeof locationCode !== 'number' || typeof languageCode !== 'string') return null;
+  return { endpoint, locationCode, languageCode };
+}
+
+/** A JSON column as stored, or `undefined` when it cannot be read. */
+function parseJson(json: string): unknown {
+  try {
+    return JSON.parse(json) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A stored list of strings, or `null` when the column is damaged. */
+function readStrings(json: string): string[] | null {
+  const v = parseJson(json);
+  return Array.isArray(v) && v.every((x): x is string => typeof x === 'string') ? v : null;
+}
+
+/** The stored accepted terms, or `null` when the column is damaged. */
+function readAccepted(json: string): AcceptedTerm[] | null {
+  const v = parseJson(json);
+  if (!Array.isArray(v)) return null;
+  const out: AcceptedTerm[] = [];
+  for (const t of v as unknown[]) {
+    if (typeof t !== 'object' || t === null) return null;
+    const { input, catalogForm } = t as Record<string, unknown>;
+    if (typeof input !== 'string' || typeof catalogForm !== 'string') return null;
+    out.push({ input, catalogForm });
+  }
+  return out;
+}
+
+function readStampJson(json: string): Stamp | 'unreadable' {
+  try {
+    return readStamp(JSON.parse(json));
+  } catch {
+    return 'unreadable';
+  }
+}
+
+/**
+ * A stored card, or `null` when one of its lists cannot be read: such a card is shown and used as
+ * one that is not there, and the chat's other cards stay readable.
+ */
+function cardOf(row: CardRow): KeywordCard | null {
+  const accepted = readAccepted(row.accepted_json);
+  const notInCatalog = readStrings(row.not_in_catalog_json);
+  const decided = row.decided_json === null ? null : readStrings(row.decided_json);
+  if (accepted === null || notInCatalog === null || (row.decided_json !== null && decided === null)) return null;
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    stamp: readStampJson(row.stamp_json),
+    state: row.state,
+    version: row.version,
+    accepted,
+    notInCatalog,
+    truncatedProducts: row.truncated_products,
+    nothingPublic: row.nothing_public === 1,
+    decided,
+    params: readParams(row.params_json),
+    checksum: row.checksum,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+    consumedAt: row.consumed_at,
+    consumedBy: row.consumed_by,
+  };
+}
+
+export class KeywordCardStore {
+  constructor(private readonly db: Database.Database, private readonly now: () => Date = () => new Date()) {}
+
+  private row(id: string): CardRow | undefined {
+    return this.db.prepare('SELECT * FROM keyword_cards WHERE id = ?').get(id) as CardRow | undefined;
+  }
+
+  get(id: string): KeywordCard | null {
+    const row = this.row(id);
+    return row === undefined ? null : cardOf(row);
+  }
+
+  /** The cards of one chat, oldest first. */
+  listForThread(threadId: string): KeywordCard[] {
+    return (this.db.prepare('SELECT * FROM keyword_cards WHERE thread_id = ? ORDER BY created_at, id').all(threadId) as CardRow[]).map(cardOf).filter((c): c is KeywordCard => c !== null);
+  }
+
+  /**
+   * Stores a proposal: the match the catalog read produced for the model's terms, stamped with the
+   * chat's connections. Always a new card. Refused with `too_many` when the match accepted more
+   * than {@link CATALOG_TERMS_MAX} forms.
+   */
+  propose(threadId: string, stamp: Stamp, match: CatalogMatch): KeywordCardResult {
+    const accepted = canonicalAccepted(match.accepted);
+    if (accepted.length > CATALOG_TERMS_MAX) return { ok: false, refusal: 'too_many' };
+    const id = randomUUID();
+    this.db.prepare(`INSERT INTO keyword_cards
+      (id, thread_id, stamp_json, state, version, accepted_json, not_in_catalog_json, truncated_products, nothing_public, created_at)
+      VALUES (?, ?, ?, 'proposed', 0, ?, ?, ?, ?, ?)`).run(
+      id, threadId, JSON.stringify(normalizeStamp(stamp)), JSON.stringify(accepted),
+      JSON.stringify(match.notInCatalog.map(String)), match.truncated?.productsRead ?? null,
+      match.nothingPublic ? 1 : 0, this.now().toISOString(),
+    );
+    return { ok: true, card: this.get(id)! };
+  }
+
+  /**
+   * Adds what the owner typed, once matched against the catalog the same way: accepted forms join
+   * the card's (unique by form, canonical order), the rest joins what is not in the catalog. Only
+   * while the card is `proposed` and still at `version`.
+   */
+  addTyped(id: string, version: number, match: CatalogMatch): KeywordCardResult {
+    const card = this.get(id);
+    if (card === null) return { ok: false, refusal: 'not_found' };
+    if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
+    const accepted = canonicalAccepted([...card.accepted, ...match.accepted]);
+    if (accepted.length > CATALOG_TERMS_MAX) return { ok: false, refusal: 'too_many' };
+    const notInCatalog = [...card.notInCatalog, ...match.notInCatalog.map(String)];
+    const changes = this.db.prepare(`UPDATE keyword_cards SET accepted_json = ?, not_in_catalog_json = ?, version = version + 1
+      WHERE id = ? AND state = 'proposed' AND version = ?`).run(JSON.stringify(accepted), JSON.stringify(notInCatalog), id, version).changes;
+    if (changes !== 1) return { ok: false, refusal: 'stale' };
+    return { ok: true, card: this.get(id)! };
+  }
+
+  /**
+   * The owner's decision: `selected` names catalog forms of the card's accepted terms, at least one.
+   * The engine sorts them canonically and checksums them with the settings' endpoint, location and
+   * language; without settings the decision is refused. Only while `proposed` and at `version`.
+   */
+  decide(id: string, version: number, selected: readonly string[], settings: KeywordCardSettings | null): KeywordCardResult {
+    const card = this.get(id);
+    if (card === null) return { ok: false, refusal: 'not_found' };
+    if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
+    const accepted = new Set(card.accepted.map((t) => t.catalogForm));
+    const chosen = [...new Set(selected)];
+    if (chosen.length === 0 || chosen.some((f) => typeof f !== 'string' || !accepted.has(f))) return { ok: false, refusal: 'not_accepted' };
+    const params = settings?.params() ?? null;
+    if (params === null) return { ok: false, refusal: 'settings_missing' };
+    chosen.sort(compareCatalogForms);
+    const checksum = keywordCardChecksum(params, chosen);
+    const changes = this.db.prepare(`UPDATE keyword_cards SET state = 'decided', decided_json = ?, params_json = ?, checksum = ?, decided_at = ?, version = version + 1
+      WHERE id = ? AND state = 'proposed' AND version = ?`).run(
+      JSON.stringify(chosen), JSON.stringify({ endpoint: params.endpoint, locationCode: params.locationCode, languageCode: params.languageCode }),
+      checksum, this.now().toISOString(), id, version,
+    ).changes;
+    if (changes !== 1) return { ok: false, refusal: 'stale' };
+    return { ok: true, card: this.get(id)! };
+  }
+
+  /**
+   * Uses a decision once: `decided` → `consumed`, only with the decision's checksum and only while
+   * someone who could have approved is watching (`ownerPresent`, which the caller derives from the
+   * run's own prompt channel and principal). A second call, from any run, is refused. The store
+   * does not ask who calls, so a spawned child or a workflow step of the chat is held to the same.
+   */
+  consume(id: string, checksum: string, runId: string, ownerPresent: boolean): KeywordCardResult {
+    if (!ownerPresent) return { ok: false, refusal: 'owner_absent' };
+    const card = this.get(id);
+    if (card === null) return { ok: false, refusal: 'not_found' };
+    if (card.state !== 'decided') return { ok: false, refusal: 'stale' };
+    if (card.checksum !== checksum) return { ok: false, refusal: 'checksum' };
+    // The use goes out with what the card holds, so that must still be what the checksum binds: a
+    // decision whose settings or terms no longer read back to it is not used.
+    if (card.params === null || card.decided === null || keywordCardChecksum(card.params, card.decided) !== card.checksum) return { ok: false, refusal: 'checksum' };
+    // `version` binds the whole row that was checked: every write of a card raises it (propose
+    // starts it at 0; addTyped, decide and consume each add one). A row changed in between, by any
+    // connection, is not used; and what comes back is the row that was checked, not a new read.
+    const consumedAt = this.now().toISOString();
+    const changes = this.db.prepare(`UPDATE keyword_cards SET state = 'consumed', consumed_at = ?, consumed_by = ?, version = version + 1
+      WHERE id = ? AND state = 'decided' AND checksum = ? AND version = ?`).run(consumedAt, runId, id, checksum, card.version).changes;
+    if (changes !== 1) return { ok: false, refusal: 'stale' };
+    return { ok: true, card: { ...card, state: 'consumed', version: card.version + 1, consumedAt, consumedBy: runId } };
+  }
+}
+
+/** The name of the sink, in the erasure's record. */
+export const KEYWORD_CARDS_SINK = 'keyword-cards';
+
+/** How many ids one `IN (…)` takes. */
+const CHUNK = 500;
+
+/**
+ * Erases cards. A store connection's erasure takes every card whose stamp names the connection
+ * (at any host it was held at), every card whose stamp cannot be read, and every card of a chat
+ * among the erased ones. A user's delete of one chat (`connectionId` null) takes that chat's cards.
+ */
+export const keywordCardsSink: ContainedTxSink = {
+  name: KEYWORD_CARDS_SINK,
+  reads: ['threads'],
+  target: { kind: 'tx', db: 'engine' },
+  erase(ctx: ContainedSinkCtx, tx: Database.Database): number {
+    const ids = new Set<string>();
+    const threads = ctx.containerIds.threads;
+    for (let i = 0; i < threads.length; i += CHUNK) {
+      const part = threads.slice(i, i + CHUNK);
+      for (const r of tx.prepare(`SELECT id FROM keyword_cards WHERE thread_id IN (${part.map(() => '?').join(',')})`).all(...part) as Array<{ id: string }>) ids.add(r.id);
+    }
+    if (ctx.connectionId !== null) {
+      for (const r of tx.prepare('SELECT id, stamp_json FROM keyword_cards').all() as Array<{ id: string; stamp_json: string }>) {
+        const stamp = readStampJson(r.stamp_json);
+        if (stamp === 'unreadable' || stamp.some((c) => c.kind === ctx.kind && c.connectionId === ctx.connectionId)) ids.add(r.id);
+      }
+    }
+    const all = [...ids];
+    let n = 0;
+    for (let i = 0; i < all.length; i += CHUNK) {
+      const part = all.slice(i, i + CHUNK);
+      n += tx.prepare(`DELETE FROM keyword_cards WHERE id IN (${part.map(() => '?').join(',')})`).run(...part).changes;
+    }
+    return n;
+  },
+};

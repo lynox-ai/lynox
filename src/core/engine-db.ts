@@ -2069,7 +2069,30 @@ const MIGRATIONS: string[] = [
    CREATE INDEX IF NOT EXISTS idx_bulk_runs_created_by ON bulk_runs(created_by);
    ALTER TABLE bulk_runs ADD COLUMN planning_thread_id TEXT;
    CREATE INDEX IF NOT EXISTS idx_bulk_runs_planning_thread ON bulk_runs(planning_thread_id);`,
-  // v103: a run's store host is kept only where the run itself proved it. v98 gave every connection
+  // v103: keyword cards (`keyword-cards.ts`): the search terms a shop chat proposed, matched against
+  // its catalog, the owner's decision over them and the one use of it. Stamped with the chat's store
+  // connections and erased with them; a card is never kept as a tombstone.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (103);
+   CREATE TABLE IF NOT EXISTS keyword_cards (
+     id TEXT PRIMARY KEY,
+     thread_id TEXT NOT NULL,
+     stamp_json TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('proposed', 'decided', 'consumed')),
+     version INTEGER NOT NULL DEFAULT 0,
+     accepted_json TEXT NOT NULL,
+     not_in_catalog_json TEXT NOT NULL,
+     truncated_products INTEGER,
+     nothing_public INTEGER NOT NULL DEFAULT 0,
+     decided_json TEXT,
+     params_json TEXT,
+     checksum TEXT,
+     created_at TEXT NOT NULL,
+     decided_at TEXT,
+     consumed_at TEXT,
+     consumed_by TEXT
+   );
+   CREATE INDEX IF NOT EXISTS idx_keyword_cards_thread ON keyword_cards(thread_id);`,
+  // v104: a run's store host is kept only where the run itself proved it. v98 gave every connection
   // of a run contained before hosts were recorded the host its target names, but such a run was
   // contained by every connection its planning chat read, whatever its target: a chat that read one
   // store could so pass the target lock for another. A connection reached the target's store only if
@@ -2084,7 +2107,7 @@ const MIGRATIONS: string[] = [
   // planned again. Nothing is written for a connection being erased (the trigger of v99 would refuse
   // it and stop the upgrade): the target lock refuses a run while its connection's erasure is open,
   // and the erasure deletes the connection's runs before it releases its mark.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (103);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (104);
    INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
      SELECT h.container_kind, h.container_id, h.kind, h.connection_id, '?', h.first_at
        FROM contained_store_host h

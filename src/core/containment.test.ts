@@ -60,7 +60,7 @@ describe('the contained table (v40)', () => {
     raw.close();
     const e = new EngineDb(path, '');
     try {
-      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(103);
+      expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(104);
       expect(e.exactMarkerSet()).toBe(true);
       const c = new Containment(e.getDb(), null);
       c.contain({ kind: 'bulk_run', id: 'r1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
@@ -87,7 +87,7 @@ describe('the contained table (v40)', () => {
   });
 
   it('the store has no way to remove or change a contained row, no source file updates a row, and only the erasure\'s scrub deletes a host row', () => {
-    expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['attachRefusal', 'canContain', 'constructor', 'contain', 'containFromStamp', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'holdsStamp', 'isContained', 'markOpen', 'namesConnection', 'scrubStoreHost', 'threadStates', 'writerStamp']);
+    expect(Object.getOwnPropertyNames(Containment.prototype).sort()).toEqual(['attachRefusal', 'canContain', 'constructor', 'contain', 'containFromStamp', 'containFromThread', 'containedThreadIds', 'engine', 'erasing', 'holds', 'holdsStamp', 'isContained', 'markOpen', 'namesConnection', 'scrubStoreHost', 'threadConnections', 'threadStates', 'writerStamp']);
     const SRC = fileURLToPath(new URL('..', import.meta.url));
     const sources = (d: string): string[] => readdirSync(d).flatMap((n) => {
       const p = join(d, n);

@@ -15,6 +15,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { DataStore } from '../core/data-store.js';
 import type { ArtifactStore } from '../core/artifact-store.js';
+import type { KeywordCardStore } from '../core/keyword-cards.js';
 
 describe('the control plane\'s admin and stamped data', () => {
   // Built at RUNTIME: a key-shaped literal in a fixture is what the commit-time secret scan looks for.
@@ -22,14 +23,16 @@ describe('the control plane\'s admin and stamped data', () => {
   const ADMIN = `a-${randomBytes(12).toString('hex')}`;
   const ENV = ['LYNOX_DATA_DIR', 'LYNOX_HTTP_SECRET', 'LYNOX_HTTP_ADMIN_SECRET', 'LYNOX_ALLOW_PLAIN_HTTP', 'LYNOX_VAULT_KEY', 'LYNOX_BILLING_TIER', 'LYNOX_MANAGED_MODE'];
   const saved: Record<string, string | undefined> = {};
-  /** What only the stamped table and the stamped report hold. */
-  const STAMPED = /shop_report|abcdef12|Sales by product|Shop report/;
+  /** What only the stamped table, the stamped report and the keyword card hold. */
+  const STAMPED = /shop_report|abcdef12|Sales by product|Shop report|zzcardform/;
+  /** The keyword card's one catalog form. */
+  const CARD_FORM = 'zzcardform lampe';
   let api: LynoxHTTPApi;
   let baseUrl: string;
   let dir: string;
 
-  const engineOf = (): { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null } =>
-    (api as unknown as { engine: { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null } }).engine;
+  interface EngineView { getDataStore: () => DataStore | null; getArtifactStore: () => ArtifactStore | null; getKeywordCardStore: () => KeywordCardStore | null }
+  const engineOf = (): EngineView => (api as unknown as { engine: EngineView }).engine;
   const call = (token: string, method: string, path: string, body: unknown = {}): Promise<Response> => fetch(`${baseUrl}${path}`, {
     method,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'x-lynox-cp-request': randomBytes(16).toString('hex') },
@@ -81,6 +84,10 @@ describe('the control plane\'s admin and stamped data', () => {
     (ds as unknown as { db: Database.Database }).db
       .prepare('INSERT INTO collection_stamps (collection, stamp_json) VALUES (?, ?)')
       .run('shop_report', JSON.stringify([{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }]));
+    const cards = engineOf().getKeywordCardStore();
+    if (cards === null) throw new Error('fixture: no keyword card store');
+    const card = cards.propose('shop-chat', [{ kind: 'api', connectionId: 'shop-x', host: 'acme.myshopify.com' }], { accepted: [{ input: 'Lampe', catalogForm: CARD_FORM }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!card.ok) throw new Error('fixture: no card');
   }, 120_000);
 
   afterAll(async () => {
@@ -131,7 +138,11 @@ describe('the control plane\'s admin and stamped data', () => {
         expect(res.status, `${key}: ${text.slice(0, 200)}`).toBe(want.status);
         expect(text, key).toContain(want.marker);
         if (STAMPED.test(text)) leaking.push(key);
-        if (key === 'GET /api/export') expect(text, 'the export carries the stamped rows').toContain('shop_report-1');
+        if (key === 'GET /api/export') {
+          expect(text, 'the export carries the stamped rows').toContain('shop_report-1');
+          // The keyword cards go only into the owner's archive (`export-archive.ts`), not into this export.
+          expect(text, 'the quick export carries no keyword card').not.toContain(CARD_FORM);
+        }
       }
       expect(leaking).toEqual(['GET /api/export']);
     } finally {

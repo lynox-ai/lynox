@@ -94,7 +94,7 @@ describe('the host record (v98)', () => {
     const insertRun = raw.prepare(`INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic) VALUES (?, NULL, 'h', ?, 'none', 'planned', 0, 0)`);
     insertRun.run('r-http', `http:${ACME}`);
     insertRun.run('r-ws', 'workspace');
-    // The run read its target through the connection it is contained for, so its host stays (v103).
+    // The run read its target through the connection it is contained for, so its host stays (v104).
     raw.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, read_connection_id) VALUES ('r-http', 0, 'k0', 'update', 'shop-x')").run();
     const insertContained = raw.prepare("INSERT INTO contained VALUES (?, ?, 'api', 'shop-x', '2026-12-01 00:00:00')");
     insertContained.run('thread', 't-old');
@@ -126,13 +126,13 @@ describe('the host record (v98)', () => {
   });
 });
 
-describe('a run keeps its store host only where it read or wrote its target through that connection (v103)', () => {
-  /** An engine.db one version before v103, with `seed` run on it, then opened so v103 runs. */
+describe('a run keeps its store host only where it read or wrote its target through that connection (v104)', () => {
+  /** An engine.db one version before v104, with `seed` run on it, then opened so v104 runs. */
   const migrated = (seed: (raw: Database.Database) => void): EngineDb => {
-    const path = join(dir, 'v102.db');
+    const path = join(dir, 'v103.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec('DELETE FROM schema_version WHERE version >= 103;');
+    raw.exec('DELETE FROM schema_version WHERE version >= 104;');
     seed(raw);
     raw.close();
     return new EngineDb(path, '');
@@ -152,7 +152,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
     (e.getDb().prepare(`SELECT host FROM contained_store_host WHERE container_kind = ? AND container_id = ?${connectionId === undefined ? '' : ' AND connection_id = ?'} ORDER BY host`)
       .all(...[kind, id, ...(connectionId === undefined ? [] : [connectionId])]) as { host: string }[]).map((r) => r.host);
 
-  /** The hosts v103 leaves a connection v98 gave a host it cannot vouch for: that host and the unknown one beside it. */
+  /** The hosts v104 leaves a connection v98 gave a host it cannot vouch for: that host and the unknown one beside it. */
   const doubted = [STORE_HOST_UNKNOWN, ACME];
 
   it('a run whose chat read another store than the one it targets gets the unknown host beside the one v98 gave it, and the lock refuses it', () => {
@@ -233,7 +233,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
   });
 
   it('chats, the unknown and the erased host are left as they are, and a second open changes nothing', () => {
-    const path = join(dir, 'v102.db');
+    const path = join(dir, 'v103.db');
     const shape = (e: EngineDb): unknown => e.getDb().prepare('SELECT container_kind, container_id, connection_id, host FROM contained_store_host ORDER BY container_id, host').all();
     const e = migrated((raw) => {
       backfilled(raw, 't-chat', 'shop-y', OTHER, 'thread');
@@ -272,7 +272,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
       backfilled(raw, 'r-beside', 'shop-v');
       raw.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-y', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
     });
-    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(103);
+    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(104);
     expect(hostsIn(e, 'bulk_run', 'r-other')).toEqual([ACME]);
     expect(runTargetLock(e.getDb(), 'r-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
     // Another connection in the same database is judged all the same.
@@ -293,7 +293,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
     e.close();
   });
 
-  it('an undo planned after it copies what v103 left: refused for a run it doubted, held for one it kept', () => {
+  it('an undo planned after it copies what v104 left: refused for a run it doubted, held for one it kept', () => {
     const e = migrated((raw) => {
       run(raw, 'r-other');
       backfilled(raw, 'r-other', 'shop-y');
@@ -322,7 +322,7 @@ describe('an undo whose hosts the lock refuses', () => {
     if (!ok.ok) throw new Error(ok.reason);
     await runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => writer });
     expect(state.get('k0')).toBe('w0');
-    // The source as v103 leaves a run it doubts: its connection at the host it had and the unknown one.
+    // The source as v104 leaves a run it doubts: its connection at the host it had and the unknown one.
     db().prepare("INSERT INTO contained VALUES ('bulk_run', ?, 'api', 'shop-y', '2026-12-01 00:00:00')").run(id);
     db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', ?, 'api', 'shop-y', ?, '2026-12-01 00:00:00')").run(id, ACME);
     db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', ?, 'api', 'shop-y', '?', '2026-12-01 00:00:00')").run(id);

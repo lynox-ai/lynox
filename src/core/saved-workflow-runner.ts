@@ -12,6 +12,8 @@ import { noticeLanguage, RUN_BLOCKED_PREFIX } from './notice-language.js';
 import { toolLockFor } from './mandate-tool-lock.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { runSavedWorkflow, type RunSavedWorkflowResult } from '../tools/builtin/pipeline.js';
+import { noteWorkflowWordsRead } from '../tools/builtin/private-thread.js';
+import { runCarryingWorkflowWords } from './plan-run-context.js';
 import { decideRunGrant, startedVia, type GrantDecision, type GrantRunOrigin } from './workflow-grant.js';
 import { workflowStampRefusal } from './workflow-stamp.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
@@ -27,6 +29,9 @@ import type { WorkflowQuestionWait } from './workflow-questions.js';
 export function workflowHoldRefusal(capUsd: number): string {
   return `This workflow was not started: what is left of your AI budget is less than the ${formatUsdAmount(capUsd)} a workflow run may spend at most. Start it again after buying a credit pack or in your next billing period, or once a running task has finished.`;
 }
+
+/** Why a saved workflow was not started when the chats it comes from, or whether a chat made it, cannot be read. */
+export const WORKFLOW_RUN_WORDS_UNNOTED = 'This workflow was not started: lynox could not read where it was made, so it cannot check what its steps would write. None of its steps ran. Start it again later.';
 
 /** `decideRunGrant` bound to this engine's schedules and keyed hash. */
 function grantDecider(engine: Engine, origin: GrantRunOrigin): (planned: PlannedPipeline) => GrantDecision {
@@ -184,7 +189,17 @@ export async function runGuardedSavedWorkflow(
     return { ok: false, error: `${RUN_BLOCKED_PREFIX[noticeLanguage(engine.config.language)]}${reason}` };
   }
   try {
-    return await runAdmittedWorkflow(engine, workflowId, params, opts, config, runContext);
+    // Its steps are the workflow's words: outside a plan's run, what they write records the chats
+    // that wrote the workflow and, where a chat made it, is marked as the chat's, as a step of a plan
+    // that runs it would be (`runCarryingWorkflowWords`). Without that, the library's Run of a
+    // workflow a chat made writes plans and workflows that no chat wrote and no chat made, and a
+    // store connection's erasure of that chat never reaches them. A run whose words cannot be noted
+    // does not start.
+    return await runCarryingWorkflowWords(
+      () => { noteWorkflowWordsRead({ toolContext: { runHistory: engine.getRunHistory() } }, workflowId); },
+      () => runAdmittedWorkflow(engine, workflowId, params, opts, config, runContext),
+      () => Promise.resolve<RunSavedWorkflowResult>({ ok: false, error: WORKFLOW_RUN_WORDS_UNNOTED }),
+    );
   } finally {
     admission.release();
   }

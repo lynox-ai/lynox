@@ -3894,6 +3894,12 @@ export class RunHistory {
     return this._triggerStore?.madeFromChat(id);
   }
 
+  /** Whether a chat made the workflow with exactly this id (`created_from_chat`); undefined without
+   *  engine.db or without the row. Throws what the read throws. */
+  workflowMadeFromChat(id: string): boolean | undefined {
+    return this._workflowStore?.madeFromChat(id);
+  }
+
   /** What the chats that wrote the workflow with exactly this id had read (`WorkflowStore.takenIn`);
    *  'none' without engine.db or without the row. */
   workflowTakenIn(id: string): UntrustedCause {

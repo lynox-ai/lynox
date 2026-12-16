@@ -443,6 +443,15 @@ export class Containment {
   }
 
   /**
+   * The store connections a chat is contained for, from both records, whatever their hosts.
+   * Throws when the record cannot be read.
+   */
+  threadConnections(threadId: string): ContainedConnection[] {
+    if (threadId === '') throw new Error('a container needs an id');
+    return threadStoreConnections(this.engine(), this.mirror, threadId).map((c) => ({ kind: c.kind, connectionId: c.connectionId }));
+  }
+
+  /**
    * The stamp a chat gives what it writes: every store connection it is contained for, with its
    * hosts, from both records. `clean` when it is contained for none; {@link STAMP_HOST_UNKNOWN}
    * when any connection has the unknown or the erased host, and then it writes nothing stamped. Throws when the
@@ -789,7 +798,7 @@ export function runTargetLock(db: Database.Database, runId: string, targetSystem
   const host = connection.host;
   if (notAStoreHost(host)) return { kind: 'refused', cause: 'unknown_host' };
   // An open erasure has not closed the connection here yet. A host recorded for a run without
-  // proof (engine.db v103 writes nothing while the mark is open) must not hold it meanwhile, and a
+  // proof (engine.db v104 writes nothing while the mark is open) must not hold it meanwhile, and a
   // target outside the store funnel would not meet the erasure's own refusal.
   try {
     const erasing = db.prepare(
@@ -887,6 +896,26 @@ export function threadIsContained(store: Containment | null, threadId: string): 
   // this boot may still have attached in an earlier one.
   if (store === null) return isProvisionedInstance();
   return store.isContained({ threadId });
+}
+
+/**
+ * Whether the chat holds a store connection other than `own`, the ones the asking call contained
+ * it for itself (a store request attaches its connection, and with it contains its chat, before it
+ * is sent). Read from the record; contained when the record cannot be read. Without `own` it is
+ * {@link chatIsContained}. A connection in `own` that something else contained the chat for as
+ * well cannot be told apart, and counts as the call's own.
+ */
+export function chatContainedBeyond(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>, own: readonly ContainedConnection[]): boolean {
+  if (own.length === 0) return chatIsContained(agent);
+  const threadId = containerThreadOf(agent);
+  if (threadId === undefined || threadId === '') return false;
+  const store = agent.toolContext?.containment ?? null;
+  if (store === null) return threadIsContained(null, threadId);
+  try {
+    return store.threadConnections(threadId).some((c) => !own.some((o) => sameConnection(o, c)));
+  } catch {
+    return true;
+  }
 }
 
 /** The contained threads among `threadIds`, with the no-store rule of {@link threadIsContained}. */
@@ -1170,6 +1199,13 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
 const CONTAINED_WRITE_HEAD =
   'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. ';
 export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-refusal', false);
+
+/**
+ * Put before the refusal when the chat became contained while a call waited for the user's
+ * answer: the user may have said yes, and nothing was done all the same.
+ */
+export const CONTAINED_AFTER_ANSWER =
+  'Even if the user said yes, this call was not carried out: the reason below arose while the question was open. Tell the user that their answer did not carry it out.';
 
 /**
  * The answer `tools/builtin/http.ts` gives when it refuses a contained store write the dispatch

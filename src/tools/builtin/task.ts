@@ -451,12 +451,13 @@ function planWordsHiddenFrom(agent: IAgent, t: { id: string; title: string }): b
  * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
  * Within the run of a plan, a plan given whole is noted (`notePlanWordsRead`), so what the run
- * writes after that records the chats that decide whether its words show. `noted`: the caller
- * noted it already, before a write ({@link notePlanBeforeWrite}).
+ * writes after that records the chats that decide whether its words show. Only the listing reaches
+ * that note (`task_list`), so it is a listed one: chats, no mark (`notePlanWordsRead`). `noted`: the
+ * caller noted it already, before a write ({@link notePlanBeforeWrite}).
  */
 export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T, noted = false): T {
   if (!planWordsHiddenFrom(agent, t)) {
-    if (!noted && 'effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect);
+    if (!noted && 'effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect, /* listed */ true);
     return t;
   }
   // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run

@@ -49,9 +49,11 @@ vi.mock('./observability.js', () => ({
 
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
-import { Containment, CONTAINED_WRITE_REFUSAL } from './containment.js';
+import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
+import * as builtins from '../tools/builtin/index.js';
+import type { CRM } from './crm.js';
 
 const REFUSAL = 'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, and what it holds stays in this chat. '
   + 'Work that does not need the store\'s data belongs in a new chat.';
@@ -268,6 +270,69 @@ describe('dispatch in a contained chat', () => {
     expect(String((await dispatch(held.agent, 'mail_send')).content)).toContain(REFUSAL);
     expect(held.prompt).not.toHaveBeenCalled();
     expect(send.handler).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a chat contained while a call waits for its answer', () => {
+  const containLate = (): void => {
+    containment.contain({ kind: 'thread', id: 'chat-late' }, { kind: 'api', connectionId: 'shop-a' }, 'acme.myshopify.com');
+  };
+
+  it('holds contacts_save: the CRM writes nothing, and the refusal is streamed with its reason', async () => {
+    const upsertContact = vi.fn().mockReturnValue({ inserted: 1, updated: 0, errors: [] });
+    const { agent, prompt } = agentWith([builtins.contactsSaveTool as unknown as ToolEntry], { current: 'chat-late' });
+    agent.toolContext.crm = { upsertContact } as unknown as CRM;
+    prompt.mockImplementation(async () => { containLate(); return 'allow'; });
+    const events: Array<Record<string, unknown>> = [];
+    agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    const r = await dispatch(agent, 'contacts_save', { name: 'Ada', email: 'ada@example.org' });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(REFUSAL);
+    expect(upsertContact).not.toHaveBeenCalled();
+    expect(events.filter((e) => e['type'] === 'tool_result').map((e) => e['contained'])).toEqual(['contained_call']);
+  });
+
+  it('saves the contact when the chat stays clean through the answer (control)', async () => {
+    const upsertContact = vi.fn().mockReturnValue({ inserted: 1, updated: 0, errors: [] });
+    const { agent, prompt } = agentWith([builtins.contactsSaveTool as unknown as ToolEntry], { current: 'chat-late' });
+    agent.toolContext.crm = { upsertContact } as unknown as CRM;
+    const r = await dispatch(agent, 'contacts_save', { name: 'Ada', email: 'ada@example.org' });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(r.is_error).not.toBe(true);
+    expect(upsertContact).toHaveBeenCalledTimes(1);
+  });
+
+  // Every built-in tool outside the contained list, by its own name, with a handler that only
+  // counts: the second check is by name, so it holds each of them whatever the handler writes.
+  const outside = Object.values(builtins)
+    .filter((v): v is ToolEntry => typeof v === 'object' && v !== null && 'definition' in v && 'handler' in v)
+    .map((t) => t.definition.name)
+    .filter((name) => !CONTAINED_TOOLS.has(name));
+
+  it('covers the built-in tools outside the list', () => {
+    expect(outside).toEqual(expect.arrayContaining(['contacts_save', 'memory_store', 'write_file', 'data_store_insert', 'artifact_save', 'bash']));
+  });
+
+  it.each(outside)('holds %s with the contained answer: its handler does not run', async (name) => {
+    // Tables and reports run in a contained chat only with this switch on (see the case above).
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+    const entry = tool(name);
+    const { agent, prompt } = agentWith([entry], { current: 'chat-late' });
+    prompt.mockImplementation(async () => { containLate(); return 'allow'; });
+    const r = await dispatch(agent, name, {});
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(containedCallRefusal(name, {})!.text);
+    expect(entry.handler).not.toHaveBeenCalled();
+  });
+
+  it('runs a call on the list after the chat was contained in its prompt (control)', async () => {
+    const recall = tool('memory_recall');
+    const { agent, prompt } = agentWith([recall], { current: 'chat-late' });
+    prompt.mockImplementation(async () => { containLate(); return 'allow'; });
+    expect((await dispatch(agent, 'memory_recall', { query: 'q' })).is_error).not.toBe(true);
+    expect(recall.handler).toHaveBeenCalledTimes(1);
   });
 });
 

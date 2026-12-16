@@ -521,7 +521,7 @@ import { tmpdir as tmpdirForWorkspace } from 'node:os';
 import { join as joinForWorkspace } from 'node:path';
 import { _resetVaultKeySource } from './vault-key-source.js';
 import { WORKER_NOTICES } from './worker-notices.js';
-import { runAsRunOfPlan, runReadChats } from './plan-run-context.js';
+import { runAsRunOfPlan, runReadChats, runReadMadeFromChat } from './plan-run-context.js';
 // === Helper ===
 
 async function createEngineAndSession(config: Record<string, unknown> = {}): Promise<{ engine: Engine; session: Session }> {
@@ -878,6 +878,8 @@ describe('Engine + Session (Orchestrator)', () => {
         getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-named' ? ['c-named'] : []),
         getWorkflowExact: (): undefined => undefined,
         getWorkflowOriginChats: (): string[] => [],
+        triggerMadeFromChat: (): boolean => false,
+        workflowMadeFromChat: (): undefined => undefined,
       };
       const overviewOf = (engine: Engine, history: unknown): void => {
         vi.spyOn(engine, 'getTaskBriefing').mockImplementation((_s, _r, note) => { note?.(named as never); return 'OVERVIEW'; });
@@ -897,6 +899,16 @@ describe('Engine + Session (Orchestrator)', () => {
         await runAsRunOfPlan('t-run', () => session.run('first'));
         await runAsRunOfPlan('t-later', () => session.run('second'));
         expect(seen).toEqual([['c-named'], []]);
+      });
+
+      it('never marks what a plan run creates for a plan the overview names that a chat made; its chats are still noted', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, { ...reads, triggerMadeFromChat: (id: string): boolean => id === 't-named' });
+        const session = engine.createSession();
+        const seen: Array<{ made: boolean; chats: string[] }> = [];
+        mockSend.mockImplementation(async () => { seen.push({ made: runReadMadeFromChat(), chats: runReadChats() }); return 'response'; });
+        await runAsRunOfPlan('t-run', () => session.run('first'));
+        expect(seen).toEqual([{ made: false, chats: ['c-named'] }]);
       });
 
       it('leaves the overview out of a plan run\'s turn when the plans it names cannot be judged; outside a plan\'s run it is given', async () => {
