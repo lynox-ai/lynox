@@ -77,13 +77,13 @@ import type { CostGuardConfig } from '../types/index.js';
 /** A workflow in these tests counts as stamped when it carries `confirmedAt`, as before the stamp
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
-/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`).
- *  No chat made a plan or a workflow in it, so a run of a workflow outside a plan's frame has
- *  nothing to note (`runCarryingWorkflowWords`). */
 /** The reads a run of a workflow outside a plan's frame notes its words with (`runCarryingWorkflowWords`):
  *  these tests call `executePipeline` directly, without the frame the dispatch puts around it, so a
  *  stub history needs them to answer with nothing; the history's own entries come after and win. */
 const NOTE_READS = { getContentChats: (): string[] => [], getWorkflowExact: (): undefined => undefined, getWorkflowOriginChats: (): string[] => [], workflowMadeFromChat: (): undefined => undefined };
+/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`).
+ *  No chat made a plan or a workflow in it, so a run of a workflow outside a plan's frame has
+ *  nothing to note (`runCarryingWorkflowWords`). */
 const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [], triggerMadeFromChat: (): boolean => false, workflowMadeFromChat: (): undefined => undefined };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {

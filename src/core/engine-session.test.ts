@@ -901,26 +901,14 @@ describe('Engine + Session (Orchestrator)', () => {
         expect(seen).toEqual([['c-named'], []]);
       });
 
-      it('notes a named plan a chat made as words a chat made, for the run it is delivered to; a plan no chat made notes none', async () => {
+      it('never marks what a plan run creates for a plan the overview names that a chat made; its chats are still noted', async () => {
         const { engine } = await createEngineAndSession();
         overviewOf(engine, { ...reads, triggerMadeFromChat: (id: string): boolean => id === 't-named' });
-        const made = engine.createSession();
-        const seen: boolean[] = [];
-        mockSend.mockImplementation(async () => { seen.push(runReadMadeFromChat()); return 'response'; });
-        await runAsRunOfPlan('t-run', () => made.run('first'));
-        overviewOf(engine, reads);
-        const owners = engine.createSession();
-        await runAsRunOfPlan('t-run', () => owners.run('first'));
-        expect(seen).toEqual([true, false]);
-      });
-
-      it('leaves the overview out of a plan run\'s turn when who made a plan it names cannot be read', async () => {
-        const { engine } = await createEngineAndSession();
-        overviewOf(engine, { ...reads, triggerMadeFromChat: (): undefined => undefined });
         const session = engine.createSession();
+        const seen: Array<{ made: boolean; chats: string[] }> = [];
+        mockSend.mockImplementation(async () => { seen.push({ made: runReadMadeFromChat(), chats: runReadChats() }); return 'response'; });
         await runAsRunOfPlan('t-run', () => session.run('first'));
-        expect(briefingsOf(session).some((b) => typeof b === 'string' && b.includes('OVERVIEW'))).toBe(false);
-        expect(briefingsOf(session)).toContain('BASE');
+        expect(seen).toEqual([{ made: false, chats: ['c-named'] }]);
       });
 
       it('leaves the overview out of a plan run\'s turn when the plans it names cannot be judged; outside a plan\'s run it is given', async () => {

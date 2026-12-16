@@ -100,7 +100,7 @@ import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, ownedBy, principalTag, runAuthorTa
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import type { RequestPrincipal } from './request-principal.js';
-import { planMadeFromChat, planReaderChats } from './plan-chat-words.js';
+import { planReaderChats } from './plan-chat-words.js';
 import { noteRunReadChats, type WordsRead } from './plan-run-context.js';
 import { turnIsLocked } from './mandate-tool-lock.js';
 import { ConversationGrants, UNKNOWN_GRANT } from './conversation-grants.js';
@@ -553,8 +553,10 @@ export class Session {
    *  briefing holds none. A turn of anyone else gets the briefing without it (`_turnBriefing`). */
   private briefingTaskFor: string | undefined;
   /** The chats whose reader decides whether the plans the task overview names whole show their
-   *  words (`planReaderChats`), and whether a chat made any of them (`planMadeFromChat`), read when
-   *  the overview is delivered (`_turnBriefing`). */
+   *  words (`planReaderChats`), read when the overview is delivered (`_turnBriefing`). The overview
+   *  never notes words a chat made: it names every due plan, whether or not the run uses them, and a
+   *  mark would hand what the owner's plan creates from its own instruction to the store erasure
+   *  of a chat that only made a plan the overview listed. The chats still hide what it creates. */
   private briefingPlanWords: () => WordsRead = () => ({ chats: [], madeFromChat: false });
   /** The blocks the engine wrapped into its briefing (`Engine.getBriefingOwnBlocks`). */
   private briefingOwnBlocks: readonly string[] | undefined;
@@ -825,10 +827,7 @@ export class Session {
       const history = engine.getRunHistory();
       this.briefingPlanWords = () => {
         if (!history) throw new Error('the plans the task overview names cannot be judged');
-        return {
-          chats: [...new Set(named.flatMap((t) => planReaderChats(t, history)))],
-          madeFromChat: named.some((t) => planMadeFromChat(t, history)),
-        };
+        return { chats: [...new Set(named.flatMap((t) => planReaderChats(t, history)))], madeFromChat: false };
       };
       this.briefing = cutBriefing(base && task ? `${base}\n\n${task}` : (task ?? base));
       this.briefingWithoutTask = cutBriefing(base);
