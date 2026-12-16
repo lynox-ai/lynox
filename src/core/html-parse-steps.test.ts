@@ -157,8 +157,9 @@ describe('the steps the parser may spend', () => {
   });
 
   it('count a search of the open elements that does not find the element, through all of them', () => {
-    // Each `</p>` closes the `b` in it, which stays on the formatting list. The text in the next
-    // `p` reopens it, after searching all the open elements for it and not finding it.
+    // Each `</p>` closes the `b`s in it, which stay on the formatting list (up to three alike). The
+    // next `<b>` and the text after it each reopen them, after searching all the open elements for
+    // each one and not finding it: about six such searches per repetition.
     const blocks = '<div>'.repeat(n);
     const reopened = steps(blocks + '<p><b></p><p>x</p>'.repeat(n)) - steps(blocks);
     // Measured: 1,768,767 with the full search charged, 809,976 with one step for it.
