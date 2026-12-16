@@ -2,12 +2,21 @@ name: CI images to GHCR
 
 # Copies the third-party images the CI test jobs run (GreenMail for the
 # greenmail job, SearXNG for the smoke compose file) from Docker Hub to GHCR,
-# byte for byte, so CI pulls them from GHCR by digest instead of from Docker
-# Hub. Docker Hub pulls on GitHub's runners can fail for reasons outside this
+# byte for byte, so that CI can pull them from GHCR by digest instead of from
+# Docker Hub. Docker Hub pulls on GitHub's runners can fail for reasons outside this
 # repo (on 2026-12-16 they failed with an auth error although no job logs in),
 # and the registry mirror only serves what it already caches.
 #
 # Runs only by hand. It writes packages, so it never runs on a pull request.
+#
+# Runbook, first time: this file has to be on main before it can be started.
+#   Start it once (step 2 below, without the matrix change), switch both
+#   packages to public (see the end of this runbook), then point the pulls at
+#   the copies: in .github/workflows/ci.yml replace greenmail/standalone:2.1.8
+#   with ghcr.io/lynox-ai/ci-greenmail@<digest>, and in
+#   docker-compose.smoke.yml replace searxng/searxng:latest with
+#   ghcr.io/lynox-ai/ci-searxng@<digest>, using the digests in the matrix.
+#   For SearXNG that also moves the smoke run from `latest` to the pinned tag.
 #
 # Runbook: moving to a new version of either image
 #   1. Read the new digest of the multi-arch index on Docker Hub, for example
@@ -62,8 +71,8 @@ jobs:
           dest="ghcr.io/${OWNER,,}/${NAME}:${TAG}"
           printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
           # The source is named by digest, so skopeo refuses anything else.
-          # Docker Hub first; the mirror serves the same bytes when Docker Hub
-          # refuses the pull.
+          # Docker Hub first; when it refuses, the mirror can serve the same
+          # bytes, but only if it has them cached.
           copied=''
           for registry in docker.io mirror.gcr.io; do
             if skopeo copy --all --preserve-digests --retry-times 3 \
