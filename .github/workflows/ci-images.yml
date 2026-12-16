@@ -10,11 +10,10 @@ name: CI images to GHCR
 # Runs only by hand. It writes packages, so it never runs on a pull request.
 #
 # Runbook, first time: this file has to be on main before it can be started.
-#   Start it once (step 2 below, without the matrix change), switch both
-#   packages to public (see the end of this runbook), then point the pulls at
-#   the copies: in .github/workflows/ci.yml replace greenmail/standalone:2.1.8
-#   with ghcr.io/lynox-ai/ci-greenmail@<digest>, and in
-#   docker-compose.smoke.yml replace searxng/searxng:latest with
+#   Start it once (step 2 below, without the matrix change), then point the
+#   pulls at the copies: in .github/workflows/ci.yml replace
+#   greenmail/standalone:2.1.8 with ghcr.io/lynox-ai/ci-greenmail@<digest>,
+#   and in docker-compose.smoke.yml replace searxng/searxng:latest with
 #   ghcr.io/lynox-ai/ci-searxng@<digest>, using the digests in the matrix.
 #   For SearXNG that also moves the smoke run from `latest` to the pinned tag.
 #
@@ -29,8 +28,10 @@ name: CI images to GHCR
 #      is green, change the `@sha256:` reference that pulls the image
 #      (.github/workflows/ci.yml for GreenMail, docker-compose.smoke.yml for
 #      SearXNG) to the same digest.
-#   A new package is created private. It has to be switched to public once
-#   (package settings on GitHub), or CI and local smoke runs cannot pull it.
+#   The packages stay private: making them public would redistribute the
+#   images, which brings license duties of its own. CI jobs pull them after a
+#   `docker login ghcr.io` with the job's token (packages: read); local runs
+#   pull the same digest from Docker Hub instead.
 
 on:
   workflow_dispatch:
