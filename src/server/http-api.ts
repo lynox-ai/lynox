@@ -860,13 +860,15 @@ async function durableStoreForRemoval(engine: Engine): Promise<import('../core/k
 /** What a chat opened from a contained one may promise for a store change, as this instance runs
  *  now: bulk runs on (their ledger is there), who turns them on, the Shopify read in a bulk run,
  *  and whether a billing tier is set, the same test the settings page reads `managed` by. */
-function containedWayOutOf(engine: Engine): ContainedWayOutState {
+function containedWayOutOf(engine: Engine, session: Session): ContainedWayOutState {
   const tier = readEnvAlias('LYNOX_BILLING_TIER') ?? undefined;
   return {
     bulkRuns: engine.getBulkLedger() !== null,
     bulkRunsBy: bulkRunsTurnedOnBy(tier, engine.getEngineDb() !== null),
     shopifyBulk: shopifyBulkReadEnabled(),
     managed: tier !== undefined && tier !== '',
+    // The model this chat runs on may not plan a bulk run: the context then does not tell it to.
+    bulkPlanLocked: session.bulkPlanLocked(),
   };
 }
 
@@ -6151,7 +6153,7 @@ export class LynoxHTTPApi {
             engine.getInboxRuntime()?.state ?? null,
             {
               threadId: sessionId, containment: engine.getToolContext().containment, threadStore: engine.getThreadStore(),
-              wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine) : undefined,
+              wayOut: ref.kind === 'contained-origin' ? containedWayOutOf(engine, session) : undefined,
               // A run loads for a person with access only where they may read its chats.
               principal: this._principalOf(req),
             },

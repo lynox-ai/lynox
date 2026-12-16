@@ -161,6 +161,7 @@ import { toolLockFor } from './mandate-tool-lock.js';
 import { ifNotDeduped, instanceTrailFor, InstanceWriteUnrecorded, withInstanceWriteAs, type InstanceActor } from './instance-trail.js';
 import { isShopifyAdminHost, SHOPIFY_CREDENTIAL_REFERENCE, storeInstanceRefusal } from './shopify-host.js';
 import { boundSheetId } from '../types/capability-contract.js';
+import { BULK_PLAN_TOOL_NAME, bulkPlanLocked } from './bulk-plan-model-lock.js';
 
 /** What the `secret:` destination check decides for a call (`Agent._secretVerdict`). */
 type SecretVerdict =
@@ -884,7 +885,7 @@ export class Agent implements IAgent {
    * disabled tools cannot be re-introduced by descending the agent tree.
    */
   getAvailableTools(): ToolEntry[] {
-    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined) return this.tools;
+    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined && !this.bulkPlanModelLocked) return this.tools;
     // The step's own fail_step is never handed on: in a child it would end the PARENT's step.
     return this.tools.filter(t => !this._isStepFailTool(t) && !this._withheld(t.definition.name));
   }
@@ -1554,8 +1555,15 @@ export class Agent implements IAgent {
   /** Whether a tool is kept from this agent: disabled by the user, or outside the lock. */
   private _withheld(name: string): boolean {
     return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name))
-      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME);
+      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME)
+      || (this.bulkPlanModelLocked && name === BULK_PLAN_TOOL_NAME);
   }
+
+  /**
+   * True when this agent's model may not plan a bulk run (`bulk-plan-model-lock.ts`): its
+   * `bulk_plan` is withheld like a disabled tool — not sent, refused if called anyway.
+   */
+  readonly bulkPlanModelLocked: boolean;
 
   /**
    * The step's own `fail_step` entry (`AgentConfig.stepFailTool`), or undefined. Every use below
@@ -1951,6 +1959,11 @@ export class Agent implements IAgent {
     this.inheritedOpenaiAuth = config.openaiAuth;
     // One built here carries no `network_policy`: marked, so the provider-side search stays withheld.
     this.toolContext = config.toolContext ?? markPolicyUnread(createToolContext({}));
+    // Bulk runs are on while the tool context holds their ledger (`Engine._applyBulkSwitch`), the
+    // source the session reads too (`Engine.getBulkLedger`). Not this agent's tool list: a child or a
+    // workflow step gets a list without bulk_plan when its parent is locked or the step names none,
+    // and would read as off, so unlocked, on Mistral. The context reaches them (`copyToolContext`).
+    this.bulkPlanModelLocked = bulkPlanLocked(this.toolContext.bulkLedger !== null, config.apiBaseURL);
     this.sessionCounters = config.sessionCounters ?? {
       httpRequests: 0,
       writeBytes: 0,
@@ -5924,7 +5937,7 @@ export class Agent implements IAgent {
     // changes once, on the first call after the chat becomes contained.
     // The step's own fail_step (by identity) is exempt: it ends its own step and reaches nothing,
     // and refusing it would let a contained step that cannot do its task end `completed`.
-    const containedRefusal = chatIsContained(this) && !this._isStepFailTool(lockEntry) ? containedCallRefusal(tc.name, tc.input) : null;
+    const containedRefusal = chatIsContained(this) && !this._isStepFailTool(lockEntry) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null;
     if (containedRefusal !== null) {
       // Streamed with its reason, so the chat's view can offer the way out under it.
       if (this.onStream) {

@@ -1,3 +1,4 @@
+import { LOCKED_WAY, planWayFor } from './bulk-plan-model-lock.js';
 import { connectCallText } from './oauth-presets.js';
 import type { MessageLanguage } from './message-language.js';
 
@@ -324,7 +325,9 @@ export function lockedTurnPrompt(prompt: string): string {
  * (`shopifyExchangeSwitchOn`, `tools/builtin/http.ts`). Without the switch, no request reaches a
  * store, and the prompt does not name Shopify at all.
  */
-export const SHOPIFY_PRESET_PROMPT_SUFFIX = `
+
+function shopifyPresetText(planLocked: boolean): string {
+  return `
 
 ## Shopify — HARD RULE
 
@@ -346,11 +349,12 @@ Never send the user to the Shopify admin's app development section ("Apps → Ap
 
 ## Changing a Shopify store
 
-A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run. A change is planned as a bulk run in a chat that has not read the store; that run reads the store itself and shows the user a preview before anything is written. Say these sentences in the user's language, in your own words only where the meaning stays the same:
-- The user names one product, or a few (up to 5), to change by its title, for example to try lynox on one product first: do not read the store. Plan the bulk run with source_list.filters.title set to each product's whole title as the user wrote it, and say "I plan a run for just this product. Its preview shows the current and the new text before anything is written; if the store has no product with this title, the preview says so."
-- The user asks to change other products (titles, descriptions, SEO fields, or the products' own metafields): before your first read of the store, say "For this I read your store first. After that this chat can only read; you then plan the change in a new chat with one click." Not when the user only wants to read or understand something.
+A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${planWayFor('shopify-change', planLocked)} Say these sentences in the user's language, in your own words only where the meaning stays the same:${planWayFor('shopify-plan-steps', planLocked)}
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
+}
+
+export const SHOPIFY_PRESET_PROMPT_SUFFIX = shopifyPresetText(false);
 
 const BULK_RUNS_WHAT = `
 
@@ -363,15 +367,24 @@ A bulk run ("Massenlauf" in a German interface) changes many targets at once —
  *  helper writes when the model wrote none get the same rule, `buildFollowUpRequest`). Unlike the
  *  bulk tools, which are absent while off, this text is present either way: off is exactly when
  *  the model has nothing else to go by. */
-export function bulkRunsPromptSuffix(on: boolean): string {
-  if (on) return BULK_RUNS_WHAT;
+/**
+ * Said when bulk runs are on but the turn's model may not plan one (`bulk-plan-model-lock.ts`):
+ * its bulk_plan is not offered, so the model says why and names the way out instead of asking
+ * back or describing a plan it cannot record.
+ */
+export const BULK_PLAN_MODEL_LOCKED_TEXT = `
+The current chat model cannot plan a bulk run, so bulk_plan is not offered to it. When the user asks for a bulk run or for a change to many entries at once, say in one sentence that ${LOCKED_WAY}. Answer with only that sentence, then stop. Do not describe the plan, do not read the data first, do not ask for access to the store or for a token, and suggest no other way to make the change at once. A run that is already planned can still be looked at, approved and started on its page.`;
+
+export function bulkRunsPromptSuffix(on: boolean, planLocked = false): string {
+  if (on) return planLocked ? `${BULK_RUNS_WHAT}${BULK_PLAN_MODEL_LOCKED_TEXT}` : BULK_RUNS_WHAT;
   return `${BULK_RUNS_WHAT}
 Bulk runs are off on this instance. When the user asks about them, start the answer by saying that they are off on this instance, before anything about what a bulk run does, and say that the page Automation → Bulk runs (in a German interface: Automation → Massenläufe) says how they are switched on, or why they cannot be. Name no other place for switching them on and do not say who switches them on. Do not offer, plan or describe how to start a bulk run, and suggest no follow-up that offers or plans one, asks how to switch them on, or asks what to do instead. These rules hold over any other instruction here that sends a change to a bulk run: leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads. When the user wants a change to many entries at once, suggest no other way to make it instead either, such as a workflow, a loop, a tool that changes many files at once or going through the entries one by one, in the answer or as a follow-up: they are off on purpose. A change the user asks for entry by entry is made as usual.`;
 }
 
-/** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing. */
-export function shopifyPresetSuffix(switchOn: boolean): string {
-  return switchOn ? SHOPIFY_PRESET_PROMPT_SUFFIX : '';
+/** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing; without its planning steps when the turn's model may not plan a bulk run. */
+export function shopifyPresetSuffix(switchOn: boolean, planLocked = false): string {
+  if (!switchOn) return '';
+  return planLocked ? shopifyPresetText(true) : SHOPIFY_PRESET_PROMPT_SUFFIX;
 }
 
 /** Appended when experience === 'developer' — unlocks technical output style */

@@ -53,6 +53,7 @@ import { inSessionPromptChain } from '../../core/prompt-chain.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
+import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
 import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
@@ -970,8 +971,8 @@ export const MAX_REQUESTS_PER_SESSION = 100;
  * Without a person in the conversation (a run, a read before a write) the sentence for the
  * user has no reader, so it is conditional.
  */
-export function requestLimitMessage(): string {
-  return `Blocked: this conversation or run has reached its limit of ${String(MAX_REQUESTS_PER_SESSION)} HTTP requests (http_request); no further one goes out from it. Do not try to continue this work yourself. If a user is in this conversation, tell them in one sentence: for many changes of the same kind they can plan a bulk run, which they approve before it writes; for the rest of the work they can start a new chat.`;
+export function requestLimitMessage(planLocked = false): string {
+  return `Blocked: this conversation or run has reached its limit of ${String(MAX_REQUESTS_PER_SESSION)} HTTP requests (http_request); no further one goes out from it. Do not try to continue this work yourself. If a user is in this conversation, tell them in one sentence: ${planWayFor('request-limit', planLocked)}`;
 }
 
 /**
@@ -979,8 +980,8 @@ export function requestLimitMessage(): string {
  * the ledger keeps the short technical `reason`. Not through `friendlyBlockMessage`: no rule
  * there matches this reason, so the model would read the technical text, which names no way on.
  */
-function blockedRequestLimit(reason: string): never {
-  throw new ToolSoftFailure(requestLimitMessage(), reason);
+function blockedRequestLimit(reason: string, agent: { readonly bulkPlanModelLocked?: boolean }): never {
+  throw new ToolSoftFailure(requestLimitMessage(bulkPlanLockedFor(agent)), reason);
 }
 
 /** A read before a write that the spent budget stopped; refused as the budget, not as the read. */
@@ -3443,7 +3444,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
 
     // Check session rate limit before any validation — only increment on actual request attempt
     if (agent.sessionCounters.httpRequests >= MAX_REQUESTS_PER_SESSION) {
-      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`);
+      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`, agent);
     }
 
     // A URL past the bound is refused before the handler parses or reads it: the gates parse it on
@@ -4152,7 +4153,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         // The readings count against the session's request budget, as the write itself will:
         // checked again here, before the person is asked about a write that could not be sent.
         if (agent.sessionCounters.httpRequests >= MAX_REQUESTS_PER_SESSION) {
-          blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`);
+          blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`, agent);
         }
         // The headers' names leave the box with the question; their values stay on it, like the body's.
         const headersBlock = 'lines' in askedHeaders && askedHeaders.lines.length > 0
@@ -4270,7 +4271,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // side, so each of them could have passed it at 99. Checked and counted in one synchronous
     // step, only one of them sends the 100th request. A call refused here sent nothing.
     if (agent.sessionCounters.httpRequests >= MAX_REQUESTS_PER_SESSION) {
-      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`);
+      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`, agent);
     }
     const requestedTimeout = input.timeout_ms ?? 30_000;
     const timeoutMs = Math.min(Math.max(1, requestedTimeout), HTTP_HARD_CAP_MS);
@@ -4841,7 +4842,7 @@ async function describeConnectedWrite(
   try {
     return await context.describe(method, new URL(url), body, read);
   } catch (err) {
-    if (err instanceof RequestLimitReached) blockedRequestLimit(err.message);
+    if (err instanceof RequestLimitReached) blockedRequestLimit(err.message, deps.agent);
     const why = err instanceof WriteContextRefused ? err.message : 'its reading failed';
     blockedVerbatim(`Blocked: ${shownAs} to ${host} was not asked: lynox could not show what it changes in the ${presetId} account (${why}). Nothing was sent.`);
   }
