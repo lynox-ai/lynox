@@ -1568,6 +1568,7 @@ export class Engine {
         containment: () => containment,
         secretStore: () => this.secretStore,
         runs: () => this._runExecutor,
+        planRuns: () => this._workerLoop,
         bulk: () => (this.engineDb ? {
           triggers: new TriggerStore(this.engineDb),
           ledger: this._bulkLedgerIfOn ? erasureBulkLedger(this._bulkLedgerIfOn) : null,

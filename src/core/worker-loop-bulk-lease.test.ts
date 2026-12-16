@@ -348,6 +348,27 @@ describe('the owner\'s stop reaches the run through its ledger', () => {
     await vi.waitFor(() => expect(trig(two.tid).last_run_status).toBe('stopped'), { timeout: 10_000 });
   });
 
+  it('stopPlanRuns (an erasure recorded the plans) stops the running task of each named plan, and no other', async () => {
+    const one = approvedRun(3);
+    const two = approvedRun(3);
+    const { release, writer } = bothWriting(one.initial);
+    await routeWriter(writer.writer);
+    const { loop } = makeLoop();
+    await loop.tick();
+    await writer.both;
+    expect(loop.isPlanRunning(one.tid)).toBe(true);
+    expect(loop.isPlanRunning(two.tid)).toBe(true);
+    expect(loop.isPlanRunning('plan-not-running')).toBe(false);
+    expect(loop.stopPlanRuns([one.tid, 'plan-not-running'])).toEqual([one.tid]);
+    expect(ledger.isStopRequested(one.runId)).toBe(true);
+    expect(ledger.isStopRequested(two.runId)).toBe(false);
+    release();
+    await vi.waitFor(() => expect(trig(one.tid).last_run_status).toBe('stopped'), { timeout: 10_000 });
+    await vi.waitFor(() => expect(loop.isPlanRunning(two.tid)).toBe(false), { timeout: 10_000 });
+    expect(loop.isPlanRunning(one.tid)).toBe(false);
+    expect(trig(two.tid).last_run_status).not.toBe('stopped');
+  });
+
   it('stopTask on a bulk write whose ledger refuses the stop mark still aborts the task, answers requested, says so on stderr, and ends the run stopped without writing the targets after the stop', async () => {
     const { runId, tid, initial } = approvedRun(3);
     const { release, writes, state, writer } = bothWriting(initial, 1);
