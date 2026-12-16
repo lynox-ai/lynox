@@ -127,34 +127,45 @@ describe('the way back from a chat opened with "Plan in a new chat"', () => {
 		expect(store.getWayBackOrigin()).toBe('t1');
 	});
 
-	it('is not kept for a chat dropped or deleted while the server had not yet taken its first run', async () => {
-		for (const how of ['dropped', 'deleted'] as const) {
-			saved.clear();
-			await loadStore();
-			sessionCount = 0;
-			serve();
-			containedAfterRun = true;
-			await store.sendMessage('Zeig mir Produkte', undefined, undefined, { typed: true });
-			await settle();
-			store.planInNewChat();
-			containedAfterRun = false;
-			let open!: () => void;
-			runGate = new Promise<void>((r) => { open = r; });
-			const sending = store.sendMessage('Verbessere die Texte', undefined, undefined, { typed: true });
-			await settle();
-			expect(store.getSessionId(), `${how}: positive control: the new chat is t2, its run not yet taken`).toBe('t2');
-			// Deleted: the server answered 410 for it, which drops its saved copy too.
-			store.dropPersistedThread('t2');
-			if (how === 'deleted') {
-				vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => (String(input).endsWith('/messages') ? new Response('gone', { status: 410 }) : json({}))));
-				await store.resumeThread('t2');
-				serve();
-			}
-			open();
-			await sending;
-			await settle();
-			expect(origins(), how).toBeUndefined();
-		}
+	/** The shop chat (t1), "Plan in a new chat", and the new chat's first run (t2) held at the server. */
+	async function heldFirstRun(): Promise<{ open: () => void; sending: Promise<void> }> {
+		containedAfterRun = true;
+		await store.sendMessage('Zeig mir Produkte', undefined, undefined, { typed: true });
+		await settle();
+		store.planInNewChat();
+		containedAfterRun = false;
+		let open!: () => void;
+		runGate = new Promise<void>((r) => { open = r; });
+		const sending = store.sendMessage('Verbessere die Texte', undefined, undefined, { typed: true });
+		await settle();
+		expect(store.getSessionId(), 'positive control: the new chat is t2, its run not yet taken').toBe('t2');
+		return { open, sending };
+	}
+
+	it('is not kept for a chat dropped while the server had not yet taken its first run', async () => {
+		const { open, sending } = await heldFirstRun();
+		store.dropPersistedThread('t2');
+		open();
+		await sending;
+		await settle();
+		expect(origins()).toBeUndefined();
+	});
+
+	it('is not kept for a chat the server called deleted, even once it is in use again on this page', async () => {
+		const { open, sending } = await heldFirstRun();
+		const served = globalThis.fetch;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => (
+			String(input).endsWith('/sessions') ? new Response('gone', { status: 410 }) : served(input, init)
+		)));
+		await store.resumeThread('t2');
+		expect(store.getSessionId(), 'positive control: the 410 opened a new chat instead').not.toBe('t2');
+		vi.stubGlobal('fetch', served);
+		// In use again here, as an unarchive or a turn start does: only the server's word keeps it out.
+		store.forgetDroppedThread('t2');
+		open();
+		await sending;
+		await settle();
+		expect(origins()).toBeUndefined();
 	});
 
 	it('is not kept for a chat that was not opened from one that only reads', async () => {
