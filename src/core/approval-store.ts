@@ -104,6 +104,8 @@ export interface MailReplyPayload {
   /** `replyTo`: the original's Reply-To addresses. Stored from this field's introduction on; an
    *  entry filed before has none. */
   original: { from: string; to: string[]; cc: string[]; replyTo?: string[] | undefined; subject: string; date: string };
+  /** The sending account's persona. No longer written and never shown: it is an instruction for
+   *  writing, not a detail of the sender. Kept readable for entries filed before. */
   persona?: string | undefined;
 }
 
@@ -589,8 +591,6 @@ export class ApprovalStore {
     const now = input.now ?? Date.now();
     const { filing, origin } = input;
     if (!originIsComplete(origin)) return { ok: false, reason: 'invalid_origin' };
-    // A run of a plan an erasure deletes may still be going: what it queues names that plan alone.
-    if (planIsErased(this.db, origin.triggerId)) return { ok: false, reason: 'plan_erased' };
     if (Buffer.byteLength(filing.payload.bodyText, 'utf8') > APPROVAL_MAX_BODY_BYTES) return { ok: false, reason: 'too_large' };
     const payloadJson = JSON.stringify(filing.payload);
     if (Buffer.byteLength(payloadJson, 'utf8') > APPROVAL_MAX_PAYLOAD_BYTES) return { ok: false, reason: 'too_large' };
@@ -626,6 +626,10 @@ export class ApprovalStore {
     };
 
     return this.db.transaction((): FileResult => {
+      // A run of a plan an erasure deletes may still be going: what it queues names that plan
+      // alone. Read under the same write lock as the insert, so an erasure in another process
+      // cannot record the plan between this read and the insert.
+      if (planIsErased(this.db, origin.triggerId)) return { ok: false, reason: 'plan_erased' };
       const refused = duplicate();
       if (refused) return refused;
       if (input.maxPendingPerTrigger !== undefined) {

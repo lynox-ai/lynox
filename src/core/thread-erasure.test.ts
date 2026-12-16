@@ -12,7 +12,8 @@ import { RunHistory } from './run-history.js';
 import { ThreadStore } from './thread-store.js';
 import { PromptStore } from './prompt-store.js';
 import { FALLBACK_MARKER } from './connection-erasure.js';
-import { CONTAINED_TOOLS } from './containment.js';
+import { CONTAINED_STORE_TOOLS, CONTAINED_TOOLS } from './containment.js';
+import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
 import {
   ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedAfterCommitSink, type ContainedOwnSink, type ContainedSink, type ContainedSinkCtx,
@@ -643,6 +644,35 @@ describe('the registry', () => {
       if (sinks === 'reads only') continue;
       for (const s of sinks) expect(names.has(s), s).toBe(true);
     }
+  });
+
+  /**
+   * The same for tables and reports, which a contained chat may use behind the contained-tools
+   * switch: what it writes lies stamped in its store and goes with the store connection (the
+   * stamped sinks), and what a call saw stays in the chat's run content.
+   */
+  const STORE_SINK_OF_TOOL: Record<string, readonly string[]> = {
+    data_store_create: ['datastore-stamped', 'run-content'],
+    data_store_insert: ['datastore-stamped', 'run-content'],
+    data_store_query: ['run-content'],
+    data_store_list: ['run-content'],
+    data_store_delete: ['datastore-stamped', 'run-content'],
+    data_store_drop: ['datastore-stamped', 'run-content'],
+    artifact_save: ['artifacts-stamped', 'run-content'],
+    artifact_list: ['run-content'],
+    artifact_delete: ['artifacts-stamped', 'run-content'],
+    artifact_history: ['run-content'],
+    artifact_restore: ['artifacts-stamped', 'run-content'],
+  };
+
+  it('names a sink for every table and report tool behind the switch, and every sink named exists', () => {
+    expect(Object.keys(STORE_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_STORE_TOOLS].sort());
+    const names = new Set([
+      ...registry().names(),
+      artifactsStampedSink(() => null, () => null, { stampedDir: () => join(dir, 'none'), historyDb: () => join(dir, 'none-history.db') }).name,
+      datastoreStampedSink(() => null, () => join(dir, 'none.db')).name,
+    ]);
+    for (const [tool, sinks] of Object.entries(STORE_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
   });
 
   it('no sink reads or writes the record that a container was contained', () => {

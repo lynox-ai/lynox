@@ -88,7 +88,7 @@ describe('the host record (v98)', () => {
     const path = join(dir, 'v97.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec(`ALTER TABLE bulk_runs DROP COLUMN target_collection_id; DROP TRIGGER contained_store_host_not_while_erasing; DROP TRIGGER contained_store_host_written_once; DROP TABLE contained_store_host;
+    raw.exec(`DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; DROP TRIGGER contained_store_host_not_while_erasing; DROP TRIGGER contained_store_host_written_once; DROP TABLE contained_store_host;
       ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat;
       DELETE FROM schema_version WHERE version >= 98;`);
     const insertRun = raw.prepare(`INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic) VALUES (?, NULL, 'h', ?, 'none', 'planned', 0, 0)`);

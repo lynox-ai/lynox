@@ -24,7 +24,7 @@ import { WorkflowStore } from './workflow-store.js';
 import { recordContentChat, readContentChats } from './content-chats.js';
 import { APPROVAL_CLAIM_STALE_MS } from './approval-store.js';
 import { CONTAINED_GAP_SINKS, registerContainedGapSinks } from './contained-gap-sinks.js';
-import { APPROVALS_WAIT, ContainmentErasure, setContainmentErasureForTests } from './containment-erasure.js';
+import { APPROVALS_WAIT, ContainmentErasure, setContainmentErasureForTests, type ErasurePlanRunStopper } from './containment-erasure.js';
 import { ApprovalStore } from './approval-store.js';
 import { ERASED_PLANS, erasedPlanIds } from './erased-plans.js';
 import { runAsRunOfPlan } from './plan-run-context.js';
@@ -76,12 +76,54 @@ function registry(): ContainedSinkRegistry {
   return r;
 }
 
-function erasure(): ContainmentErasure {
+function erasure(planRuns: ErasurePlanRunStopper | null = null, waitBoundMs = 30): ContainmentErasure {
   const secrets = { resolve: () => null, explainUnresolved: () => undefined, deleteSecret: () => true } as unknown as SecretStoreLike;
   return new ContainmentErasure({
     db: engine.getDb(), mirror, apiStore: () => store, containment: () => containment, secretStore: () => secrets,
-    runs: () => null, waitBoundMs: 30, historyDb: () => history.getDb(), sinks: () => registry(), now: () => now,
+    runs: () => null, planRuns: () => planRuns, waitBoundMs, historyDb: () => history.getDb(), sinks: () => registry(), now: () => now,
   });
+}
+
+/**
+ * Runs of plans in flight, as the worker loop holds them: one run per plan at a time; a stop is
+ * requested for a run only once it reads aborts (`readsAbortAfter` asks of that run) and only
+ * once per run, and a stopped run has ended by the next look. `restartsAfterStop` new runs of
+ * each plan start as a stopped one ends. Each stop records whether the trigger row was still
+ * there, i.e. whether it came before the sinks deleted.
+ */
+function planRunsInFlight(ids: readonly string[], readsAbortAfter = 0, restartsAfterStop = 0): ErasurePlanRunStopper & { asked: string[]; stops: string[]; rowAtStop: Record<string, number> } {
+  const runs = new Map(ids.map((p) => [p, { asks: 0, stopRequested: false }]));
+  const restarts = new Map(ids.map((p) => [p, restartsAfterStop]));
+  const asked: string[] = [];
+  const stops: string[] = [];
+  const rowAtStop: Record<string, number> = {};
+  return {
+    asked, stops, rowAtStop,
+    stopPlanRuns(planIds) {
+      const stopped: string[] = [];
+      for (const p of planIds) {
+        asked.push(p);
+        const run = runs.get(p);
+        if (run === undefined || run.stopRequested || ++run.asks <= readsAbortAfter) continue;
+        run.stopRequested = true;
+        rowAtStop[p] = count('SELECT COUNT(*) AS n FROM triggers WHERE id = ?', p);
+        stops.push(p);
+        stopped.push(p);
+      }
+      return stopped;
+    },
+    isPlanRunning(planId) {
+      const run = runs.get(planId);
+      if (run === undefined) return false;
+      if (!run.stopRequested) return true;
+      runs.delete(planId);
+      const left = restarts.get(planId) ?? 0;
+      if (left === 0) return false;
+      restarts.set(planId, left - 1);
+      runs.set(planId, { asks: 0, stopRequested: false });
+      return true;
+    },
+  };
 }
 
 /** A chat contained for `connectionId`, with one run. */
@@ -270,6 +312,61 @@ describe('the mails a contained chat\'s runs queued', () => {
     const shown = store.get(late);
     expect(shown).not.toBeNull();
     expect(store.decide(late, { action: 'approve', checksum: shown!.checksum }, 'owner')).toEqual({ ok: false, reason: 'plan_erased' });
+  });
+
+  it('stops the running runs of the plans it records before the sinks delete, and no run of another plan', async () => {
+    containedChat('t-x', X);
+    freeChat('t-free');
+    plan('plan-x', ['t-x']);
+    workflow('wf-x', ['t-x']);
+    plan('plan-free-runs-wf', ['t-free'], 'wf-x');
+    plan('plan-free', ['t-free']);
+    const runs = planRunsInFlight(['plan-x', 'plan-free-runs-wf', 'plan-free']);
+    const id = await erase(erasure(runs));
+    expect(state(id)).toBe('done');
+    expect([...new Set(runs.asked)].sort()).toEqual(['plan-free-runs-wf', 'plan-x']);
+    // Asked while the plan's row was still there: the stop came before the sinks deleted it.
+    expect(runs.rowAtStop).toEqual({ 'plan-free-runs-wf': 1, 'plan-x': 1 });
+    expect(runs.isPlanRunning('plan-x')).toBe(false);
+    expect(runs.isPlanRunning('plan-free-runs-wf')).toBe(false);
+    expect(runs.isPlanRunning('plan-free')).toBe(true);
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
+  });
+
+  it('asks a run that reads no abort yet again on the next poll, until it stops', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const runs = planRunsInFlight(['plan-x'], 2);
+    const id = await erase(erasure(runs, 5_000));
+    expect(state(id)).toBe('done');
+    expect(runs.asked).toEqual(['plan-x', 'plan-x', 'plan-x']);
+    expect(runs.stops).toEqual(['plan-x']);
+    expect(runs.rowAtStop).toEqual({ 'plan-x': 1 });
+    expect(runs.isPlanRunning('plan-x')).toBe(false);
+  });
+
+  it('stops a run of the plan that started after its first run stopped, too', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const runs = planRunsInFlight(['plan-x'], 0, 1);
+    const id = await erase(erasure(runs, 5_000));
+    expect(state(id)).toBe('done');
+    expect(runs.stops).toEqual(['plan-x', 'plan-x']);
+    expect(runs.rowAtStop).toEqual({ 'plan-x': 1 });
+    expect(runs.isPlanRunning('plan-x')).toBe(false);
+    expect(stderr.mock.calls.map((c) => String(c[0])).join('')).not.toContain('still going after the wait');
+  });
+
+  it('a run still going when the wait runs out is said on stderr, and the sinks delete all the same', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const runs = planRunsInFlight(['plan-x'], Number.MAX_SAFE_INTEGER);
+    const id = await erase(erasure(runs));
+    expect(state(id)).toBe('done');
+    expect(runs.isPlanRunning('plan-x')).toBe(true);
+    expect(runs.rowAtStop).toEqual({});
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
+    expect(stderr.mock.calls.map((c) => String(c[0])).join('')).toContain('1 run(s) of a recorded plan still going after the wait');
   });
 
   it('a mail of a recorded plan the owner approved before is not claimed while the erasure waits', async () => {

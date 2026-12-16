@@ -94,6 +94,14 @@ const translations: Record<string, Record<Locale, string>> = {
 	'contained.run_chat_unknown': { de: 'Diesen Lauf kannst du nicht live verfolgen. Gehört er zu einem deiner Chats, öffne diesen Chat in der Chatliste.', en: 'You cannot follow this run live. If it belongs to a chat of yours, open that chat from the chat list.' },
 	'contained.bar': { de: 'Nur lesen: dieser Chat hat Shop-Daten gelesen.', en: 'Read-only: this chat read store data.' },
 	'contained.origin_line': { de: 'Aus einem Chat, der den Store nur liest. Änderungen am Store plant lynox hier als Massenlauf: Du siehst zuerst eine Vorschau, dann gibst du frei.', en: 'From a chat that only reads the store. Here lynox plans changes to the store as a bulk run: you see a preview first, then you approve.' },
+	// The chip lynox adds under the chat model's lock on bulk runs (U-728 N9): it asks, since
+	// lynox cannot switch the model itself.
+	'follow_up.bulk_model_switch_label': { de: 'Chat-Modell für Massenläufe', en: 'Chat model for bulk runs' },
+	'follow_up.bulk_model_switch_task': { de: 'Wie wechsle ich das Chat-Modell, damit lynox Massenläufe planen kann?', en: 'How do I switch the chat model so lynox can plan bulk runs?' },
+	// Only while bulk runs are on and the chat model may not plan one (U-728 N7). {path} is
+	// Settings → Configuration → Main chat model, built from those pages' own labels.
+	'contained.plan_lock_line': { de: 'Massenläufe plant lynox mit Mistral als Chat-Modell nicht. Wähle dafür unter {path} einen anderen Anbieter.', en: 'lynox does not plan bulk runs with Mistral as the chat model. To plan one, pick another provider under {path}.' },
+	'contained.origin_line_locked': { de: 'Aus einem Chat, der den Store nur liest. Massenläufe plant lynox mit Mistral als Chat-Modell nicht. Wähle dafür unter {path} einen anderen Anbieter.', en: 'From a chat that only reads the store. lynox does not plan bulk runs with Mistral as the chat model. To plan one, pick another provider under {path}.' },
 	'contained.origin_line_off': { de: 'Aus einem Chat, der den Store nur liest. Massenläufe auf Shopify sind auf dieser Instanz nicht freigeschaltet.', en: 'From a chat that only reads the store. Bulk runs on Shopify are not enabled on this instance.' },
 	'contained.way_support': { de: 'Soll lynox in Shopify-Shops schreiben, schreib an support@lynox.ai.', en: 'If lynox should write to Shopify stores, write to support@lynox.ai.' },
 	'contained.way_flag': { de: 'Das Lesen von Shopify-Shops in Massenläufen schaltest du in der Konfiguration deiner Instanz frei (LYNOX_FEATURE_SHOPIFY_BULK_READ).', en: 'You enable reading Shopify stores in bulk runs in your instance\'s configuration (LYNOX_FEATURE_SHOPIFY_BULK_READ).' },
@@ -103,6 +111,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'contained.origin_line_draft': { de: 'Bis dahin kann lynox dir neue Texte hier vorbereiten; in Shopify überträgst du sie selbst.', en: 'Until then, lynox can draft new texts for you here; you copy them into Shopify yourself.' },
 	'contained.placeholder': { de: 'Schreib, was lynox im Shop ändern soll, zum Beispiel: Verbessere die Produktbeschreibungen, die kürzer als drei Sätze sind.', en: 'Write what lynox should change in your store, for example: Improve the product descriptions shorter than three sentences.' },
 	'contained.plan_new_chat_note': { de: 'In den neuen Chat kommt nur mit, was du geschrieben hast. Brauchst du einen Text von lynox, kopiere ihn vorher.', en: 'Only what you wrote goes to the new chat. If you need a text from lynox, copy it first.' },
+	'contained.runs.title': { de: 'Von hier aus geplante Massenläufe', en: 'Bulk runs planned from here' },
+	'contained.runs.sub': { de: 'Geplant in einem neuen Chat, der von diesem Chat aus geöffnet wurde.', en: 'Planned in a new chat opened from this one.' },
+	'contained.runs.show': { de: 'Details anzeigen', en: 'Show details' },
+	'contained.runs.hide': { de: 'Details ausblenden', en: 'Hide details' },
+	'contained.runs.load_error': { de: 'Die von hier aus geplanten Massenläufe lassen sich gerade nicht laden. Versuch es später noch einmal.', en: 'The bulk runs planned from here cannot be loaded right now. Try again later.' },
 	'contained.new_chat_input_note': { de: 'Im Eingabefeld stehen deine Nachrichten aus dem vorigen Chat, nicht die Antworten von lynox.', en: "The input holds your messages from the previous chat, not lynox's answers." },
 	'contained.way_back_note': { de: 'Aus einem Chat, der deinen Shop nur liest. Was lynox hier für dich merkt, können danach alle Chats in diesem lynox lesen, auch der Shop-Chat.', en: 'From a chat that only reads your store. Every chat in this lynox can read afterwards what lynox remembers for you here, including the shop chat.' },
 	'contained.way_back_remember': { de: 'Ergebnisse für den Shop-Chat merken', en: 'Remember the results for the shop chat' },
@@ -727,6 +740,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.approve.write_one': { de: 'Ein Ziel schreiben', en: 'Write one target' },
 	'bulk.approve.write_only': { de: 'Das Ziel schreiben', en: 'Write the target' },
 	'bulk.approve.approve': { de: 'Freigeben', en: 'Approve' },
+	'bulk.shop_data.public': { de: 'Was du freigibst, steht danach öffentlich in deinem Shop.', en: 'What you approve is then public in your store.' },
+	'bulk.shop_data.check': { de: 'Die neuen Werte beruhen auf Daten, die aus deinem Shop gelesen wurden. Sie können darum Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.', en: 'The new values are based on data read from your store, so they can contain text from orders or from customers. Check each value before you approve.' },
+	'bulk.shop_data.check_planner': { de: 'Der Lauf wurde in einem Chat geplant, der aus einem Chat mit Shop-Daten geöffnet wurde. Was in diesen Chat kopiert wurde, kann Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.', en: 'This run was planned in a chat opened from a chat that read store data. What was copied into it can contain text from orders or from customers. Check each value before you approve.' },
+	'bulk.shop_data.disconnect': { de: 'Trennst du die Verbindung zum Shop, bleiben veröffentlichte Werte dort stehen.', en: 'If you disconnect the store, published values stay there.' },
 	// One sentence for every run, without a list of fields: a run may write descriptions too (U-101).
 	'bulk.approve.shopify_visible': { de: 'Bei veröffentlichten Produkten ist alles, was dieser Lauf schreibt, sofort live in deinem Shop.', en: 'For published products, everything this run writes is live in your shop right away.' },
 	// U-301: over whose connection a Shopify run writes, where a mandate set it up; above the approve button.

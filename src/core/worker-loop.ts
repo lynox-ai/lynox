@@ -1539,6 +1539,28 @@ export class WorkerLoop {
     return stopped;
   }
 
+  /**
+   * Stop the running task of each plan in `planIds`: a store connection's erasure recorded them
+   * (`erased-plans.ts`), and their runs have chats of their own, which its stop of the store's
+   * chats does not reach. Through {@link stopTask}; a run whose stop was requested already is
+   * not asked again, a later run of the same plan is. Returns the ids a stop was requested for
+   * now; a task in a phase that reads no abort is left for the caller to ask again.
+   */
+  stopPlanRuns(planIds: readonly string[]): string[] {
+    const stopped: string[] = [];
+    for (const taskId of planIds) {
+      const active = this.activeTasks.get(taskId);
+      if (active === undefined || active.stopRequested === true) continue;
+      if (this.stopTask(taskId).kind === 'requested') stopped.push(taskId);
+    }
+    return stopped;
+  }
+
+  /** Whether a run of the plan `planId` is in flight in this process. */
+  isPlanRunning(planId: string): boolean {
+    return this.activeTasks.has(planId);
+  }
+
   stop(): void {
     if (this.timer) {
       clearInterval(this.timer);

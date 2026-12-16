@@ -77,6 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
+import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -90,7 +91,7 @@ import { endpointNeedsCredential, getCatalogEntryByKey, resolveCatalogKey, provi
 import type { LLMProvider } from '../types/models.js';
 import { contractIsReadable } from '../tools/permission-guard.js';
 import { SessionStore } from '../core/session-store.js';
-import { sessionInitialTier, type Session } from '../core/session.js';
+import { chatBulkPlanLocked, sessionInitialTier, type Session } from '../core/session.js';
 import { FOLLOW_UP_TIMEOUT_MS, FOLLOW_UP_TOOL_NAME } from '../core/follow-up-fallback.js';
 import { RunAbortedError, TOOL_AUDIT_INPUT_MAX_CHARS } from '../core/agent.js';
 import { StreamIncompleteError } from '../core/stream-incomplete.js';
@@ -3818,6 +3819,29 @@ export class LynoxHTTPApi {
   }
 
   /**
+   * Records the shop chat a planner chat was opened from (`planner_origin`), only when all hold: the
+   * planner is a new chat of the person (no message yet), the named chat exists, it is contained as
+   * the containment store reads it (a store that cannot be read counts as contained, so the row is
+   * recorded and the notice shown rather than left out), and the person may read it
+   * (`_containedReadRefusal`). Otherwise nothing is recorded and the planner shows its runs nowhere
+   * else. Written once: a later id never moves it.
+   */
+  private _recordPlannerOrigin(principal: RequestPrincipal, plannerThreadId: string, originThreadId: string): boolean {
+    const engine = this.engine;
+    const db = engine?.getEngineDb() ?? null;
+    const threads = engine?.getThreadStore() ?? null;
+    const containment = engine?.getToolContext().containment ?? null;
+    if (!engine || db === null || threads === null || containment === null) return false;
+    if (plannerThreadId === originThreadId) return false;
+    const planner = threads.getThread(plannerThreadId);
+    if (!planner || threads.getMessageCount(plannerThreadId) !== 0 || !ownedBy(planner, principal)) return false;
+    if (!threads.getThread(originThreadId)) return false;
+    if (!containment.isContained({ threadId: originThreadId })) return false;
+    if (this._containedReadRefusal(principal, { thread: originThreadId }) !== null) return false;
+    try { return recordPlannerOrigin(db, plannerThreadId, originThreadId); } catch { return false; }
+  }
+
+  /**
    * Register 1112: whether `principal` may read the chat a `readsThread` route names. The text of a
    * contained chat (`threadIsContained`, which reads an unknown state as contained) goes to the
    * owner and to whoever started the chat (`ownedBy`; the owner owns every row). A chat whose row
@@ -6177,6 +6201,9 @@ export class LynoxHTTPApi {
           // An approval draft that does not load is said to be missing, never passed over in silence.
           const loaded = preamble ?? (ref.kind === 'approval' ? APPROVAL_DRAFT_UNAVAILABLE : null);
           if (loaded) contextPreamble = closeLoadedContext(loaded);
+          // A planner opened from a shop chat: the server records that chat, after its own checks,
+          // so the runs planned here are shown there. The id is not taken as it comes.
+          if (ref.kind === 'contained-origin') this._recordPlannerOrigin(this._principalOf(req), sessionId, ref.id);
         }
       }
       // Defense-in-depth: the client sanitises chat-over-bespoke framings, but
@@ -6305,6 +6332,10 @@ export class LynoxHTTPApi {
       // Build multimodal content if files are attached
       const files = Array.isArray(b?.['files']) ? b['files'] as { name: string; type: string; data: string }[] : [];
       let task: string | unknown[];
+      // Fills the text-upload slots of `task` (see `pendingText`). Run only after the refusal
+      // checks below: it may write into the files area, and a refused message must leave
+      // nothing there.
+      let resolveTextUploads: (() => void) | null = null;
       if (files.length > 0) {
         const content: unknown[] = [];
         // 5 MB base64-payload cap (not decoded bytes), applied to every provider
@@ -6315,9 +6346,16 @@ export class LynoxHTTPApi {
         const MAX_IMAGE_B64_BYTES = CHAT_IMAGE_B64_MAX;
         const MAX_FILE_B64_BYTES = CHAT_FILE_B64_MAX;
         const MAX_TEXT_FILE_DECODED_CHARS = 200_000;
-        // Above this the upload becomes a real file in the tenant's file area
-        // instead of message content.
+        // Above this the text uploads of a message become real files in the tenant's file
+        // area instead of message content: one upload past it alone, or, for a message of at
+        // most BUDGET_AREA_MAX_UPLOADS text uploads, all of them when together they pass it
+        // (see `pendingText`).
         const INLINE_FILE_MAX_CHARS = 20_000;
+        // The shared budget applies only to a message with at most this many text uploads,
+        // counting all of them, also those past the threshold on their own. With more, each
+        // upload is decided alone as before, so a message of many tiny files cannot turn into
+        // as many writes; an upload past the threshold on its own still goes.
+        const BUDGET_AREA_MAX_UPLOADS = 10;
         const INLINE_FILE_PREVIEW_CHARS = 2_000;
         // A capped upload says so in its FIRST line. The cap's own marker sits at the end of
         // the text, and an agent that works from the preview, or reads a file only as far as
@@ -6331,6 +6369,19 @@ export class LynoxHTTPApi {
         // resize path produces. Anything else here is either client tampering
         // or an unsupported format that we should reject before forwarding.
         const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+        // Whether a text upload rides inline or lands in the files area is decided AFTER the
+        // loop, once the message is accepted, over all text uploads of the message together.
+        // Decided per file, two lists of ~15k chars each both rode inline (~30k in the message), and to compare them with a
+        // tool the model had to retype both into tool inputs. A retyped copy dropped a line,
+        // and the answer reported a present article as removed. Each text upload leaves a slot
+        // here; the loop pushes a placeholder at that position, so the block order is kept.
+        type PendingTextUpload = {
+          slot: number;
+          chars: number;
+          inline: () => { type: 'text'; text: string };
+          toArea: (why: string) => { type: 'text'; text: string } | null;
+        };
+        const pendingText: PendingTextUpload[] = [];
         for (const file of files) {
           if (typeof file.data !== 'string') {
             errorResponse(res, 400, `Invalid file: ${typeof file.name === 'string' ? file.name : 'unknown'}`); return;
@@ -6388,13 +6439,10 @@ export class LynoxHTTPApi {
                 // get — before it is framed to the model AND persisted+recalled.
                 const safeBody = stripUntrustedSeparators(extracted.text);
                 // Same file-area rule as decoded text files below: an extracted
-                // document body past the inline threshold becomes a real file
+                // document body can become a real file, decided after the loop
                 // (the knowledge-layer ingest below still runs — recall is not
                 // affected by how the model receives the text).
                 const docCut = extracted.truncated ? cutNote(MAX_EXTRACTED_CHARS, extracted.omittedChars) : null;
-                const bigDoc = safeBody.length > INLINE_FILE_MAX_CHARS
-                  ? persistChatUploadRef(`${safeName}.txt`, safeBody)
-                  : null;
                 // WRAPPED, not merely sanitised. An uploaded document is third-party-authored
                 // — the person attached the file, they did not write what is inside it — so it
                 // is the same class of input as a fetched page or a received mail, both of
@@ -6402,15 +6450,23 @@ export class LynoxHTTPApi {
                 // one that was missing: the model sees an explicit content boundary, AND the
                 // turn counts as having handled untrusted content, so a `remember` on it routes
                 // to the review queue instead of landing active and pinnable.
-                content.push(bigDoc !== null
-                  ? { type: 'text', text: wrapUntrustedData(
-                      `[File: ${safeName}] — extracted text, ${String(docCut !== null ? MAX_EXTRACTED_CHARS : safeBody.length)} chars, too large to inline into the message. `
+                pendingText.push({
+                  slot: content.length,
+                  chars: safeBody.length,
+                  inline: () => ({ type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${docCut !== null ? ` — ${docCut}` : ''}\n${safeBody}`, 'file_upload') }),
+                  toArea: (why) => {
+                    const bigDoc = persistChatUploadRef(`${safeName}.txt`, safeBody);
+                    if (bigDoc === null) return null;
+                    return { type: 'text', text: wrapUntrustedData(
+                      `[File: ${safeName}] — extracted text, ${String(docCut !== null ? MAX_EXTRACTED_CHARS : safeBody.length)} chars, ${why}. `
                       + (docCut !== null ? `${docCut} The saved file holds only the included part, followed by a cut marker. ` : '')
                       + `Saved to the files area as \`${bigDoc.rel}\`. `
                       + `Work on it there: read_file('${bigDoc.abs}'), or bash/python on '${bigDoc.rel}' (the workspace cwd) — do NOT rewrite its content into a tool call or the reply.\n\n`
                       + `Preview (first ${String(INLINE_FILE_PREVIEW_CHARS)} chars):\n${safeBody.slice(0, INLINE_FILE_PREVIEW_CHARS)}`,
-                      'file_upload') }
-                  : { type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${docCut !== null ? ` — ${docCut}` : ''}\n${safeBody}`, 'file_upload') });
+                      'file_upload') };
+                  },
+                });
+                content.push(null);
                 // U1 persist+recall: store the document into the knowledge layer
                 // (best-effort, OFF the request path) so it survives the turn and
                 // is auto-recalled on later turns. Never awaited — embedding /
@@ -6495,34 +6551,52 @@ export class LynoxHTTPApi {
             // REAL FILE in the tenant's file area (served by /api/files/download,
             // readable by read_file/bash/python via the workspace cwd), and the message
             // carries the reference plus a short preview. The turn still counts as
-            // untrusted — the wrapper stays.
-            if (decoded.length > INLINE_FILE_MAX_CHARS) {
-              // Persist the FULL decoded text (pre-cap): the 200k decode cap
-              // limits what may ride INLINE — not what lands on disk (review).
-              const stored = persistChatUploadRef(safeName, decoded);
-              if (stored !== null) {
-                const preview = decoded.slice(0, INLINE_FILE_PREVIEW_CHARS);
-                // ABSOLUTE path in the instruction: read_file resolves relative
-                // paths against the process cwd, NOT the file area — the
-                // relative form failed 100% of first attempts in review.
-                content.push({ type: 'text', text: wrapUntrustedData(
-                  `[File: ${safeName}] — ${String(decoded.length)} chars, too large to inline into the message. `
-                  + `It has been saved to the files area as \`${stored.rel}\`. `
-                  + `Work on it there: read_file('${stored.abs}'), or use bash/python on '${stored.rel}' (the workspace cwd) — do NOT rewrite its content into a tool call or the reply.\n\n`
-                  + `Preview (first ${String(INLINE_FILE_PREVIEW_CHARS)} chars):\n${preview}`,
-                  'file_upload') });
-                continue;
-              }
-              // File-area write failed (no workspace writable? disk full?): fall
-              // through to the inline path below rather than lose the upload —
-              // the old behavior is the fallback, not the void.
-            }
+            // untrusted — the wrapper stays. Whether this upload goes there is decided
+            // after the loop (`pendingText`).
             const textCut = decoded.length > MAX_TEXT_FILE_DECODED_CHARS
               ? ` — ${cutNote(MAX_TEXT_FILE_DECODED_CHARS, decoded.length - MAX_TEXT_FILE_DECODED_CHARS)}`
               : '';
-            content.push({ type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${textCut}\n${text}`, 'file_upload') });
+            pendingText.push({
+              slot: content.length,
+              chars: decoded.length,
+              inline: () => ({ type: 'text', text: wrapUntrustedData(`[File: ${safeName}]${textCut}\n${text}`, 'file_upload') }),
+              toArea: (why) => {
+                // Persist the FULL decoded text (pre-cap): the 200k decode cap
+                // limits what may ride INLINE — not what lands on disk (review).
+                const stored = persistChatUploadRef(safeName, decoded);
+                if (stored === null) return null;
+                // ABSOLUTE path in the instruction: read_file resolves relative
+                // paths against the process cwd, NOT the file area — the
+                // relative form failed 100% of first attempts in review.
+                return { type: 'text', text: wrapUntrustedData(
+                  `[File: ${safeName}] — ${String(decoded.length)} chars, ${why}. `
+                  + `It has been saved to the files area as \`${stored.rel}\`. `
+                  + `Work on it there: read_file('${stored.abs}'), or use bash/python on '${stored.rel}' (the workspace cwd) — do NOT rewrite its content into a tool call or the reply.\n\n`
+                  + `Preview (first ${String(INLINE_FILE_PREVIEW_CHARS)} chars):\n${decoded.slice(0, INLINE_FILE_PREVIEW_CHARS)}`,
+                  'file_upload') };
+              },
+            });
+            content.push(null);
           }
         }
+        // One budget for all text uploads of the message. Past it, and with at most
+        // BUDGET_AREA_MAX_UPLOADS of them, every text upload goes to the files area, also one
+        // that would fit alone: tools then read each file from disk, and none has to be
+        // retyped into a tool input. A file-area write that fails falls
+        // back to inline for that upload rather than losing it — the old behavior is the
+        // fallback, not the void.
+        const textTotal = pendingText.reduce((sum, p) => sum + p.chars, 0);
+        const overBudget = textTotal > INLINE_FILE_MAX_CHARS && pendingText.length <= BUDGET_AREA_MAX_UPLOADS;
+        resolveTextUploads = () => {
+          for (const p of pendingText) {
+            const why = p.chars > INLINE_FILE_MAX_CHARS
+              ? 'too large to inline into the message'
+              : overBudget
+                ? `too large to inline together with the other uploads of this message (${String(textTotal)} chars in all)`
+                : null;
+            content[p.slot] = (why !== null ? p.toArea(why) : null) ?? p.inline();
+          }
+        };
         content.push({ type: 'text', text: composedTask });
         task = content;
       } else {
@@ -6549,6 +6623,9 @@ export class LynoxHTTPApi {
         errorResponse(res, 410, ERASED_DURING_REQUEST);
         return;
       }
+      // After the refusals, and with no await between them and here: a refused message
+      // writes nothing into the files area, and an erasure cannot end in between.
+      resolveTextUploads?.();
       // A document archived with this turn spends in the turn's run group: the archive is
       // started here, before the run, and its chunks can still be reporting after the run has
       // ended, so the group is chosen now and handed to the run. Only when there is something to
@@ -9435,6 +9512,11 @@ export class LynoxHTTPApi {
           // Whose session asks, as in `/api/approvals`: a mandate does not see the owner's switch,
           // so the line of a chat opened from a read-only one says the owner turns it on.
           viewer: approvalScopeOf(this._principalOf(req))?.viewer ?? 'none',
+          // Whether a new chat's model may not plan a bulk run, read as its session reads it
+          // (`session.ts › chatBulkPlanLocked`, a hybrid slot's endpoint included): a read-only chat's
+          // bar and the line of a chat opened from it then name the model switch. The new chat itself
+          // stays offered.
+          plan_locked: chatBulkPlanLocked(engine, sessionInitialTier(engine, undefined), null, null),
         };
       }
       // model-presets W4: the per-preset "Modell-Strategie" signal the settings
@@ -12177,6 +12259,15 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
+    // The runs a chat shows: those planned in a chat the server recorded as opened from it
+    // (`planner_origin`). Read as the chat is: a chat with shop data only by the owner and whoever
+    // started it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/bulk-runs', async (_req, res, params) => {
+      const ledger = bulkLedger(res);
+      if (!ledger) return;
+      jsonResponse(res, 200, { runs: ledger.listRunsShownIn(params['id']!, 50).map(withBinding) });
+    }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
+
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
@@ -12223,6 +12314,10 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         ...withBinding(status),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
+        // Whether the values can come from shop data: the approval then says they become public,
+        // may hold text from orders or customers, and stay after disconnecting the store.
+        valuesFromShopData: valuesFromShopData(engine.getToolContext().containment ?? null, ledger.plannedIn(params['id']!), params['id']!),
+        plannedFromShopChat: plannedFromShopChat(engine.getEngineDb() ?? null, ledger.plannedIn(params['id']!)),
         // The targets that add hidden characters the page marks but does not otherwise show: a
         // line wherever the run is approved or its probe confirmed.
         ...(() => {
