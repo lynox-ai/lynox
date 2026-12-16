@@ -757,6 +757,8 @@ export type ContainedTargetCause =
   | 'unknown_host'
   /** Its target is not `http:` at its one connection's host. */
   | 'target'
+  /** Its one connection is being erased: the erasure closes it in every container, so nothing is sent for it meanwhile. */
+  | 'erasing'
   /** Its record could not be read. */
   | 'unreadable';
 
@@ -781,8 +783,20 @@ export function runTargetLock(db: Database.Database, runId: string, targetSystem
   }
   if (connections.length === 0) return { kind: 'clean' };
   if (connections.length > 1) return { kind: 'refused', cause: 'connections' };
-  const host = connections[0]!.host;
+  const connection = connections[0]!;
+  const host = connection.host;
   if (notAStoreHost(host)) return { kind: 'refused', cause: 'unknown_host' };
+  // An open erasure has not closed the connection here yet. A host recorded for a run without
+  // proof (engine.db v103 writes nothing while the mark is open) must not hold it meanwhile, and a
+  // target outside the store funnel would not meet the erasure's own refusal.
+  try {
+    const erasing = db.prepare(
+      'SELECT 1 FROM containment_erasures WHERE kind = ? AND connection_id = ? AND released_at IS NULL LIMIT 1',
+    ).get(connection.kind, connection.connectionId) !== undefined;
+    if (erasing) return { kind: 'refused', cause: 'erasing' };
+  } catch {
+    return { kind: 'refused', cause: 'unreadable' };
+  }
   const target = targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
   if (target === null || normalizeHostForMatch(target) !== normalizeHostForMatch(host)) return { kind: 'refused', cause: 'target' };
   return { kind: 'held', host };

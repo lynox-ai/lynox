@@ -113,7 +113,10 @@ describe('the host record (v98)', () => {
       { container_kind: 'bulk_run', container_id: 'r-ws', connection_id: 'shop-x', host: '?', first_at: '2026-12-01 00:00:00' },
       { container_kind: 'thread', container_id: 't-old', connection_id: 'shop-x', host: '?', first_at: '2026-12-01 00:00:00' },
     ]);
-    // The migrated run writes to its store; the chat of before reads on and feeds no run.
+    // While the erasure is open, the lock holds the run back; once it is released, the migrated run
+    // writes to its store, and the chat of before reads on and feeds no run.
+    expect(runTargetLock(e.getDb(), 'r-http', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
+    e.getDb().prepare("UPDATE containment_erasures SET released_at = 'then' WHERE id = 'e1'").run();
     expect(runTargetLock(e.getDb(), 'r-http', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
     expect(runTargetLock(e.getDb(), 'r-ws', 'workspace')).toEqual({ kind: 'refused', cause: 'unknown_host' });
     e.close();
@@ -182,7 +185,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
     e.close();
   });
 
-  it('a run that read none of its targets yet gets the unknown host beside its own and is planned again', () => {
+  it('a run that read none of its targets yet gets the unknown host beside its own, and the lock refuses it', () => {
     const e = migrated((raw) => {
       run(raw, 'r-unread');
       backfilled(raw, 'r-unread', 'shop-x');
@@ -241,6 +244,8 @@ describe('a run keeps its store host only where it read or wrote its target thro
       raw.prepare("INSERT INTO contained VALUES ('bulk_run', 'r-erased', 'api', 'shop-w', '2026-12-01 00:00:00')").run();
       raw.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-w', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
       raw.prepare("INSERT INTO contained_store_host VALUES ('bulk_run', 'r-erased', 'api', 'shop-w', '!', '2026-12-01 00:00:00')").run();
+      // The erasure ended: the erased host stands alone, and nothing is put beside it.
+      raw.prepare("UPDATE containment_erasures SET released_at = 'then' WHERE id = 'e1'").run();
       run(raw, 'r-other');
       backfilled(raw, 'r-other', 'shop-y');
     });
@@ -258,7 +263,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
     again.close();
   });
 
-  it('a connection whose erasure is open gets nothing written, so the upgrade does not stop on its trigger; the erasure closes it', () => {
+  it('a connection whose erasure is open gets nothing written, so the upgrade does not stop on its trigger, and the lock refuses its run while the mark is open', () => {
     const e = migrated((raw) => {
       run(raw, 'r-other');
       backfilled(raw, 'r-other', 'shop-y');
@@ -269,6 +274,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
     });
     expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(103);
     expect(hostsIn(e, 'bulk_run', 'r-other')).toEqual([ACME]);
+    expect(runTargetLock(e.getDb(), 'r-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
     // Another connection in the same database is judged all the same.
     expect(hostsIn(e, 'bulk_run', 'r-beside')).toEqual(doubted);
     e.close();
@@ -508,6 +514,19 @@ describe('runTargetLock', () => {
     expect(runTargetLock(db(), 'r1', 'mail')).toEqual({ kind: 'refused', cause: 'target' });
   });
 
+  it('a run held at its store is refused while its connection\'s erasure is open, and held again once the mark is released; another connection\'s erasure does not touch it', () => {
+    chats.contain({ kind: 'bulk_run', id: 'r1' }, X, ACME);
+    const mark = (id: string, connectionId: string): void => {
+      db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES (?, 'api', ?, 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run(id, connectionId);
+    };
+    mark('e-other', 'shop-y');
+    expect(runTargetLock(db(), 'r1', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
+    mark('e1', 'shop-x');
+    expect(runTargetLock(db(), 'r1', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
+    db().prepare("UPDATE containment_erasures SET released_at = 'then' WHERE id = 'e1'").run();
+    expect(runTargetLock(db(), 'r1', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
+  });
+
   it('two connections, one connection at two hosts, the unknown host, a row without a host, or a record it cannot read: refused', () => {
     const run = (id: string, rows: [string, string | null][]): void => {
       for (const [conn, host] of rows) {
@@ -559,6 +578,21 @@ describe('the lock before anything is sent', () => {
     expect(err.mock.calls.map((c) => String(c[0])).join('')).toContain(`run ${id} may not write to its target`);
     expect(err.mock.calls.map((c) => String(c[0])).join('')).toContain('(cause: target)');
     expect(out.summary).not.toContain('cause');
+  });
+
+  it('a run whose one connection is being erased halts by that name before its writer is built', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const id = cleanRun();
+    approved(id);
+    chats.contain({ kind: 'bulk_run', id }, X, ACME);
+    db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+    // The erasure is asked before the target: the halt names it.
+    expect(runTargetLock(db(), id, 'workspace')).toEqual({ kind: 'refused', cause: 'erasing' });
+    let built = 0;
+    const out = await runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => { built++; return null; } });
+    expect(out.status).toBe('refused');
+    expect(built).toBe(0);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.connectionErasing);
   });
 
   it('a lock that cannot be read halts the same way', async () => {

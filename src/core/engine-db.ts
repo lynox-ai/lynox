@@ -2073,13 +2073,16 @@ const MIGRATIONS: string[] = [
   // contained by every connection its planning chat read, whatever its target: a chat that read one
   // store could so pass the target lock for another. A connection reached the target's store only if
   // the run read or wrote one of its targets through it (`read_connection_id`/`write_connection_id`,
-  // v43): then it pointed at that store, and its host is enough. Every other real host of a run gets
+  // v43): then it pointed at that store when the run used it, and its host stays. That proves nothing
+  // about where the planning chat read through it before; a connection pointed at another store in
+  // between cannot be told from this record and is left as it is. Every other real host of a run gets
   // the unknown host `?` beside it, so the connection counts twice and the target lock refuses the
   // run, and its undo, which copies its hosts: they halt and write nothing more (what they wrote
   // stays). Beside, not instead: a host row is written once and only the erasure removes one. A row
   // written since v98 is judged the same way, as the two cannot be told apart: a run not read yet is
   // planned again. Nothing is written for a connection being erased (the trigger of v99 would refuse
-  // it and stop the upgrade): its erasure closes it in every container with the erased host.
+  // it and stop the upgrade): the target lock refuses a run while its connection's erasure is open,
+  // and the erasure closes it in every container with the erased host.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (103);
    INSERT OR IGNORE INTO contained_store_host (container_kind, container_id, kind, connection_id, host, first_at)
      SELECT h.container_kind, h.container_id, h.kind, h.connection_id, '?', h.first_at
