@@ -576,7 +576,7 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
     // owner text
     connectionErasing: 'The store connection is being erased. This run cannot be approved.',
     // owner text
-    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. This run cannot be approved. To change the store, read the data from that one store in a new chat and plan the run there again.',
+    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. This run cannot be approved. Plan the run again in a new chat that reads data only from the store the run should write to.',
   },
   resume: {
     shopifySelfHosted: 'lynox reaches Shopify stores only on instances that lynox runs. This instance is self-hosted, so the run cannot go on here.',
@@ -588,7 +588,7 @@ export const BULK_STORE_REACH_REFUSALS: Readonly<Record<'approve' | 'resume', Re
     // owner text
     connectionErasing: 'The store connection is being erased.',
     // owner text
-    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. To change the store, read the data from that one store in a new chat and plan the run there again.',
+    containedTarget: 'This run comes from a chat that read data through a store connection. So it may write only to that store, through one connection. Its target or its connections do not allow that. Plan the run again in a new chat that reads data only from the store the run should write to.',
   },
 });
 /**
