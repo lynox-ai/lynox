@@ -18,17 +18,18 @@ import { parse } from 'yaml';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = join(ROOT, '.github/workflows/ci-images.yml');
 
-interface Step { name?: string; run?: string; env?: Record<string, string> }
+interface Step { name?: string; run?: string; uses?: string; env?: Record<string, string> }
 interface Job {
   permissions?: Record<string, string>;
   strategy: { matrix: { include: Array<{ name: string; source: string; tag: string; digest: string }> } };
   steps: Step[];
 }
-interface Workflow { on: Record<string, unknown>; permissions?: Record<string, string>; jobs: Record<string, Job> }
+interface Workflow { on: Record<string, Record<string, unknown> | null>; permissions?: Record<string, string>; jobs: Record<string, Job> }
 
 const wf = parse(readFileSync(WORKFLOW, 'utf8')) as Workflow;
 const job = wf.jobs['copy']!;
-const step = job.steps.find((s) => s.run !== undefined)!;
+const step = job.steps.find((s) => s.name === 'Copy by digest and check the copy');
+if (step?.run === undefined) throw new Error('ci-images.yml: no copy step with a run: block');
 
 const RAW = '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}';
 const RAW_DIGEST = `sha256:${createHash('sha256').update(RAW).digest('hex')}`;
@@ -90,8 +91,15 @@ beforeAll(() => { root = mkdtempSync(join(tmpdir(), 'ci-images-')); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
 describe('ci-images workflow: trigger and token', () => {
-  it('runs only when started by hand', () => {
+  it('runs only when started by hand, without inputs', () => {
     expect(Object.keys(wf.on)).toEqual(['workflow_dispatch']);
+    expect(wf.on['workflow_dispatch']?.['inputs']).toBeUndefined();
+  });
+
+  it('has one job with one step, and no action that would hold the write token', () => {
+    expect(Object.keys(wf.jobs)).toEqual(['copy']);
+    expect(job.steps).toHaveLength(1);
+    expect(job.steps[0]!.uses).toBeUndefined();
   });
 
   it('grants nothing at the top and only packages: write to the job', () => {
@@ -106,8 +114,18 @@ describe('ci-images workflow: trigger and token', () => {
   });
 
   it('feeds the token and every matrix value through env, never into run: directly', () => {
-    expect(step.run).not.toContain('${{');
-    expect(step.env?.['GHCR_TOKEN']).toBe('${{ secrets.GITHUB_TOKEN }}');
+    for (const s of Object.values(wf.jobs).flatMap((j) => j.steps)) {
+      if (s.run !== undefined) expect(s.run, s.name).not.toContain('${{');
+    }
+    expect(step.env).toEqual({
+      GHCR_TOKEN: '${{ secrets.GITHUB_TOKEN }}',
+      ACTOR: '${{ github.actor }}',
+      OWNER: '${{ github.repository_owner }}',
+      NAME: '${{ matrix.name }}',
+      SOURCE: '${{ matrix.source }}',
+      TAG: '${{ matrix.tag }}',
+      DIGEST: '${{ matrix.digest }}',
+    });
   });
 });
 
@@ -117,15 +135,18 @@ describe('ci-images workflow: the copy step', () => {
     const r = runStep(sk, {});
     expect(r.status, r.err).toBe(0);
     expect(copies(sk)).toHaveLength(1);
+    expect(copies(sk)[0]).toMatch(/^copy --all --preserve-digests /);
     expect(copies(sk)[0]).toContain(`docker://docker.io/vendor/thing@${RAW_DIGEST} docker://ghcr.io/lynox-ai/ci-thing:1.2.3`);
     expect(calls(sk)).toContain('inspect --raw docker://ghcr.io/lynox-ai/ci-thing:1.2.3');
   });
 
-  it('passes the token on stdin, never in argv', () => {
+  it('passes the token on stdin, never in argv or in the output', () => {
     const sk = stubSkopeo([], RAW);
-    expect(runStep(sk, {}).status).toBe(0);
+    const r = runStep(sk, {});
+    expect(r.status).toBe(0);
     expect(readFileSync(sk.stdin, 'utf8')).toBe(TOKEN);
     for (const c of calls(sk)) expect(c).not.toContain(TOKEN);
+    expect(r.out + r.err).not.toContain(TOKEN);
   });
 
   it('falls back to the mirror when Docker Hub refuses, still by digest', () => {
@@ -155,7 +176,8 @@ describe('ci-images workflow: the copy step', () => {
       const sk = stubSkopeo([], RAW);
       const r = runStep(sk, { DIGEST: bad });
       expect(r.status, bad).not.toBe(0);
-      expect(copies(sk), bad).toEqual([]);
+      expect(r.out + r.err, bad).toContain('digest is not sha256:<64 hex>');
+      expect(calls(sk), bad).toEqual([]);
     }
   });
 });
