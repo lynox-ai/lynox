@@ -440,6 +440,10 @@ vi.mock('../core/engine.js', () => ({
       getPipelineOriginChats: () => [],
       // No chat wrote a plan or a workflow here: a plan reads whole to its readers (`planChatUnreadable`).
       getContentChats: () => [],
+      // No workflow here ran from a chat or was made by one: the guarded runner notes the words of
+      // the workflow it runs before its first step (`runCarryingWorkflowWords`), and these give none.
+      getWorkflowOriginChats: () => [],
+      workflowMadeFromChat: () => undefined,
       getRecentRuns: mockHistoryGetRecentRuns,
       searchRuns: mockHistorySearchRuns,
       getRun: mockHistoryGetRun,

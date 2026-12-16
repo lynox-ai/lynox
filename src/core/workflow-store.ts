@@ -335,6 +335,13 @@ export class WorkflowStore {
     return workflowStampDigest(this.engine, planned).digest;
   }
 
+  /** Whether a chat made the workflow with exactly this id (`upsert`'s `madeFromChat`, `created_from_chat`);
+   *  undefined when there is no such row. */
+  madeFromChat(id: string): boolean | undefined {
+    const row = this.db.prepare('SELECT created_from_chat AS c FROM workflows WHERE id = ?').get(id) as { c: number | null } | undefined;
+    return row === undefined ? undefined : row.c === 1;
+  }
+
   /**
    * What the chats that wrote the workflow with exactly this id had read (`upsert`'s `takenIn`),
    * read as `storedUntrustedCause` reads a trigger's: 'none' without a mark or without the row.

@@ -521,7 +521,7 @@ import { tmpdir as tmpdirForWorkspace } from 'node:os';
 import { join as joinForWorkspace } from 'node:path';
 import { _resetVaultKeySource } from './vault-key-source.js';
 import { WORKER_NOTICES } from './worker-notices.js';
-import { runAsRunOfPlan, runReadChats } from './plan-run-context.js';
+import { runAsRunOfPlan, runReadChats, runReadMadeFromChat } from './plan-run-context.js';
 // === Helper ===
 
 async function createEngineAndSession(config: Record<string, unknown> = {}): Promise<{ engine: Engine; session: Session }> {
@@ -878,6 +878,8 @@ describe('Engine + Session (Orchestrator)', () => {
         getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-named' ? ['c-named'] : []),
         getWorkflowExact: (): undefined => undefined,
         getWorkflowOriginChats: (): string[] => [],
+        triggerMadeFromChat: (): boolean => false,
+        workflowMadeFromChat: (): undefined => undefined,
       };
       const overviewOf = (engine: Engine, history: unknown): void => {
         vi.spyOn(engine, 'getTaskBriefing').mockImplementation((_s, _r, note) => { note?.(named as never); return 'OVERVIEW'; });
@@ -897,6 +899,28 @@ describe('Engine + Session (Orchestrator)', () => {
         await runAsRunOfPlan('t-run', () => session.run('first'));
         await runAsRunOfPlan('t-later', () => session.run('second'));
         expect(seen).toEqual([['c-named'], []]);
+      });
+
+      it('notes a named plan a chat made as words a chat made, for the run it is delivered to; a plan no chat made notes none', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, { ...reads, triggerMadeFromChat: (id: string): boolean => id === 't-named' });
+        const made = engine.createSession();
+        const seen: boolean[] = [];
+        mockSend.mockImplementation(async () => { seen.push(runReadMadeFromChat()); return 'response'; });
+        await runAsRunOfPlan('t-run', () => made.run('first'));
+        overviewOf(engine, reads);
+        const owners = engine.createSession();
+        await runAsRunOfPlan('t-run', () => owners.run('first'));
+        expect(seen).toEqual([true, false]);
+      });
+
+      it('leaves the overview out of a plan run\'s turn when who made a plan it names cannot be read', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, { ...reads, triggerMadeFromChat: (): undefined => undefined });
+        const session = engine.createSession();
+        await runAsRunOfPlan('t-run', () => session.run('first'));
+        expect(briefingsOf(session).some((b) => typeof b === 'string' && b.includes('OVERVIEW'))).toBe(false);
+        expect(briefingsOf(session)).toContain('BASE');
       });
 
       it('leaves the overview out of a plan run\'s turn when the plans it names cannot be judged; outside a plan\'s run it is given', async () => {
