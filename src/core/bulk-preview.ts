@@ -140,13 +140,15 @@ export function wooProductSlugOf(key: string, value: unknown): string | undefine
 function planMarkupRefusal(
   after: unknown, before: unknown, list: BulkListRun | null, host: string, startDomains: readonly string[],
   holdsSecret: (text: string) => boolean, key: string,
+  /** On a translation target, the texts its fields translate, as its read answered them. */
+  sources?: Readonly<Record<string, string | null>>,
 ): { invalid: BulkInvalidReason; linkDomain?: string | undefined } | null {
   if (!isRecord(after)) return null;
   // With `new_link_domain` the refused link's domain goes with the reason (1010). The run was
   // scanned for credentials as planned, as text; the domain is checked again as the link check
   // read it, which decodes percent-escapes and folds case (`shownLinkDomain`).
   const listForm = list?.source.form ?? null;
-  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, runsShortcodes: runsShortcodesOf(listForm, key) });
+  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, runsShortcodes: runsShortcodesOf(listForm, key), sources });
   return refusal === null ? null : { invalid: refusal.reason, linkDomain: shownLinkDomain(refusal, holdsSecret) };
 }
 
@@ -437,9 +439,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       else if (field === undefined) ledger.recordRead(runId, seq, { invalid: 'before_not_object' });
       else {
         const after = { [field]: Object.hasOwn(target.after, field) ? target.after[field] : undefined };
-        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key);
+        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key, image.sources);
         if (markup !== null) ledger.recordRead(runId, seq, markup);
-        else ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated } }, carried(), after);
+        else ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after);
       }
       consecutive = 0;
       continue;

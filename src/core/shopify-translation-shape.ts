@@ -125,6 +125,10 @@ export type ShopifyTranslationReadAnswer =
     readonly kind: 'ok';
     /** The digest of the text translated, as a write of it must send it. */
     readonly digest: string;
+    /** The text translated, in the store's primary language, as this read answered it; `null` where
+     *  the store answers none as a string. The digest pins it: a text changed since is a text of
+     *  another digest. */
+    readonly source: string | null;
     /** The translation into the locale read, `null` where there is none. */
     readonly translation: string | null;
     /** Whether Shopify marks that translation as older than the text it translates. */
@@ -150,12 +154,13 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   if (sources.length === 0) return { kind: 'no_source' };
   const source = sources[0];
   if (sources.length > 1 || !isObject(source) || !isShopifyTranslationDigest(source['digest'])) return { kind: 'unreadable' };
+  const sourceText = typeof source['value'] === 'string' ? source['value'] : null;
   const found = translations.filter((t) => isObject(t) && t['key'] === key);
   if (found.length > 1) return { kind: 'unreadable' };
   const translation = found[0];
-  if (translation === undefined) return { kind: 'ok', digest: source['digest'], translation: null, outdated: false };
+  if (translation === undefined) return { kind: 'ok', digest: source['digest'], source: sourceText, translation: null, outdated: false };
   if (!isObject(translation) || translation['locale'] !== locale || typeof translation['value'] !== 'string' || typeof translation['outdated'] !== 'boolean') return { kind: 'unreadable' };
-  return { kind: 'ok', digest: source['digest'], translation: translation['value'], outdated: translation['outdated'] };
+  return { kind: 'ok', digest: source['digest'], source: sourceText, translation: translation['value'], outdated: translation['outdated'] };
 }
 
 /** How a store's locales, as {@link SHOPIFY_SHOP_LOCALES_DOCUMENT} answers them, stand to a locale a run writes. */

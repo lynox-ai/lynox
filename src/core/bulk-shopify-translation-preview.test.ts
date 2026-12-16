@@ -32,6 +32,10 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { listReadContract, SHOPIFY_TRANSLATION_LIST_FORM, type BulkListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
+import { contextFieldsOfListForm, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { runBulkJudge } from './bulk-judge.js';
+import type { callForStructuredJson } from './llm-helper.js';
+import type Anthropic from '@anthropic-ai/sdk';
 import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -61,7 +65,8 @@ function fill(): void {
     content: { title: { value: 'Huile d’olive', digest: digest('a') }, meta_title: { value: 'Olivenöl', digest: digest('b') } },
     translations: { fr: { title: { value: 'Ancien titre', outdated: true } } },
   });
-  s.products.set(20, { content: { title: { value: 'Seife', digest: digest('c') } }, translations: {} });
+  // A German text the planned translations stand to in length (`translationRefusal` checks each against it).
+  s.products.set(20, { content: { title: { value: 'Olivenseife', digest: digest('c') } }, translations: {} });
   s.locales = [{ locale: 'de', primary: true, published: true }, { locale: 'fr', primary: false, published: true }, { locale: 'it', primary: false, published: false }];
 }
 
@@ -198,10 +203,21 @@ describe('a translation run\'s preview', () => {
     expect(status).toBe('done');
     // A text without a translation is a field at null: writing one changes it (`update`).
     expect(decoded(id)).toEqual([
-      { key: `${product(10)}#fr/meta_title`, change: 'update', error: null, before: { absent: false, value: { tr_meta_title: null }, digests: { tr_meta_title: digest('b') }, outdated: { tr_meta_title: false } } },
-      { key: `${product(10)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: 'Ancien titre' }, digests: { tr_title: digest('a') }, outdated: { tr_title: true } } },
+      { key: `${product(10)}#fr/meta_title`, change: 'update', error: null, before: { absent: false, value: { tr_meta_title: null }, digests: { tr_meta_title: digest('b') }, outdated: { tr_meta_title: false }, sources: { tr_meta_title: 'Olivenöl' } } },
+      { key: `${product(10)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: 'Ancien titre' }, digests: { tr_title: digest('a') }, outdated: { tr_title: true }, sources: { tr_title: 'Huile d’olive' } } },
       { key: `${product(20)}#fr/meta_title`, change: 'invalid', error: 'field_missing', before: null },
-      { key: `${product(20)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: null }, digests: { tr_title: digest('c') }, outdated: { tr_title: false } } },
+      { key: `${product(20)}#fr/title`, change: 'update', error: null, before: { absent: false, value: { tr_title: null }, digests: { tr_title: digest('c') }, outdated: { tr_title: false }, sources: { tr_title: 'Olivenseife' } } },
+    ]);
+  });
+
+  it('leaves out a translation that states what the German text it read does not, and only that one', async () => {
+    fill();
+    s.products.get(20)!.content['title'] = { value: 'Olivenseife 500 g', digest: digest('c') };
+    const { id } = await previewed({ tr_title: 'Savon 500 g' });
+    const rows = decoded(id).filter((r) => r.key.endsWith('/title'));
+    expect(rows.map((r) => [r.key, r.change, r.error])).toEqual([
+      [`${product(10)}#fr/title`, 'invalid', 'translation_new_number'],
+      [`${product(20)}#fr/title`, 'update', null],
     ]);
   });
 
@@ -298,8 +314,9 @@ describe('applying a translation run, and taking it back', () => {
   afterEach(() => { consent.versions.splice(0, consent.versions.length); });
 
   /** Both products' titles written in French: the probe on the first, then the rest. */
-  async function written(): Promise<string> {
+  async function written(store: () => void = () => {}): Promise<string> {
     fill();
+    store();
     const { id } = await previewed({ tr_title: 'Titre' });
     expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
     expect((await apply(id)).status).not.toBe('refused');
@@ -338,6 +355,14 @@ describe('applying a translation run, and taking it back', () => {
       ['remove', { id: product(20), k: 'title', l: 'fr' }],
       ['register', { id: product(10), k: 'title', v: 'Ancien titre', l: 'fr', d: digest('a') }],
     ]);
+  });
+
+  it('puts back a translation the text it translates does not vouch for: an undo restores what the store held, unchecked', async () => {
+    // The French title before the run states a year the German text does not: a run would never write it.
+    const undo = plannedUndo(await written(() => { s.products.get(10)!.translations['fr']!['title'] = { value: 'Ancien titre 2019', outdated: true }; }));
+    await apply(undo, 'bulk_undo');
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 2, failed: 0 });
+    expect(french(10)).toEqual({ title: 'Ancien titre 2019' });
   });
 
   it('removes no translation that someone changed since the run wrote it: a conflict, the change kept', async () => {
@@ -432,3 +457,47 @@ describe('applying a translation run, and taking it back', () => {
   });
 });
 
+describe('a judged translation run', () => {
+  const rule = normalizeJudgeRule(
+    { rule: 'Translate the title into French.', schema: { tr_title: { type: 'string', maxLength: 255 } } },
+    { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM) },
+  );
+
+  /** Listed, read, and judged with a model that answers `title` for every target. */
+  async function judgedWith(title: string): Promise<string> {
+    fill();
+    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(rule), locale: 'fr' };
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: rule });
+    if (!out.ok) throw new Error(out.reason);
+    const id = out.status.id;
+    expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    const started = ledger.resumePreview(id, Date.now(), { judgeRuleHash: ledger.getJudgeRuleForOwner(id)!.hash, costCapUsd: 1 });
+    if (!started.ok) throw new Error(started.reason);
+    const call = (async () => ({ data: { keep: false, after: { tr_title: title } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' })) as unknown as typeof callForStructuredJson;
+    await runBulkJudge(id, {
+      ledger,
+      readTargets: () => runBulkPreview(id, deps()),
+      resolveModel: (tier) => ({ tier, modelId: 'claude-haiku-4-5', client: {} as Anthropic }),
+      gate: async () => ({ runId: 'gate', blockedReason: null }),
+      report: () => {},
+      bookSpend: () => undefined, settleSpend: () => {},
+      budgetAllows: () => true,
+      scanSecret: () => null,
+      maskVault: (t) => t,
+      call,
+    });
+    return id;
+  }
+  const titles = (id: string) => decoded(id).filter((r) => r.key.endsWith('/title')).map((r) => [r.key, r.change, r.error]);
+
+  it('takes a verdict that states nothing the text it translates does not', async () => {
+    const id = await judgedWith('Huile');
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'update', null]]);
+  });
+
+  it('leaves out a verdict that states a number the text it translates does not', async () => {
+    const id = await judgedWith('Huile 750 ml');
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'invalid', 'translation_new_number'], [`${product(20)}#fr/title`, 'invalid', 'translation_new_number']]);
+  });
+});
