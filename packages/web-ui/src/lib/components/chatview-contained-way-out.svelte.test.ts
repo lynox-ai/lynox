@@ -5,8 +5,8 @@ import { readable } from 'svelte/store';
 
 // The way out of a chat that only reads, as ChatView draws it: the line under the run that made
 // the chat read-only, the bar above the input while it stays so, the button under a refused store
-// write or bulk plan (keyed on the reason, not on the text), and the new chat it opens with the
-// user's words in the input, unsent.
+// write, bulk plan or call of another service (keyed on the reason, not on the text), and the new
+// chat it opens with the user's words in the input, unsent.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -153,13 +153,12 @@ describe('ChatView in a chat that only reads', () => {
 		expect(inHistory()).toHaveLength(1);
 	});
 
-	it('puts none under another refused call, or a refusal whose text alone says so', async () => {
+	it('puts the button under a refused call of another service or tool', async () => {
 		await laterRun(refused('contained_call'));
-		expect(inHistory(), 'only the line carries one').toHaveLength(1);
-		component && svelte.unmount(component);
-		component = undefined;
-		store.newChat();
-		target.replaceChildren();
+		expect(inHistory()).toHaveLength(2);
+	});
+
+	it('puts none under a refusal whose text alone says so', async () => {
 		await laterRun(refused());
 		expect(inHistory(), 'only the line carries one').toHaveLength(1);
 	});

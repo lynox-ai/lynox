@@ -1011,8 +1011,8 @@ export function containedCallAllowed(name: string, input: unknown): boolean {
  * Why a contained chat's call is refused: `contained_call` for a call outside
  * {@link CONTAINED_TOOLS} (or a request to a host that is not a store's), `contained_write` for a
  * write to a store, `contained_plan` for planning a bulk run. It travels with the refusal to the
- * chat's own view (`tool_result.contained`), which offers to plan the change in a new chat for the
- * last two, and keys on this, never on the text.
+ * chat's own view (`tool_result.contained`), which offers a new chat under each of them and keys
+ * on this, never on the text.
  */
 export type ContainedRefusalReason = 'contained_call' | 'contained_write' | 'contained_plan';
 
@@ -1099,9 +1099,10 @@ export const CONTAINED_CALL_REFUSAL =
 /**
  * The answer a contained chat gets for a request to another service, such as a keyword lookup
  * after the store was read. It names the way on (a new chat, through the button the chat's view
- * shows in its bar), and the user as the one who opens it. No place: over the API there is no
- * button. A wording that said the request "runs in a new chat" made a model promise to open
- * that chat itself (tests/online/contained-way-out-eval.test.ts, case d).
+ * shows in its bar and under this answer), and the user as the one who opens it. No place: after
+ * a reload it may stand only in the bar, and over the API there is none. A wording that said the
+ * request "runs in a new chat" made a model promise to open that chat itself
+ * (tests/online/contained-way-out-eval.test.ts, case d).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL =
   'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
@@ -1110,7 +1111,7 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL =
 /**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only
  * reads. It names the way (a new chat) and the button the chat's view shows for it, without a
- * place: after a reload the button stands only in the bar, and over the API there is none. The
+ * place: after a reload it may stand only in the bar, and over the API there is none. The
  * user is the one who opens it: in a passive wording a model offered to open or plan it itself.
  */
 const CONTAINED_WRITE_HEAD =
