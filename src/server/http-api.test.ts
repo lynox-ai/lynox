@@ -26092,6 +26092,91 @@ describe('mail custom-server defaults are the same on both routes', () => {
         expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
       });
 
+      // Two lists that each fit inline, but not together: a price-list comparison of two
+      // ~15k-char CSVs rode inline, the model retyped both into tool inputs to compare them,
+      // and a retyped copy lost a line it then reported as removed. The budget is the
+      // message's, not the file's.
+      describe('the inline budget counts all text uploads of a message together', () => {
+        const list = (rows: number, tag: string) => `nr;preis\n${Array.from({ length: rows }, (_, i) => `${tag}-${String(i)};1.00`).join('\n')}\n`;
+        async function runWith(files: Array<{ name: string; text: string }>) {
+          mockSessionRun.mockResolvedValueOnce('ok');
+          const res = await jsonFetch('/api/sessions/test/run', {
+            method: 'POST',
+            body: JSON.stringify({
+              task: 'compare the lists',
+              files: files.map(f => ({ name: f.name, type: 'text/csv', data: Buffer.from(f.text).toString('base64') })),
+            }),
+          });
+          expect(res.status).toBe(200);
+          return mockSessionRun.mock.calls.at(-1)?.[0] as Array<{ type: string; text?: string }>;
+        }
+
+        it('two uploads under the threshold each but over it together both land in the files area, in order', async () => {
+          const alt = list(1_100, 'A'); // ~12.5k chars
+          const neu = list(1_100, 'N');
+          expect(alt.length).toBeLessThan(20_000);
+          expect(alt.length + neu.length).toBeGreaterThan(20_000);
+          const taskArg = await runWith([{ name: 'alt.csv', text: alt }, { name: 'neu.csv', text: neu }]);
+          // Order kept: the two file blocks, then the person's message.
+          expect(taskArg.map(b => (b.text ?? '').match(/\[File: (\w+\.csv)\]/)?.[1] ?? (b.text?.includes('compare the lists') ? 'task' : '?'))).toEqual(['alt.csv', 'neu.csv', 'task']);
+          for (const [name, text] of [['alt.csv', alt], ['neu.csv', neu]] as const) {
+            const block = taskArg.find(b => b.text?.includes(`[File: ${name}]`))!;
+            expect(block.text).toContain(`too large to inline together with the other uploads of this message (${String(alt.length + neu.length)} chars in all)`);
+            expect(block.text).toMatch(new RegExp(`read_file\\('/[^']*/uploads/[^']+${name.replace('.', '\\.')}'\\)`));
+            // Reference and preview only, never the whole list.
+            expect(block.text).not.toContain(text.slice(-200));
+            expect(containsUntrustedMarker(block.text!)).toBe(true);
+            const written = readdirSync(join(tmpArea, 'uploads')).filter(f => f.endsWith(name));
+            expect(written).toHaveLength(1);
+            expect(readFileSync(join(tmpArea, 'uploads', written[0]!), 'utf-8')).toBe(text);
+          }
+        });
+
+        it('an extracted document counts toward the same budget as a text file', async () => {
+          mockSessionRun.mockResolvedValueOnce('ok');
+          const csvText = list(1_100, 'C');
+          const res = await jsonFetch('/api/sessions/test/run', {
+            method: 'POST',
+            body: JSON.stringify({
+              task: 'compare the lists',
+              files: [
+                { name: 'liste.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: buildDocx('D'.repeat(12_000)).toString('base64') },
+                { name: 'liste.csv', type: 'text/csv', data: Buffer.from(csvText).toString('base64') },
+              ],
+            }),
+          });
+          expect(res.status).toBe(200);
+          const taskArg = mockSessionRun.mock.calls.at(-1)?.[0] as Array<{ type: string; text?: string }>;
+          expect(taskArg.find(b => b.text?.includes('[File: liste.docx]'))!.text).toContain('too large to inline together with the other uploads of this message');
+          expect(taskArg.find(b => b.text?.includes('[File: liste.csv]'))!.text).toContain('too large to inline together with the other uploads of this message');
+          expect(readdirSync(join(tmpArea, 'uploads')).filter(f => f.endsWith('liste.docx.txt'))).toHaveLength(1);
+        });
+
+        it('two uploads under the threshold together still ride inline, whole', async () => {
+          const a = list(300, 'A');
+          const b = list(300, 'B');
+          expect(a.length + b.length).toBeLessThanOrEqual(20_000);
+          const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
+          for (const [name, text] of [['a.csv', a], ['b.csv', b]] as const) {
+            const block = taskArg.find(bl => bl.text?.includes(`[File: ${name}]`))!;
+            expect(block.text).toContain(text);
+            expect(block.text).not.toContain('files area');
+          }
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+
+        it('a file-area write that fails keeps each upload inline instead of losing it', async () => {
+          const asFile = join(tmpArea, 'not-a-dir');
+          writeFileSync(asFile, '');
+          setTenantWorkspace(asFile);
+          const alt = list(1_100, 'A');
+          const neu = list(1_100, 'N');
+          const taskArg = await runWith([{ name: 'alt.csv', text: alt }, { name: 'neu.csv', text: neu }]);
+          expect(taskArg.find(b => b.text?.includes('[File: alt.csv]'))!.text).toContain(alt);
+          expect(taskArg.find(b => b.text?.includes('[File: neu.csv]'))!.text).toContain(neu);
+        });
+      });
+
       // A capped upload names the cap in its HEADER line. The cap's own marker sits at the end
       // of the text, which an agent working from the preview never reaches.
       describe('a capped upload says so in its header line', () => {
