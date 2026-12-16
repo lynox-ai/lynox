@@ -34,7 +34,7 @@ vi.mock('./metered-request.js', async () => {
 import { Agent } from './agent.js';
 import { suggestFollowUpsTool } from '../tools/builtin/suggest-follow-ups.js';
 import { bulkPlanTool } from '../tools/builtin/bulk.js';
-import { BULK_LOCKED_SWITCH_CHIP, BULK_LOCKED_SWITCH_MARK, dropBulkLockedFollowUpInput, dropBulkLockedFollowUps, FOLLOW_UP_FALLBACK_BULK_LOCKED, FOLLOW_UP_MAX_SUGGESTIONS } from './follow-up-fallback.js';
+import { BULK_LOCKED_SWITCH_CHIP, BULK_LOCKED_SWITCH_MARK, dropBulkLockedFollowUpInput, dropBulkLockedFollowUps, FOLLOW_UP_FALLBACK_BULK_LOCKED, FOLLOW_UP_MAX_SUGGESTIONS, normalizeFollowUpSuggestions, withoutFollowUpMarks } from './follow-up-fallback.js';
 import type { StreamEvent } from '../types/index.js';
 
 const USAGE = { input_tokens: 700, output_tokens: 150, cache_creation_input_tokens: null, cache_read_input_tokens: null };
@@ -109,10 +109,28 @@ describe('dropBulkLockedFollowUps — which chips stand while the chat model may
     expect(dropBulkLockedFollowUps([chip('Weiter', 'Nutze die Shopify-API.')], LOCKED_ANSWER_DE, 'de')).toEqual([SWITCH_DE]);
   });
 
-  it('on a suggest_follow_ups input: the same row, other keys kept, non-chips left', () => {
-    expect(dropBulkLockedFollowUpInput({ suggestions: [...GENERAL, ...OFFER, ...SWITCH_WORDED], extra: 1 }, LOCKED_ANSWER_DE, 'de'))
+  it('on a suggest_follow_ups input: read as the recovery reads its chips, other keys kept', () => {
+    expect(dropBulkLockedFollowUpInput({ suggestions: [...GENERAL, OFFER[0], SWITCH_WORDED[1]], extra: 1 }, LOCKED_ANSWER_DE, 'de'))
       .toEqual({ suggestions: [...GENERAL, SWITCH_DE], extra: 1 });
+    // Items that are not chips are dropped before the cap, as the recovery drops them: the
+    // model's valid chip keeps its place.
+    const a = chip('Shop-Daten ansehen');
+    expect(dropBulkLockedFollowUpInput({ suggestions: [{}, {}, { label: 'x' }, a] }, LOCKED_ANSWER_DE, 'de'))
+      .toEqual({ suggestions: [a, SWITCH_DE] });
+    expect(dropBulkLockedFollowUpInput({ suggestions: [{}, {}, { label: 'x' }, a] }, LOCKED_ANSWER_DE, 'de'))
+      .toEqual({ suggestions: dropBulkLockedFollowUps(normalizeFollowUpSuggestions({ suggestions: [{}, {}, { label: 'x' }, a] }), LOCKED_ANSWER_DE, 'de') });
     expect(dropBulkLockedFollowUpInput(null, LOCKED_ANSWER_DE)).toBeNull();
+  });
+
+  it('a mark the model sets itself is removed: only lynox marks a chip', () => {
+    const marked = { label: 'Massen weg', task: 'x', fixed: BULK_LOCKED_SWITCH_MARK };
+    const plain = { label: 'Bericht ansehen', task: 'Zeige den Bericht.', fixed: BULK_LOCKED_SWITCH_MARK };
+    expect(withoutFollowUpMarks({ suggestions: [plain, 'not a chip'], extra: 1 }))
+      .toEqual({ suggestions: [{ label: plain.label, task: plain.task }, 'not a chip'], extra: 1 });
+    expect(withoutFollowUpMarks(null)).toBeNull();
+    // The engine's own chip is the only marked one in the locked row.
+    const row = dropBulkLockedFollowUpInput(withoutFollowUpMarks({ suggestions: [marked, plain] }), LOCKED_ANSWER_DE, 'de') as { suggestions: Array<Record<string, unknown>> };
+    expect(row.suggestions.filter((c) => 'fixed' in c)).toEqual([SWITCH_DE]);
   });
 });
 
@@ -143,10 +161,15 @@ describe('a locked agent\'s chips', () => {
     agent.writtenIn = 'de';
     const filter = inner._followUpInputFilter();
     expect(filter).toBeDefined();
-    const out = filter!('suggest_follow_ups', { suggestions: [...OFFER, ...PLANNED, ...SWITCH_WORDED, ...DETOURS, GENERAL[0]] }, []);
+    const out = filter!('suggest_follow_ups', { suggestions: [OFFER[0], { ...PLANNED[0], fixed: BULK_LOCKED_SWITCH_MARK }, SWITCH_WORDED[1], GENERAL[0]] }, []);
     expect(out).toEqual({ suggestions: [GENERAL[0], SWITCH_DE] });
-    // Not locked, bulk runs on: shown as the model wrote them.
-    expect(lockedAgent(false).inner._followUpInputFilter()).toBeUndefined();
+    // Not locked, bulk runs on: shown as the model wrote them, but a mark the model set goes.
+    const open = lockedAgent(false).inner._followUpInputFilter()!;
+    expect(open('suggest_follow_ups', { suggestions: [OFFER[0], { ...GENERAL[0], fixed: BULK_LOCKED_SWITCH_MARK }] }, []))
+      .toEqual({ suggestions: [OFFER[0], GENERAL[0]] });
+    // Another tool's input is not touched.
+    const other = { fixed: BULK_LOCKED_SWITCH_MARK };
+    expect(open('bulk_status', other, [])).toBe(other);
   });
 
   it('the recovery tells the helper about the lock, and shows the same row as the live filter for the same answer', async () => {

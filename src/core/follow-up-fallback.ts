@@ -286,21 +286,32 @@ export function dropBulkLockedFollowUps<T extends { label: string; task: string 
   return [...kept.slice(0, FOLLOW_UP_MAX_SUGGESTIONS - 1), bulkLockedSwitchChip(writtenIn)];
 }
 
-/** {@link dropBulkLockedFollowUps} on a `suggest_follow_ups` input, as {@link dropBulkOffFollowUpInput};
- *  the switch chip is added after the items it keeps. */
+/** {@link dropBulkLockedFollowUps} on a `suggest_follow_ups` input as the model wrote it: read as the
+ *  recovery reads its chips ({@link normalizeFollowUpSuggestions}), so live and recovery show the
+ *  same row for the same chips; the input's other keys are kept. */
 export function dropBulkLockedFollowUpInput(input: unknown, answer: string, writtenIn?: MessageLanguage | null | undefined): unknown {
+  if (typeof input !== 'object' || input === null) return input;
+  if (!Array.isArray((input as { suggestions?: unknown }).suggestions)) return input;
+  return { ...(input as Record<string, unknown>), suggestions: dropBulkLockedFollowUps(normalizeFollowUpSuggestions(input), answer, writtenIn) };
+}
+
+/**
+ * A `suggest_follow_ups` input as the model wrote it, without the mark of a chip lynox adds itself
+ * (`fixed`, {@link BULK_LOCKED_SWITCH_MARK}): the Web UI shows a marked chip in its own words, so
+ * only lynox may set it. Applied to every input the model writes, before any other filter.
+ */
+export function withoutFollowUpMarks(input: unknown): unknown {
   if (typeof input !== 'object' || input === null) return input;
   const raw = (input as { suggestions?: unknown }).suggestions;
   if (!Array.isArray(raw)) return input;
-  const answerNamesBulk = BULK_RUNS_NAMED.test(withoutInvisibleChars(answer));
-  const kept = raw.filter((item: unknown) => {
-    if (typeof item !== 'object' || item === null) return true;
-    const { label, task } = item as { label?: unknown; task?: unknown };
-    if (typeof label !== 'string' || typeof task !== 'string') return true;
-    return keptUnderLock(label, task, answerNamesBulk);
-  });
-  if (!answerNamesBulk) return { ...(input as Record<string, unknown>), suggestions: kept };
-  return { ...(input as Record<string, unknown>), suggestions: [...kept.slice(0, FOLLOW_UP_MAX_SUGGESTIONS - 1), bulkLockedSwitchChip(writtenIn)] };
+  return {
+    ...(input as Record<string, unknown>),
+    suggestions: raw.map((item: unknown) => {
+      if (typeof item !== 'object' || item === null || !('fixed' in item)) return item;
+      const { fixed: _fixed, ...rest } = item as Record<string, unknown>;
+      return rest;
+    }),
+  };
 }
 
 /**

@@ -94,12 +94,12 @@ const translations: Record<string, Record<Locale, string>> = {
 	'contained.run_chat_unknown': { de: 'Diesen Lauf kannst du nicht live verfolgen. Gehört er zu einem deiner Chats, öffne diesen Chat in der Chatliste.', en: 'You cannot follow this run live. If it belongs to a chat of yours, open that chat from the chat list.' },
 	'contained.bar': { de: 'Nur lesen: dieser Chat hat Shop-Daten gelesen.', en: 'Read-only: this chat read store data.' },
 	'contained.origin_line': { de: 'Aus einem Chat, der den Store nur liest. Änderungen am Store plant lynox hier als Massenlauf: Du siehst zuerst eine Vorschau, dann gibst du frei.', en: 'From a chat that only reads the store. Here lynox plans changes to the store as a bulk run: you see a preview first, then you approve.' },
-	// Only while bulk runs are on and the chat model may not plan one (U-728 N7). {path} is
-	// Settings → Configuration → Main chat model, built from those pages' own labels.
 	// The chip lynox adds under the chat model's lock on bulk runs (U-728 N9): it asks, since
 	// lynox cannot switch the model itself.
 	'follow_up.bulk_model_switch_label': { de: 'Chat-Modell für Massenläufe', en: 'Chat model for bulk runs' },
 	'follow_up.bulk_model_switch_task': { de: 'Wie wechsle ich das Chat-Modell, damit lynox Massenläufe planen kann?', en: 'How do I switch the chat model so lynox can plan bulk runs?' },
+	// Only while bulk runs are on and the chat model may not plan one (U-728 N7). {path} is
+	// Settings → Configuration → Main chat model, built from those pages' own labels.
 	'contained.plan_lock_line': { de: 'Massenläufe plant lynox mit Mistral als Chat-Modell nicht. Wähle dafür unter {path} einen anderen Anbieter.', en: 'lynox does not plan bulk runs with Mistral as the chat model. To plan one, pick another provider under {path}.' },
 	'contained.origin_line_locked': { de: 'Aus einem Chat, der den Store nur liest. Massenläufe plant lynox mit Mistral als Chat-Modell nicht. Wähle dafür unter {path} einen anderen Anbieter.', en: 'From a chat that only reads the store. lynox does not plan bulk runs with Mistral as the chat model. To plan one, pick another provider under {path}.' },
 	'contained.origin_line_off': { de: 'Aus einem Chat, der den Store nur liest. Massenläufe auf Shopify sind auf dieser Instanz nicht freigeschaltet.', en: 'From a chat that only reads the store. Bulk runs on Shopify are not enabled on this instance.' },

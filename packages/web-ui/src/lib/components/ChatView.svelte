@@ -93,7 +93,7 @@
 	import { isDiagnosticsEnabled } from '../stores/diagnostics.svelte.js';
 	import { footerChipSeparator, footerStatParts } from '../stores/chat-usage.js';
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
-	import { taskPreview, withFixedText } from '../stores/follow-ups.js';
+	import { shownFollowUps as chipsAsShown, taskPreview } from '../stores/follow-ups.js';
 	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
@@ -3404,7 +3404,7 @@
 			<!-- Follow-up suggestion chips -->
 			{#if !isStreaming && messages.length > 0}
 				{@const lastAssistant = messages[messages.length - 1]}
-				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId).map((fu) => withFixedText(fu, t)) : []}
+				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? chipsAsShown(followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId), t) : []}
 				{#if shownFollowUps.length > 0}
 					<!-- The chip shows what it will SEND, not only what it is called.
 					     Clicking runs `task` as a full agent turn with the whole tool
