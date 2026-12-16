@@ -56,6 +56,13 @@ describe('a translation checked against its source', () => {
 
   it('takes the source of the field itself, never of another one', () => {
     expect(reason({ tr_title: 'Huile 500 ml' }, { tr_title: 'Olivenöl', tr_meta_title: 'Olivenöl 500 ml' })).toBe('translation_new_number');
+    // The source of another field stands first: a value clean against it is still refused against its own.
+    expect(reason({ tr_title: 'Huile 500 ml' }, { tr_meta_title: 'Olivenöl 500 ml', tr_title: 'Olivenöl' })).toBe('translation_new_number');
+  });
+
+  it('refuses a field without a source of its own though another field has one', () => {
+    expect(reason({ tr_title: 'Huile' }, { tr_meta_title: 'Olivenöl' })).toBe('translation_no_source');
+    expect(reason({ tr_title: 'Huile' }, { tr_meta_title: 'Olivenöl', tr_title: null })).toBe('translation_no_source');
   });
 
   it('checks only a field whose value changes: one left as the store holds it writes nothing', () => {
