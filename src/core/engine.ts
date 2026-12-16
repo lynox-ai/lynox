@@ -160,6 +160,7 @@ import {
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
+import { KeywordCardStore, keywordCardsSink, type KeywordCardSettings } from './keyword-cards.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
@@ -3377,8 +3378,26 @@ export class Engine {
         stampedDir: () => stampedArtifactsDir(),
         historyDb: () => join(getLynoxDir(), 'history.db'),
       }));
+      // Keyword cards a shop chat proposed, stamped with its store connections.
+      this._containedSinks.register(keywordCardsSink);
     }
     return this._containedSinks;
+  }
+
+  private _keywordCards: KeywordCardStore | null = null;
+  /** The keyword card store over engine.db, or null when engine.db is unavailable. Built on first use. */
+  getKeywordCardStore(): KeywordCardStore | null {
+    if (this.engineDb === null) return null;
+    if (this._keywordCards === null) this._keywordCards = new KeywordCardStore(this.engineDb.getDb());
+    return this._keywordCards;
+  }
+
+  /**
+   * The owner's settings a keyword card's decision binds (endpoint, location, language). None yet:
+   * they come with the owner's keyword settings, and until then every decision is refused.
+   */
+  getKeywordCardSettings(): KeywordCardSettings | null {
+    return null;
   }
 
   /** See {@link durableStoreForRemoval}. */

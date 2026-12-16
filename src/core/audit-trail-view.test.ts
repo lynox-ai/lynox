@@ -457,6 +457,7 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
     ['GET /api/threads/:id', '/api/threads/{id}', 'thread'],
     ['GET /api/threads/:id/messages', '/api/threads/{id}/messages', 'thread'],
     ['GET /api/threads/:id/debug-export', '/api/threads/{id}/debug-export', 'thread'],
+    ['GET /api/threads/:id/keyword-cards', '/api/threads/{id}/keyword-cards', 'thread'],
     ['GET /api/inbox/items/:id', '/api/inbox/items/{id}', 'mail'],
     ['GET /api/inbox/items/:id/full', '/api/inbox/items/{id}/full', 'mail'],
     ['GET /api/inbox/items/:id/thread', '/api/inbox/items/{id}/thread', 'mail'],

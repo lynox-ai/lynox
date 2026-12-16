@@ -303,7 +303,9 @@ async function exportStore(
   const db = new Database(snap, { readonly: true });
   try {
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(r => r.name).filter(n => !isMigrationTemp(n));
-    let carry: (name: string) => { decision: ExportTable | null; fromStore?: true } | { why: string } | null;
+    // `fromStore`: named under store_connection_data; `rows` only once it carried a row (a table
+    // that holds such data in every row, but may hold none).
+    let carry: (name: string) => { decision: ExportTable | null; fromStore?: true | 'rows' } | { why: string } | null;
     /** A row of a carried table that is left out: the registry row of a damaged CRM table. */
     let leaveOut: (table: string, row: Record<string, unknown>) => boolean = () => false;
     if (store === 'datastore.db') {
@@ -341,7 +343,7 @@ async function exportStore(
       const list = EXPORT_TABLES[store as ExportedStore];
       carry = (name) => {
         const inc = list.include[name];
-        if (inc !== undefined) return { decision: inc };
+        if (inc !== undefined) return inc.fromStoreConnections === true ? { decision: inc, fromStore: 'rows' } : { decision: inc };
         const why = list.name[name];
         if (why !== undefined) return { why };
         return null;
@@ -369,6 +371,7 @@ async function exportStore(
         w.close();
       }
       await moveIntoTar(tar, file, partPath, mtime, dir);
+      if (c.fromStore === 'rows' && rows > 0) fromStore.push(name);
       tables.push({ table: name, file, rows, ...counts });
     }
   } finally {

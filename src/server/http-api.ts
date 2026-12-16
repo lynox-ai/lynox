@@ -78,6 +78,7 @@ import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
+import type { KeywordCard, KeywordCardRefusal } from '../core/keyword-cards.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -263,6 +264,34 @@ const readsThread = (thread: ThreadNamer): MandateStance => ({ kind: 'reads', th
 
 /** A mandate may not; `what` completes "Only the owner of this instance can …". */
 const ownerOnly = (what: string): MandateStance => ({ kind: 'owner-only', what });
+/** What a keyword card shows: never its stamp, its checksum or the run that used it. */
+function keywordCardView(card: KeywordCard): Record<string, unknown> {
+  return {
+    id: card.id,
+    state: card.state,
+    version: card.version,
+    accepted: card.accepted.map((t) => ({ input: t.input, term: t.catalogForm })),
+    notInCatalog: card.notInCatalog,
+    truncatedProducts: card.truncatedProducts,
+    nothingPublic: card.nothingPublic,
+    decided: card.decided,
+    createdAt: card.createdAt,
+    decidedAt: card.decidedAt,
+    consumedAt: card.consumedAt,
+  };
+}
+
+/** The answer to a refused decision on a keyword card: status and message. */
+const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [number, string]>> = {
+  not_found: [404, 'This keyword list is not there.'],
+  stale: [409, 'This keyword list has changed or was decided already. Reload it and decide again.'],
+  not_accepted: [400, 'Choose at least one term, and only terms the list shows as found in your catalog.'],
+  settings_missing: [409, 'Set the location and language for keyword searches first.'],
+  checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
+  owner_absent: [409, 'This keyword list can only be used while you are watching.'],
+  too_many: [400, 'This keyword list holds more terms than one list may.'],
+};
+
 /** Rows one page of the access trail reads at most. */
 const ACCESS_TRAIL_MAX_ROWS = 500;
 /**
@@ -8250,6 +8279,40 @@ export class LynoxHTTPApi {
       }
       jsonResponse(res, 200, { messages, activeRun, allowedTargets });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
+
+    // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read
+    // the chat (`readsThread`; a contained chat only by the owner and whoever started it). Only
+    // what the card shows goes out: never the stamp, the checksum or the run that used it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (_req, res, params) => {
+      const cards = engine.getKeywordCardStore();
+      if (!requireService(res, cards, 'Keyword cards')) return;
+      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map(keywordCardView) });
+    }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
+
+    // The owner decides a keyword card: which of its accepted terms go out, bound to the owner's
+    // keyword settings by a checksum. Owner only, like the approval of a bulk run; `version` is the
+    // card as the owner saw it, so a second click or a change in between is refused, not applied.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/threads/:id/keyword-cards/:cardId/decide', async (_req, res, params, body) => {
+      const cards = engine.getKeywordCardStore();
+      if (!requireService(res, cards, 'Keyword cards')) return;
+      const b = (body ?? {}) as Record<string, unknown>;
+      const version = b['version'];
+      const selected = b['selected'];
+      if (typeof version !== 'number' || !Number.isInteger(version) || !Array.isArray(selected) || !selected.every((s): s is string => typeof s === 'string')) {
+        errorResponse(res, 400, 'Send the card\'s "version" and the "selected" terms.', 'bad_request');
+        return;
+      }
+      const card = cards.get(params['cardId']!);
+      // A card of another chat answers as one that is not there.
+      if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings());
+      if (!out.ok) {
+        const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
+        errorResponse(res, status, message, out.refusal);
+        return;
+      }
+      jsonResponse(res, 200, { card: keywordCardView(out.card) });
+    }, ownerOnly('approve a keyword list')));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell
     // exportThreadJson) carries only the thread record + rendered messages;
