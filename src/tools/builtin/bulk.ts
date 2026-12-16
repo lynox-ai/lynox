@@ -23,7 +23,7 @@ import { shopifyPlanNames, shopifyPlanNamesNote } from './bulk-shopify-plan-name
 import { scanToolResult } from '../../core/output-guard.js';
 import { UNKNOWN_GRANT } from '../../core/conversation-grants.js';
 import { deriveTurnUntrusted } from '../../core/untrusted-signals.js';
-import { CONTAINED_TARGET_PLAN_REFUSAL, ContainedRunTargetError } from '../../core/containment.js';
+import { CONTAINED_TARGET_PLAN_REFUSAL, ContainedRunTargetError, chatIsContained, containerThreadOf } from '../../core/containment.js';
 
 /**
  * The model-facing half of a bulk run's dry run (PRD bulk-changes-reversible §3.2,
@@ -924,7 +924,7 @@ export const bulkStatusTool: ToolEntry<BulkStatusInput> = {
     input_schema: {
       type: 'object' as const,
       properties: {
-        run_id: { type: 'string', description: 'The bulk run id. Omit to list the most recent runs.' },
+        run_id: { type: 'string', description: 'The bulk run id. Omit to list the most recent runs; in a chat that read shop data, the runs planned from it.' },
       },
     },
   },
@@ -935,7 +935,11 @@ export const bulkStatusTool: ToolEntry<BulkStatusInput> = {
       const s = ledger.getStatus(input.run_id);
       return s ? formatStatus(s) : 'No bulk run with that id.';
     }
-    const runs = ledger.listRuns(10);
-    return runs.length === 0 ? 'No bulk runs recorded.' : runs.map(formatStatus).join('\n\n');
+    // A shop chat lists only the runs planned from it (a planner the server recorded as opened
+    // from this chat), not the newest runs of every chat.
+    const shopChat = chatIsContained(agent) ? containerThreadOf(agent) : undefined;
+    const runs = shopChat !== undefined ? ledger.listRunsShownIn(shopChat, 10) : ledger.listRuns(10);
+    if (runs.length === 0) return shopChat !== undefined ? 'No bulk runs were planned from this chat.' : 'No bulk runs recorded.';
+    return runs.map(formatStatus).join('\n\n');
   },
 };

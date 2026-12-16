@@ -151,6 +151,10 @@ export interface BulkRun {
 
 export interface BulkRunDetailData extends BulkRun {
 	checksum: string | null;
+	/** Whether the values can come from shop data (planned in a chat that read store data): the
+	 *  approval then says they become public, can hold text from orders or customers, and stay
+	 *  after disconnecting. Absent from an engine that does not send it. */
+	valuesFromShopData?: boolean;
 	/** Why the run may not go past one target, and where it stands towards a probe (the engine's
 	 *  `step`), read now; served at a halt for want of a probe and at a halt at the maximum, null
 	 *  where its probe holds. Absent from an engine that does not send it. `stuck`: with `step` null,

@@ -2437,6 +2437,12 @@ export class BulkLedger {
   }
 
   /** Counters and phase of one run. No target key, value or diff. */
+  /** The chat a run was planned in (`created_by`), or `null` when it names none or there is no such run. */
+  plannedIn(runId: string): string | null {
+    const row = this.engineDb.getDb().prepare('SELECT created_by FROM bulk_runs WHERE id = ?').get(runId) as { created_by: string | null } | undefined;
+    return row?.created_by ?? null;
+  }
+
   getStatus(runId: string, now: number = Date.now()): BulkRunStatus | null {
     this.freeDeadReads(runId);
     const row = this.engineDb.getDb().prepare('SELECT * FROM bulk_runs WHERE id = ?').get(runId) as RunRow | undefined;
@@ -2555,6 +2561,20 @@ export class BulkLedger {
     const rows = this.engineDb.getDb()
       .prepare('SELECT * FROM bulk_runs ORDER BY created_at DESC, rowid DESC LIMIT ?')
       .all(Math.max(1, Math.min(limit, 50))) as RunRow[];
+    return rows.map((r) => this.toStatus(r, now));
+  }
+
+  /**
+   * The runs a chat shows: those planned in a planner chat the server recorded as opened from it
+   * (`planner_origin`, written once after its checks), newest first, as counters. Never from an id
+   * the client or the model names: `created_by` is the planning chat bulk_plan ran in.
+   */
+  listRunsShownIn(chatThreadId: string, limit = 10, now: number = Date.now()): BulkRunStatus[] {
+    this.freeDeadReads();
+    const rows = this.engineDb.getDb()
+      .prepare(`SELECT r.* FROM bulk_runs r JOIN planner_origin p ON p.thread_id = r.created_by
+        WHERE p.origin_thread_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`)
+      .all(chatThreadId, Math.max(1, Math.min(limit, 50))) as RunRow[];
     return rows.map((r) => this.toStatus(r, now));
   }
 

@@ -2099,10 +2099,19 @@
 						<!-- Directly above the button: whose connection the write goes through, where a mandate set it up. -->
 						<p class="text-sm" data-bulk-connected-by>{tf('bulk.approve.connected_by', { provider: markHidden(run.connectedBy.provider), person: markHidden(run.connectedBy.by ?? t('takeover.connection_someone')) })}</p>
 					{/if}
+					{#if run.valuesFromShopData === true}
+						<!-- Directly above the button, wherever the run is approved: values that can come from shop data
+						     become public, can hold text from orders or customers, and stay after disconnecting. -->
+						<div id="bulk-approve-shop-data" class="text-sm rounded-[var(--radius-sm)] bg-warning/10 border border-warning/30 px-3 py-2 space-y-1" data-bulk-shop-data-notice>
+							<p>{t('bulk.shop_data.public')}</p>
+							<p>{t('bulk.shop_data.check')}</p>
+							<p>{t('bulk.shop_data.disconnect')}</p>
+						</div>
+					{/if}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btnPrimary} bind:this={approveButton}
 							disabled={busy || hopelessReason !== null || sampleOpen || (run.writeForm === 'unmeasured' && !unmeasuredOk)}
-							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
+							aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [run.valuesFromShopData === true ? 'bulk-approve-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}
 							onclick={() => approve(host !== null && !run!.probeConfirmed)}>
 							{host !== null && !run.probeConfirmed ? t(bulkWriting(run) === 1 ? 'bulk.approve.write_only' : 'bulk.approve.write_one') : t('bulk.approve.approve')}
 						</button>

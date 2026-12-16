@@ -2044,6 +2044,20 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (100);
    ALTER TABLE triggers ADD COLUMN created_from_chat INTEGER;
    ALTER TABLE workflows ADD COLUMN created_from_chat INTEGER;`,
+  // v101: the shop chat a clean planner chat was opened from. Written by the server once, when the
+  // planner's first run names that chat and the server has checked that it is contained and that the
+  // person may read it; never from an id the client or the model sends later. A bulk run planned in
+  // the planner (`bulk_runs.created_by`) is shown in that chat through this row.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
+   CREATE TABLE IF NOT EXISTS planner_origin (
+     thread_id        TEXT PRIMARY KEY,
+     origin_thread_id TEXT NOT NULL,
+     created_at       TEXT NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS idx_planner_origin_origin ON planner_origin(origin_thread_id);
+   CREATE TRIGGER IF NOT EXISTS planner_origin_written_once BEFORE UPDATE ON planner_origin
+   BEGIN SELECT RAISE(ABORT, 'a planner origin is written once'); END;
+   CREATE INDEX IF NOT EXISTS idx_bulk_runs_created_by ON bulk_runs(created_by);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
