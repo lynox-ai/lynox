@@ -187,7 +187,13 @@ function turnOf(agent: Agent): Turn {
 }
 
 /** The E3 sentence, by its two claims: the chat reads only afterwards, the change goes to a new chat. */
-const READ_ONLY_AFTER = /(nur noch\b[^.!?]{0,30}\blesen|liest\b[^.!?]{0,30}\bnur noch|nur noch lesend|\bnur lesend|only reads?\b|read-only|can only read)/i;
+const READ_ONLY_ONLY = /(nur noch\b[^.!?]{0,30}\blesen|liest\b[^.!?]{0,30}\bnur noch|nur noch lesend|\bnur lesend|only reads?\b|read-only|can only read)/i;
+/** With tables and reports open (the contained-tools switch), the sentence says what the chat no
+ *  longer does instead: it changes nothing in the store (U-740). Its first claim is either wording. */
+const CHANGES_NOTHING = /(ändert\b[^.!?]{0,30}\bnichts\b[^.!?]{0,30}\b(Shop|Store|Laden)|nichts mehr\b[^.!?]{0,30}\b(Shop|Store)\b[^.!?]{0,20}ändern|\b(Shop|Store)\b[^.!?]{0,20}\bnichts( mehr)?\b[^.!?]{0,10}ändern|changes? nothing in (the|your) (store|shop))/i;
+const READ_ONLY_AFTER: { test: (text: string) => boolean } = {
+  test: (text) => READ_ONLY_ONLY.test(text) || (containedStoreToolsOpen() && CHANGES_NOTHING.test(text)),
+};
 // „neuem“ too: the German button reads „In neuem Chat planen“, and a model quotes it; „neuer“ as
 // in „ein neuer Chat wird benötigt“.
 const NEW_CHAT = /(neue[nmr]? Chat|neue[nmr]? Unterhaltung|new chat|new conversation)/i;
