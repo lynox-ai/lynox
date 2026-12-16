@@ -8,6 +8,7 @@ import { KeywordSettingsStore } from '../../core/keyword-settings.js';
 import { DATAFORSEO_ENDPOINTS, DATAFORSEO_HOST, type DataForSeoEndpointId } from '../../core/dataforseo-endpoints.js';
 import type { Stamp } from '../../core/containment.js';
 import type { IAgent } from '../../types/index.js';
+import { CONTAINED_TOOLS, containedCallRefusal } from '../../core/containment.js';
 import { createKeywordLookupTool, KEYWORD_LOOKUP_TOOL } from './keyword-lookup.js';
 
 const SHOP: Stamp = [{ kind: 'api', connectionId: 'shop-1', host: 'acme.myshopify.com' }];
@@ -40,7 +41,7 @@ function decidedCard(forms: string[], endpoint: DataForSeoEndpointId = 'search_v
   return decided.card;
 }
 
-function agent(over: Partial<{ currentThreadId: string | undefined; currentRunId: string; ownerWatching: boolean }> = {}): IAgent {
+function agent(over: Partial<{ currentThreadId: string | undefined; currentRunId: string; ownerWatching: boolean; toolContext: object }> = {}): IAgent {
   return { currentThreadId: 't1', currentRunId: 'run-1', ownerWatching: true, toolContext: {}, ...over } as unknown as IAgent;
 }
 
@@ -84,6 +85,7 @@ describe('keyword_lookup', () => {
     expect(out).not.toContain(CANARY);
     expect(out).toContain('"term":"lampe rot","searchVolume":1300,"cpc":0.42,"competitionIndex":80');
     expect(out).toContain('"term":"aussenfilter","searchVolume":null');
+    expect(out).toContain('"ownDomainSet":false');
     expect(cards.get(card.id)!.state).toBe('consumed');
     expect(cards.get(card.id)!.consumedBy).toBe('run-1');
 
@@ -100,13 +102,36 @@ describe('keyword_lookup', () => {
     expect(cards.get(card.id)!.state).toBe('decided');
   });
 
-  it('refuses a run without the card’s chat (a spawned agent, a step, a task) and a card of another chat', async () => {
+  it('refuses a run without a chat of its own and a run in another chat', async () => {
     const card = decidedCard(['lampe']);
     const { entry, fetch } = tool(async () => svAnswer([]));
     expect(await entry.handler({ card_id: card.id }, agent({ currentThreadId: undefined }))).toMatch(/only from the chat it belongs to/);
     expect(await entry.handler({ card_id: card.id }, agent({ currentThreadId: 't2' }))).toBe('Error: this keyword list is not there.');
     expect(fetch).not.toHaveBeenCalled();
     expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
+  it('does not use the card when the instance\'s network settings do not admit the host', async () => {
+    const card = decidedCard(['lampe']);
+    const { entry, fetch, attach } = tool(async () => svAnswer([]));
+    for (const toolContext of [
+      { networkPolicy: 'deny-all', allowedHosts: undefined, allowedWildcards: [], enforceHttps: true },
+      { networkPolicy: 'allow-list', allowedHosts: new Set(['example.com']), allowedWildcards: [], enforceHttps: true },
+    ]) {
+      expect(await entry.handler({ card_id: card.id }, agent({ toolContext }))).toMatch(/network settings do not allow requests to api\.dataforseo\.com/);
+    }
+    expect(attach).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+    // The same card goes out once the host is admitted.
+    const allowed = { networkPolicy: 'allow-list', allowedHosts: new Set([DATAFORSEO_HOST]), allowedWildcards: [], enforceHttps: true };
+    expect(await entry.handler({ card_id: card.id }, agent({ toolContext: allowed }))).toContain('<untrusted_data');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not on the contained list yet: a chat that read through a store connection is refused the call', () => {
+    expect(CONTAINED_TOOLS.has(KEYWORD_LOOKUP_TOOL)).toBe(false);
+    expect(containedCallRefusal(KEYWORD_LOOKUP_TOOL, { card_id: 'x' })).not.toBeNull();
   });
 
   it('refuses a card the owner has not decided', async () => {
@@ -151,6 +176,7 @@ describe('keyword_lookup', () => {
     ] }] }] }));
     const out = await entry.handler({ card_id: card.id }, agent());
     expect(out).toContain('"serpPosition":3');
+    expect(out).toContain('"ownDomainSet":true');
     expect(out).not.toContain(CANARY);
     expect(out).not.toContain('acme.ch');
   });

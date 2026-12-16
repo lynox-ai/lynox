@@ -126,10 +126,17 @@ describe('maxDataForSeoTaskUsd', () => {
   it('prices a task at its task price plus the fixed number of billed items', () => {
     expect(maxDataForSeoTaskUsd('search_volume', ['kaffee'])).toBeCloseTo(0.09, 10);
     expect(maxDataForSeoTaskUsd('serp_organic', ['kaffee'])).toBeCloseTo(0.002, 10);
-    for (const id of ['related_keywords', 'keyword_suggestions', 'keyword_ideas'] as const) {
+    for (const id of ['related_keywords', 'keyword_ideas'] as const) {
       expect(maxDataForSeoTaskUsd(id, ['kaffee'])).toBeCloseTo(0.012 + 100 * 0.00012, 10);
       expect(DATAFORSEO_ENDPOINTS[id].fixed['limit']).toBe(100);
     }
+  });
+
+  it('asks keyword suggestions for the seed\'s own data and bounds the cost with the seed as one more billed item', () => {
+    expect(DATAFORSEO_ENDPOINTS.keyword_suggestions.fixed).toEqual({ limit: 100, include_seed_keyword: true });
+    const built = buildDataForSeoTask('keyword_suggestions', { terms: ['kaffee'], ...CH_DE });
+    expect(built.ok && built.body[0]['include_seed_keyword']).toBe(true);
+    expect(maxDataForSeoTaskUsd('keyword_suggestions', ['kaffee'])).toBeCloseTo(0.012 + 101 * 0.00012, 10);
   });
 
   it('prices a SERP term with any colon as an operator search, listed operator or not', () => {

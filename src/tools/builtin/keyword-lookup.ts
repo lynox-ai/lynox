@@ -54,6 +54,8 @@ const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   too_many: 'Error: this keyword list holds more terms than one list may.',
 };
 
+const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requests to api.dataforseo.com. The owner can allow it; the keyword list stays approved.';
+
 const NO_ACCESS = 'Error: no DataForSEO access is set up in the form this search needs. It needs an API profile on api.dataforseo.com with basic sign-in, the login and the password stored as two separate secrets; a profile holding one pre-encoded secret is not used. The owner sets it up.';
 
 /** What a request that gave no numbers is reported as; never with the provider's own text. */
@@ -92,6 +94,10 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       // is missing does not use it up.
       const pre = planKeywordLookup(card.params, card.decided);
       if (!pre.ok) return `Error: this keyword list cannot be sent (${pre.reason}).`;
+      // The instance's network policy is asked here too: a host it does not admit would use the
+      // card up and send nothing.
+      const policy = hostPolicyOf(agent.toolContext);
+      if (!hostAdmitted(pre.posts[0]!.url, policy)) return NOT_ADMITTED;
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
@@ -104,7 +110,6 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const own = deps.settings()?.get()?.ownDomain ?? null;
       const ownDomains = own !== null ? [own] : used.card.stamp === 'unreadable' ? [] : used.card.stamp.map((c) => c.host);
 
-      const policy = hostPolicyOf(agent.toolContext);
       const rows: KeywordNumbers[] = [];
       const unanswered: Array<{ terms: number; reason: Unanswered; status: number | null }> = [];
       let stopped = false;
@@ -126,6 +131,9 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
         locationCode: used.card.params!.locationCode,
         languageCode: used.card.params!.languageCode,
         maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000,
+        // Without a domain the owner set, the position is looked up for the store's own host,
+        // which search results rarely show; a null position then says little.
+        ownDomainSet: own !== null,
         terms: rows,
         unanswered,
         note: 'The list is now used. Numbers are null where the search had none. Suggested or related terms of the provider are not given.',
@@ -133,6 +141,17 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_LOOKUP_TOOL);
     },
   };
+}
+
+/** Whether `url` is on the fixed host and the instance's network policy admits it. */
+function hostAdmitted(url: string, policy: ReturnType<typeof hostPolicyOf>): boolean {
+  try {
+    if (new URL(url).hostname !== DATAFORSEO_HOST) return false;
+    assertHostPolicy(url, { surface: 'connector', hosts: new Set([DATAFORSEO_HOST]) }, policy);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 type SendOutcome =
@@ -149,9 +168,8 @@ async function sendOne(
 ): Promise<SendOutcome> {
   try {
     // The host is the constant the plan was built on; checked against it and against the
-    // instance's network policy before each request.
-    if (new URL(url).hostname !== DATAFORSEO_HOST) return { kind: 'failed', status: null };
-    assertHostPolicy(url, { surface: 'connector', hosts: new Set([DATAFORSEO_HOST]) }, policy);
+    // instance's network policy again before each request.
+    if (!hostAdmitted(url, policy)) return { kind: 'failed', status: null };
     const signals = [AbortSignal.timeout(KEYWORD_LOOKUP_TIMEOUT_MS)];
     if (agent.runSignal !== undefined) signals.push(agent.runSignal);
     const res = await send(url, {
@@ -161,8 +179,9 @@ async function sendOne(
       redirect: 'manual',
       signal: AbortSignal.any(signals),
     });
-    if (res.status >= 300 && res.status < 400) return { kind: 'redirect', status: res.status };
-    if (!res.ok) return { kind: 'http', status: res.status };
+    // A body that is not read is let go, so its connection is not held.
+    if (res.status >= 300 && res.status < 400) { await res.body?.cancel().catch(() => undefined); return { kind: 'redirect', status: res.status }; }
+    if (!res.ok) { await res.body?.cancel().catch(() => undefined); return { kind: 'http', status: res.status }; }
     const read = await readBodyLimited(res, KEYWORD_LOOKUP_MAX_BYTES);
     if (read.truncated) return { kind: 'too_large', status: res.status };
     try {
