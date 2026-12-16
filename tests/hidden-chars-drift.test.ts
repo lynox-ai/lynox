@@ -39,8 +39,9 @@ describe('hidden characters: the web UI marks exactly what the engine refuses', 
 
   it('the mail confirmation marks through the engine copy, as the approval card does', () => {
     const mail = readFileSync(resolve(repoRoot, 'src/integrations/mail/send-core.ts'), 'utf8');
-    expect(mail).toMatch(/import \{ printCodePoint, visibleText \} from '\.\.\/\.\.\/core\/hidden-chars\.js';/);
-    expect(mail).toMatch(/visibleText\(reflowMailBody\(body\)\)/);
+    expect(mail).toMatch(/import \{ hiddenCharIndexes, printCodePoint \} from '\.\.\/\.\.\/core\/hidden-chars\.js';/);
+    // The same table over the same text as the approval card (`visibleText(bodyText)`).
+    expect(mail).toMatch(/const text = reflowMailBody\(body\);[\s\S]{0,80}hiddenCharIndexes\(text\)/);
     expect(mail).not.toMatch(/codePointAt\(0\)/);
   });
 

@@ -5,6 +5,8 @@ import type { MailAddress, MailAccountConfig, MailProvider, MailSendResult } fro
 import { MailError } from './provider.js';
 import { flattenPrompt, promptSegments } from '../../core/prompt-value.js';
 import { MAIL_DIALOG } from '../../tools/dialog-text.js';
+import { reflowMailBody } from './body-reflow.js';
+import { visibleText } from '../../core/hidden-chars.js';
 
 vi.mock('./tools/rate-limit.js', () => {
   return {
@@ -684,7 +686,36 @@ describe('buildSendPreview', () => {
     expect(flattenPrompt(block)).toBe('> IBAN CH93 ⟨U+202E⟩6238⟨U+202C⟩\n\nMarkiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.');
     const frame = promptSegments(block).filter((seg) => seg.kind === 'frame').map((seg) => seg.text).join('');
     expect(frame).toContain('Markiert sind Zeichen');
-    expect(flattenPrompt(buildBodyBlock('IBAN CH93 \u202E6238', 'en'))).toContain('\n\nMarked characters cannot be seen, but they go out with the mail.');
+    const english = buildBodyBlock('IBAN CH93 \u202E6238', 'en');
+    expect(flattenPrompt(english)).toContain('\n\nMarked characters cannot be seen, but they go out with the mail.');
+    const englishFrame = promptSegments(english).filter((seg) => seg.kind === 'frame').map((seg) => seg.text).join('');
+    expect(englishFrame).toContain('Marked characters cannot be seen');
+  });
+
+  // The card marks from the table, line by line, and must print exactly what the approval list's
+  // `visibleText` prints for the same mail, before the lines are taken apart.
+  it('prints each line exactly as the approval list marks the whole mail', () => {
+    const bodies = [
+      'a\u200Cb c\u200Bd\n\n\t  e\u202Ef  \u2028 g ⟨x⟩ \r h',
+      Array.from({ length: 40 }, () => 'a\u200Cb').join('\n\n'),
+      '  \u00A0lead\u200E 12\n\n😀\u200D😀 \uFE0F x\u00AD y \u0085 z',
+    ];
+    for (const body of bodies) {
+      const expected = visibleText(reflowMailBody(body)).split(/\r?\n/)
+        .map((line) => line.replace(/\r/g, '⟨U+000D⟩').replace(/[ \t]+/g, ' ').trim())
+        .filter((line, i, all) => !(line === '' && (i === 0 || all[i - 1] === '')));
+      while (expected.length > 0 && expected[expected.length - 1] === '') expected.pop();
+      const values = promptSegments(buildBodyBlock(body)).filter((seg) => seg.kind === 'value').map((seg) => seg.text);
+      expect(values).toEqual(expected.filter((line) => line !== ''));
+    }
+  });
+
+  // A typed `⟨` is printed as a mark so it cannot fake one, but the recipient sees it.
+  it('adds no note for a typed angle bracket alone, and one when a hidden mark follows it', () => {
+    const typed = flattenPrompt(buildBodyBlock('Preis ⟨netto⟩', 'de'));
+    expect(typed).toContain('> Preis ⟨U+27E8⟩netto⟩');
+    expect(typed).not.toContain('Markiert');
+    expect(flattenPrompt(buildBodyBlock('Preis ⟨netto⟩ \u200B', 'de'))).toContain('Markiert sind Zeichen');
   });
 
   it('adds no note when nothing is marked, nor when the only mark lies past the cut', () => {

@@ -88,7 +88,7 @@ export function accountLookupOnly(accounts: MailAccountLookup): MailAccountLooku
   return { getAccountConfig: (id) => accounts.getAccountConfig(id) };
 }
 import { reflowMailBody } from './body-reflow.js';
-import { printCodePoint, visibleText } from '../../core/hidden-chars.js';
+import { hiddenCharIndexes, printCodePoint } from '../../core/hidden-chars.js';
 import type { MailProvider } from './provider.js';
 import type { SentMailLogInput } from './state.js';
 import { resolveProvider, type MailRegistry } from './tools/registry.js';
@@ -420,34 +420,61 @@ export function writeSentLog(ctx: MailContext | MailAccountLookup | undefined, e
  *  already exists for this prompt) never engaged. */
 const BODY_PREVIEW_CHARS = 4000;
 
-/** The line ends of the mail, as `reflowMailBody` splits it. */
-const LINE_ENDS = /\r?\n/;
+/** One line of the mail as the card shows it, and where in it a character that cannot be seen is
+ *  printed as its code point: the offsets at which those marks start, as the marking itself
+ *  decided them (`hiddenCharIndexes`), never read back from the text. */
+interface CardLine {
+  readonly text: string;
+  readonly hiddenAt: readonly number[];
+}
 
 /**
  * The body as the approver should read it: the text that goes out (`reflowMailBody`, as
- * `sendMail` sends it), marked by the same function and over the same text as the approval list's
- * card (`visibleText` over the whole body, as `ApprovalCard` marks `bodyText`), so the two cards
- * never mark the same mail differently. A character that shows nothing, reorders what is shown or
- * breaks a line (`hidden-chars.ts`: format and control characters, the line and paragraph
- * separators and the rest of the class) is printed as its code point, never removed: the mail goes
- * out with it, so an approver who sees `1234⟨U+202E⟩5678` sees why the recipient reads the digits
- * in another order.
+ * `sendMail` sends it), marked from the same table and over the same text as the approval list's
+ * card (`hiddenCharIndexes` over the whole body, as `visibleText` in `ApprovalCard` marks
+ * `bodyText`), so the two cards never mark the same mail differently. A character that shows
+ * nothing, reorders what is shown or breaks a line (`hidden-chars.ts`: format and control
+ * characters, the line and paragraph separators and the rest of the class) is printed as its code
+ * point, never removed: the mail goes out with it, so an approver who sees `1234⟨U+202E⟩5678` sees
+ * why the recipient reads the digits in another order. A typed `⟨` is printed the same way, so it
+ * cannot pass for a mark, but it is no hidden character.
  *
- * Then one entry per line, so no entry holds a break of any kind. A carriage return left inside a
- * line (`reflowMailBody` splits at `\r?\n` only) is marked too: a terminal would start the line
- * again at it. White space shows as one space, as the web shows it anyway. An empty entry is a
- * blank line between paragraphs; blank lines at the start and the end go, and a run of them
- * becomes one: a run says nothing a single blank line does not, and it would only push the rest of
- * the mail out of the card.
+ * Then one entry per line (the mail's own line ends, `\r?\n`), so no entry holds a break of any
+ * kind. A carriage return left inside a line is marked too: a terminal would start the line again
+ * at it. White space shows as one space, as the web shows it anyway. An empty entry is a blank
+ * line between paragraphs; blank lines at the start and the end go, and a run of them becomes one:
+ * a run says nothing a single blank line does not, and it would only push the rest of the mail out
+ * of the card.
  */
-function bodyLines(body: string): string[] {
-  const lines: string[] = [];
-  for (const raw of visibleText(reflowMailBody(body)).split(LINE_ENDS)) {
-    const line = raw.replace(/\r/g, printCodePoint('\r', true)).replace(/[ \t]+/g, ' ').trim();
-    if (line === '' && (lines.length === 0 || lines[lines.length - 1] === '')) continue;
+function bodyLines(body: string): CardLine[] {
+  const text = reflowMailBody(body);
+  const chars = Array.from(text);
+  const hidden = new Set(hiddenCharIndexes(text));
+  const lines: CardLine[] = [];
+  let shown = '';
+  let hiddenAt: number[] = [];
+  const endLine = (): void => {
+    const lead = shown.length - shown.trimStart().length;
+    const line = { text: shown.trim(), hiddenAt: hiddenAt.map((at) => at - lead) };
+    shown = '';
+    hiddenAt = [];
+    if (line.text === '' && (lines.length === 0 || lines[lines.length - 1]!.text === '')) return;
     lines.push(line);
+  };
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i]!;
+    if (c === '\n') { endLine(); continue; }
+    if (c === '\r' && chars[i + 1] === '\n') continue;
+    if (c === ' ' || c === '\t') {
+      if (!shown.endsWith(' ')) shown += ' ';
+      continue;
+    }
+    const mark = hidden.has(i) || c === '\r';
+    if (mark) hiddenAt.push(shown.length);
+    shown += printCodePoint(c, mark);
   }
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  endLine();
+  while (lines.length > 0 && lines[lines.length - 1]!.text === '') lines.pop();
   return lines;
 }
 
@@ -456,8 +483,8 @@ function bodyLines(body: string): string[] {
  *  quote is the frame's: a line of the mail cannot pass for the card's `**From:**` or its warning,
  *  on the web (a value is text, set apart by the quote) and in the flattened text of the CLI (every
  *  line of the mail starts with `> `). */
-function quotedLines(lines: readonly string[]): PromptText {
-  return joinPrompts(lines.map((line) => (line === '' ? pv`>` : pv`> ${line}`)), '\n');
+function quotedLines(lines: readonly CardLine[]): PromptText {
+  return joinPrompts(lines.map(({ text }) => (text === '' ? pv`>` : pv`> ${text}`)), '\n');
 }
 
 /**
@@ -476,16 +503,16 @@ function quotedLines(lines: readonly string[]): PromptText {
 export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): PromptText {
   const said = MAIL_DIALOG[language];
   const lines = bodyLines(body);
-  const total = lines.join('\n').length;
+  const total = lines.map(({ text }) => text).join('\n').length;
   if (total === 0) return said.emptyBody;
   if (total <= BODY_PREVIEW_CHARS) return withMarkedNote(lines, said);
   // Whole lines while they fit, then the line the limit falls in, cut. Both numbers count the
   // joined lines, so the sentence compares like with like (the raw `body.length` would count
   // white space the card does not show).
-  const shown: string[] = [];
+  const shown: CardLine[] = [];
   let used = 0;
   for (const line of lines) {
-    const cost = (shown.length > 0 ? 1 : 0) + line.length;
+    const cost = (shown.length > 0 ? 1 : 0) + line.text.length;
     if (used + cost <= BODY_PREVIEW_CHARS) {
       shown.push(line);
       used += cost;
@@ -494,30 +521,31 @@ export function buildBodyBlock(body: string, language: DialogLanguage = 'en'): P
     const separator = shown.length > 0 ? 1 : 0;
     // Room for the cut part and its ellipsis. The cut never ends inside a code point mark (it
     // would read as a broken one) or between the halves of a surrogate pair.
-    let kept = line.slice(0, Math.max(0, BODY_PREVIEW_CHARS - used - separator - 1));
+    let kept = line.text.slice(0, Math.max(0, BODY_PREVIEW_CHARS - used - separator - 1));
     const open = kept.lastIndexOf('\u27E8');
     if (open > kept.lastIndexOf('⟩')) kept = kept.slice(0, open);
     if (/[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1);
     if (kept !== '') {
-      shown.push(`${kept}…`);
+      // A mark that starts in the kept part is whole in it (the back-out above).
+      shown.push({ text: `${kept}…`, hiddenAt: line.hiddenAt.filter((at) => at < kept.length) });
       used += separator + kept.length;
     }
     break;
   }
   // A blank line the limit left last says nothing, and its line feed is no shown character.
-  while (shown.length > 0 && shown[shown.length - 1] === '') {
+  while (shown.length > 0 && shown[shown.length - 1]!.text === '') {
     shown.pop();
     used -= 1;
   }
   return said.bodyCut(withMarkedNote(shown, said), String(total), String(used));
 }
 
-/** The quoted lines, and below them the note on marks when the shown lines hold one. Every mark
- *  starts with `⟨`, and a typed `⟨` is printed as a mark too (`visibleText`), so the character is
- *  there exactly when a mark is. */
-function withMarkedNote(lines: readonly string[], said: MailDialog): PromptText {
+/** The quoted lines, and below them the note on marks when the shown lines print a character that
+ *  cannot be seen as its code point. A typed `⟨`, printed the same way, can be seen: alone it
+ *  brings up no note. */
+function withMarkedNote(lines: readonly CardLine[], said: MailDialog): PromptText {
   const quoted = quotedLines(lines);
-  return lines.some((line) => line.includes('\u27E8')) ? pv`${quoted}\n\n${said.markedNote}` : quoted;
+  return lines.some((line) => line.hiddenAt.length > 0) ? pv`${quoted}\n\n${said.markedNote}` : quoted;
 }
 
 // Two mechanisms, and they cover DIFFERENT surfaces — this is the rule, not a
