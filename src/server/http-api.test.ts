@@ -26112,6 +26112,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         }
 
         it('two uploads under the threshold each but over it together both land in the files area, in order', async () => {
+          repayRateWindow();
           const alt = list(1_100, 'A'); // ~12.5k chars
           const neu = list(1_100, 'N');
           expect(alt.length).toBeLessThan(20_000);
@@ -26133,6 +26134,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('an extracted document counts toward the same budget as a text file', async () => {
+          repayRateWindow();
           mockSessionRun.mockResolvedValueOnce('ok');
           const csvText = list(1_100, 'C');
           const res = await jsonFetch('/api/sessions/test/run', {
@@ -26153,6 +26155,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('two uploads under the threshold together still ride inline, whole', async () => {
+          repayRateWindow();
           const a = list(300, 'A');
           const b = list(300, 'B');
           expect(a.length + b.length).toBeLessThanOrEqual(20_000);
@@ -26174,12 +26177,14 @@ describe('mail custom-server defaults are the same on both routes', () => {
           return [a, b];
         };
         it('a message whose text uploads sum to exactly the threshold rides inline', async () => {
+          repayRateWindow();
           const [a, b] = exactly(20_000);
           const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
           expect(taskArg.find(bl => bl.text?.includes('[File: a.csv]'))!.text).toContain(a);
           expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
         });
         it('one character past the threshold moves both uploads to the files area', async () => {
+          repayRateWindow();
           const [a, b] = exactly(20_001);
           const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
           expect(taskArg.find(bl => bl.text?.includes('[File: a.csv]'))!.text).toContain('(20001 chars in all)');
@@ -26187,6 +26192,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('each text upload keeps its place between images', async () => {
+          repayRateWindow();
           const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
           const alt = list(1_100, 'A');
           const neu = list(1_100, 'N');
@@ -26213,6 +26219,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('exactly ten text uploads over the sum still all move to the files area', async () => {
+          repayRateWindow();
           const files = Array.from({ length: 10 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
           expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
           const taskArg = await runWith(files);
@@ -26225,6 +26232,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('past ten text uploads the shared budget moves none of them, so many small files are not as many writes', async () => {
+          repayRateWindow();
           const files = Array.from({ length: 11 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
           expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
           const taskArg = await runWith(files);
@@ -26233,6 +26241,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('a message refused because an erasure runs writes nothing into the files area', async () => {
+          repayRateWindow();
           const flag = api as unknown as { erasureInProgress: boolean };
           flag.erasureInProgress = true;
           try {
@@ -26254,6 +26263,7 @@ describe('mail custom-server defaults are the same on both routes', () => {
         });
 
         it('a file-area write that fails keeps each upload inline instead of losing it', async () => {
+          repayRateWindow();
           const asFile = join(tmpArea, 'not-a-dir');
           writeFileSync(asFile, '');
           setTenantWorkspace(asFile);
