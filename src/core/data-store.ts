@@ -414,6 +414,16 @@ export class DataStore {
   }
 
   /**
+   * A write by name to a table that is not there, or to one a writer without a chat is answered
+   * about as if it were not ({@link _hiddenFrom}): that writer gets one answer for both
+   * (`hidden`), anyone else the plain one.
+   */
+  private _writeNotFound(name: string, writer: StampAccess): never {
+    if (writer.kind === 'headless') throw new StampedWriteRefused('hidden', 'table');
+    throw new Error(`Collection "${name}" not found.`);
+  }
+
+  /**
    * Whether `name` is stamped data a reader without a chat is answered about as if it were not
    * there. A CRM table with a stamp row is not: its name is lynox's own, so it is refused openly.
    */
@@ -460,9 +470,15 @@ export class DataStore {
         || (stamp !== null && stamp.some((c) => c.kind === connection.kind && c.connectionId === connection.connectionId));
     });
     this.db.transaction(() => {
-      for (const name of names) this._dropTable(name);
-      // A record whose collection row is gone already (written before the foreign key held).
-      this.db.prepare('DELETE FROM collection_stamps WHERE collection NOT IN (SELECT name FROM ds_collections)').run();
+      // A record whose collection row is gone already (written before the foreign key held) has no
+      // row for the cascade to follow: its record goes here, with its table. A record of that kind
+      // that names another connection stays, so its table stays stamped until that connection's
+      // erasure takes both.
+      const orphanRecord = this.db.prepare('DELETE FROM collection_stamps WHERE collection = ?');
+      for (const name of names) {
+        this._dropTable(name);
+        orphanRecord.run(name);
+      }
     })();
     for (const name of names) this._sourceReady.delete(name);
     this.scrubFreedPages();
@@ -696,8 +712,14 @@ export class DataStore {
     }
 
     // Check if collection already exists
-    const existingCol = this.db.prepare('SELECT name FROM ds_collections WHERE name = ?').get(name);
+    // A stamp record without its collection row (a damaged or restored file) holds the name too: a
+    // table made under it would carry that stamp, or fail on it.
+    const existingCol = this.db.prepare('SELECT name FROM ds_collections WHERE name = ?').get(name)
+      ?? this.db.prepare('SELECT collection FROM collection_stamps WHERE collection = ?').get(name);
     if (existingCol) {
+      // A writer without a chat does not see stamped tables in a list; the answer for a taken
+      // name is the same whether the table is stamped or not, and does not say it exists.
+      if (writer.kind === 'headless') throw new StampedWriteRefused('name_taken', 'table');
       throw new Error(`A table named "${name}" already exists.`);
     }
 
@@ -833,9 +855,7 @@ export class DataStore {
     }
 
     const info = this._getCollectionMeta(collection);
-    if (!info) {
-      throw new Error(`Collection "${collection}" not found.`);
-    }
+    if (!info || this._hiddenFrom(collection, writer)) this._writeNotFound(collection, writer);
     // Before any count of the collection reaches the caller.
     const stampBefore = this.stampOf(collection);
     const stampAfter = this._stampAfterWrite(collection, writer, 'write');
@@ -950,7 +970,7 @@ export class DataStore {
   putRowVerbatim(collection: string, row: Record<string, unknown>, stamp: RowStamp, writer: StampAccess): 'inserted' | 'updated' {
     const stampCells = stampValues(stamp);
     const info = this._getCollectionMeta(collection);
-    if (!info) throw new Error(`Collection "${collection}" not found.`);
+    if (!info || this._hiddenFrom(collection, writer)) this._writeNotFound(collection, writer);
     const stampBefore = this.stampOf(collection);
     const stampAfter = this._stampAfterWrite(collection, writer, 'write');
     const uniqueKey = info.unique_key ? info.unique_key.split(',') : [];
@@ -1494,9 +1514,7 @@ export class DataStore {
     const { collection, addColumns } = params;
 
     const info = this._getCollectionMeta(collection);
-    if (!info) {
-      throw new Error(`Collection "${collection}" not found.`);
-    }
+    if (!info || this._hiddenFrom(collection, writer)) this._writeNotFound(collection, writer);
     // Column names are written by the chat too: a contained one stamps the collection with them.
     const stampBefore = this.stampOf(collection);
     const stampAfter = this._stampAfterWrite(collection, writer, 'write');
@@ -1580,9 +1598,7 @@ export class DataStore {
     const { collection, filter } = params;
 
     const info = this._getCollectionMeta(collection);
-    if (!info) {
-      throw new Error(`Collection "${collection}" not found.`);
-    }
+    if (!info || this._hiddenFrom(collection, writer)) this._writeNotFound(collection, writer);
     // Before the filter is read against the columns and before the count: a contained chat
     // deletes only in a stamped collection, a clean one in a stamped collection is contained first.
     // What is left depends on the filter, so the deleting chat's connections join the stamp.
@@ -1619,6 +1635,8 @@ export class DataStore {
 
   dropCollection(name: string, writer: StampAccess): boolean {
     const info = this._getCollectionMeta(name);
+    // A writer without a chat gets one answer for a missing and a stamped table (`hidden`).
+    if (writer.kind === 'headless' && (!info || this._hiddenFrom(name, writer))) this._writeNotFound(name, writer);
     if (!info) return false;
     const stampBefore = this.stampOf(name);
     this._stampAfterWrite(name, writer, 'delete');

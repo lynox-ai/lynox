@@ -231,10 +231,11 @@ describe('a writer without a chat', () => {
     insert('kpis', HEADLESS);
     expect(ds.stampOf('kpis')).toBeNull();
     create('shop_report', chat('shop-chat'));
-    expect(refusal(() => insert('shop_report', HEADLESS))).toBe('no_chat');
-    expect(refusal(() => ds.putRowVerbatim('shop_report', { sku: 'a', price: 2 }, ROW, HEADLESS))).toBe('no_chat');
-    expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, HEADLESS))).toBe('no_chat');
-    expect(refusal(() => ds.dropCollection('shop_report', HEADLESS))).toBe('no_chat');
+    // Answered as a table that is not there (`data-store-write-answer.test.ts`).
+    expect(refusal(() => insert('shop_report', HEADLESS))).toBe('hidden');
+    expect(refusal(() => ds.putRowVerbatim('shop_report', { sku: 'a', price: 2 }, ROW, HEADLESS))).toBe('hidden');
+    expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, HEADLESS))).toBe('hidden');
+    expect(refusal(() => ds.dropCollection('shop_report', HEADLESS))).toBe('hidden');
     expect(ds.getCollectionInfo('shop_report', { kind: 'owner' })).not.toBeNull();
   });
 
@@ -273,10 +274,13 @@ describe('the owner', () => {
     create('shop_report', chat('shop-chat'));
     insert('shop_report', chat('shop-chat'));
     raw().prepare("UPDATE collection_stamps SET stamp_json = 'not json' WHERE collection = 'shop_report'").run();
-    for (const w of [chat('shop-chat'), chat('clean-chat'), HEADLESS]) {
+    for (const w of [chat('shop-chat'), chat('clean-chat')]) {
       expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, w))).toBe('unreadable');
       expect(refusal(() => ds.dropCollection('shop_report', w))).toBe('unreadable');
     }
+    // A writer without a chat is answered as for a table that is not there.
+    expect(refusal(() => ds.deleteRecords({ collection: 'shop_report', filter: { sku: 'a' } }, HEADLESS))).toBe('hidden');
+    expect(refusal(() => ds.dropCollection('shop_report', HEADLESS))).toBe('hidden');
     expect(count('shop_report')).toBe(1);
   });
 });
