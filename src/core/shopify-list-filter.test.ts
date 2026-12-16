@@ -523,6 +523,8 @@ describe('where the stored Shopify list form is read', () => {
     'core/webhook-verifiers.ts | return profile.auth?.type === \'oauth2\' && profile.auth.oauth',
     // The shop report checks the connection's OAuth preset, not a list form.
     'core/shopify-shop-report.ts | if (profile.auth?.oauth?.preset_id !== \'shopify\') return nul',
+    // The owner's read of a store's GraphQL API needs a store connected through the Shopify provider.
+    'tools/builtin/http.ts | && presetOnHost.some((p) => p.auth?.oauth?.preset_id === \'sh',
     // The instance setting that lets bulk runs read a store: a switch, not a list form.
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
