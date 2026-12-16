@@ -21,7 +21,9 @@ export const STAMPED_DIRS = ['artifacts-contained'] as const;
  * One derivation for the artifact store and for whoever must find that directory while no store is
  * open (the erasure of a connection).
  */
-export function stampedArtifactsDir(cleanDir: string = join(getLynoxDir(), 'artifacts')): string {
+export function stampedArtifactsDir(cleanDir?: string): string {
+  // In the data dir by its own name, which the data-dir inventory declares (`data-dir-inventory.ts`).
+  if (cleanDir === undefined) return join(getLynoxDir(), 'artifacts-contained');
   return join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
 }
 

@@ -940,9 +940,8 @@ export class ArtifactStore {
     // A file put in the first directory under an id the stamped root holds is never taken in as a
     // clean report: the id stays the stamped report's, and an erasure of it reaches no clean notes.
     this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true, notAdopted: (id) => this.contained?.holds(id) ?? false });
-    // Beside the first directory; in the data dir by its own name, which the data-dir inventory
-    // declares (`data-dir-inventory.ts`).
-    this.containedDir = opts.containedDir ?? stampedArtifactsDir(cleanDir);
+    // Beside the first directory; with no directory given, in the data dir by its own name.
+    this.containedDir = opts.containedDir ?? stampedArtifactsDir(dir);
     // Made with the first stamped report, not before.
     if (existsSync(this.containedDir)) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
   }

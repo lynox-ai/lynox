@@ -406,7 +406,7 @@ describe('the erasure of a store connection', () => {
     expect(() => ds.dropStampedFor(X)).toThrow();
     reader.prepare('COMMIT').run();
     reader.close();
-    expect(ds.getCollectionInfo('shop_report')).toBeNull();
+    expect(ds.getCollectionInfo('shop_report', OWNER)).toBeNull();
     ds.close();
     // The store does not open again for the next run: no stamp record is left, but the scrub is owed.
     expect((await eraseClosed(path)).ok).toBe(false);
@@ -442,6 +442,25 @@ describe('the erasure of a store connection', () => {
     ds.close();
     expect((await eraseClosed(path)).sinks[0]).toMatchObject({ name: 'datastore-stamped', state: 'done', count: 0 });
     ds = new DataStore(path);
+  });
+
+  it('records no owed scrub when a drop throws: the drops and the record go back together', async () => {
+    create('shop_report', chat('shop-chat'));
+    insert('shop_report', chat('shop-chat'));
+    create('shop_kpis', chat('shop-chat'));
+    insert('shop_kpis', chat('shop-chat'));
+    const store = ds as unknown as { _dropTable: (name: string) => void };
+    const orig = store._dropTable.bind(ds);
+    let calls = 0;
+    store._dropTable = (name: string) => { if (++calls === 2) throw new Error('drop failed'); orig(name); };
+    try {
+      expect(() => ds.dropStampedFor(X)).toThrow(/drop failed/);
+    } finally {
+      store._dropTable = orig;
+    }
+    expect(raw().prepare('SELECT count(*) AS n FROM stamp_scrub_owed').get()).toEqual({ n: 0 });
+    expect(ds.getCollectionInfo('shop_report', OWNER)).not.toBeNull();
+    expect(ds.getCollectionInfo('shop_kpis', OWNER)).not.toBeNull();
   });
 
   it('goes on while the data store is not open and nothing stamped can be on disk', async () => {

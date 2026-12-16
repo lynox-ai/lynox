@@ -389,14 +389,16 @@ describe('the stamped directory, against what is outside its index', () => {
     const a = save(chat('shop-chat'));
     writeFileSync(join(CLEAN_DIR(), `${a.id}.html`), 'planted');
     store = open();
-    expect(store.list().map((m) => m.id)).not.toContain(a.id);
-    expect(store.get(a.id)).toBeNull();
+    // Listed once, as the stamped report; the planted file is not read as its content.
+    const listedOnce = () => store.list(OWNER).filter((m) => m.id === a.id).map((m) => m.stamped);
+    expect(listedOnce()).toEqual([true]);
+    expect(store.get(a.id, OWNER)?.content).not.toBe('planted');
     expect(store.stampOf(a.id)).toEqual(normalizeStamp([{ ...X, host: ACME }]));
     expect(save(OWNER, { id: a.id, content: '# by the owner' })).toMatchObject({ id: a.id, stamped: true, version: 2 });
     expect(save(chat('shop-chat'), { id: a.id, content: '# by the chat' })).toMatchObject({ id: a.id, stamped: true, version: 3 });
     expect(store.restore(a.id, 1, OWNER)).toMatchObject({ id: a.id, stamped: true });
     expect(readFileSync(join(CLEAN_DIR(), `${a.id}.html`), 'utf-8')).toBe('planted');
-    expect(store.list().map((m) => m.id)).not.toContain(a.id);
+    expect(listedOnce()).toEqual([true]);
   });
 
   it('an id both indexes hold is not known: neither is written', () => {
