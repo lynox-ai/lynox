@@ -469,7 +469,7 @@ function quotedLines(lines: readonly string[]): PromptText {
  *
  * The gate exists so a human approves the RESOLVED send rather than the
  * agent's description of it — so the preview must not silently hide most of
- * what goes on the wire. `truncate` alone appends a bare "…", which reads the
+ * what goes on the wire. A cut that only ends in a bare "…" reads the
  * same whether 20 or 40'000 chars were cut: an approver sees a plausible
  * opening line and no signal that a payload follows it. That is exactly the
  * shape a prompt-injection- or hallucination-driven send takes (the body is
