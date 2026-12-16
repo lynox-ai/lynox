@@ -151,7 +151,8 @@ export interface BulkRun {
 
 export interface BulkRunDetailData extends BulkRun {
 	checksum: string | null;
-	/** Whether the values can come from shop data (planned in a chat that read store data): the
+	/** Whether the values can come from shop data (planned in a chat that read store data, or the
+	 *  run reads data that carries a store's stamp): the
 	 *  approval then says they become public, can hold text from orders or customers, and stay
 	 *  after disconnecting. Absent from an engine that does not send it. */
 	valuesFromShopData?: boolean;

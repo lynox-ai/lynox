@@ -46,7 +46,7 @@ const TEXTS = {
 		planner: 'Der Lauf wurde in einem Chat geplant, der aus einem Chat mit Shop-Daten geöffnet wurde. Was in diesen Chat kopiert wurde, kann Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.',
 		notice: [
 			'Was du freigibst, steht danach öffentlich in deinem Shop.',
-			'Die neuen Werte stammen aus einem Chat, der Shop-Daten gelesen hat. Sie können darum Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.',
+			'Die neuen Werte beruhen auf Daten, die aus deinem Shop gelesen wurden. Sie können darum Text aus Bestellungen oder von Kunden enthalten. Prüf jeden Wert, bevor du freigibst.',
 			'Trennst du die Verbindung zum Shop, bleiben veröffentlichte Werte dort stehen.',
 		],
 		approve: 'Freigeben',
@@ -60,7 +60,7 @@ const TEXTS = {
 		planner: 'This run was planned in a chat opened from a chat that read store data. What was copied into it can contain text from orders or from customers. Check each value before you approve.',
 		notice: [
 			'What you approve is then public in your store.',
-			'The new values come from a chat that read store data, so they can contain text from orders or from customers. Check each value before you approve.',
+			'The new values are based on data read from your store, so they can contain text from orders or from customers. Check each value before you approve.',
 			'If you disconnect the store, published values stay there.',
 		],
 		approve: 'Approve',

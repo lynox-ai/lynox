@@ -237,11 +237,12 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     };
     const read = async (id: string): Promise<unknown> => ((await (await call(`/api/bulk/runs/${id}`)).json()) as { valuesFromShopData: unknown }).valuesFromShopData;
     const clean = await newChat();
-    const runs = [plan(clean, stamp), plan(undefined, stamp), plan(clean)];
+    const runs = [plan(clean, stamp), plan(undefined, stamp), plan(clean), plan(undefined)];
     expect(await read(runs[0]!)).toBe(true);
     expect(await read(runs[1]!)).toBe(true);
-    // The same plan without a stamp, in the same clean chat: nothing came from a shop.
+    // The same plans without a stamp, in the clean chat and in none: nothing came from a shop.
     expect(await read(runs[2]!)).toBe(false);
+    expect(await read(runs[3]!)).toBe(false);
     // Discarded, so the previews waiting for approval stay under the cap for the tests after this.
     for (const id of runs) ledger.discardRun(id);
   });
