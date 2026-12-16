@@ -196,7 +196,7 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     // A sub-agent's run names no chat of its own, only the one it ran for.
     const out = ledger.recordExternalPlan({
       createdBy: undefined, planningThread: planner, principal: OWNER_PRINCIPAL, ownerWatching: true,
-      host: 'shop-b.example', targets: [{ key, invalid: 'bad_value' }], contract: mintBulkContract('shop-b.example', [key]),
+      host: 'shop-b.example', targets: [{ key, invalid: 'after_not_object' }], contract: mintBulkContract('shop-b.example', [key]),
     });
     if (!out.ok) throw new Error(out.reason);
     const ids = ((await (await call(`/api/threads/${shop}/bulk-runs`)).json()) as { runs: Array<{ id: string }> }).runs.map((r) => r.id);
