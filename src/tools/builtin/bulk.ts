@@ -1,4 +1,5 @@
 import type { ToolEntry, IAgent } from '../../types/index.js';
+import { bulkHaltForModel } from '../../core/bulk-notices.js';
 import { BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BulkPreviewCapError, bulkFoundAsPlannedNote, externalHostOf, type BulkDroppedRun, type BulkLedger, type BulkRunStatus, type BulkTargetSystem, type PlannedTarget } from '../../core/bulk-ledger.js';
 import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, planExternal } from '../../core/bulk-external.js';
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
@@ -163,12 +164,12 @@ export function formatStatus(s: BulkRunStatus): string {
     lines.push(`Unclear: ${String(s.sentUnknown)} ${s.sentUnknown === 1 ? 'target' : 'targets'} got a send without a clear answer; ` +
       'the change may have arrived, so the run does not send to them again. Only the provider can tell; a new plan reads them afresh.');
   }
+  // A cause for the owner's surfaces only (`bulkHaltOwnerOnly`): the model reads its fixed line.
+  const ownerOnlyLine = bulkHaltForModel(s.haltReason, 'status', 'en');
   if (s.haltReason === BULK_HALT_REASONS.listed) {
     lines.push('The list is read. Its targets are read only once the user starts the run again, outside this chat.');
-  } else if (s.haltReason === BULK_HALT_REASONS.writeFormUnconfirmed) {
-    // The write form is for the owner's surfaces only (`BulkRunStatus.writeForm`): the model reads
-    // that the run waits on the owner, not why.
-    lines.push('Halted: the run waits for the user to continue it on its run page, outside this chat.');
+  } else if (ownerOnlyLine !== null) {
+    lines.push(ownerOnlyLine);
   } else if (s.haltReason) {
     lines.push(`Halted: ${s.haltReason}.`);
   }
@@ -790,6 +791,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       let targets: PlannedTarget[];
       let scope: string;
       let judge: JudgeRule | undefined;
+      let targetCollectionId: string | undefined;
       if (input.target_system === 'workspace') {
         targets = planWorkspace(source, {
           resolve: bulkFileKey,
@@ -800,6 +802,9 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
         const store = agent.toolContext.dataStore;
         if (!store) throw new BulkSourceError('The data store is not available.');
         if (!input.target_collection) throw new BulkSourceError('target_system "data_store" needs target_collection.');
+        // Read before its rows: a collection removed and created again after this point has another
+        // id, and the run halts on it before it reads a row (`bulkWriterFor`, bulk-apply.ts).
+        targetCollectionId = store.collectionIdOf(input.target_collection);
         if (input.judge !== undefined) {
           const { keyCol, colDefs } = dataStoreColumns(store, input.target_collection, stampWriterOf(agent));
           judge = normalizeJudgeRule(judgeInput, { idField: keyCol, source: ruleSource });
@@ -865,6 +870,7 @@ export const bulkPlanTool: ToolEntry<BulkPlanInput> = {
       const status = ledger.recordDryRun({
         createdBy: agent.currentThreadId, planningThread: chatThreadOf(agent), principal: agent.principal, ownerWatching: agent.ownerWatching === true, targetSystem: input.target_system, scope, targets,
         targetCollection: input.target_system === 'data_store' ? input.target_collection ?? null : null,
+        targetCollectionId: targetCollectionId ?? null,
         atomic: input.atomic === true,
         judge,
         // The worker that writes the run holds no conversation: its data-store writes are stamped

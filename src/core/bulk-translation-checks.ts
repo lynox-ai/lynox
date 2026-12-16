@@ -36,6 +36,11 @@ import { checkSeoText } from './seo-text.js';
 /** The product fields a translation run writes. */
 export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
 
+/** Whether `key` is one of the texts these checks know. A key they do not know is checked by none of them. */
+export function isTranslationKey(key: string): key is TranslationKey {
+  return key === 'title' || key === 'meta_title' || key === 'meta_description';
+}
+
 /** Why a target is refused. */
 export type TranslationRefusal =
   | 'new_link' | 'new_email' | 'new_phone' | 'new_script'

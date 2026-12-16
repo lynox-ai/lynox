@@ -237,6 +237,7 @@ export const DATASTORE_EXPORT = {
   tablePrefix: 'ds_',
   name: {
     collection_stamps: 'lynox\'s own record of which store connections each table read data through; the tables themselves are in this archive, and manifest.json names them under "store_connection_data"',
+    stamp_scrub_owed: 'whether space freed by removing tables written from a chat that read data through a store connection still has to be wiped; it holds no data',
   },
   /** Why one of lynox's own CRM tables carrying a stamp row (`classifyStamp`) is not carried. */
   corrupt: 'one of lynox\'s own tables whose records look damaged: the export leaves it out. It can still be opened in lynox, and lynox support can help check it',

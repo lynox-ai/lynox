@@ -18,7 +18,7 @@ import {
 } from './shopify-translation-shape.js';
 
 /** The read forms. Closed: a form id that is not one of these mints nothing. */
-export type ShopifyReadForm = 'shopify_products_list' | 'shopify_product_read' | 'shopify_media_list' | 'shopify_media_read' | 'shopify_metafield_definition';
+export type ShopifyReadForm = 'shopify_products_list' | 'shopify_product_read' | 'shopify_media_list' | 'shopify_media_read' | 'shopify_metafield_definition' | 'shopify_catalog_list';
 
 /** Products per list page: Shopify's maximum for `first` ("up to a maximum of 250 resources", shopify.dev pagination, read 2026-10-22). */
 export const SHOPIFY_LIST_PAGE_SIZE = 250;
@@ -48,7 +48,17 @@ export const SHOPIFY_READ_DOCUMENTS: Readonly<Record<ShopifyReadForm, string>> =
   // The namespace and the owner type are literals: a definition outside `custom` or of another
   // owner cannot be read, so it cannot be bound. `first: 2` so a second answer shows as one too many.
   shopify_metafield_definition: 'query($k: String!) { metafieldDefinitions(first: 2, ownerType: PRODUCT, namespace: "custom", key: $k) { nodes { namespace key ownerType type { name } } } }',
+  // The catalog a chat's terms are matched against (`shop-catalog-terms.ts`): only the fields the
+  // rule reads and the three the filter checks, no description, no tags, no handle.
+  shopify_catalog_list: 'query($n: Int!, $q: String!) { products(first: $n, sortKey: ID, query: $q) { nodes { id title productType vendor status isGiftCard onlineStoreUrl category { name } } pageInfo { hasNextPage } } }',
 });
+
+/**
+ * The search of every catalog page, before its cursor: active, published in the Online Store, no
+ * gift card (measured on a development store, 2026-12-15). The store's reading of it is not the
+ * evidence; each node's own fields are checked again (`catalogProductOf`).
+ */
+export const SHOPIFY_CATALOG_SEARCH = 'status:active AND published_status:published AND gift_card:false';
 
 /** A store host as the preset derives it: one subdomain label of `myshopify.com`, nothing else.
  *  A DNS label holds at most 63 characters; a longer one names no store. */
@@ -265,6 +275,15 @@ export function shopifyMediaListBody(afterId: number): string | null {
   return JSON.stringify({
     query: SHOPIFY_READ_DOCUMENTS.shopify_media_list,
     variables: { n: SHOPIFY_MEDIA_LIST_PAGE_SIZE, q: `id:>${String(afterId)}`, m: SHOPIFY_MEDIA_PER_PRODUCT },
+  });
+}
+
+/** The body of one catalog page: the active, public products after `afterId`, by id. Null as {@link shopifyListBody}. */
+export function shopifyCatalogListBody(afterId: number): string | null {
+  if (!Number.isSafeInteger(afterId) || afterId < 0) return null;
+  return JSON.stringify({
+    query: SHOPIFY_READ_DOCUMENTS.shopify_catalog_list,
+    variables: { n: SHOPIFY_LIST_PAGE_SIZE, q: `${SHOPIFY_CATALOG_SEARCH} AND id:>${String(afterId)}` },
   });
 }
 
@@ -727,6 +746,7 @@ export type ShopifyRead =
   | { readonly form: 'shopify_media_read'; readonly gid: string }
   | { readonly form: 'shopify_metafield_read'; readonly gid: string; readonly fields: readonly string[] }
   | { readonly form: 'shopify_metafield_definition'; readonly key: string }
+  | { readonly form: 'shopify_catalog_list'; readonly afterId: number }
   | { readonly form: 'shopify_translation_read'; readonly gid: string; readonly locale: string }
   | { readonly form: 'shopify_shop_locales' };
 
@@ -787,6 +807,7 @@ export function shopifyReadRequest(read: ShopifyRead, room = SHOPIFY_READ_DETAIL
     case 'shopify_media_read': return sent(shopifyMediaReadBody(read.gid), read.gid);
     case 'shopify_translation_read': return sent(shopifyTranslationReadBody(read.gid, read.locale), `${read.gid} ${read.locale}`);
     case 'shopify_shop_locales': return sent(shopifyShopLocalesReadBody(), 'shopLocales');
+    case 'shopify_catalog_list': return sent(shopifyCatalogListBody(read.afterId), `id:>${String(read.afterId)}`);
   }
   return unknownForm(read);
 }

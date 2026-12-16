@@ -525,9 +525,11 @@ describe('prepareArchive', () => {
     const prepared = await prepareArchive(dir, opts(taken.slot));
     const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
     expect(store.undecided).toEqual([]);
-    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps']);
+    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps', 'stamp_scrub_owed']);
     expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads']);
-    expect(spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout).not.toContain('collection_stamps');
+    const listing = spawnSync('tar', ['-tf', prepared.path], { encoding: 'utf8' }).stdout;
+    expect(listing).not.toContain('collection_stamps');
+    expect(listing).not.toContain('stamp_scrub_owed');
   });
 
   it('carries a stamped table and names it under store_connection_data, with what that means for the copy', async () => {
@@ -543,7 +545,7 @@ describe('prepareArchive', () => {
     const prepared = await prepareArchive(dir, opts(taken.slot));
     const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
     expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_shop_report']);
-    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps']);
+    expect(store.not_included.map(n => n.table)).toEqual(['collection_stamps', 'stamp_scrub_owed']);
     expect(store.from_store_connections).toEqual(['ds_shop_report']);
     expect(prepared.manifest.store_connection_data).toEqual({ note: STORE_CONNECTION_EXPORT_NOTE, tables: ['datastore.db/ds_shop_report'], directories: [] });
     expect(spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_shop_report.jsonl'], { encoding: 'utf8' }).stdout).toContain('shop@example.invalid');
@@ -586,7 +588,7 @@ describe('prepareArchive', () => {
     const store = prepared.manifest.stores.find(s => s.store === 'datastore.db')!;
     expect(store.undecided).toEqual([]);
     expect(store.tables.map(t => t.table).sort()).toEqual(['ds_collections', 'ds_leads', 'ds_odd_report', 'ds_shop_report']);
-    expect(store.not_included.filter(n => n.table !== 'collection_stamps')).toEqual([{ table: 'ds_people', why: DATASTORE_EXPORT.corrupt }]);
+    expect(store.not_included.filter(n => n.table !== 'collection_stamps' && n.table !== 'stamp_scrub_owed')).toEqual([{ table: 'ds_people', why: DATASTORE_EXPORT.corrupt }]);
     expect([...(store.from_store_connections ?? [])].sort()).toEqual(['ds_odd_report', 'ds_shop_report']);
     const registry = spawnSync('tar', ['-xOf', prepared.path, 'stores/datastore.db/ds_collections.jsonl'], { encoding: 'utf8' }).stdout;
     expect(registry).toMatch(/leads/);

@@ -11,7 +11,7 @@ import { runOutsideGroup } from './run-group.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import type { PromptClosedReason } from './prompt-store.js';
 import type { SecretStoreLike } from '../types/index.js';
-import type { ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
+import { CONTAINED_SUBJECTS_SINK, type ContainedSinkIds, type ContainedSinkRegistry } from './contained-sinks.js';
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
@@ -274,6 +274,21 @@ export interface ContainmentErasureView {
    * chats wrote are erased. A count.
    */
   readonly plansKept: number;
+  /**
+   * Subjects the contained chats' writes created, or that one of those was merged into, that the
+   * erasure kept: something else holds them (another chat's entry, a task, a table row), or a
+   * merge brought in a subject the chats did not create. Each still carries what the chats wrote
+   * into it: its name, the names merged into it as aliases, details a merge filled in. Ids only.
+   */
+  readonly subjectsKept: readonly string[];
+  /**
+   * True while {@link subjectsKept} names any: the erasure is not complete until each of those
+   * subjects is checked by its id and what came from the store (aliases, details, a name) is
+   * removed by hand. {@link handStepText} says so to the owner.
+   */
+  readonly handStep: boolean;
+  /** The owner's text for the step by hand, or `null` when there is none. */
+  readonly handStepText: string | null;
 }
 
 /** What the run stops of the connection's bulk runs before it deletes them. */
@@ -336,6 +351,8 @@ export interface ContainmentErasureSeams {
   onPhase?: ((id: string, phase: ContainmentErasurePhase) => void) | undefined;
   /** After a stage of the deletion recorded its sinks (a crash between stages throws here). */
   afterStage?: ((id: string, stage: 'own' | 'history' | 'engine') => void) | undefined;
+  /** After every sink ran, before their outcomes are recorded (a crash in between throws here). */
+  afterSinks?: ((id: string) => void) | undefined;
 }
 
 /** One sink's state in `sinks_json`. Only `done` counts as erased. */
@@ -344,7 +361,10 @@ export interface ErasureSinkState {
   readonly count: number;
   /** The ids, by list, a `done` sink ran over; it runs again over ids it has not seen. */
   readonly covered?: SinkCoverage | undefined;
-  /** `vault` only: the owner's own credentials left in the vault, by name. */
+  /**
+   * `vault`: the owner's own credentials left in the vault, by name. A sink's step
+   * (`ContainedSinkReport.kept`): what it left for the owner to check, by id.
+   */
   readonly kept?: readonly string[] | undefined;
   /** `vault` only: the names that keep the step pending, by name. */
   readonly blocking?: readonly string[] | undefined;
@@ -470,6 +490,7 @@ export class ContainmentErasure {
     const sinks = this.readSinks(id);
     const steps: Record<string, { state: 'pending' | 'done'; count: number }> = {};
     for (const [name, st] of Object.entries(sinks)) steps[name] = { state: st.state, count: st.count };
+    const subjectsKept = [...(sinks[CONTAINED_SUBJECTS_SINK]?.kept ?? [])].sort();
     return {
       id: row.id, connectionId: row.connectionId, phase: row.phase, state: row.state, failedStep: row.failedStep,
       attempts: extra.attempts, markedAt: row.markedAt, doneAt: extra.done_at,
@@ -478,6 +499,8 @@ export class ContainmentErasure {
       bulkRunsNotRolledBack: sinks[BULK_STOP]?.notRolledBack ?? 0,
       approvalsRemovedAfterSending: sinks[APPROVALS_WAIT]?.state === 'done' ? sinks[APPROVALS_WAIT].count : 0,
       plansKept: sinks[PLANS_KEPT]?.count ?? 0,
+      subjectsKept, handStep: subjectsKept.length > 0,
+      handStepText: subjectsKept.length > 0 ? storeErasureHandStepText(subjectsKept.length) : null,
     };
   }
 
@@ -856,6 +879,17 @@ export class ContainmentErasure {
     if (kept > 0 || this.readSinks(id)[PLANS_KEPT] !== undefined) this.writeSink(id, PLANS_KEPT, { state: 'done', count: kept });
   }
 
+  /**
+   * Names in the record what sink `name` left for the owner (`kept`), joined with what it named
+   * before; its state and count stay. Called by the sink inside its own transaction on this
+   * connection, so the names are recorded with the change that leaves them.
+   */
+  private recordKept(id: string, name: string, ids: readonly string[]): void {
+    const before = this.readSinks(id)[name];
+    const kept = [...new Set([...(before?.kept ?? []), ...ids])].sort();
+    this.writeSink(id, name, { ...(before ?? { state: 'pending', count: 0 }), kept });
+  }
+
   private writeSink(id: string, name: string, state: ErasureSinkState): void {
     const now = this.readSinks(id);
     now[name] = state;
@@ -901,12 +935,20 @@ export class ContainmentErasure {
     this.countKeptPlans(id, first);
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
-      for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count, ...(o.state === 'done' ? { covered: o.covered } : {}) };
+      for (const o of outcomes) {
+        // What a step left for the owner stays named, also after an attempt that found nothing more to leave.
+        const kept = o.state === 'done' && o.kept !== undefined ? [...new Set([...(now[o.name]?.kept ?? []), ...o.kept])].sort() : now[o.name]?.kept;
+        now[o.name] = {
+          state: o.state === 'done' ? 'done' : 'pending', count: o.count,
+          ...(o.state === 'done' ? { covered: o.covered } : {}), ...(kept !== undefined ? { kept } : {}),
+        };
+      }
       this.deps.db.prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(now), id);
     };
     const phaseOf = { own: 'own_done', engine: 'engine_done', history: 'history_done' } as const;
     const result = await eraseThreads(registry, { history: historyDb, engine: this.deps.db }, {
       kind: row.kind, connectionId: row.connectionId, containerIds: derive,
+      recordKept: (sink, ids) => this.recordKept(id, sink, ids),
     }, {
       covered,
       onStage: (stage, outcomes) => {
@@ -915,6 +957,7 @@ export class ContainmentErasure {
         this.seams.afterStage?.(id, stage);
       },
     });
+    this.seams.afterSinks?.(id);
     record(result.sinks);
     if (!result.ok) {
       process.stderr.write(`[lynox] containment erasure ${id}: the ${result.stage} step stopped; the mark stays and the next attempt resumes it\n`);
@@ -1014,6 +1057,18 @@ function delay(ms: number): Promise<void> {
 async function waitUntil(done: () => boolean, boundMs: number): Promise<void> {
   const until = Date.now() + boundMs;
   while (!done() && Date.now() < until) await delay(Math.min(POLL_MS, Math.max(0, until - Date.now())));
+}
+
+// owner text: an erasure that kept subjects the store's chats wrote into, to be checked by hand.
+export function storeErasureHandStepText(kept: number, provisioned: boolean = isProvisionedInstance()): string {
+  const head = `The automatic part of the erasure is finished, but it is not complete: ${String(kept)} ${kept === 1 ? 'subject was' : 'subjects were'} kept because other data still uses ${kept === 1 ? 'it' : 'them'}, and ${kept === 1 ? 'it' : 'each'} may still carry names, aliases or details from the store.`;
+  const managed = kept === 1
+    ? 'Within 30 days, ask lynox support to remove the store\'s names, aliases and details from it, giving the id listed here.'
+    : 'Within 30 days, ask lynox support to remove the store\'s names, aliases and details from each, giving the ids listed here.';
+  const selfHosted = 'lynox cannot remove these from inside the app yet. Within 30 days, stop lynox and make a backup of its data first. '
+    + `Then, in your instance's engine.db, remove the store's names, aliases and details from ${kept === 1 ? 'the subject with the id' : 'each subject with an id'} listed here: `
+    + 'in the subjects table and in its detail tables, such as people and organizations. Encrypted detail columns can only be cleared there, not read.';
+  return `${head} ${provisioned ? managed : selfHosted}`;
 }
 
 // owner text: a migration import while a store connection is being erased.

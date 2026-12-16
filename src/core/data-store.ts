@@ -345,6 +345,10 @@ export class DataStore {
         stamp_json TEXT NOT NULL
       )
     `);
+    // A row while the pages freed by dropping stamped collections are not yet wiped: written with
+    // the drop, removed once the scrub after it went through. Read by the erasure while this store
+    // is not open (`stamped-sinks.ts`), so a scrub that failed is not taken for a finished erasure.
+    this.db.exec('CREATE TABLE IF NOT EXISTS stamp_scrub_owed (id INTEGER PRIMARY KEY CHECK (id = 1))');
   }
 
   /**
@@ -460,7 +464,8 @@ export class DataStore {
    * Drop every collection whose stamp names the connection (at any host), and every collection
    * whose stamp cannot be read: what is in it cannot be told apart from the connection's data.
    * In one transaction, then the freed pages and the WAL are scrubbed. Returns how many went.
-   * Run by the erasure of a store connection (`datastoreStampedSink`); idempotent.
+   * Run by the erasure of a store connection (`datastoreStampedSink`); idempotent. Until a scrub
+   * after a drop went through, `stamp_scrub_owed` holds a row, and a later run scrubs again.
    */
   dropStampedFor(connection: ContainedConnection): number {
     const rows = this.db.prepare('SELECT collection FROM collection_stamps').all() as Array<{ collection: string }>;
@@ -479,9 +484,12 @@ export class DataStore {
         this._dropTable(name);
         orphanRecord.run(name);
       }
+      // After the drops, in their transaction: a drop that throws leaves no owed row behind.
+      if (names.length > 0) this.db.prepare('INSERT OR IGNORE INTO stamp_scrub_owed (id) VALUES (1)').run();
     })();
     for (const name of names) this._sourceReady.delete(name);
     this.scrubFreedPages();
+    this.db.prepare('DELETE FROM stamp_scrub_owed').run();
     return names.length;
   }
 
@@ -1644,6 +1652,9 @@ export class DataStore {
     this.db.transaction(() => {
       if (!sameStamp(this.stampOf(name), stampBefore)) throw new StampedWriteRefused('changed', 'table');
       this._dropTable(name);
+      // Its freed pages still hold stamped rows: the next erasure scrubs them, and while the store
+      // is not open, an erasure does not count as done before that.
+      if (stampBefore !== null) this.db.prepare('INSERT OR IGNORE INTO stamp_scrub_owed (id) VALUES (1)').run();
     })();
     this._sourceReady.delete(name);
     return true;

@@ -140,13 +140,15 @@ export function wooProductSlugOf(key: string, value: unknown): string | undefine
 function planMarkupRefusal(
   after: unknown, before: unknown, list: BulkListRun | null, host: string, startDomains: readonly string[],
   holdsSecret: (text: string) => boolean, key: string,
+  /** On a translation target, the texts its fields translate, as its read answered them. */
+  sources?: Readonly<Record<string, string | null>>,
 ): { invalid: BulkInvalidReason; linkDomain?: string | undefined } | null {
   if (!isRecord(after)) return null;
   // With `new_link_domain` the refused link's domain goes with the reason (1010). The run was
   // scanned for credentials as planned, as text; the domain is checked again as the link check
   // read it, which decodes percent-escapes and folds case (`shownLinkDomain`).
   const listForm = list?.source.form ?? null;
-  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, runsShortcodes: runsShortcodesOf(listForm, key) });
+  const refusal = verdictTextRefusalOf(after, isRecord(before) ? before : {}, { listForm, storeHost: host, startDomains, runsShortcodes: runsShortcodesOf(listForm, key), sources });
   return refusal === null ? null : { invalid: refusal.reason, linkDomain: shownLinkDomain(refusal, holdsSecret) };
 }
 
@@ -154,6 +156,10 @@ export interface BulkPreviewOutcome {
   /** `pending`: the preview waits (budget, rate limit, a 429, a stopped tick) and is
    *  due again at `retryAt`. */
   status: 'done' | 'halted' | 'refused' | 'pending';
+  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
+   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
+   *  since (`bulkHaltForReaders`). */
+  haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
   retryAt?: number | undefined;
@@ -300,7 +306,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
     const withdrawn = onFilters ? BULK_HALT_REASONS.listFilterWithdrawn : BULK_HALT_REASONS.listFormWithdrawn;
     if (!leased(() => { ledger.halt(runId, withdrawn); })) return displaced();
     const held = storedHalt(withdrawn);
-    return { status: 'halted', ...goneIf(held, withdrawn), summary: summarize(ledger, runId, say.halted('preview', held), say) };
+    return { status: 'halted', ...goneIf(held, withdrawn), haltReason: held, summary: summarize(ledger, runId, say.halted('preview', held), say) };
   }
   const shopify = list !== null && isShopifyListSource(list.source);
   // The form the run's targets are read and written with: a product's, or an image's.
@@ -437,9 +443,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       else if (field === undefined) ledger.recordRead(runId, seq, { invalid: 'before_not_object' });
       else {
         const after = { [field]: Object.hasOwn(target.after, field) ? target.after[field] : undefined };
-        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key);
+        const markup = planMarkupRefusal(after, image.value, list, host, ledger.startDomainsOf(runId), holdsSecret, target.key, image.sources);
         if (markup !== null) ledger.recordRead(runId, seq, markup);
-        else ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated } }, carried(), after);
+        else ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after);
       }
       consecutive = 0;
       continue;
@@ -812,7 +818,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   function halt(reason: BulkHaltReason): BulkPreviewOutcome {
     if (!leased(() => { ledger.halt(runId, reason); })) return displaced();
     const held = storedHalt(reason);
-    return { status: 'halted', ...goneIf(held, reason), summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
+    return { status: 'halted', ...goneIf(held, reason), haltReason: held, summary: costed(summarize(ledger, runId, say.halted('preview', held), say)) };
   }
   // A halt or a close under the trigger's run lease: a loop another engine process took the trigger
   // over from neither stops nor closes the run that loop reads.

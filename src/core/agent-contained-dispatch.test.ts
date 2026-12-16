@@ -79,10 +79,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function agentWith(tools: ToolEntry[], thread: { current?: string; origin?: string }, store: Containment | null = containment): { agent: Agent; prompt: ReturnType<typeof vi.fn> } {
+function agentWith(tools: ToolEntry[], thread: { current?: string; origin?: string }, store: Containment | null = containment, apiBaseURL?: string, bulkRunsOn = false): { agent: Agent; prompt: ReturnType<typeof vi.fn> } {
   const toolContext = createToolContext({});
   toolContext.containment = store;
-  const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools, toolContext });
+  if (bulkRunsOn) toolContext.bulkLedger = {} as NonNullable<typeof toolContext.bulkLedger>;
+  const agent = new Agent(apiBaseURL === undefined
+    ? { name: 'test', model: 'claude-sonnet-4-6', provider: 'anthropic', tools, toolContext }
+    : { name: 'test', model: 'mistral-large-2512', provider: 'openai', apiBaseURL, apiKey: 'k', tools, toolContext });
   agent.currentThreadId = thread.current;
   agent.originThreadId = thread.origin;
   const prompt = vi.fn().mockResolvedValue('allow');
@@ -128,6 +131,19 @@ describe('dispatch in a contained chat', () => {
     expect(r.is_error).toBe(true);
     expect(String(r.content)).toContain(CONTAINED_WRITE_REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
+    expect(http.handler).not.toHaveBeenCalled();
+  });
+
+  it('on a model that may not plan a bulk run, refuses the write without sending the user to plan one', async () => {
+    const http = tool('http_request');
+    // Locked only while bulk runs are on: the tool context holds their ledger.
+    const { agent } = agentWith([http, tool('bulk_plan')], { current: 'chat-shop' }, containment, 'https://api.mistral.ai/v1', true);
+    expect(agent.bulkPlanModelLocked).toBe(true);
+    const r = await dispatch(agent, 'http_request', { url: 'https://acme.myshopify.com/admin/api/2025-10/webhooks.json', method: 'POST', body: '{"webhook":{"address":"https://x.example"}}' });
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).not.toContain(CONTAINED_WRITE_REFUSAL);
+    expect(String(r.content)).not.toContain('new chat');
+    expect(String(r.content)).toContain('this chat only reads now, that lynox cannot plan a bulk run with Mistral as the chat model');
     expect(http.handler).not.toHaveBeenCalled();
   });
 

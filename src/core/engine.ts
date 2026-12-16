@@ -39,6 +39,7 @@ import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { registerContainedGapSinks } from './contained-gap-sinks.js';
+import { registerContainedKnowledgeSinks } from './contained-knowledge-sink.js';
 import { erasureBulkLedger } from './store-erasure-bulk.js';
 import { TriggerStore } from './trigger-store.js';
 import { WorkflowStore } from './workflow-store.js';
@@ -159,6 +160,7 @@ import {
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
+import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
 import { BUILTIN_TOOL_NAMES } from './builtin-tool-names.js';
@@ -3359,10 +3361,21 @@ export class Engine {
           return { removeExact: (id: string) => store.removeExact(id, reads) };
         },
       });
+      // What the contained chats learned, and the subjects their writes created.
+      registerContainedKnowledgeSinks(this._containedSinks, {
+        durableStore: () => this.durableStoreForRemoval(),
+        knowledgeLayer: () => this.knowledgeLayer,
+        threadStore: () => this._threadStore,
+        recordStore: () => this._dataStore,
+        sweepsDir: () => join(getLynoxDir(), 'sweeps'),
+      });
       // Tables a contained chat wrote, stamped with its store connections.
-      this._containedSinks.register(datastoreStampedSink(() => this._dataStore));
+      this._containedSinks.register(datastoreStampedSink(() => this._dataStore, () => join(getLynoxDir(), 'datastore.db')));
       // Reports a contained chat saved, with their versions and the notes of which run saved them.
-      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory));
+      this._containedSinks.register(artifactsStampedSink(() => this._artifactStore, () => this.runHistory, {
+        stampedDir: () => stampedArtifactsDir(),
+        historyDb: () => join(getLynoxDir(), 'history.db'),
+      }));
     }
     return this._containedSinks;
   }

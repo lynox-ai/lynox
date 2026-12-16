@@ -2044,13 +2044,19 @@ const MIGRATIONS: string[] = [
   `INSERT OR IGNORE INTO schema_version (version) VALUES (100);
    ALTER TABLE triggers ADD COLUMN created_from_chat INTEGER;
    ALTER TABLE workflows ADD COLUMN created_from_chat INTEGER;`,
-  // v101: the shop chat a clean planner chat was opened from. Written by the server once, when the
+  // v101: the id of the data-store collection a run was planned on (`DataStore.collectionIdOf`), so a
+  // pass that finds the name under another id (removed and created again) halts the run before it
+  // reads a row. NULL on every existing row: such a run takes the id its collection holds when a pass
+  // starts.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
+   ALTER TABLE bulk_runs ADD COLUMN target_collection_id TEXT;`,
+  // v102: the shop chat a clean planner chat was opened from. Written by the server once, when the
   // planner's first run names that chat and the server has checked that it is contained and that the
   // person may read it; never from an id the client or the model sends later. A bulk run planned in
   // the planner is shown in that chat through this row: by `created_by`, or for a run a sub-agent or
   // a workflow step planned, which has no chat of its own, by `planning_thread_id`, the chat it ran
   // for (NULL on a run from before).
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (101);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (102);
    CREATE TABLE IF NOT EXISTS planner_origin (
      thread_id        TEXT PRIMARY KEY,
      origin_thread_id TEXT NOT NULL,

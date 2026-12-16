@@ -341,6 +341,9 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
 	// A run holding a store chat's data whose target or connections the lock refuses: going on meets
 	// the same refusal.
 	'containedTarget',
+	// A data-store run that may not write to its table (removed and created again, or holding data
+	// a store chat read): going on meets the same table.
+	'targetCollectionChanged',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -489,7 +492,7 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again), or a target
  *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'shownFormOnly']);
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */
@@ -2811,6 +2814,11 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	element_not_allowed: 'markup_not_allowed', attribute_not_allowed: 'markup_not_allowed', content_changed: 'content_changed',
 	new_img: 'new_img', not_canonical: 'not_canonical',
 	comment_added: 'comment_added_shopify', html_too_long: 'html_too_long',
+	// A translation checked against the German text it translates.
+	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number',
+	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup',
+	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
+	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
 };
 /** The rule a model's answer broke, as the engine keeps it with `verdict_invalid`. */
 export interface BulkRefusalDetail {

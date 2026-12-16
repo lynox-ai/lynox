@@ -33,6 +33,7 @@ import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
+import { isTranslationKey, translationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -79,8 +80,12 @@ export type BulkRunKind = 'apply' | 'undo';
  * the checksum covers it; never part of the value, so no comparison, diff or view sees it.
  * `outdated`: on a Shopify translation target, whether the store marked the translation as older
  * than the text it translates — stored beside the value the same way, for the preview to show.
+ * `sources`: on a Shopify translation target, the text it translates as the same read answered it
+ * (`null` where the store answered none). Stored beside the value, so the checksum covers it and
+ * the digest pins it; the checks of a translation against its source take it from here and from
+ * nowhere else — never from the plan or a model.
  */
-export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>> };
+export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> };
 
 /** A before-image as a view shows it: the digests left out. */
 function shownBefore(before: BeforeImage | null): BeforeImage | null {
@@ -225,6 +230,24 @@ export type BulkInvalidReason =
   | 'markup_in_text'
   /** a title or SEO value holds a link, an address or `<` (PRD shopify-preset §23, `seo-text.ts`) */
   | 'seo_text_refused'
+  // A translation against the German text it translates, as the read stored it (`sources` on the
+  // before-image; `translationRefusal`, bulk-translation-checks.ts). Never against the plan or a model.
+  /** a translation states a link (a script scheme such as `javascript:` included), an e-mail address, a phone number or a character reference its source does not */
+  | 'translation_new_mark'
+  /** a translation states a number its source does not, as often and with the same unit */
+  | 'translation_new_number'
+  /** a translation holds a letter of another script, or a control or format character */
+  | 'translation_foreign_char'
+  /** a translated title or SEO text holds `<` */
+  | 'translation_markup'
+  /** a translated meta title or meta description is longer than search results show */
+  | 'translation_too_long'
+  /** a translation is far shorter or far longer than its source */
+  | 'translation_length'
+  /** a translation is empty */
+  | 'translation_empty'
+  /** the store answered no text to translate, or an empty one */
+  | 'translation_no_source'
   /** a value adds a hidden character its field did not hold as often (M5) */
   | 'hidden_char'
   /** an HTML value adds an element outside the allowlist */
@@ -612,6 +635,12 @@ export const BULK_HALT_REASONS = {
   // contained (`runTargetLock`, containment.ts): not to the workspace, a data store or another host,
   // and not at all with two connections or a host this engine does not know. Nothing more is sent.
   containedTarget: 'this run holds data a store chat read, and such a run writes only to the store that data came from, through one connection. This run\'s target or connections do not allow that, so lynox sends nothing more for it',
+  // A data-store run that may not write to its table (`bulkWriterFor`, bulk-apply.ts):
+  // removed and created again (another collection id), or a table a store chat's data is in (its
+  // stamp: a table created again by a store chat, or one that held such data when the run was
+  // planned). Reading it would put rows a store chat read into the run's ledger, so it reads and
+  // writes nothing more.
+  targetCollectionChanged: 'this run may not write to its table: the table was removed and created again since the run was planned, or it holds data a store chat read, so lynox reads and writes nothing more for this run',
   // Fixed like every reason: the fields are named in the outcome's summary, not here.
   consentOutdated: 'the Shopify connection does not yet let lynox change a field this run writes; nothing was written in this call',
   // Asked is what the person confirmed when connecting (`shopifyProductWriteAccess`).
@@ -1034,6 +1063,8 @@ export interface BulkJudgeRun {
   kind: BulkRunKind;
   targetSystem: string;
   targetCollection: string | null;
+  /** The id `targetCollection` held when a data-store run was planned, or null (see BulkRunForApply). */
+  targetCollectionId: string | null;
   phase: BulkPhase;
   haltReason: string | null;
   rule: JudgeRule;
@@ -1195,6 +1226,8 @@ interface RunRow {
   id: string; created_at: string; target_system: string; phase: BulkPhase; undo: UndoKind | 'mixed';
   targets_total: number; targets_applied: number; targets_failed: number; halt_reason: string | null;
   atomic: number; kind: BulkRunKind; source_run_id: string | null; superseded_by: string | null; target_collection: string | null;
+  /** The id of the data-store collection a run was planned on (v101); NULL before that and for every other target. */
+  target_collection_id: string | null;
   /** The phase an undo took this run back from (v79); NULL before that or when not undone. */
   phase_before_undo: BulkPhase | null;
   /** The markup rule's version the run was previewed under (v84); NULL before that or not previewed yet. */
@@ -1550,6 +1583,10 @@ export interface BulkRunForApply {
   kind: BulkRunKind;
   targetSystem: string;
   targetCollection: string | null;
+  /** The id of the collection the run was planned on (`DataStore.collectionIdOf`), or null for a run
+   *  planned before it was kept, or whose collection had no id yet: such a run takes the id its
+   *  collection holds when a pass starts (`bulkWriterFor`, bulk-apply.ts). */
+  targetCollectionId: string | null;
   atomic: boolean;
   phase: BulkPhase;
   approvalChecksum: string | null;
@@ -1903,6 +1940,9 @@ export class BulkLedger {
     targets: readonly PlannedTarget[];
     /** The data-store collection the run writes; null for workspace runs. */
     targetCollection?: string | null | undefined;
+    /** Its id, read before its rows were (`DataStore.collectionIdOf`): a pass that finds another
+     *  id under the name halts the run. */
+    targetCollectionId?: string | null | undefined;
     atomic?: boolean | undefined;
     /** A rule a model applies per target (`bulk_judge`, PRD bulk-loop §3.1). The run then lands
      *  `planned` and halted until the owner starts it, every target planned with
@@ -1936,8 +1976,8 @@ export class BulkLedger {
     const judged = params.judge !== undefined;
     const insertRun = db.prepare(
       `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, target_collection,
-         principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted, planning_thread_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         target_collection_id, principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted, planning_thread_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertTarget = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants, target_title)
@@ -1958,6 +1998,7 @@ export class BulkLedger {
         // A judged run is read as planned, and waits for the owner's start: its calls cost money.
         judged ? 'planned' : 'previewed',
         params.targets.length, params.atomic === true ? 1 : 0, params.targetCollection ?? null,
+        params.targetSystem === 'data_store' ? params.targetCollectionId ?? null : null,
         ...planner(params.principal),
         judged ? BULK_HALT_REASONS.awaitingStart : null,
         ...this.judgeColumns(params.judge),
@@ -3797,11 +3838,23 @@ export class BulkLedger {
       const digest = before.digests?.[field];
       if (value === null) {
         if (run.kind === 'undo') writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
-      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
+      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)
+        && (run.kind === 'undo' || this.translationPassesSource(target.key, before.sources?.[field], value))) {
         writes.push({ form: 'shopify_product_translation', op: 'register', gid: target.gid, after: { [field]: value }, locale: target.locale, digests: { [field]: digest } });
       }
     }
     return { form: 'shopify_product_translation', reads, writes, markupRuleChanged: false };
+  }
+
+  /**
+   * Whether a translation a run that is not an undo registers passes the checks against the German
+   * text it translates (`translationRefusal`), as the target's read stored it beside the before-image
+   * — checked again here, when the write is minted, as the preview and the judge checked it. A target
+   * without a stored source, or of a key the checks do not know, fails. An undo puts back the text
+   * that was there and is not checked: it states what the store held, not what a model wrote.
+   */
+  private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
+    return isTranslationKey(key) && typeof source === 'string' && translationRefusal(key, source, value) === null;
   }
 
   /**
@@ -4761,11 +4814,12 @@ export class BulkLedger {
       // The undo writes the same host and paths as its source, under the same contract.
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, kind,
-           source_run_id, target_collection, contract_json, principal, mandate_id, planner_untrusted, metafield_types)
-         VALUES (?, ?, ?, ?, ?, 'previewed', ?, ?, 'undo', ?, ?, ?, ?, ?, ?, ?)`,
+           source_run_id, target_collection, target_collection_id, contract_json, principal, mandate_id, planner_untrusted, metafield_types)
+         VALUES (?, ?, ?, ?, ?, 'previewed', ?, ?, 'undo', ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, params.createdBy ?? null, this.engineDb.keyedHash(hashParts()), src.target_system, runUndo,
         // Only the owner's route plans an undo (§3.13 E6), so the undo is the owner's.
-        planned.length, src.atomic, sourceRunId, src.target_collection, src.contract_json, ...planner(OWNER_PRINCIPAL),
+        // It writes the collection its source wrote: another one under the name halts it too.
+        planned.length, src.atomic, sourceRunId, src.target_collection, src.target_collection_id, src.contract_json, ...planner(OWNER_PRINCIPAL),
         // It writes back what its source found, into rows that keep any mark they hold: it keeps
         // the source's mark. A row it re-creates is marked by the writer (`dataStoreWriter`).
         src.planner_untrusted === 0 ? 0 : 1,
@@ -5144,7 +5198,7 @@ export class BulkLedger {
   recordRead(
     runId: string, seq: number,
     /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
-    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
+    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
     /** The after-state the read completed (a Shopify target's seo pair): stored with the image, in one transaction, and classified against. */
@@ -5190,6 +5244,7 @@ export class BulkLedger {
       absent: false, value: read.before,
       ...(read.digests === undefined ? {} : { digests: read.digests }),
       ...(read.outdated === undefined ? {} : { outdated: read.outdated }),
+      ...(read.sources === undefined ? {} : { sources: read.sources }),
     };
     // A before-image an earlier write left marked is the store's addition, not the
     // owner's state. Refused with the image kept, so the preview can name that write.
@@ -5502,7 +5557,8 @@ export class BulkLedger {
     const r = this.runRow(runId);
     if (!r || r.judge_rule === null) return null;
     return {
-      id: r.id, kind: r.kind, targetSystem: r.target_system, targetCollection: r.target_collection, phase: r.phase,
+      id: r.id, kind: r.kind, targetSystem: r.target_system, targetCollection: r.target_collection,
+      targetCollectionId: r.target_system === 'data_store' ? r.target_collection_id : null, phase: r.phase,
       haltReason: r.halt_reason, rule: this.judgeRuleOf(r), costUsd: r.cost_usd, costCapUsd: r.cost_cap_usd,
       listPending: r.list_state === 'pending',
       listForm: r.list_source === null ? null : (JSON.parse(this.engineDb.dec(r.list_source)) as BulkListSource).form,
@@ -5926,7 +5982,7 @@ export class BulkLedger {
     // gone with them, and nothing compares against it any more: every act on the run is refused.
     const emptyRun = db.prepare(
       `UPDATE bulk_runs SET purged_at = ?, list_form = ?, list_source = NULL, judge_rule = NULL, start_domains = NULL, contract_json = ?,
-         rule_hash = '', approval_checksum = NULL, target_collection = NULL, metafield_types = NULL
+         rule_hash = '', approval_checksum = NULL, target_collection = NULL, target_collection_id = NULL, metafield_types = NULL
        WHERE id = ? AND purged_at IS NULL`,
     );
     let n = 0;
@@ -5966,6 +6022,7 @@ export class BulkLedger {
     if (!r) return null;
     return {
       id: r.id, kind: r.kind, targetSystem: r.target_system, targetCollection: r.target_collection,
+      targetCollectionId: r.target_system === 'data_store' ? r.target_collection_id ?? null : null,
       atomic: r.atomic === 1, phase: r.phase, approvalChecksum: r.approval_checksum, maxTargets: r.max_targets,
       expiresAt: r.expires_at, applied: r.targets_applied, failed: r.targets_failed, haltReason: r.halt_reason,
       sourceRunId: r.source_run_id, contractJson: r.contract_json, delegatedPlanner: delegatedPlannerOf(r),
