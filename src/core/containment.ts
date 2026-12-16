@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type { IAgent } from '../types/index.js';
 import { chatThreadOf } from '../tools/builtin/private-thread.js';
 import { isProvisionedInstance } from './wire-capture.js';
+import { isFeatureEnabled } from './features.js';
 import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
@@ -996,6 +997,33 @@ export const CONTAINED_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string
 ]));
 
 /**
+ * Tables and reports, which a contained chat may use only with the `contained-tools` switch on
+ * (`LYNOX_FEATURE_CONTAINED_TOOLS`, default off). Not on {@link CONTAINED_TOOLS}: the stores, not
+ * this list, hold such a chat to its rules. What it writes is stamped with its connections and lies
+ * where no file tool reads; it writes nothing clean, removes nothing clean, and takes no CRM table
+ * or subject column (`stamp-write-rule.ts`); what it reads is answered by the read rule
+ * (`stamp-read-rule.ts`); and the erasure of a connection finds what it wrote.
+ */
+export const CONTAINED_STORE_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string>([
+  'data_store_create',
+  'data_store_insert',
+  'data_store_query',
+  'data_store_list',
+  'data_store_delete',
+  'data_store_drop',
+  'artifact_save',
+  'artifact_list',
+  'artifact_delete',
+  'artifact_history',
+  'artifact_restore',
+]));
+
+/** Whether a contained chat may use tables and reports ({@link CONTAINED_STORE_TOOLS}) now. */
+export function containedStoreToolsOpen(): boolean {
+  return isFeatureEnabled('contained-tools');
+}
+
+/**
  * Hosts a contained chat may reach besides the store's own, such as the store's asset CDN.
  * Empty: which hosts a store's data is served from has not been measured yet, and a host named
  * here without that could carry the data out.
@@ -1028,7 +1056,7 @@ export interface ContainedRefusal {
  */
 export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
   if (name === 'bulk_plan') return planLocked ? REFUSED_PLAN_LOCKED : REFUSED_PLAN;
-  if (!CONTAINED_TOOLS.has(name)) return REFUSED_CALL;
+  if (!CONTAINED_TOOLS.has(name)) return CONTAINED_STORE_TOOLS.has(name) && containedStoreToolsOpen() ? null : REFUSED_CALL;
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
   if (typeof url !== 'string') return REFUSED_CALL;

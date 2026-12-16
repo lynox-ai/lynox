@@ -186,11 +186,74 @@ describe('any other writer', () => {
     expect(refusal(() => save(OWNER, { id: a.id, type: 'html', content: '<p>x</p>' }))).toBe('type');
   });
 
-  it('without containment, a chat is clean and stamped reports are refused', () => {
+  it('without containment, a chat is clean and stamped reports are refused (not a provisioned instance)', () => {
     const a = save(chat('shop-chat'));
     store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
     expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('not_stampable');
     expect(save(chat('shop-chat')).stamped).toBeUndefined();
+  });
+
+  it('a provisioned instance booted without containment refuses every chat write, as its dispatch holds every chat', () => {
+    const a = save(chat('shop-chat'));
+    const kept = store.save({ title: 'Kept', content: '# Owner', type: 'markdown' }, OWNER);
+    vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-1');
+    try {
+      store.setStampGate({ containment: () => null, threadStore: () => null, isolated: () => true });
+      // The chat that read the store in an earlier boot writes nothing clean, new or over a clean one.
+      expect(refusal(() => save(chat('shop-chat')))).toBe('unreadable');
+      expect(refusal(() => save(chat('shop-chat'), { id: kept.id }))).toBe('unreadable');
+      expect(refusal(() => store.delete(kept.id, chat('shop-chat')))).toBe('unreadable');
+      expect(refusal(() => save(chat('shop-chat'), { id: a.id }))).toBe('unreadable');
+      // So does any chat: without the store none can be told apart.
+      expect(refusal(() => save(chat('clean-chat')))).toBe('unreadable');
+      expect(store.get(kept.id, OWNER)).toMatchObject({ content: '# Owner' });
+      // The owner and a run without a chat are not chats: unchanged.
+      expect(save(OWNER).stamped).toBeUndefined();
+      expect(save(HEADLESS).stamped).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('a clean report, from a contained chat', () => {
+  it('is not deleted: the delete is a write, and the chat writes only what it creates', () => {
+    const kept = save(OWNER);
+    expect(kept.stamped).toBeUndefined();
+    expect(refusal(() => store.delete(kept.id, chat('shop-chat')))).toBe('clean_target');
+    expect(store.get(kept.id, OWNER)).toMatchObject({ id: kept.id });
+    // Controls: a clean chat, a run without a chat and the owner delete it as before.
+    for (const writer of [chat('clean-chat'), HEADLESS, OWNER]) {
+      const k = save(OWNER);
+      expect(store.delete(k.id, writer)).toBe(true);
+      expect(store.get(k.id, OWNER)).toBeNull();
+    }
+  });
+
+  it('a contained chat that lists every report and deletes each removes only its own stamped ones', () => {
+    const clean = [save(OWNER), save(chat('clean-chat')), save(HEADLESS)];
+    const own = save(chat('shop-chat'));
+    const ids = store.list(chat('shop-chat')).map((m) => m.id);
+    expect(ids).toEqual(expect.arrayContaining([...clean.map((c) => c.id), own.id]));
+    const refused: string[] = [];
+    for (const id of ids) {
+      const r = refusal(() => store.delete(id, chat('shop-chat')));
+      if (r !== 'none') refused.push(`${id}:${r}`);
+    }
+    expect(refused.sort()).toEqual(clean.map((c) => `${c.id}:clean_target`).sort());
+    for (const c of clean) expect(store.get(c.id, OWNER), c.id).toMatchObject({ id: c.id });
+    expect(store.get(own.id, OWNER)).toBeNull();
+  });
+});
+
+describe('the type of a stamped report saved without one', () => {
+  it('is markdown for a new one, its own for an existing one, and html for a clean one as before', () => {
+    const fresh = store.save({ title: 'Report', content: '# Sales' }, chat('shop-chat'));
+    expect(fresh).toMatchObject({ stamped: true, type: 'markdown' });
+    const chart = save(chat('shop-chat'), { type: 'mermaid', content: 'graph TD; A-->B' });
+    expect(store.save({ title: 'Report', content: 'graph TD; A-->C', id: chart.id }, chat('shop-chat'))).toMatchObject({ id: chart.id, type: 'mermaid', stamped: true });
+    expect(store.save({ title: 'Report', content: '<p>x</p>' }, chat('clean-chat'))).toMatchObject({ type: 'html' });
+    expect(store.save({ title: 'Report', content: '<p>x</p>' }, chat('clean-chat')).stamped).toBeUndefined();
   });
 });
 
