@@ -21,6 +21,7 @@ import { readWithinBounds, walkHtml } from './html-tree.js';
 import { externalTargetKey, isPlainObject, isScalar, BULK_WRITE_METHODS, type BulkWriteMethod, type ExternalImage } from './bulk-external.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
 import { isShopifyTranslationLocale, isShopifyTranslationValue, shopifyTranslationKeyOf } from './shopify-translation-shape.js';
+import { TRANSLATION_LANGUAGES, translationLanguageOf } from './bulk-judge-rule.js';
 import { urlScanForms } from './url-scan-forms.js';
 import type { BulkInvalidReason } from './bulk-ledger.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -106,9 +107,9 @@ export const SHOPIFY_METAFIELDS_LIST_FORM = 'shopify_metafields';
 /**
  * A Shopify store's products with their texts translated into one locale (the source's `locale`):
  * each text a target of its own (`shopifyTranslationTargetKey`), written with
- * `shopify_product_translation`. Not offered to the planner yet: a run of it is never planned from
- * a model's input (`parseListSource` does not take it), and none writes before the connection's
- * grant and confirmed text cover translations (`translationWriteAccess`).
+ * `shopify_product_translation`. Planned only with a judge and a locale the code names a language
+ * for (`parseShopifyTranslationListSource`), and none writes before the connection's grant and
+ * confirmed text cover translations (`translationWriteAccess`).
  */
 export const SHOPIFY_TRANSLATION_LIST_FORM = 'shopify_translation';
 export type ShopifyListSourceForm = typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_FILTERED_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM | typeof SHOPIFY_TRANSLATION_LIST_FORM;
@@ -279,7 +280,8 @@ export function parseListSource(host: string, input: unknown, method: BulkWriteM
   if (form === SHOPIFY_MEDIA_LIST_FORM) return parseShopifyMediaListSource(host, input, scan);
   // A judged run's after is its rule's template (`judgeTemplate`), which only the judge's plan sets.
   if (form === SHOPIFY_METAFIELDS_LIST_FORM) return parseShopifyMetafieldListSource(host, input, scan, opts.judged === true);
-  if (!isListForm(form)) throw new BulkSourceError(`source_list.form must be one of: ${[...Object.keys(BULK_LIST_FORMS), SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM].join(', ')}.`);
+  if (form === SHOPIFY_TRANSLATION_LIST_FORM) return parseShopifyTranslationListSource(host, input, scan, opts.judged === true);
+  if (!isListForm(form)) throw new BulkSourceError(`source_list.form must be one of: ${[...Object.keys(BULK_LIST_FORMS), SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM].join(', ')}.`);
   const spec: BulkListFormSpec = BULK_LIST_FORMS[form];
 
   const path = input['path'];
@@ -450,6 +452,35 @@ function isShopifyTranslationAfter(after: Readonly<Record<string, unknown>>): bo
   const set = fields.every((f, i) => isShopifyTranslationValue(keys[i] as string, after[f]));
   const template = fields.every((f) => after[f] === null);
   return set || template;
+}
+
+/**
+ * A translation list as the planner gave it: on a store host, one of every product's title and SEO
+ * texts translated into one locale the code names a language for ({@link TRANSLATION_LANGUAGES}),
+ * each text decided by a judge. Never a template: one text the owner confirmed would be written
+ * as the translation of every product. Planning opens no write: a run writes only once the
+ * connection's grant and confirmed text cover translations (`translationWriteAccess`, bulk-apply.ts).
+ */
+function parseShopifyTranslationListSource(host: string, input: Record<string, unknown>, scan: (text: string) => string | null, judged: boolean): BulkListSource {
+  if (!isShopifyStoreHostName(host)) throw new BulkSourceError('source_list.form shopify_translation reads a store: target_host must be <store>.myshopify.com.');
+  for (const key of ['path', 'filters', 'id_field']) {
+    if (input[key] !== undefined) throw new BulkSourceError(`source_list.${key} is not given for form shopify_translation: it reads the store's products.`);
+  }
+  if (!judged) throw new BulkSourceError('source_list.form shopify_translation is planned with a judge: each product\'s text is translated on its own, never set to one text.');
+  const locale = input['locale'];
+  if (typeof locale !== 'string' || !isShopifyTranslationLocale(locale) || translationLanguageOf(locale) === null) {
+    throw new BulkSourceError(`source_list.locale must be one of: ${Object.keys(TRANSLATION_LANGUAGES).join(', ')}.`);
+  }
+  const checked = checkAfter(input['after'], 'id', scan);
+  if (!isShopifyTranslationAfter(checked) || !Object.values(checked).every((v) => v === null)) {
+    throw new BulkSourceError('source_list.after may only name tr_title, tr_meta_title and tr_meta_description, as the judge\'s template.');
+  }
+  // Each text is a target of its own, and a verdict is written only for its target's own field: a
+  // run of several fields would show the judge fields its target does not translate.
+  if (Object.keys(checked).length !== 1) {
+    throw new BulkSourceError('A shopify_translation run translates one field: plan one run per field (tr_title, tr_meta_title or tr_meta_description), one after another.');
+  }
+  return { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { ...checked }, locale };
 }
 
 /**

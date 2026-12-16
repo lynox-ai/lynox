@@ -383,8 +383,13 @@ describe('the translation list', () => {
     expect(isOfferedListSource({ form: SHOPIFY_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { title: 'x' } })).toBe(true);
   });
 
-  it('is never planned from a model\'s input yet', () => {
-    expect(() => parseListSource(HOST, { form: SHOPIFY_TRANSLATION_LIST_FORM, locale: 'fr', after: { tr_title: null } }, 'PATCH', () => null)).toThrow(/must be one of/);
+  it('is planned from a model\'s input only with a judge, as the judge\'s template', () => {
+    const input = { form: SHOPIFY_TRANSLATION_LIST_FORM, locale: 'fr', after: { tr_title: null } };
+    expect(() => parseListSource(HOST, input, 'PATCH', () => null)).toThrow(/is planned with a judge/);
+    expect(parseListSource(HOST, input, 'PATCH', () => null, { judged: true })).toEqual({ form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { tr_title: null }, locale: 'fr' });
+    // A judged plan sets no text of its own: one text the owner confirmed would be every product's translation.
+    expect(() => parseListSource(HOST, { ...input, after: { tr_title: 'Huile' } }, 'PATCH', () => null, { judged: true })).toThrow(/as the judge's template/);
+    expect(() => parseListSource('example.com', input, 'PATCH', () => null, { judged: true })).toThrow(/target_host must be <store>\.myshopify\.com/);
   });
 
   it('has its texts checked as SEO texts, and none as HTML', () => {
