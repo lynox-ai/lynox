@@ -131,6 +131,7 @@ import {
   mediaProcessTool,
   bulkPlanTool,
   bulkStatusTool,
+  keywordCardProposeTool,
 } from '../tools/builtin/index.js';
 import { BulkLedger, bulkRetentionEnabled } from './bulk-ledger.js';
 import { setPersistentCaps } from './session-budget.js';
@@ -2217,6 +2218,14 @@ export class Engine {
     // absent from the decision space AND from the always-on prefix every turn pays for.
     if (this.userConfig.calendar_enabled === true) {
       this.registry.register(calendarReadTool);
+    }
+
+    // A keyword list from a store's catalog: the cards live in engine.db, so the tool is there
+    // when engine.db is, with no switch of its own.
+    const keywordCards = this.getKeywordCardStore();
+    if (keywordCards !== null) {
+      this._toolContext.keywordCards = keywordCards;
+      this.registry.register(keywordCardProposeTool);
     }
 
     // Bulk runs' dry run, behind `bulkRunsOn` — registered conditionally for the

@@ -202,6 +202,7 @@ vi.mock('../tools/builtin/index.js', () => ({
   CALENDAR_FEED_PREFIX: 'CALENDAR_FEED_',
   suggestFollowUpsTool: { definition: { name: 'suggest_follow_ups' }, handler: vi.fn() },
   mediaProcessTool: { definition: { name: 'media_process' }, handler: vi.fn() },
+  keywordCardProposeTool: { definition: { name: 'keyword_card_propose' }, handler: vi.fn() },
 }));
 
 vi.mock('../integrations/mail/state.js', () => ({

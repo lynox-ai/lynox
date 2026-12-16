@@ -1085,7 +1085,7 @@ export interface ContainedRefusal {
  */
 export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
   if (name === 'bulk_plan') return refusedPlan(planLocked);
-  if (!CONTAINED_TOOLS.has(name)) return CONTAINED_STORE_TOOLS.has(name) && containedStoreToolsOpen() ? null : REFUSED_CALL;
+  if (!CONTAINED_TOOLS.has(name)) return CONTAINED_STORE_TOOLS.has(name) && containedStoreToolsOpen() ? null : refusedCallFor(name);
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
   if (typeof url !== 'string') return REFUSED_CALL;
@@ -1209,7 +1209,21 @@ const CONTAINED_PLAN_HEAD =
   'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. ';
 export const CONTAINED_PLAN_REFUSAL = CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', false);
 
+/**
+ * The answer a contained chat gets for `keyword_card_propose`. The tool reads the store's catalog
+ * itself, so its first call is made in a chat that has not read the store, and that read contains
+ * the chat. {@link CONTAINED_CALL_REFUSAL} would point the wrong way here ("work that does not need
+ * the store's data"), so this one says what to do: a new chat, opened by the user.
+ */
+export const KEYWORD_LIST_CONTAINED_REFUSAL =
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, and a search term list is made only in a chat that has not. '
+  + 'Tell the user in one sentence that for a search term list they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).';
+
 const REFUSED_CALL: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
+const REFUSED_KEYWORD_LIST: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: KEYWORD_LIST_CONTAINED_REFUSAL });
+// Only the wording depends on the tool: whether a call is refused is decided above, the same for
+// every tool off the list.
+const refusedCallFor = (name: string): ContainedRefusal => (name === 'keyword_card_propose' ? REFUSED_KEYWORD_LIST : REFUSED_CALL);
 const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL });
 const REFUSED_OTHER_SERVICE_STORE_TOOLS: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
 // Built per call: the way on reads the contained-tools switch (`planWayFor`). On a model that may

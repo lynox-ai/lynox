@@ -5016,3 +5016,32 @@ export async function attachStoredCredential(
   }
   return auth.slot !== undefined && auth.refusal === undefined ? auth.profile ?? null : null;
 }
+
+/**
+ * The credential attach for a read the engine sends itself on behalf of a chat, such as a page of
+ * a store's catalog: the same call of the decision `http_request` makes for that chat, with the
+ * chat's own tool context and agent (its principal, its vault view, its thread store), contained
+ * under the chat ({@link containerOf}). A request to a store contains the chat on its first read,
+ * with every check of the store pass. Only a read: the caller's client hands no write here.
+ *
+ * Returns the profile whose credential was attached, or null for every other answer, with `out`
+ * filled as {@link attachStoredCredential} fills it.
+ */
+export async function attachChatReadCredential(
+  url: string,
+  headers: Record<string, string>,
+  toolContext: ToolContext,
+  chat: import('../../types/index.js').IAgent,
+  out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined } | undefined,
+): Promise<ApiProfile | null> {
+  const auth = await attachEngineManagedAuth(url, headers, toolContext, chat, false, containerOf(chat));
+  if (out !== undefined && auth.refusal === undefined) {
+    out.pass = auth.pass;
+    out.renew = auth.renew;
+  }
+  if (out !== undefined && auth.refusal !== undefined) {
+    out.reconnect = auth.reconnect;
+    if (auth.reconnect === undefined) out.refusal = storeAttachRefusal(auth.refusal) ?? undefined;
+  }
+  return auth.slot !== undefined && auth.refusal === undefined ? auth.profile ?? null : null;
+}
