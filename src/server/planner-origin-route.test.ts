@@ -220,7 +220,7 @@ describe('a planner chat records the shop chat it was opened from (real engine)'
     expect(plannerOriginOf(db(), planner)).toBeNull();
   });
 
-  it('records nothing for a planner another person started, even where the route lets the run through', async () => {
+  it('records nothing for a planner another person started, when the record is reached past the route\'s refusal', async () => {
     // The shop chat is the delegate's own, so only the planner's starter stands between them.
     const shop = await newChat(mandateCookie());
     contain(shop);
