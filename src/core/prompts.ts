@@ -1,4 +1,5 @@
 import { LOCKED_WAY, planWayFor } from './bulk-plan-model-lock.js';
+import { isFeatureEnabled } from './features.js';
 import { connectCallText } from './oauth-presets.js';
 import type { MessageLanguage } from './message-language.js';
 
@@ -326,6 +327,12 @@ export function lockedTurnPrompt(prompt: string): string {
  * store, and the prompt does not name Shopify at all.
  */
 
+/**
+ * With tables and reports open to a chat that read a store (the contained-tools switch): what it
+ * finds it may keep there, and the user hears once that they go with the store connection (U-740).
+ */
+const STORE_TOOLS_KEPT = ' It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.';
+
 function shopifyPresetText(planLocked: boolean): string {
   return `
 
@@ -349,7 +356,7 @@ Never send the user to the Shopify admin's app development section ("Apps → Ap
 
 ## Changing a Shopify store
 
-A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${planWayFor('shopify-change', planLocked)} Say these sentences in the user's language, in your own words only where the meaning stays the same:${planWayFor('shopify-plan-steps', planLocked)}
+A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.${isFeatureEnabled('contained-tools') ? STORE_TOOLS_KEPT : ''}${planWayFor('shopify-change', planLocked)} Say these sentences in the user's language, in your own words only where the meaning stays the same:${planWayFor('shopify-plan-steps', planLocked)}
 - The user asks to change collections, pages, or metafields of anything but products: before you read, say "lynox cannot change collections, pages, or metafields outside products in Shopify for you. I can read them and tell you what to enter where. You then make the change in Shopify yourself."
 - The user asks what a planned bulk run writes for a product: do not read the store to find out. Say "You see the text for each product in the run's preview. You can also deselect single products there."`;
 }
@@ -384,7 +391,8 @@ Bulk runs are off on this instance. When the user asks about them, start the ans
 /** {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing; without its planning steps when the turn's model may not plan a bulk run. */
 export function shopifyPresetSuffix(switchOn: boolean, planLocked = false): string {
   if (!switchOn) return '';
-  return planLocked ? shopifyPresetText(true) : SHOPIFY_PRESET_PROMPT_SUFFIX;
+  // Built per call: the contained-tools switch adds a sentence (`STORE_TOOLS_KEPT`).
+  return shopifyPresetText(planLocked);
 }
 
 /** Appended when experience === 'developer' — unlocks technical output style */

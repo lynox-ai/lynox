@@ -109,6 +109,33 @@ describe('dispatch in a contained chat', () => {
     expect(send.handler).not.toHaveBeenCalled();
   });
 
+  it('refuses tables and reports with the contained-tools switch off, and runs them (through their prompt) with it on', async () => {
+    for (const name of ['data_store_insert', 'data_store_drop', 'artifact_save', 'artifact_delete']) {
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+      const off = tool(name);
+      const held = agentWith([off], { current: 'chat-shop' });
+      const r = await dispatch(held.agent, name, {});
+      expect(r.is_error, name).toBe(true);
+      expect(String(r.content), name).toContain(REFUSAL);
+      expect(held.prompt, name).not.toHaveBeenCalled();
+      expect(off.handler, name).not.toHaveBeenCalled();
+
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+      const on = tool(name);
+      const open = agentWith([on], { current: 'chat-shop' });
+      const ran = await dispatch(open.agent, name, {});
+      expect(ran.is_error, name).not.toBe(true);
+      expect(open.prompt, name).toHaveBeenCalledTimes(1);
+      expect(on.handler, name).toHaveBeenCalledTimes(1);
+    }
+    // With it on, a tool off both lists is still refused.
+    const send = tool('mail_send');
+    const { agent, prompt } = agentWith([send], { current: 'chat-shop' });
+    expect(String((await dispatch(agent, 'mail_send', {})).content)).toContain(REFUSAL);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(send.handler).not.toHaveBeenCalled();
+  });
+
   it('runs a call on the list (through its prompt)', async () => {
     const recall = tool('memory_recall');
     const { agent, prompt } = agentWith([recall], { current: 'chat-shop' });

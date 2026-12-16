@@ -1026,10 +1026,13 @@ export class ArtifactStore {
     // A stamped index that cannot be read is not written over: the stamps in it would be lost.
     if (this.contained?.indexUnreadable === true) throw new StampedWriteRefused('unreadable', 'report');
     const existing = where === 'stamped' ? this.contained?.entry(opts.id!) : undefined;
-    if (!STAMPED_TYPES.has(opts.type ?? existing?.type ?? 'html')) throw new StampedWriteRefused('type', 'report');
+    // A new stamped report without a type is markdown, as the tool says, not the first root's html,
+    // which this root does not take; an existing one keeps its own.
+    const type = opts.type ?? existing?.type ?? 'markdown';
+    if (!STAMPED_TYPES.has(type)) throw new StampedWriteRefused('type', 'report');
     const id = where === 'stamped' || (opts.id !== undefined && isArtifactId(opts.id)) ? opts.id! : this.freshId();
     const root = this.containedRoot();
-    return { ...this.inStampedRoot(() => root.save({ ...opts, id, stamp })), stamped: true };
+    return { ...this.inStampedRoot(() => root.save({ ...opts, type, id, stamp })), stamped: true };
   }
 
   /** Roll a report back to a prior version, as `writer`: a save, held to the same rule. */
@@ -1176,7 +1179,12 @@ export class ArtifactStore {
    */
   delete(id: string, reader: StampReader): boolean {
     const where = this.placeFor(id, reader);
-    if (where === 'clean') return this.clean.delete(id);
+    if (where === 'clean') {
+      // A clean report is a write too: a contained chat only removes what it may write, so it is
+      // refused here as for a save (`clean_target`), and which clean reports go is no answer of it.
+      if (reader.kind !== 'owner') stampAfterWrite(this.gate, 'report', null, reader, 'write');
+      return this.clean.delete(id);
+    }
     if (where === 'new' || !this.admitStamped(id, reader)) return false;
     if (reader.kind !== 'owner') stampAfterWrite(this.gate, 'report', this.stampOf(id), reader, 'write');
     return this.contained?.delete(id) ?? false;
