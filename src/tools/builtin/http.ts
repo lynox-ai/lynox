@@ -44,7 +44,7 @@ import type { HtmlExtractResult } from '../../core/html-extract.js';
 import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
-import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, type CallApiCost } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
@@ -56,7 +56,7 @@ import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShop
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
 import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
-import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
+import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -204,6 +204,24 @@ function blockedFriendly(technical: string): never {
  */
 function blockedVerbatim(message: string): never {
   throw new ToolSoftFailure(message, message);
+}
+
+/**
+ * Refuse the request when its chat became contained while the call waited, by something other than
+ * the call's own store request, and may not make it: the call as the model made it (another
+ * service, a store write; `containedCallRefusal`), or the request as it goes out, with what the
+ * engine resolved into it and the body as it is sent (`containedStoreWrite`). The call is marked,
+ * so the agent answers it with the refusal's reason (`noteHeldByContainment`). Only for a call the
+ * agent dispatched, which knows what it contained itself; the check before the questions holds a
+ * chat contained before the call either way.
+ */
+function refuseIfContainedAtSend(input: HttpRequestInput, method: string, headers: Record<string, string>, body: string | undefined, planLocked: boolean): void {
+  if (currentCallContainedBeyondOwn() !== true) return;
+  const refusal: ContainedRefusal | null = containedCallRefusal('http_request', input, planLocked)
+    ?? (containedStoreWrite(method, headers, input.url, body, gateBodyReadings(body, headers)) ? { reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL_AT_SEND } : null);
+  if (refusal === null) return;
+  noteHeldByContainment(refusal);
+  blockedVerbatim(refusal.text);
 }
 
 /** The refusal when an HTTP request limit is set but the history database that counts it did not open. */
@@ -2288,6 +2306,8 @@ async function mintStorePassFor(
     containment.contain(target, connection, storeHost);
     // Read back in both records: `INSERT OR IGNORE` swallows a refused row as well.
     if (!containment.holds(target, connection, storeHost)) throw new Error('the containment row did not hold');
+    // This call contained its own chat: that alone does not hold it later (`refuseIfContainedAtSend`).
+    if (target.kind === 'thread') noteOwnContainment(connection);
     if (threads) {
       // Read back, not trusted: an UPDATE of a thread row that does not exist (the session's
       // insert is best-effort) changes nothing and throws nothing.
@@ -4281,9 +4301,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               if (!tickets) { tickets = new Map(); approvedInBatch.set(batch, tickets); }
               tickets.set(key, (tickets.get(key) ?? 0) + twins);
             }
-            // A question withdrawn because this call timed out was answered by no one: it does not
-            // stand as the user's denial for the rest of the batch.
-            const withdrawn = answer === '__dismissed__' && currentCallSignal()?.aborted === true;
+            // A question withdrawn because this call timed out was answered by no one, and an answer
+            // the engine turned into a no because the chat became contained meanwhile is not the
+            // user's (`heldIfContainedSince`): neither stands as the user's denial for the rest of the batch.
+            const withdrawn = answer === '__dismissed__' && (currentCallSignal()?.aborted === true || currentCallHeldByContainment());
             if (remembers && !allowed && !withdrawn && batch !== undefined) {
               let denied = deniedInBatch.get(batch);
               if (!denied) { denied = new Set(); deniedInBatch.set(batch, denied); }
@@ -4297,6 +4318,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         }
         const outcome = await pending;
         if (outcome !== 'allow') {
+          // A no the chat's containment made, not the user: this call is refused for that, with its
+          // reason, also when it only awaited a twin's question.
+          refuseIfContainedAtSend(input, method, headers, repairedBody?.body ?? input.body, bulkPlanLockedFor(agent));
           blockedVerbatim(consentRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()} denied by user.${effectHeld}`));
         }
         // Outside a batch, and for a write asked every time, the answer covers this call alone.
@@ -4319,6 +4343,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // chunked-transfer stall is invisible to the timeout below. Race below
     // is the wrap-around guarantee: no matter where in the pipeline things
     // hang, the fetch resolves within HARD_CAP plus HTTP_WALL_GRACE_MS of the timers starting.
+    // The containment of the chat again: it may have become contained while this call waited
+    // above, for an answer or for the engine's own sign-in, by a call of the same turn, a child
+    // agent or a workflow step. Asked with no await left before the request goes out.
+    refuseIfContainedAtSend(input, method, headers, outboundBody, bulkPlanLockedFor(agent));
     // The session limit again, now with no await left before the count below: the check at the
     // top ran before the questions and readings above, and calls of the same turn run side by
     // side, so each of them could have passed it at 99. Checked and counted in one synchronous
