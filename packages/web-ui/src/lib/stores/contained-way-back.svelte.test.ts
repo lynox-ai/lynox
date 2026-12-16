@@ -148,6 +148,8 @@ describe('the way back from a chat opened with "Plan in a new chat"', () => {
 		open();
 		await sending;
 		await settle();
+		expect(runBodies.at(-1)?.['context'], 'positive control: the server took the held run, with where it came from')
+			.toEqual({ kind: 'contained-origin', id: 't1' });
 		expect(origins()).toBeUndefined();
 	});
 
@@ -165,6 +167,8 @@ describe('the way back from a chat opened with "Plan in a new chat"', () => {
 		open();
 		await sending;
 		await settle();
+		expect(runBodies.at(-1)?.['context'], 'positive control: the server took the held run, with where it came from')
+			.toEqual({ kind: 'contained-origin', id: 't1' });
 		expect(origins()).toBeUndefined();
 	});
 
