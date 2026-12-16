@@ -3,35 +3,22 @@ name: CI images to GHCR
 # Copies the third-party images the CI test jobs run (GreenMail for the
 # greenmail job, SearXNG for the smoke compose file) from Docker Hub to GHCR,
 # byte for byte, so that CI can pull them from GHCR by digest instead of from
-# Docker Hub. Docker Hub pulls on GitHub's runners can fail for reasons outside this
-# repo (on 2026-12-16 they failed with an auth error although no job logs in),
-# and the registry mirror only serves what it already caches.
+# Docker Hub. Docker Hub pulls on GitHub's runners can fail for reasons outside
+# this repo (on 2026-12-16 they failed with an auth error although no job logs
+# in), and the registry mirror only serves what it already caches.
 #
 # Runs only by hand. It writes packages, so it never runs on a pull request.
+# The packages stay private: making them public would redistribute the images,
+# which brings license duties of its own.
 #
-# Runbook, first time: this file has to be on main before it can be started.
-#   Start it once (step 2 below, without the matrix change), then point the
-#   pulls at the copies: in .github/workflows/ci.yml replace
-#   greenmail/standalone:2.1.8 with ghcr.io/lynox-ai/ci-greenmail@<digest>,
-#   and in docker-compose.smoke.yml replace searxng/searxng:latest with
-#   ghcr.io/lynox-ai/ci-searxng@<digest>, using the digests in the matrix.
-#   For SearXNG that also moves the smoke run from `latest` to the pinned tag.
-#
-# Runbook: moving to a new version of either image
-#   1. Read the new digest of the multi-arch index on Docker Hub, for example
+# Copying a new version of either image:
+#   1. Read the digest of the multi-arch index on Docker Hub, for example
 #        docker buildx imagetools inspect searxng/searxng:<tag>
 #      and take the top-level "Digest:" line.
 #   2. Change that image's `source`, `tag` and `digest` in the matrix below,
 #      merge, then start this workflow:
 #        gh workflow run ci-images.yml --repo lynox-ai/lynox --ref main
-#   3. The run fails unless the copy on GHCR has exactly that digest. When it
-#      is green, change the `@sha256:` reference that pulls the image
-#      (.github/workflows/ci.yml for GreenMail, docker-compose.smoke.yml for
-#      SearXNG) to the same digest.
-#   The packages stay private: making them public would redistribute the
-#   images, which brings license duties of its own. CI jobs pull them after a
-#   `docker login ghcr.io` with the job's token (packages: read); local runs
-#   pull the same digest from Docker Hub instead.
+#   3. The run fails unless the copy on GHCR has exactly that digest.
 
 on:
   workflow_dispatch:
