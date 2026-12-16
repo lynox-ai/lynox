@@ -111,6 +111,7 @@ import { wrapHandler } from '../tools/wrap-handler.js';
 import { FixedTextError, errorText, errorTextReduced } from './error-egress.js';
 import { webSearchPromptSuffixFor } from './web-search-prompt.js';
 import { isProvisionedInstance } from './wire-capture.js';
+import { bulkPlanLocked as bulkPlanLockedFor } from './bulk-plan-model-lock.js';
 
 /** Context-usage % at which auto-compaction fires as a LAST-RESORT safety net.
  *  The primary path is user-triggered "prepare & compact" from COMPACT_PREPARE_PERCENT
@@ -1593,8 +1594,10 @@ export class Session {
     // Compute prompt hash from the system prompt the agent uses
     let basePrompt = this._systemPrompt ?? SYSTEM_PROMPT;
     basePrompt += languageOverrideSuffix(this.engine.config.language);
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn());
-    basePrompt += bulkRunsPromptSuffix(this.engine.getBulkLedger() !== null);
+    const mirrorBulkOn = this.engine.getBulkLedger() !== null;
+    const mirrorPlanLocked = this.agent?.bulkPlanModelLocked === true;
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked);
+    basePrompt += bulkRunsPromptSuffix(mirrorBulkOn, mirrorPlanLocked);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
     // Both the tier map and the identity provider come from the SAME helpers
@@ -3507,12 +3510,18 @@ export class Session {
     if (engine.getGoogleAuth()?.isAuthenticated() === true) {
       basePrompt += GOOGLE_PROMPT_SUFFIX;
     }
+    // The endpoint the agent's client uses (passed as `apiBaseURL` below): on Mistral, bulk_plan is
+    // withheld (`bulk-plan-model-lock.ts`); the bulk suffix says so, and the Shopify preset leaves
+    // out its planning steps rather than contradict that.
+    const agentApiBaseURL = slotCfg.crossProviderSlot ? slotCfg.apiBaseURL : (this._profileOverride?.api_base_url ?? userConfig.api_base_url);
+    const bulkRunsOn = engine.getBulkLedger() !== null;
+    const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn());
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked);
     // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
     // agent is rebuilt with the other sentence on the next turn.
-    basePrompt += bulkRunsPromptSuffix(engine.getBulkLedger() !== null);
+    basePrompt += bulkRunsPromptSuffix(bulkRunsOn, bulkPlanLocked);
     // Append pipeline docs only when pipeline tools are registered
     if (engine.getPipelinesEnabled()) {
       basePrompt += PIPELINE_PROMPT_SUFFIX;
@@ -3691,7 +3700,7 @@ export class Session {
             secretStore: engine.getSecretStore(),
             userConfig,
           })),
-      apiBaseURL: slotCfg.crossProviderSlot ? slotCfg.apiBaseURL : (this._profileOverride?.api_base_url ?? userConfig.api_base_url),
+      apiBaseURL: agentApiBaseURL,
       provider: effectiveProvider,
       gcpProjectId: userConfig.gcp_project_id,
       gcpRegion: userConfig.gcp_region,
@@ -3766,6 +3775,23 @@ export class Session {
   getApiConfig(): ReturnType<import('./engine.js').Engine['getApiConfig']> { return this.engine.getApiConfig(); }
   getBatchIndex(): BatchIndex { return this.engine.getBatchIndex(); }
   getBriefing(): string | undefined { return this.briefing; }
+  /**
+   * Whether the agent this session runs its next turn on may not plan a bulk run
+   * (`bulk-plan-model-lock.ts`), decided from whether bulk runs are on and the endpoint
+   * `_createAgent` gives its client. Read by
+   * the run route before the agent is built, so a chat's loaded context does not tell a locked
+   * model to plan one.
+   */
+  bulkPlanLocked(): boolean {
+    const baseProvider = getActiveProvider();
+    const slotCfg = this._profileOverride
+      ? { crossProviderSlot: false as const }
+      : hybridSlotClientConfig(this._resolveModel(this._model, baseProvider).tierSnap, baseProvider);
+    return bulkPlanLockedFor(this.engine.getBulkLedger() !== null, slotCfg.crossProviderSlot
+      ? slotCfg.apiBaseURL
+      : (this._profileOverride?.api_base_url ?? this.engine.getUserConfig().api_base_url));
+  }
+
   getAgent(): Agent | null { return this.agent; }
 
   /**

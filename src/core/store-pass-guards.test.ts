@@ -203,7 +203,11 @@ describe('the exchange pass is minted in one place, for the connect callback alo
     // The refresh of an expiring store connection (`store-token-refresh.ts`) asks it before its pass.
     expect(callers).toEqual(['core/contained-providers.ts', 'core/session.ts', 'core/store-token-refresh.ts', 'tools/builtin/http.ts']);
     const session = readFileSync(join(SRC, 'core/session.ts'), 'utf-8');
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\)\)/g) ?? []).toHaveLength(2);
+    // The second argument is the plan lock, true when the turn's model may not plan a bulk run: the run
+    // mirror's and the agent's, by name.
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(/g) ?? []).toHaveLength(2);
   });
 
   it('the cause a store connect ends in is asked by the profile list and the callback\'s page alone, and decides nothing there', () => {
