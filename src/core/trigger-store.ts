@@ -5,7 +5,7 @@ import type { TriggerRecord, TriggerSource, TriggerEffect, TriggerStatus, BulkTr
 import type { DeliveryCase, DeliveryDetail, DeliverySummary } from './notification-router.js';
 import { normalizeTier, type ModelTier } from '../types/index.js';
 import { PLAN_PAUSE_SQL_FN, planPauseOn } from './plan-pause.js';
-import { dropContentChats, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
+import { dropContentChats, markCreatedFromChat, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { recipientConfirmDigest, recipientsConfirmable, type RecipientConfirmOutcome } from './recipient-confirm.js';
 
 /**
@@ -128,7 +128,8 @@ export interface StoredTrigger {
  * `source`/`effect` are the clean typed axes carried through 1:1; `condition_json`
  * carries `schedule_cron` + the raw `watch_config`. `assignee` is dropped (constant
  * 'lynox' for fired rows). engine.db columns with no record source
- * (`source_connection_id`, `subject_id`, `last_run_id`) are left for S4.
+ * (`source_connection_id`, `subject_id`) are left for S4; `last_run_id` is written by a run's end
+ * ({@link TriggerStore.updateRunResult}), not by the mirror.
  * `targetWorkflowId` is the raw candidate; the FK-guard lives in {@link TriggerStore.upsert}.
  */
 export function triggerRecordToRow(rec: TriggerRecord): TriggerRow {
@@ -502,8 +503,8 @@ export class TriggerStore {
    * NOT `INSERT OR REPLACE` — so a re-projection (a) preserves `created_at` and
    * (b) does not delete+reinsert the row (which would trip the
    * `tasks.due_trigger_id` ON DELETE SET NULL on any child task). Columns the
-   * mirror does not own (`source_connection_id`/`subject_id`/`last_run_id`, filled
-   * by S4/later) are left untouched on conflict rather than clobbered.
+   * mirror does not own (`source_connection_id`/`subject_id`, filled by S4/later; `last_run_id`,
+   * written by a run's end) are left untouched on conflict rather than clobbered.
    *
    * FK-guards `target_workflow_id`: engine.db enforces `foreign_keys = ON`, so a
    * candidate pointing at a not-yet-mirrored workflow (a pre-flag orphan) is
@@ -707,6 +708,9 @@ export class TriggerStore {
     /** The chat the trigger is created from (`content-chats.ts`), recorded in the same
      *  transaction; absent for a create no chat makes. */
     contentChat?: WritingChats;
+    /** Whether a chat makes the trigger (`madeFromChatOf`): marks it as made from a chat
+     *  (`created_from_chat`). Absent for the owner's page and the engine. */
+    madeFromChat?: boolean | undefined;
     /** Who wrote `title` and `description`: `lynox` or the entering person's principal tag.
      *  Absent when nothing wrote them (a workflow plan named by its workflow). */
     textBy?: string | undefined;
@@ -714,8 +718,10 @@ export class TriggerStore {
     textMandateId?: string | undefined;
   }): void {
     this.db.transaction(() => {
+      const existed = this.db.prepare('SELECT 1 FROM triggers WHERE id = ?').get(params.id) !== undefined;
       this._insertRow(params);
       recordContentChat(this.db, 'trigger', params.id, params.contentChat);
+      markCreatedFromChat(this.db, 'trigger', params.id, existed, params.madeFromChat);
     })();
   }
 
@@ -755,6 +761,13 @@ export class TriggerStore {
       textBy: params.textBy ?? null,
       textMandateId: params.textMandateId ?? null,
     });
+  }
+
+  /** Whether a chat made the trigger with exactly this id (`created_from_chat`, engine.db v100);
+   *  undefined when there is no such row. */
+  madeFromChat(id: string): boolean | undefined {
+    const row = this.db.prepare('SELECT created_from_chat AS c FROM triggers WHERE id = ?').get(id) as { c: number | null } | undefined;
+    return row === undefined ? undefined : row.c === 1;
   }
 
   /**
@@ -1132,12 +1145,16 @@ export class TriggerStore {
     lastRunCause: string | null;
     /** The run's member-connection lines; none clears the last run's. */
     lastRunMemberNotes?: readonly string[] | undefined;
+    /** `last_run_id`, ONE meaning: the `pipeline_runs` id of a `run_workflow` trigger's run, the id
+     *  `diagnose_workflow_run` reads. Never a `runs` id: a `run_agent` or watch run, and a run
+     *  refused before it started, record none, which clears the last one. */
+    lastRunId?: string | undefined;
     nextRunAt?: string | null | undefined;
     retryCount?: number | undefined;
   }): void {
     const notes = update.lastRunMemberNotes ?? [];
-    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?'];
-    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null];
+    const sets: string[] = ['last_run_at = ?', 'last_run_result = ?', 'last_run_status = ?', 'last_run_cause = ?', 'last_run_member_notes = ?', 'last_run_id = ?'];
+    const values: unknown[] = [update.lastRunAt, update.lastRunResult, update.lastRunStatus, update.lastRunCause, notes.length > 0 ? JSON.stringify(notes) : null, update.lastRunId ?? null];
     if (update.nextRunAt !== undefined) { sets.push('next_run_at = ?'); values.push(update.nextRunAt); }
     if (update.retryCount !== undefined) { sets.push('retry_count = ?'); values.push(update.retryCount); }
     sets.push("updated_at = datetime('now')");

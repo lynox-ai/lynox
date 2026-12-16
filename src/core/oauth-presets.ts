@@ -100,6 +100,15 @@ export function consentNoticeVersion(notice: ConsentNotice): string {
 export const SHOPIFY_CONSENT_VERSION = 'bd121d2355d89db5';
 
 /**
+ * The versions of the Shopify customer text that name the writing of translations: only a
+ * connection confirmed under one of them may have a translation written (`translationWriteAccess`).
+ * Empty: no text shown to a customer names it yet, so no translation is written, whatever scopes
+ * the store's app granted. {@link SHOPIFY_CONSENT_VERSION} is not one of them: its text does not
+ * name translations.
+ */
+export const SHOPIFY_TRANSLATION_CONSENT_VERSIONS: readonly string[] = Object.freeze([]);
+
+/**
  * What is wrong with a customer text's frame, empty when nothing is: a frame without names or
  * names without a frame, a write scope without a readable name, a name for a scope the text does
  * not cover, two scopes under one name, an empty title, line or button. A test holds every

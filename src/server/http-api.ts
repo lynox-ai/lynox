@@ -77,7 +77,7 @@ import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, typ
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
-import { corruptOverHttp, hiddenOverHttp, STAMPED_TABLES_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
+import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import { getActiveRoutingMode, effectiveTierModelId } from '../core/tier-resolver.js';
@@ -12422,7 +12422,7 @@ export class LynoxHTTPApi {
       const bulkLedger = engine.getBulkLedger() ?? engine.getBulkLedgerSwitchedOff();
       const named = nameReads(entries, {
         artifact: (id) => {
-          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id));
+          if (!artifactTitles.has(id)) artifactTitles.set(id, engine.getArtifactStore()?.titleOf(id, this._stampReaderOf(req)));
           return artifactTitles.get(id);
         },
         subject: (id) => engine.getSubjectStore()?.getSubject(id)?.name,
@@ -12466,6 +12466,7 @@ export class LynoxHTTPApi {
       expired: [409, 'This mail expired before it was approved.'],
       checksum: [409, 'This mail is not the one you were shown; reload it and decide again.'],
       not_executable: [409, 'This mail cannot be sent by this version of lynox.'],
+      plan_erased: [409, 'This mail comes from a plan that was erased with its store. It cannot be sent.'],
     };
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/approvals/:id/decide', async (req, res, params, body) => {
       const store = approvalQueueEnabled() ? this.engine?.getApprovalStore() ?? null : null;
@@ -12984,10 +12985,11 @@ export class LynoxHTTPApi {
     }, ownerOnly('take back a merge')));
 
     // ── Artifacts ──
-    this.addStatic('user', 'GET /api/artifacts', async (_req, res) => {
+    this.addStatic('user', 'GET /api/artifacts', async (req, res) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      jsonResponse(res, 200, { artifacts: store.list() });
+      // Stamped reports are listed to the owner alone (`stamp-read-rule.ts`).
+      jsonResponse(res, 200, { artifacts: store.list(this._stampReaderOf(req)) });
     }, free('re-syncs the artifact index with the files on disk before listing'));
 
     this.addStatic('user', 'POST /api/artifacts', async (_req, res, _params, body) => {
@@ -13045,10 +13047,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 201, artifact);
     }, ownerOnly('save an artifact'));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/artifacts/:id', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/artifacts/:id', async (req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const artifact = store.get(params['id']!);
+      // A stamped report is the owner's alone over HTTP; anyone else gets the answer a missing id
+      // gets, so no request tells which ids are stamped.
+      const artifact = store.get(params['id']!, this._stampReaderOf(req));
       if (!artifact) { errorResponse(res, 404, 'Artifact not found'); return; }
       // An artifact no chat made reads its links from the run with no chat that saved its current
       // version with its current text, as run history noted it (`recordArtifactRun`), only those its
@@ -13068,10 +13072,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { ...artifact, allowedTargets });
     }, free('re-syncs the artifact index with the files on disk before reading')));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'DELETE', '/api/artifacts/:id', async (req, res, params) => {
       const store = engine.getArtifactStore();
       if (!requireService(res, store, 'Artifact store')) return;
-      const deleted = store.delete(params['id']!);
+      // The route is the owner's (`ownerOnly`); the reader is still the requester's, so a stamped
+      // report is never deleted for anyone the read rule would not show it to.
+      const deleted = store.delete(params['id']!, this._stampReaderOf(req));
       if (!deleted) { errorResponse(res, 404, 'Artifact not found'); return; }
       // The notes of which run saved which version go with the artifact.
       try { engine.getRunHistory()?.forgetArtifactRuns(params['id']!); } catch { /* a leftover note binds only the text its run saved */ }
@@ -16753,6 +16759,14 @@ export class LynoxHTTPApi {
     // ── GDPR Data Export & Erasure ─────────────────────────────────
 
     // GET /api/export — GDPR Art. 15 (Right of Access) + Art. 20 (Data Portability)
+    //
+    // The one route on which the control plane's admin reads stamped data as the owner. On a managed
+    // instance the owner's cookie is not admin, so the control plane fetches this export for the
+    // owner, and it is the owner's only one: it carries what the owner reads in lynox, stamped tables
+    // included, as contained chats' messages went out here before. Every other route, the control
+    // plane's included, reads stamped data through `_stampReaderOf`, where it is a reader without a
+    // chat; `http-api-stamp-reader.test.ts` calls each of the control plane's routes with its bearer
+    // and holds that only this one answers with stamped data.
     this.addCpAdminRoute('GET /api/export', async (req, res) => {
       const exportData: Record<string, unknown> = {
         exported_at: new Date().toISOString(),
@@ -17162,14 +17176,13 @@ export class LynoxHTTPApi {
 
       const ds = engine.getDataStore();
       if (ds) {
-        // A table holding data read through a store connection is left out (it goes with that
-        // connection), and the dump says how many were and why; one whose stamp cannot be read too.
-        const listed = ds.listCollections({ kind: 'owner' });
-        // `corrupt` (a CRM table with a stamp row) is not stamped data: it stays in the block and is
-        // marked unread below, as the CRM block above marks it.
+        // A table holding data read through a store connection (or whose stamp cannot be read) is
+        // the owner's to read in lynox, so the owner's copy carries it, and the dump names it with
+        // what that means for the copy. `corrupt` (a CRM table with a stamp row) is not stamped
+        // data: it stays in the block and is marked unread below, as the CRM block above marks it.
+        const collections = ds.listCollections({ kind: 'owner' });
         const stamped = (name: string): boolean => { const st = ds.readStampOf(name); return st !== null && st !== 'corrupt'; };
-        const collections = listed.filter((c) => !stamped(c.name));
-        let leftOut = listed.length - collections.length;
+        const fromStore: string[] = [];
         const datastoreExport: Record<string, unknown[]> = {};
         // One flag for the block, set by a truncated collection AND by one that could
         // not be read: the latter used to export as `[]`, an empty collection to
@@ -17180,8 +17193,8 @@ export class LynoxHTTPApi {
             if (ds.readStampOf(col.name) === 'corrupt') { datastoreExport[col.name] = []; incomplete.push(col.name); continue; }
             const walked = crmWalked.get(col.name)
               ?? walkRecords((afterId, limit) => ds.listRecordsForExport({ collection: col.name, afterId, limit, reader: { kind: 'owner' } }));
-            // The walk reads in pages: a stamp that landed while it ran leaves the table out too.
-            if (stamped(col.name)) { leftOut++; continue; }
+            // Read after the walk: a stamp that landed while it ran names the table too.
+            if (stamped(col.name)) fromStore.push(col.name);
             datastoreExport[col.name] = walked.rows;
             if (walked.truncated) incomplete.push(col.name);
           } catch {
@@ -17189,9 +17202,14 @@ export class LynoxHTTPApi {
             incomplete.push(col.name);
           }
         }
-        if (leftOut > 0) exportData['datastore_left_out'] = { tables: leftOut, reason: STAMPED_TABLES_EXPORT_NOTE };
+        if (fromStore.length > 0) exportData['datastore_from_store_connections'] = { tables: fromStore, note: STORE_CONNECTION_EXPORT_NOTE };
         if (incomplete.length > 0) {
-          process.stderr.write(`⚠ /api/export: datastore collection(s) ${incomplete.join(', ')} truncated or unreadable — dump may be incomplete\n`);
+          // A stamped table's name can come from what its chat read: the log counts those, never names them.
+          const fromStoreOrUnsure = (name: string): boolean => { try { return stamped(name); } catch { return true; } };
+          const named = incomplete.filter((n) => !fromStoreOrUnsure(n));
+          const counted = incomplete.length - named.length;
+          const what = [...named, ...(counted > 0 ? [`${String(counted)} with data read through a store connection or a stamp that could not be read`] : [])].join(', ');
+          process.stderr.write(`⚠ /api/export: datastore collection(s) ${what} truncated or unreadable — dump may be incomplete\n`);
         }
         exportData['datastore'] = datastoreExport;
         exportData['datastore_may_be_incomplete'] = incomplete.length > 0;

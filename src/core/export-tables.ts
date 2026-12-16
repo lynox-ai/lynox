@@ -223,11 +223,11 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
 /**
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
  * The stamp is read first: a `ds_<name>` table with a row in `collection_stamps` (stamped, or a
- * stamp that cannot be read) is not carried, and neither is its registry row, whether or not that
- * row is there. Such tables are counted in one `not_included` entry, with `stamped` as why for one
- * and `stampedMany` for more, since a name can come from what its chat read; one of lynox's own
- * CRM tables (`classifyStamp`) is named, with `corrupt`. Of the rest, carried are the registry and
- * every `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
+ * stamp that cannot be read) is carried, also without its registry row, and the manifest names it
+ * under `store_connection_data` (`STORE_CONNECTION_EXPORT_NOTE`), since the owner reads it in lynox;
+ * one of lynox's own CRM tables with a stamp row (`classifyStamp`) is not carried, and neither is
+ * its registry row: it is named, with `corrupt`. Of the rest, carried are the registry and every
+ * `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
  * inconsistency the export refuses to guess at. The tables in `name` are the store's own
  * bookkeeping, named with why they are not carried.
  */
@@ -235,12 +235,8 @@ export const DATASTORE_EXPORT = {
   registry: 'ds_collections',
   tablePrefix: 'ds_',
   name: {
-    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; those tables are not carried either, and are counted below without their names',
+    collection_stamps: 'lynox\'s own record of which store connections each table read data through; the tables themselves are in this archive, and manifest.json names them under "store_connection_data"',
   },
-  /** Why a table holding data read through a store connection is not carried (`stamp-read-rule.ts`). */
-  stamped: 'holds data read through a store connection: it is deleted together with that connection, and a copy in the export would outlast that deletion',
-  /** The same reason for the one entry that counts more than one such table. */
-  stampedMany: 'hold data read through a store connection: they are deleted together with that connection, and a copy in the export would outlast that deletion',
   /** Why one of lynox's own CRM tables carrying a stamp row (`classifyStamp`) is not carried. */
   corrupt: 'one of lynox\'s own tables whose records look damaged: the export leaves it out. It can still be opened in lynox, and lynox support can help check it',
 } as const;

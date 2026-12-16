@@ -129,7 +129,9 @@ export function judgeRuleFromArtifact(
   }
   if (!isArtifactId(ref)) throw new BulkSourceError('judge.rule_artifact must be the id of a saved artifact, as artifact_list shows it.');
   if (store === null) throw new BulkSourceError('Saved artifacts are not available on this instance: type the rule as judge.rule.');
-  const artifact = store.get(ref);
+  // Read as a reader without a chat: a rule is never taken from a stamped report, which answers as
+  // an id that does not exist, so no run gets its rule from data read through a store connection.
+  const artifact = store.get(ref, { kind: 'headless' });
   if (artifact === null) throw new BulkSourceError(`There is no saved artifact ${ref}.`);
   if (artifact.lostOnSave === true) throw new BulkSourceError(`Artifact ${ref} lost its document on a save: save the rule again, then plan with its id.`);
   if (!RULE_ARTIFACT_TYPES.has(artifact.type)) {
@@ -171,7 +173,7 @@ export function judgeRuleSourceChanged(rule: Pick<JudgeRule, 'source'>, store: P
   // Named by the title it had at planning, never by one read now.
   const title = rule.source.title;
   const titled = title !== undefined ? { title } : {};
-  const now = store.get(rule.source.artifact);
+  const now = store.get(rule.source.artifact, { kind: 'headless' });
   if (now === null) {
     return { code: 'rule_source_gone', message: "The artifact with this run's rule has been deleted or cannot be read. Ask lynox in the chat to plan the run again.", ...titled };
   }

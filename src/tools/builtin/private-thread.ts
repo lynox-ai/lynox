@@ -15,6 +15,26 @@ export function chatThreadOf(agent: Pick<IAgent, 'currentThreadId' | 'originThre
 }
 
 /**
+ * Whether a chat makes the plan or workflow an agent creates: the agent has a chat of its own
+ * ({@link chatThreadOf}), or within the run of a plan, the plan itself was made from a chat.
+ * Such a run writes for its plan and carries the plan's chats only along ({@link sourceChatsOf}):
+ * a row it creates has the plan's maker, so the owner's plan a chat only edited makes the owner's
+ * rows, and a plan a chat made makes the chat's. Marks the row as made from a chat
+ * (`created_from_chat`), which a store connection's erasure reads (`contained-gap-sinks.ts`).
+ * Throws when the running plan cannot be read, as {@link sourceChatsOf} does.
+ */
+export function madeFromChatOf(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>): boolean {
+  const running = currentRunOfPlan();
+  if (running === undefined) {
+    const own = chatThreadOf(agent);
+    return own !== undefined && own !== '';
+  }
+  const made = agent.toolContext.runHistory?.triggerMadeFromChat(running);
+  if (made === undefined) throw new Error('the plan this run belongs to cannot be read, so what it creates cannot be judged');
+  return made;
+}
+
+/**
  * Who writes, for the rule on stamped tables and reports (`stamp-write-rule.ts`): the chat the
  * agent runs for ({@link chatThreadOf}), or no chat at all.
  */

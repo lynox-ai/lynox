@@ -24,7 +24,7 @@ import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
-import { notePlanWordsRead, sourceChatsOf } from './private-thread.js';
+import { madeFromChatOf, notePlanWordsRead, sourceChatsOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, workflowHiddenFromReader, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanEffect } from '../../core/plan-chat-words.js';
 import { instructionTakenIn } from './taken-in.js';
 
@@ -845,7 +845,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       // words (`content-chats.ts`, `planChatUnreadable`). Read only where a trigger is written: a
       // to-do records no chat, so a run whose plan cannot be read still files one. A to-do assigned
       // to lynox is a trigger (`createsTrigger`) and records them.
-      const forTrigger = (): typeof baseParams & { contentChat: string[] } => ({ ...baseParams, contentChat: sourceChatsOf(agent) });
+      const forTrigger = (): typeof baseParams & { contentChat: string[]; madeFromChat: boolean | undefined } => ({ ...baseParams, contentChat: sourceChatsOf(agent), madeFromChat: madeFromChatOf(agent) });
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
 

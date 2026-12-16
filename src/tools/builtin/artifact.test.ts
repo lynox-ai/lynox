@@ -56,9 +56,9 @@ describe('artifact history/restore tool handlers', () => {
     store.save({ id: a.id, title: 'Deck', content: 'rewritten' }, { kind: 'owner' });
     const out = await artifactRestoreTool.handler({ id: a.id, version: 1 }, makeAgent(store));
     expect(out).toContain('Restored');
-    expect(store.get(a.id)?.content).toBe('original');
+    expect(store.get(a.id, { kind: 'owner' })?.content).toBe('original');
     // The rewrite is still recoverable (restore snapshotted it first).
-    expect(store.history(a.id).some(h => h.version >= 2)).toBe(true);
+    expect(store.history(a.id, { kind: 'owner' }).some(h => h.version >= 2)).toBe(true);
   });
 
   it('artifact_restore: missing version → actionable not-found message', async () => {
@@ -122,18 +122,18 @@ describe('artifact_save refuses the eviction placeholder as content', () => {
       await expect(artifactSaveTool.handler({ id, title: 'Pitch', content: placeholder }, makeAgent(store)), form)
         .rejects.toThrow(/artifact_save refused[\s\S]*edit_file/);
     }
-    expect(store.get(id)?.content).toBe(DOCUMENT);
-    expect(store.get(id)?.version).toBe(1);
+    expect(store.get(id, { kind: 'owner' })?.content).toBe(DOCUMENT);
+    expect(store.get(id, { kind: 'owner' })?.version).toBe(1);
   });
 
   it('a new artifact carrying either form throws and creates nothing', async () => {
     const { forms } = await placeholdersFor(DOCUMENT);
-    const before = store.list().length;
+    const before = store.list({ kind: 'owner' }).length;
     for (const [form, placeholder] of forms) {
       await expect(artifactSaveTool.handler({ title: 'Pitch v3', content: placeholder }, makeAgent(store)), form)
         .rejects.toThrow(/artifact_save refused/);
     }
-    expect(store.list().length).toBe(before);
+    expect(store.list({ kind: 'owner' }).length).toBe(before);
   });
 
   it('the refusal names the placeholder and does not claim a saved document', async () => {
@@ -158,7 +158,7 @@ describe('artifact_save refuses the eviction placeholder as content', () => {
     const { id } = await placeholdersFor(DOCUMENT);
     const updated = await artifactSaveTool.handler({ id, title: 'Pitch', content: DOCUMENT + '\nThree options.' }, makeAgent(store));
     expect(updated).toMatch(/^Updated artifact "Pitch"/);
-    expect(store.get(id)?.content).toBe(DOCUMENT + '\nThree options.');
+    expect(store.get(id, { kind: 'owner' })?.content).toBe(DOCUMENT + '\nThree options.');
     const created = await artifactSaveTool.handler({ title: 'Notes', content: 'short note' }, makeAgent(store));
     expect(created).toMatch(/^Created a new artifact "Notes"/);
   });
@@ -235,7 +235,7 @@ describe('artifact_save and artifact_restore at a link or a file with a second n
     else linkSync(join(outside, 'target.txt'), version);
     const out = await artifactRestoreTool.handler({ id: a.id, version: 1 }, makeAgent(store));
     expect(out).toBe(`v1 of artifact ${a.id} is a link or has more than one name, so it was not read; nothing was restored, and the artifact is unchanged. Use artifact_history to pick another version.`);
-    expect(store.get(a.id)?.content).toBe('v2');
+    expect(store.get(a.id, { kind: 'owner' })?.content).toBe('v2');
   });
 
   it('control: a version that is missing is still not found', async () => {
@@ -259,7 +259,7 @@ describe('artifact_save says what the store did', () => {
 
   it('a new artifact without an id: created, word for word', async () => {
     const out = await artifactSaveTool.handler({ title: 'Notes', content: 'n' }, makeAgent(store));
-    const id = store.list()[0]!.id;
+    const id = store.list({ kind: 'owner' })[0]!.id;
     expect(out.split('\n').slice(0, 2)).toEqual([`Created a new artifact "Notes" (id: ${id}, v1).`, `File: ${store.pathFor(id)}`]);
   });
 
@@ -323,7 +323,7 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
   const idOf = (out: string): string => {
-    const id = store.list().map(a => a.id).find(i => out.includes(i));
+    const id = store.list({ kind: 'owner' }).map(a => a.id).find(i => out.includes(i));
     if (!id) throw new Error(`no artifact id in: ${out}`);
     return id;
   };
@@ -331,22 +331,22 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
   it('a new artifact lists the running chat\'s thread id, and an edit from another chat keeps it', async () => {
     const created = await artifactSaveTool.handler({ title: 'Plan', content: 'first draft of the plan' }, makeAgent(store, 'thread-a'));
     const id = idOf(created);
-    expect(store.list().find(a => a.id === id)?.threadId).toBe('thread-a');
+    expect(store.list({ kind: 'owner' }).find(a => a.id === id)?.threadId).toBe('thread-a');
 
     await artifactSaveTool.handler({ id, title: 'Plan', content: 'second draft of the plan' }, makeAgent(store, 'thread-b'));
-    const after = store.list().find(a => a.id === id);
+    const after = store.list({ kind: 'owner' }).find(a => a.id === id);
     expect(after?.version).toBe(2);
     expect(after?.threadId).toBe('thread-a');
   });
 
   it('a spawn_agent child or workflow step, which has no thread of its own, records the chat it runs for', async () => {
     const id = idOf(await artifactSaveTool.handler({ title: 'From a helper', content: 'made by a subagent' }, makeAgent(store, undefined, 'thread-parent')));
-    expect(store.list().find(a => a.id === id)?.threadId).toBe('thread-parent');
+    expect(store.list({ kind: 'owner' }).find(a => a.id === id)?.threadId).toBe('thread-parent');
   });
 
   it('an artifact saved outside a chat stays without one', async () => {
     const id = idOf(await artifactSaveTool.handler({ title: 'Loose', content: 'no chat around this one' }, makeAgent(store)));
-    expect(store.list().find(a => a.id === id)?.threadId).toBe('');
+    expect(store.list({ kind: 'owner' }).find(a => a.id === id)?.threadId).toBe('');
   });
 
   describe('the run with no chat that saved a version is noted in run history, not in the index', () => {
@@ -364,7 +364,7 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
     const inRun = (runId: string, threadId?: string): IAgent => withHistory({ ...makeAgent(store, threadId), allowedTargets: new AllowedTargets(undefined, runId) } as unknown as IAgent);
     /** The run noted for the artifact's current version and text, as the artifact route reads it. */
     const runOf = (id: string): string | undefined => {
-      const a = store.get(id)!;
+      const a = store.get(id, { kind: 'owner' })!;
       return history.getArtifactRun(a.id, a.version, a.content);
     };
     const indexEntry = (id: string): Record<string, unknown> | undefined =>
@@ -372,7 +372,7 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
 
     it('a step of a run with no chat notes its run for the version it saved, and writes none into the index', async () => {
       const id = idOf(await artifactSaveTool.handler({ title: 'Report', content: 'gold price report' }, inRun(RUN)));
-      expect(store.list().find(a => a.id === id)?.threadId).toBe('');
+      expect(store.list({ kind: 'owner' }).find(a => a.id === id)?.threadId).toBe('');
       expect(runOf(id)).toBe(RUN);
       expect(indexEntry(id)).toBeDefined();
       expect('runId' in indexEntry(id)!).toBe(false);
@@ -389,7 +389,7 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
       writeFileSync(path, 'edited with a file tool');
       const later = new Date(Date.now() + 60_000);
       utimesSync(path, later, later);
-      expect(store.get(id)?.version).toBe(2);
+      expect(store.get(id, { kind: 'owner' })?.version).toBe(2);
       expect(runOf(id)).toBeUndefined();
     });
 
@@ -401,7 +401,7 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
       // The same text again, saved with no run: the new version has no note, and the earlier
       // version's note does not carry over to it.
       await artifactSaveTool.handler({ id, title: 'Report', content: 'second run wrote this' }, withHistory(makeAgent(store)));
-      expect(store.get(id)?.version).toBe(3);
+      expect(store.get(id, { kind: 'owner' })?.version).toBe(3);
       expect(runOf(id)).toBeUndefined();
     });
 
@@ -409,7 +409,7 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
       // An earlier artifact under this id, version 1, saved by the run, then deleted outside the store.
       history.recordArtifactRun('deadbeef', 1, RUN, 'same text');
       await artifactSaveTool.handler({ id: 'deadbeef', title: 'Report', content: 'same text' }, withHistory(makeAgent(store)));
-      expect(store.get('deadbeef')?.version).toBe(1);
+      expect(store.get('deadbeef', { kind: 'owner' })?.version).toBe(1);
       expect(runOf('deadbeef')).toBeUndefined();
     });
 
@@ -419,8 +419,8 @@ describe('artifact_save records the chat that made the artifact (row 1072)', () 
       // A note for v3 with the text of v1, left from an earlier artifact under the same id.
       history.recordArtifactRun(id, 3, RUN, 'the run wrote this');
       await artifactRestoreTool.handler({ id, version: 1 }, withHistory(makeAgent(store)));
-      expect(store.get(id)?.version).toBe(3);
-      expect(store.get(id)?.content).toBe('the run wrote this');
+      expect(store.get(id, { kind: 'owner' })?.version).toBe(3);
+      expect(store.get(id, { kind: 'owner' })?.content).toBe('the run wrote this');
       expect(runOf(id)).toBeUndefined();
     });
 

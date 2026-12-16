@@ -18,6 +18,7 @@ import {
 import { creatingUmask } from './workspace-rel.js';
 import { readStamp, type ContainedConnection, type Stamp, type StampAccess } from './containment.js';
 import { StampedWriteRefused, stampAfterWrite, type StampGate } from './stamp-write-rule.js';
+import { StampedReadRefused, admitRead, listShows, type StampReader } from './stamp-read-rule.js';
 
 const SAFE_ID = /^[a-f0-9-]{8}$/;
 
@@ -52,6 +53,8 @@ export interface ArtifactMeta {
    *  Computed on read, never written to the index; absent when the file is fine, larger than a
    *  placeholder can leave, or unreadable. */
   lostOnSave?: true;
+  /** Set when the report is stamped: it lies in the stamped root, where no file tool reads. */
+  stamped?: true;
 }
 
 export interface Artifact extends ArtifactMeta {
@@ -61,8 +64,6 @@ export interface Artifact extends ArtifactMeta {
    *  replacing good content — the "v2 → v7 wrong-name clobber" failure mode
    *  (2026-06-04, lynox Marktanalyse). Absent on create. */
   overwrite?: ArtifactOverwrite;
-  /** Set when the report is stamped: it lies in the stamped root, where no file tool reads. */
-  stamped?: true;
 }
 
 export interface ArtifactOverwrite {
@@ -829,9 +830,9 @@ export type StampedArtifactMeta = ArtifactMeta & { readonly stamp: Stamp | 'unre
  * (`permission-guard.ts`, `STAMPED_DIRS`), and only the store writes there. Every other report lives where it always did.
  * A report is stamped from its first save on or never, so nothing moves between the two.
  *
- * `get`, `list`, `titleOf`, `history`, `pathFor`, `versionPathFor` and `delete` answer for the
- * first directory only; the stamped reports are read through {@link getStamped} and
- * {@link listStamped}, by a reader the caller has checked. Every save and restore goes through the
+ * `get`, `list`, `titleOf`, `history` and `delete` take their reader and hold it to the read rule
+ * for stamped data (`stamp-read-rule.ts`); `pathFor` and `versionPathFor` name files of the first
+ * directory only, since no file tool reads the stamped one. Every save and restore goes through the
  * rule for stamped data (`stamp-write-rule.ts`) with its writer.
  */
 export class ArtifactStore {
@@ -843,7 +844,11 @@ export class ArtifactStore {
   constructor(dir?: string, opts: { readonly containedDir?: string } = {}) {
     const cleanDir = dir ?? join(getLynoxDir(), 'artifacts');
     this.clean = new ArtifactRoot(cleanDir, { adoptOrphans: true });
-    this.containedDir = opts.containedDir ?? join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
+    // Beside the first directory; in the data dir by its own name, which the data-dir inventory
+    // declares (`data-dir-inventory.ts`).
+    this.containedDir = opts.containedDir ?? (dir === undefined
+      ? join(getLynoxDir(), 'artifacts-contained')
+      : join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`));
     // Made with the first stamped report, not before.
     if (existsSync(this.containedDir)) this.contained = new ArtifactRoot(this.containedDir, { adoptOrphans: false });
   }
@@ -997,11 +1002,86 @@ export class ArtifactStore {
     this.contained?.forgetAll();
   }
 
+  /** The file of a report of the first root. A stamped report has no path a file tool may read. */
   pathFor(id: string): string { return this.clean.pathFor(id); }
+  /** The file of a prior version of a report of the first root; none for a stamped report. */
   versionPathFor(id: string, n: number): string { return this.clean.versionPathFor(id, n); }
-  history(id: string): Array<{ version: number; bytes: number; savedAt: string }> { return this.clean.history(id); }
-  get(id: string): Artifact | null { return this.clean.get(id); }
-  titleOf(id: string): string | undefined { return this.clean.titleOf(id); }
-  list(): ArtifactMeta[] { return this.clean.list(); }
-  delete(id: string): boolean { return this.clean.delete(id); }
+
+  /**
+   * Admit `reader` to the stamped report `id` by the read rule (`stamp-read-rule.ts`): true when it
+   * may be read, false for a reader without a chat, which is answered as for an id that does not
+   * exist. A chat is contained for the stamp here; throws {@link StampedReadRefused} otherwise.
+   */
+  private admitStamped(id: string, reader: StampReader): boolean {
+    if (reader.kind === 'headless') return false;
+    admitRead(this.gate, 'report', this.stampOf(id), reader);
+    return true;
+  }
+
+  /**
+   * Where `id` lives, as `reader` may learn it: an id neither root can tell apart is the owner's
+   * to see in the first root, refused to a chat, and missing to a reader without a chat.
+   */
+  private placeFor(id: string, reader: StampReader): 'clean' | 'stamped' | 'new' {
+    const where = this.whereIs(id);
+    if (where !== 'unreadable') return where;
+    if (reader.kind === 'owner') return this.clean.has(id) ? 'clean' : 'new';
+    if (reader.kind === 'headless') return 'new';
+    throw new StampedReadRefused('unreadable', 'report');
+  }
+
+  /** Prior versions of a report, newest first, as `reader` may read them. */
+  history(id: string, reader: StampReader): Array<{ version: number; bytes: number; savedAt: string }> {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.history(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return [];
+    return this.contained?.history(id) ?? [];
+  }
+
+  /** A report with its content, as `reader` may read it; null for an id it may not learn of. */
+  get(id: string, reader: StampReader): Artifact | null {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.get(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return null;
+    const a = this.contained?.get(id) ?? null;
+    return a === null ? null : { ...a, stamped: true };
+  }
+
+  /**
+   * A report's title without its content, for a reader that names reads of it (the owner's
+   * access log): a stamped report's title is shown as a list shows it ({@link listShows}).
+   */
+  titleOf(id: string, reader: StampReader): string | undefined {
+    const where = this.whereIs(id);
+    if (where === 'clean') return this.clean.titleOf(id);
+    if (where !== 'stamped' || !listShows(this.gate, this.stampOf(id), reader)) return undefined;
+    return this.contained?.entry(id)?.title;
+  }
+
+  /**
+   * Every report `reader` may see listed: the first root's, and the stamped ones the read rule
+   * shows it ({@link listShows}), newest first. Lists contain nobody.
+   */
+  list(reader: StampReader): ArtifactMeta[] {
+    const clean = this.clean.list();
+    if (this.contained === null) return clean;
+    const stamped = this.listStamped()
+      .filter((m) => listShows(this.gate, m.stamp, reader))
+      .map(({ stamp: _stamp, ...m }): ArtifactMeta => ({ ...m, stamped: true }));
+    return [...clean, ...stamped].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * Delete a report as `reader`. A stamped one is a write: the owner deletes it freely; a chat is
+   * admitted by the read rule and then held to the write rule (`stampAfterWrite`), so it holds the
+   * stamp before anything goes; a reader without a chat is answered as for an id that does not
+   * exist. Throws {@link StampedReadRefused} or {@link StampedWriteRefused} for what is refused.
+   */
+  delete(id: string, reader: StampReader): boolean {
+    const where = this.placeFor(id, reader);
+    if (where === 'clean') return this.clean.delete(id);
+    if (where === 'new' || !this.admitStamped(id, reader)) return false;
+    if (reader.kind !== 'owner') stampAfterWrite(this.gate, 'report', this.stampOf(id), reader, 'write');
+    return this.contained?.delete(id) ?? false;
+  }
 }
