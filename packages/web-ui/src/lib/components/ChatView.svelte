@@ -1881,7 +1881,7 @@
 		});
 	});
 
-	/** "Remember the findings for the shop chat": a fixed request, sent as the app's text, not as typed. */
+	/** "Remember the results for the shop chat": a fixed request, sent as the app's text, not as typed. */
 	function rememberForShopChat() {
 		void sendMessage(t('contained.way_back_remember_task')); /* never rejects */
 	}

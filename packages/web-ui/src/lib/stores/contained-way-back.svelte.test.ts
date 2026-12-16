@@ -23,7 +23,7 @@ let failRuns: number;
 /** The device's localStorage, kept across a reload of the store module. */
 let saved: Map<string, string>;
 
-const SENTENCE = 'Lies, was ich im anderen Chat gemerkt habe, und mach hier weiter.';
+const SENTENCE = 'Lies, was du dir im anderen Chat gemerkt hast, und mach hier weiter.';
 
 function serve(): void {
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {

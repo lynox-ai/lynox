@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readable } from 'svelte/store';
 
 // The way back from a chat opened with "Plan in a new chat", as ChatView draws it: after the new
-// chat's first answer, a strip offers to remember the findings for the shop chat and to go back to
+// chat's first answer, a strip offers to remember the results for the shop chat and to go back to
 // it. Going back opens the old chat with a fixed sentence in the input, unsent; the strip shows
 // only while the thread list holds the old chat as one that only reads.
 
@@ -128,7 +128,7 @@ afterEach(() => {
 });
 
 describe('ChatView in a chat opened with "Plan in a new chat"', () => {
-	it('offers to remember the findings and to go back, after the first answer', async () => {
+	it('offers to remember the results and to go back, after the first answer', async () => {
 		await newChatFromShopChat();
 		expect(strip()).not.toBeNull();
 		expect(target.querySelector('[data-way-back-remember]')).not.toBeNull();
