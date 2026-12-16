@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { setLocale, getLocale, t } from '../i18n.svelte.js';
 import { BULK_READ_FIELDS } from '../access-trail-words.js';
 import { SHOPIFY_READ_DOCUMENTS, SHOPIFY_METAFIELD_READ_DOCUMENTS } from '../../../../../src/core/shopify-graphql.js';
+import { SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_READ_DOCUMENT } from '../../../../../src/core/shopify-translation-shape.js';
 
 // A bulk run's reads, planned by a person with delegated access, are said in words with the
 // product by its name and the store's host; the row's path, form and key stand only under
@@ -264,13 +265,32 @@ const FIELD_TERMS: Readonly<Record<string, { de: RegExp; en: RegExp }>> = {
 	'metafield.compareDigest': { de: /Prüfsumme/, en: /checksum/ },
 	type: { de: /\bTyp\b/, en: /\btype\b/ },
 	'type.name': { de: /\bTyp\b/, en: /\btype\b/ },
+	resourceId: { de: /eines Produkts/, en: /of a product\b/ },
+	translatableContent: { de: /je Originaltext/, en: /for each original text/ },
+	'translatableContent.key': { de: /Schlüssel/, en: /key/ },
+	'translatableContent.value': { de: /\bWert\b/, en: /\bvalue\b/ },
+	'translatableContent.digest': { de: /Prüfsumme/, en: /checksum/ },
+	'translatableContent.locale': { de: /\bSprache\b/, en: /\blanguage\b/ },
+	translations: { de: /je Übersetzung/, en: /for each translation/ },
+	'translations.key': { de: /Schlüssel/, en: /key/ },
+	'translations.value': { de: /\bWert\b/, en: /\bvalue\b/ },
+	'translations.outdated': { de: /veraltet/, en: /out of date/ },
+	'translations.locale': { de: /\bSprache\b/, en: /\blanguage\b/ },
+	locale: { de: /Sprachen/, en: /languages/ },
+	primary: { de: /Hauptsprache/, en: /main one/ },
+	published: { de: /veröffentlicht/, en: /published/ },
 };
 
 describe('each bulk read word says every field its query selects', () => {
 	const SRC = readFileSync(join(__dirname, '../../../../../src/core/shopify-graphql.ts'), 'utf8');
 	// A form's document as the engine sends it: a fixed one, or the first of those built per call
 	// (one field per key, each aliased; the test below holds every later one to the same fields).
-	const BUILT: Readonly<Record<string, string | undefined>> = { shopify_metafield_read: SHOPIFY_METAFIELD_READ_DOCUMENTS[0] };
+	// The translation form's documents sit in its own module, beside its other assumptions.
+	const BUILT: Readonly<Record<string, string | undefined>> = {
+		shopify_metafield_read: SHOPIFY_METAFIELD_READ_DOCUMENTS[0],
+		shopify_translation_read: SHOPIFY_TRANSLATION_READ_DOCUMENT,
+		shopify_shop_locales: SHOPIFY_SHOP_LOCALES_DOCUMENT,
+	};
 	// The read type of the engine, every form it can read (the write forms are another type).
 	const READ_TYPE = /export type ShopifyRead =[\s\S]+?;\n\n/.exec(SRC)?.[0] ?? '';
 	const doc = (form: string): string => {
@@ -289,7 +309,7 @@ describe('each bulk read word says every field its query selects', () => {
 	});
 
 	it('and each word says each of them, in German and English', () => {
-		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields' } as Record<string, string>)[form]!}`;
+		const key = (form: string): string => `access_trail.bulk_read.${({ shopify_product_read: 'product', shopify_media_read: 'media', shopify_products_list: 'products_list', shopify_media_list: 'media_list', shopify_metafield_definition: 'metafield_definition', shopify_metafield_read: 'metafields', shopify_translation_read: 'translations', shopify_shop_locales: 'shop_locales' } as Record<string, string>)[form]!}`;
 		for (const lang of ['de', 'en'] as const) {
 			setLocale(lang);
 			for (const [form, fields] of Object.entries(BULK_READ_FIELDS)) {

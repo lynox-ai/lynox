@@ -20,6 +20,7 @@ import { BULK_MAX_SOURCE_BYTES, BULK_MAX_TARGET_BYTES, BULK_MAX_TARGETS, BulkSou
 import { readWithinBounds, walkHtml } from './html-tree.js';
 import { externalTargetKey, isPlainObject, isScalar, BULK_WRITE_METHODS, type BulkWriteMethod, type ExternalImage } from './bulk-external.js';
 import { isMailProviderTarget } from './bulk-mail-targets.js';
+import { isShopifyTranslationLocale, isShopifyTranslationValue, shopifyTranslationKeyOf } from './shopify-translation-shape.js';
 import { urlScanForms } from './url-scan-forms.js';
 import type { BulkInvalidReason } from './bulk-ledger.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
@@ -102,12 +103,21 @@ export const SHOPIFY_MEDIA_LIST_FORM = 'shopify_media';
  * field's type is the one its definition in the store holds, bound to the run at its preview.
  */
 export const SHOPIFY_METAFIELDS_LIST_FORM = 'shopify_metafields';
-export type ShopifyListSourceForm = typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_FILTERED_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM;
+/**
+ * A Shopify store's products with their texts translated into one locale (the source's `locale`):
+ * each text a target of its own (`shopifyTranslationTargetKey`), written with
+ * `shopify_product_translation`. Not offered to the planner yet: a run of it is never planned from
+ * a model's input (`parseListSource` does not take it), and none writes before the connection's
+ * grant and confirmed text cover translations (`translationWriteAccess`).
+ */
+export const SHOPIFY_TRANSLATION_LIST_FORM = 'shopify_translation';
+export type ShopifyListSourceForm = typeof SHOPIFY_LIST_FORM | typeof SHOPIFY_FILTERED_LIST_FORM | typeof SHOPIFY_MEDIA_LIST_FORM | typeof SHOPIFY_METAFIELDS_LIST_FORM | typeof SHOPIFY_TRANSLATION_LIST_FORM;
 export type BulkListSourceForm = BulkListForm | ShopifyListSourceForm;
 
 /** Whether `form` is one of a Shopify store's list forms as stored: its products, filtered or not, their images, or their metafields. */
 export function isShopifyListForm(form: unknown): form is ShopifyListSourceForm {
-  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_FILTERED_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM;
+  return form === SHOPIFY_LIST_FORM || form === SHOPIFY_FILTERED_LIST_FORM || form === SHOPIFY_MEDIA_LIST_FORM || form === SHOPIFY_METAFIELDS_LIST_FORM
+    || form === SHOPIFY_TRANSLATION_LIST_FORM;
 }
 
 /** Elements that only hold text: a description built of these and nothing else shows only its text. */
@@ -151,6 +161,7 @@ export function shopifyWriteFormOfList(form: ShopifyListSourceForm): ShopifyWrit
   switch (form) {
     case SHOPIFY_MEDIA_LIST_FORM: return 'shopify_media_alt';
     case SHOPIFY_METAFIELDS_LIST_FORM: return 'shopify_product_metafields';
+    case SHOPIFY_TRANSLATION_LIST_FORM: return 'shopify_product_translation';
     case SHOPIFY_LIST_FORM: case SHOPIFY_FILTERED_LIST_FORM: return 'shopify_product';
   }
 }
@@ -169,6 +180,8 @@ export interface BulkListSource {
   method: BulkWriteMethod | null;
   /** The after-state every listed target is planned with (until a judgement replaces it). */
   after: ExternalImage;
+  /** The locale a translation list writes into ({@link SHOPIFY_TRANSLATION_LIST_FORM}); no other form has one. */
+  locale?: string;
 }
 
 /** Shown with every list run where the owner starts or approves it (PRD bulk-loop §3.2): a
@@ -220,12 +233,18 @@ function isListForm(v: unknown): v is BulkListForm {
 /** Whether a stored list source is still one a run may read: its form is still offered and
  *  its path still that form's. A source planned before a form was narrowed is not. */
 export function isOfferedListSource(source: BulkListSource): boolean {
+  // Only a translation list names a locale: any other source that carries one was changed after it was planned.
+  if (source.locale !== undefined && source.form !== SHOPIFY_TRANSLATION_LIST_FORM) return false;
   if (source.form === SHOPIFY_LIST_FORM) return source.path === '' && source.method === null && Object.keys(source.filters).length === 0;
   if (source.form === SHOPIFY_FILTERED_LIST_FORM) return source.path === '' && source.method === null && isShopifyListFilters(source.filters);
   // A media list reads every image: one stored with filters would be read past them.
   if (source.form === SHOPIFY_MEDIA_LIST_FORM) return source.path === '' && source.method === null && Object.keys(source.filters).length === 0;
   if (source.form === SHOPIFY_METAFIELDS_LIST_FORM) {
     return source.path === '' && source.method === null && Object.keys(source.filters).length === 0 && isShopifyMetafieldAfter(source.after);
+  }
+  if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {
+    return source.path === '' && source.method === null && Object.keys(source.filters).length === 0
+      && isShopifyTranslationLocale(source.locale) && isShopifyTranslationAfter(source.after);
   }
   if (!isOfferedListPath(source)) return false;
   const spec: BulkListFormSpec = BULK_LIST_FORMS[source.form as BulkListForm];
@@ -417,6 +436,20 @@ function isShopifyMetafieldAfter(after: Readonly<Record<string, unknown>>, judge
   const set = fields.every((f) => typeof after[f] === 'string' && after[f] !== '');
   const template = fields.every((f) => after[f] === null);
   return judged === undefined ? set || template : judged ? template : set;
+}
+
+/**
+ * Whether `after` is a translation list's after-state: one to three of its texts
+ * (`tr_title`, `tr_meta_title`, `tr_meta_description`), each a text within its key's bound, or each
+ * `null` for a template a judge fills.
+ */
+function isShopifyTranslationAfter(after: Readonly<Record<string, unknown>>): boolean {
+  const fields = Object.keys(after);
+  const keys = fields.map(shopifyTranslationKeyOf);
+  if (fields.length === 0 || keys.some((k) => k === null)) return false;
+  const set = fields.every((f, i) => isShopifyTranslationValue(keys[i] as string, after[f]));
+  const template = fields.every((f) => after[f] === null);
+  return set || template;
 }
 
 /**

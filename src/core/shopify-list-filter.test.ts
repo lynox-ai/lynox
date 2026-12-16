@@ -437,6 +437,14 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-list.ts | return isListForm(source.form) && BULK_LIST_FORMS[source.for',
     'core/bulk-list.ts | return isListForm(source.form) && Object.values(source.filte',
     'core/bulk-list.ts | return isShopifyListForm(source.form);',
+    // The translation list: stored only, never named by the planner; a locale only on it. Its
+    // preview makes each product listed a target per text, in that locale.
+    'core/bulk-preview.ts | const items = source.form === SHOPIFY_TRANSLATION_LIST_FORM',
+    'core/bulk-list.ts | case SHOPIFY_TRANSLATION_LIST_FORM: return \'shopify_product_',
+    'core/bulk-list.ts | export const SHOPIFY_TRANSLATION_LIST_FORM = \'shopify_transl',
+    'core/bulk-list.ts | if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    'core/bulk-list.ts | if (source.locale !== undefined && source.form !== SHOPIFY_T',
+    'core/bulk-list.ts | || form === SHOPIFY_TRANSLATION_LIST_FORM;',
     // The page's filters: a store's products without a filter are {} (every status), any other list null.
     'core/bulk-list.ts | return list.source.form === SHOPIFY_LIST_FORM ? {} : null;',
     'core/bulk-preview.ts | BULK_LIST_FORMS, SHOPIFY_FILTERED_LIST_FORM, SHOPIFY_MEDIA_L',
@@ -517,7 +525,7 @@ describe('where the stored Shopify list form is read', () => {
     'web-ui/lib/components/bulk-runs-setting.ts | && typeof r[\'shopify\'] === \'boolean\';',
     'web-ui/lib/stores/contained-way-out.ts | const shopify = bulk[\'shopify\'] === true;',
   ];
-  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields)?'|isListForm\(/;
+  const PATTERN = /SHOPIFY_(FILTERED_|MEDIA_|METAFIELDS_|TRANSLATION_)?LIST_FORM|isShopifyList(Source|Form)|'shopify(_filtered|_media|_metafields|_translation)?'|isListForm\(/;
 
   function places(): string[] {
     const out: string[] = [];

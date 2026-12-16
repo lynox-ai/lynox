@@ -313,6 +313,8 @@ const BULK_READ_WORDS: Readonly<Record<string, string>> = {
 	shopify_media_list: 'access_trail.bulk_read.media_list',
 	shopify_metafield_definition: 'access_trail.bulk_read.metafield_definition',
 	shopify_metafield_read: 'access_trail.bulk_read.metafields',
+	shopify_translation_read: 'access_trail.bulk_read.translations',
+	shopify_shop_locales: 'access_trail.bulk_read.shop_locales',
 };
 
 /**
@@ -327,6 +329,8 @@ export const BULK_READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
 	shopify_media_list: ['id', 'media', 'media.id', 'media.mediaContentType'],
 	shopify_metafield_definition: ['namespace', 'key', 'ownerType', 'type', 'type.name'],
 	shopify_metafield_read: ['id', 'title', 'handle', 'descriptionHtml', 'productType', 'vendor', 'tags', 'seo', 'seo.title', 'seo.description', 'metafield', 'metafield.key', 'metafield.value', 'metafield.compareDigest'],
+	shopify_translation_read: ['resourceId', 'translatableContent', 'translatableContent.key', 'translatableContent.value', 'translatableContent.digest', 'translatableContent.locale', 'translations', 'translations.key', 'translations.value', 'translations.outdated', 'translations.locale'],
+	shopify_shop_locales: ['locale', 'primary', 'published'],
 };
 
 /**

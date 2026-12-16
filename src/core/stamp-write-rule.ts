@@ -61,7 +61,19 @@ export type StampedWriteRefusal =
   /** A report that would be stamped, of a type other than markdown or mermaid. */
   | 'type'
   /** The write would leave stamped data on an instance whose shell is not isolated. */
-  | 'no_isolation';
+  | 'no_isolation'
+  /** One of lynox's own CRM tables carries a stamp row, which no write gives it (`DataStore.readStampOf`). */
+  | 'corrupt_stamp'
+  /**
+   * A writer without a chat, on stamped data or on data that does not exist: one answer for both,
+   * so the answer does not tell which names are stamped (the read rule's `hidden`).
+   */
+  | 'hidden'
+  /**
+   * A writer without a chat creating under a name that is taken, stamped or not: one answer for
+   * both, which does not say the name exists.
+   */
+  | 'name_taken';
 
 /** What is written: a DataStore table or a report (an artifact). */
 export type StampedWriteSubject = 'table' | 'report';
@@ -83,6 +95,9 @@ const TEXT: Readonly<Record<StampedWriteRefusal, (s: StampedWriteSubject) => str
   shared_name: () => 'This chat read data through a store connection, so it cannot use a contacts, companies, people, deals or interactions table. Choose another name.',
   subject_column: () => 'This chat read data through a store connection, so its tables cannot have a subject column. Use a string column.',
   type: () => 'A report with data read through a store connection is saved as markdown or mermaid only.',
+  corrupt_stamp: (s) => `This ${s} is one of lynox's own and carries a mark of store data it should never carry, so lynox does not change it. Nothing was written. Tell the user that lynox does not change this ${s} because its records look damaged, and that the owner should check it or ask lynox support.`,
+  hidden: (s) => `No ${s} with this name can be written here: it does not exist, or it holds data read through a store connection and can only be written in a chat. Nothing was written. Tell the user to check the name, or to work with this ${s} in a chat.`,
+  name_taken: (s) => `No ${s} can be created under this name here. Nothing was written. If the list of ${s}s shows a ${s} with this name, write to that ${s}. Otherwise choose another name.`,
   no_isolation: (s) => `This ${s} would hold data read through a store connection, and this instance does not keep such data, because its shell does not run apart from lynox. Nothing was written. Tell the user that on this instance a chat that read store data cannot save tables or reports, and give them the result here in the chat instead.`,
 };
 

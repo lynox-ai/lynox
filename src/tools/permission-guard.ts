@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
-import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
+import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
 import type { AutonomyLevel, ProviderConfigSnapshot, ToolEntry, WarningPayload } from '../types/index.js';
@@ -1045,7 +1045,10 @@ export type ShopifyReadPhase =
   /** Each product target's metafields `fields`, read by one document. */
   | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[] }
   /** The definition of each metafield `fields` names, in `custom` and of products only. */
-  | { readonly phase: 'definitions'; readonly fields: readonly string[] };
+  | { readonly phase: 'definitions'; readonly fields: readonly string[] }
+  /** A translation run's targets (`shopifyTranslationTargetKey`): the store's locales, and each
+   *  product once in the run's one locale. */
+  | { readonly phase: 'translations'; readonly targets: readonly string[] };
 
 /** The definition read of each field, or null for one that is not a metafield field the engine writes. */
 function definitionReadBodies(fields: readonly string[]): (string | null)[] {
@@ -1086,6 +1089,7 @@ function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
     case 'read': return read.targets.map((t) => shopifyTargetReadBody(read.form, t));
     case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields));
     case 'definitions': return definitionReadBodies(read.fields);
+    case 'translations': return shopifyTranslationReadBodies(read.targets) ?? [null];
   }
 }
 
@@ -1119,9 +1123,10 @@ export function withShopifyApply(contract: CapabilityContract, host: string, app
   // Every write of the run's one form, and fields named exactly for the metafield form: a product
   // read must never stand in for the read a metafield write is checked against.
   const formsFit = apply.writes.every((w) => w.form === form) && (form === 'shopify_product_metafields') === (metafields !== undefined);
+  // A translation run reads its targets as its preview did: the locales, then each product once in its one locale.
   const reads = form === 'shopify_product_metafields'
     ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)])
-    : apply.reads.map((t) => shopifyTargetReadBody(form, t));
+    : form === 'shopify_product_translation' ? shopifyTranslationReadBodies(apply.reads) ?? [null] : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
     mintShopify(contract, host, [], []);

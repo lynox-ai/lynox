@@ -31,7 +31,8 @@ import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput,
 import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
-import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
+import { isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -76,8 +77,10 @@ export type BulkRunKind = 'apply' | 'undo';
  * `compareDigest` the store answered for each field (`null` for a field the product does not
  * have) — what a write of it must still find, or the store refuses it. Stored with the image, so
  * the checksum covers it; never part of the value, so no comparison, diff or view sees it.
+ * `outdated`: on a Shopify translation target, whether the store marked the translation as older
+ * than the text it translates — stored beside the value the same way, for the preview to show.
  */
-export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>> };
+export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>> };
 
 /** A before-image as a view shows it: the digests left out. */
 function shownBefore(before: BeforeImage | null): BeforeImage | null {
@@ -3739,6 +3742,41 @@ export class BulkLedger {
   }
 
   /**
+   * What a translation run may send: each target's read, and for each target to change, its one
+   * text — registered against the digest its read found for the text translated, or, on an undo
+   * only, removed where the after-state leaves no translation (the source wrote a text that had
+   * none). A run that is not an undo never removes: its target is left out. A target whose key is
+   * no translation target grants nothing for the run; one whose text or digest does not fit is left
+   * out, so its write is refused before it is sent and the apply halts (`contract`).
+   */
+  private shopifyTranslationApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT target_key, change, before, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null }[];
+    const reads: string[] = [];
+    const writes: ShopifyWrite[] = [];
+    for (const r of rows) {
+      const key = this.engineDb.dec(r.target_key);
+      const target = shopifyTranslationTargetOf(key);
+      if (target === null) return null;
+      reads.push(key);
+      if (r.change !== 'update' || r.after_planned === null || r.before === null) continue;
+      const after = this.parsedObject(r.after_planned);
+      const before = JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const field = shopifyTranslationField(target.key);
+      if (after === undefined || before.absent || Object.keys(after).length !== 1 || !Object.hasOwn(after, field)) continue;
+      const value = after[field];
+      const digest = before.digests?.[field];
+      if (value === null) {
+        if (run.kind === 'undo') writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
+      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
+        writes.push({ form: 'shopify_product_translation', op: 'register', gid: target.gid, after: { [field]: value }, locale: target.locale, digests: { [field]: digest } });
+      }
+    }
+    return { form: 'shopify_product_translation', reads, writes, markupRuleChanged: false };
+  }
+
+  /**
    * {@link shopifyApplyOf} for a metafield run: each target read over every bound field, each
    * field's definition read again before the first write, and per target the writes its row holds
    * — a set of the fields with a value, as the bound type and with the digest the run expects
@@ -3890,6 +3928,13 @@ export class BulkLedger {
   comparedInSavedForm(runId: string): boolean {
     const run = this.runRow(runId);
     return run !== undefined && this.shopifyFormOfRun(run) === 'shopify_product';
+  }
+
+  /** Whether a run writes translations to a store: a Shopify run whose family was planned from a
+   *  translation list, an undo of one included (`translationWriteAccess` holds it, bulk-apply.ts). */
+  writesTranslations(runId: string): boolean {
+    const run = this.runRow(runId);
+    return run !== undefined && this.shopifyFormOfFamily(run) === 'shopify_product_translation';
   }
 
   /** The list source form of a run, or of the first run up its `source_run_id` chain that has one; null without. */
@@ -4819,6 +4864,8 @@ export class BulkLedger {
     switch (form) {
       case null: return null;
       case 'shopify_product_metafields': return this.shopifyMetafieldApplyOf(runId, run);
+      // Its writes are granted here; its apply still halts before them (`translationWriteAccess`, bulk-apply.ts).
+      case 'shopify_product_translation': return this.shopifyTranslationApplyOf(runId, run);
       case 'shopify_media_alt': gidNumber = mediaImageGidNumber; break;
       case 'shopify_product': gidNumber = productGidNumber; break;
     }
@@ -5069,7 +5116,7 @@ export class BulkLedger {
   recordRead(
     runId: string, seq: number,
     /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
-    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
+    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
     /** The after-state the read completed (a Shopify target's seo pair): stored with the image, in one transaction, and classified against. */
@@ -5111,7 +5158,11 @@ export class BulkLedger {
     }
     const row = db.prepare('SELECT target_key, after_planned FROM bulk_targets WHERE run_id = ? AND seq = ?').get(runId, seq) as { target_key: string; after_planned: string | null } | undefined;
     if (!row || row.after_planned === null) return false;
-    const before: BeforeImage = read.digests === undefined ? { absent: false, value: read.before } : { absent: false, value: read.before, digests: read.digests };
+    const before: BeforeImage = {
+      absent: false, value: read.before,
+      ...(read.digests === undefined ? {} : { digests: read.digests }),
+      ...(read.outdated === undefined ? {} : { outdated: read.outdated }),
+    };
     // A before-image an earlier write left marked is the store's addition, not the
     // owner's state. Refused with the image kept, so the preview can name that write.
     const run = this.runRow(runId);

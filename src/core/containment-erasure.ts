@@ -14,6 +14,8 @@ import type { SecretStoreLike } from '../types/index.js';
 import type { ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
+import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
+import { ERASED_PLANS } from './erased-plans.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -259,6 +261,19 @@ export interface ContainmentErasureView {
    * nothing else.
    */
   readonly bulkRunsNotRolledBack: number;
+  /**
+   * Mails the contained chats' runs queued that were being sent when the erasure came: it waited
+   * until each send was finished or its claim timed out, then removed them with the other queued
+   * mails. A count.
+   */
+  readonly approvalsRemovedAfterSending: number;
+  /**
+   * Plans and workflows a contained chat wrote into that the erasure kept: another chat also wrote
+   * them, none made them (the owner's own), or they run a workflow it erased. Their words stay,
+   * hidden from every reader but the owner. The ones a contained chat made and only contained
+   * chats wrote are erased. A count.
+   */
+  readonly plansKept: number;
 }
 
 /** What the run stops of the connection's bulk runs before it deletes them. */
@@ -278,6 +293,12 @@ export interface ErasureBulkFence {
 
 /** The record's entry for the bulk runs it stopped (`sinks_json`). */
 export const BULK_STOP = 'bulk-stop';
+
+/** The record's entry for the queued mails the run waited on while they were being sent (`sinks_json`). */
+export const APPROVALS_WAIT = 'approvals-wait';
+
+/** The record's entry for the plans and workflows a contained chat wrote with another chat, kept (`sinks_json`). */
+export const PLANS_KEPT = 'plans-kept';
 
 /** What the run stops: the engine's chat turns, and the server's own hold on a thread. */
 export interface ErasureRunStopper {
@@ -331,6 +352,8 @@ export interface ErasureSinkState {
   readonly stopped?: readonly string[] | undefined;
   /** `bulk-stop` only: the runs it cannot confirm as rolled back (`bulkRunsNotRolledBack`). */
   readonly notRolledBack?: number | undefined;
+  /** `approvals-wait` only: the queued mails it waited on, by id. */
+  readonly held?: readonly string[] | undefined;
 }
 
 interface StoredRow {
@@ -453,6 +476,8 @@ export class ContainmentErasure {
       containers: { threads: row.containers.threads.length, bulkRuns: row.containers.bulkRuns.length },
       steps, keptInVault: sinks['vault']?.kept ?? [], blockingInVault: sinks['vault']?.blocking ?? [],
       bulkRunsNotRolledBack: sinks[BULK_STOP]?.notRolledBack ?? 0,
+      approvalsRemovedAfterSending: sinks[APPROVALS_WAIT]?.state === 'done' ? sinks[APPROVALS_WAIT].count : 0,
+      plansKept: sinks[PLANS_KEPT]?.count ?? 0,
     };
   }
 
@@ -794,6 +819,43 @@ export class ContainmentErasure {
     return false;
   }
 
+  /**
+   * Before the sinks delete the queued mails: true while one of them is being sent
+   * (`approvalsInFlight`), so a send that happens keeps its outcome until the executor records it.
+   * Bounded by the claim's own stale time. The mails waited on are recorded, and counted for the
+   * owner once none is being sent (`approvalsRemovedAfterSending`). One claimed after this check
+   * fails the sink's step, and the next attempt waits for it here.
+   */
+  private awaitApprovals(id: string, ids: ContainedSinkIds): boolean {
+    const now = (this.deps.now?.() ?? new Date()).getTime();
+    const flying = approvalsInFlight(this.deps.db, ids, now);
+    const before = this.readSinks(id)[APPROVALS_WAIT];
+    const held = [...new Set([...(before?.held ?? []), ...flying])].sort();
+    if (held.length === 0) return false;
+    this.writeSink(id, APPROVALS_WAIT, { state: flying.length > 0 ? 'pending' : 'done', count: held.length, held });
+    return flying.length > 0;
+  }
+
+  /**
+   * Before anything is deleted: records the plans whose runs carry what the sinks erase (a plan
+   * they delete, or one that runs a workflow they delete) in `ERASED_PLANS`. From then on the queue
+   * refuses a mail that names one of them, filed or approved, and the sinks remove the ones queued,
+   * by this record. The record only grows; a plan it holds is never released.
+   */
+  private recordErasedPlans(id: string, ids: ContainedSinkIds): void {
+    const { planIds } = containedPlanRows(this.deps.db, ids.threads);
+    const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+    const held = [...new Set([...before, ...planIds])].sort();
+    if (held.length === before.length) return;
+    this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
+  }
+
+  /** Records how many plans and workflows a contained chat wrote into the erasure keeps (`plansKept`). Read before the sinks delete. */
+  private countKeptPlans(id: string, ids: ContainedSinkIds): void {
+    const { kept } = containedPlanRows(this.deps.db, ids.threads);
+    if (kept > 0 || this.readSinks(id)[PLANS_KEPT] !== undefined) this.writeSink(id, PLANS_KEPT, { state: 'done', count: kept });
+  }
+
   private writeSink(id: string, name: string, state: ErasureSinkState): void {
     const now = this.readSinks(id);
     now[name] = state;
@@ -834,6 +896,9 @@ export class ContainmentErasure {
     for (const [name, st] of Object.entries(sinks)) if (st.state === 'done' && st.covered !== undefined) covered[name] = st.covered;
     const allCovered = registry.all().every((s) => covers(s, covered[s.name], first));
     if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return { kind: 'done' };
+    this.recordErasedPlans(id, first);
+    if (this.awaitApprovals(id, first)) return { kind: 'waiting', step: 'approvals' };
+    this.countKeptPlans(id, first);
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
       for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count, ...(o.state === 'done' ? { covered: o.covered } : {}) };
@@ -874,7 +939,7 @@ export class ContainmentErasure {
     const r = this.deps.db.prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string } | undefined;
     const out: Record<string, ErasureSinkState> = {};
     try {
-      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown; blocking?: unknown; stopped?: unknown; notRolledBack?: unknown }>;
+      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown; blocking?: unknown; stopped?: unknown; notRolledBack?: unknown; held?: unknown }>;
       const names = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.filter((n): n is string => typeof n === 'string') : undefined);
       for (const [k, v] of Object.entries(parsed)) {
         const covered = coverageFrom(v.covered);
@@ -886,6 +951,7 @@ export class ContainmentErasure {
           ...(blocking !== undefined ? { blocking } : {}),
           ...(names(v.stopped) !== undefined ? { stopped: names(v.stopped) } : {}),
           ...(typeof v.notRolledBack === 'number' ? { notRolledBack: v.notRolledBack } : {}),
+          ...(names(v.held) !== undefined ? { held: names(v.held) } : {}),
         };
       }
     } catch { /* nothing done */ }

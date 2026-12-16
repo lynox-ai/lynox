@@ -30,7 +30,7 @@ import { processUmask } from './workspace-rel.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_NOTICES, type BulkAtomicCause, type BulkNotices } from './bulk-notices.js';
-import { shopifyConsentBlock, shopifyProductWriteAccess } from './bulk-shopify.js';
+import { shopifyConsentBlock, shopifyProductWriteAccess, translationWriteAccess } from './bulk-shopify.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
 import { sidecarReplaceMode, sidecarWriteModes } from './workspace-write-modes.js';
@@ -379,9 +379,16 @@ async function applyRunEffect(
     return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
   }
   const lockedHost = lock.kind === 'held' ? lock.host : null;
+  const host = externalHostOf(run.targetSystem);
+  // A translation run, or an undo of one, writes only through a connection whose grant and confirmed
+  // customer text cover translations (`translationWriteAccess`). Read on every call and before the
+  // hold below that lets an undo restore without it: an undo writes translations as much as a run.
+  if (ledger.writesTranslations(runId) && translationWriteAccess(host === null ? undefined : deps.shopifyGrantOf?.(host)) !== 'writable') {
+    if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
+    return { status: 'refused', summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.contract), say) };
+  }
   // A run on a store host that is not a Shopify run by its rows (`shopifyApplyOf` null) writes
   // nothing: neither the consent below nor the markup check before sending would read it.
-  const host = externalHostOf(run.targetSystem);
   const apply = ledger.shopifyApplyOf(runId);
   if (apply === null && host !== null && isShopifyStoreHostName(host)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.contract, lease) === 'lease') return displaced();
@@ -1042,7 +1049,7 @@ export function anchoredWorkspaceWriter(): TargetWriter {
  * write that creates a row.
  */
 export function dataStoreWriter(store: DataStore, collection: string, untrusted: boolean, markCreated: boolean): TargetWriter | null {
-  const info = store.getCollectionInfo(collection);
+  const info = store.getCollectionInfo(collection, BULK_APPLY_WRITER);
   if (!info || !info.uniqueKey || info.uniqueKey.length !== 1) return null;
   const keyCol = info.uniqueKey[0]!;
   const keyDef = info.columns.find((c) => c.name === keyCol);
@@ -1050,7 +1057,7 @@ export function dataStoreWriter(store: DataStore, collection: string, untrusted:
   const meta = SYSTEM_COLUMNS;
   const readRow = (key: string): BeforeImage => {
     const stored = coercePlainColumnValue(key, keyDef);
-    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2 });
+    const { rows } = store.queryRecords({ collection, filter: { [keyCol]: stored }, limit: 2, reader: BULK_APPLY_WRITER });
     const row = rows[0];
     if (!row) return { absent: true };
     const clean: Record<string, unknown> = {};

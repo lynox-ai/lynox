@@ -38,8 +38,10 @@ import { ContainmentErasure } from './containment-erasure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { durableStoreForRemoval, registerThreadContentSinks, retryChatCleanups } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
+import { registerContainedGapSinks } from './contained-gap-sinks.js';
 import { erasureBulkLedger } from './store-erasure-bulk.js';
 import { TriggerStore } from './trigger-store.js';
+import { WorkflowStore } from './workflow-store.js';
 import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncContainmentMirror, syncExactMarker } from './history-markers.js';
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
@@ -3346,6 +3348,18 @@ export class Engine {
         triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
         bulkLedger: () => this._bulkLedgerIfOn,
       });
+      // And what the contained chats left outside themselves: queued mails, plans and workflows.
+      registerContainedGapSinks(this._containedSinks, {
+        triggers: () => (this.engineDb ? new TriggerStore(this.engineDb) : null),
+        workflows: () => {
+          const engineDb = this.engineDb;
+          const history = this.runHistory;
+          if (engineDb === null || history === null) return null;
+          const store = new WorkflowStore(engineDb);
+          const reads = history.workflowRunReads();
+          return { removeExact: (id: string) => store.removeExact(id, reads) };
+        },
+      });
       // Tables a contained chat wrote, stamped with its store connections.
       this._containedSinks.register(datastoreStampedSink(() => this._dataStore, () => join(getLynoxDir(), 'datastore.db')));
       // Reports a contained chat saved, with their versions and the notes of which run saved them.
@@ -3405,7 +3419,7 @@ export class Engine {
    */
   getSubjectFootprint(
     subjectId: string,
-    opts?: { limit?: number | undefined },
+    opts: { limit?: number | undefined; reader: import('./stamp-read-rule.js').StampReader },
   ): import('./subject-footprint-reader.js').SubjectFootprint | null {
     return this._subjectFootprintReader?.getFootprint(subjectId, opts) ?? null;
   }
@@ -3947,8 +3961,8 @@ export class Engine {
   hasCrmData(): boolean {
     if (!this._dataStore) return false;
     try {
-      const contacts = this._dataStore.getCollectionInfo('contacts');
-      const deals = this._dataStore.getCollectionInfo('deals');
+      const contacts = this._dataStore.getCollectionInfo('contacts', { kind: 'headless' });
+      const deals = this._dataStore.getCollectionInfo('deals', { kind: 'headless' });
       return (contacts?.recordCount ?? 0) > 0 || (deals?.recordCount ?? 0) > 0;
     } catch {
       return false;

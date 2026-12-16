@@ -106,7 +106,7 @@ function harness(): { deps: BulkJudgeDeps; calls: { user: string; system: string
       budgetAllows: () => true,
       scanSecret: scan,
       maskVault: noVault,
-      columns: (c) => dataStoreColumns(store, c),
+      columns: (c) => dataStoreColumns(store, c, { kind: 'owner' }),
       call,
     },
   };

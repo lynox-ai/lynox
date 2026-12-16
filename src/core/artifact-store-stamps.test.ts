@@ -97,10 +97,12 @@ describe('a contained chat', () => {
     expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
     expect(existsSync(join(STAMPED_DIR(), `${a.id}.html`))).toBe(true);
     expect(existsSync(join(CLEAN_DIR(), `${a.id}.html`))).toBe(false);
-    // The readers of the first directory do not see it; the stamped readers do.
-    expect(store.list()).toEqual([]);
-    expect(store.get(a.id)).toBeNull();
-    expect(store.titleOf(a.id)).toBeUndefined();
+    // A reader without a chat does not see it; the owner and the stamped readers do.
+    expect(store.list(HEADLESS)).toEqual([]);
+    expect(store.get(a.id, HEADLESS)).toBeNull();
+    expect(store.titleOf(a.id, HEADLESS)).toBeUndefined();
+    expect(store.list(OWNER)).toEqual([expect.objectContaining({ id: a.id, stamped: true })]);
+    expect(store.titleOf(a.id, OWNER)).toBe(a.title);
     expect(store.getStamped(a.id)).toMatchObject({ id: a.id, content: '# Sales by product', stamp: [{ ...X, host: ACME }] });
     expect(store.listStamped()).toEqual([expect.objectContaining({ id: a.id, stamp: [{ ...X, host: ACME }] })]);
   });
@@ -116,7 +118,8 @@ describe('a contained chat', () => {
     const b = save(chat('shop-chat'), { id: a.id, content: '# Sales, second take' });
     expect(b).toMatchObject({ id: a.id, version: 2, stamped: true });
     expect(store.getStamped(a.id)?.content).toBe('# Sales, second take');
-    expect(store.history(a.id)).toEqual([]);
+    expect(store.history(a.id, HEADLESS)).toEqual([]);
+    expect(store.history(a.id, OWNER).map((h) => h.version)).toEqual([1]);
     expect(store.restore(a.id, 1, chat('shop-chat'))).toMatchObject({ id: a.id, stamped: true });
     expect(store.getStamped(a.id)?.content).toBe('# Sales by product');
   });
@@ -126,7 +129,7 @@ describe('a contained chat', () => {
     expect(clean.stamped).toBeUndefined();
     expect(refusal(() => save(chat('shop-chat'), { id: clean.id }))).toBe('clean_target');
     expect(refusal(() => store.restore(clean.id, 1, chat('shop-chat')))).toBe('clean_target');
-    expect(store.get(clean.id)?.content).toBe('<p>KPIs</p>');
+    expect(store.get(clean.id, OWNER)?.content).toBe('<p>KPIs</p>');
   });
 
   it('joins its connections to the stamp of a report another contained chat saved, and is contained for it', () => {
@@ -163,7 +166,7 @@ describe('any other writer', () => {
   it('a clean chat saves a new report into the first directory, of any type', () => {
     const a = save(chat('clean-chat'), { type: 'html', content: '<p>x</p>' });
     expect(a.stamped).toBeUndefined();
-    expect(store.get(a.id)).not.toBeNull();
+    expect(store.get(a.id, OWNER)).not.toBeNull();
     expect(existsSync(STAMPED_DIR())).toBe(false);
   });
 
@@ -178,7 +181,8 @@ describe('any other writer', () => {
     const a = save(chat('shop-chat'));
     expect(save(OWNER, { id: a.id, content: '# Owner note' })).toMatchObject({ id: a.id, stamped: true });
     expect(store.stampOf(a.id)).toEqual([{ ...X, host: ACME }]);
-    expect(store.get(a.id)).toBeNull();
+    expect(store.get(a.id, HEADLESS)).toBeNull();
+    expect(store.get(a.id, OWNER)).toMatchObject({ id: a.id, content: '# Owner note', stamped: true });
     expect(refusal(() => save(OWNER, { id: a.id, type: 'html', content: '<p>x</p>' }))).toBe('type');
   });
 
@@ -257,7 +261,7 @@ describe('one id space', () => {
     expect(store.stampOf(clean.id)).toBeNull();
     expect(save(OWNER, { id: clean.id, type: 'html', content: '<p>v3</p>' })).toMatchObject({ id: clean.id, version: 3 });
     expect(store.restore(clean.id, 1, chat('clean-chat'))).toMatchObject({ id: clean.id, content: '<p>v1</p>' });
-    expect(store.get(clean.id)?.stamped).toBeUndefined();
+    expect(store.get(clean.id, OWNER)?.stamped).toBeUndefined();
     // An id whose file lies in the stamped directory stays unknown, also when the first root holds it too.
     expect(refusal(() => save(OWNER, { id: stamped.id }))).toBe('unreadable');
     writeFileSync(join(dir, 'artifacts', `${stamped.id}.html`), '<p>planted</p>');
@@ -292,7 +296,7 @@ describe('the erasure of a store connection', () => {
     expect(runs.forgetArtifactRuns.mock.calls.map((c) => c[0]).sort()).toEqual([shop.id, both.id].sort());
     const left = readdirSync(STAMPED_DIR(), { recursive: true }).map(String).filter((f) => f.includes(shop.id) || f.includes(both.id));
     expect(left).toEqual([]);
-    expect(store.get(clean.id)).not.toBeNull();
+    expect(store.get(clean.id, OWNER)).not.toBeNull();
     expect((await erase('shop-x')).sinks[0]).toMatchObject({ state: 'done', count: 0 });
   });
 
@@ -478,7 +482,7 @@ describe('artifact_save text for a stamped report', () => {
     expect(out).toContain(`artifact_restore to v1`);
     expect(out).toContain(`artifact_save again with id ${id}`);
     expect(out).not.toMatch(/gallery picks up/);
-    expect(out).toContain('is not shown in the gallery yet');
+    expect(out).toContain('The owner of this lynox can open it in the gallery like any other report.');
   });
 });
 

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, onTestFinished } from 'vitest';
+import { projectMessages } from '../core/render-projection.js';
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
@@ -4361,6 +4362,32 @@ describe('LynoxHTTPApi', () => {
           typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text')
         .map(b => b.text);
       expect(texts.some(t => t.includes('<untrusted_data'))).toBe(true);
+    });
+
+    // The chat's view reads every text block but the last as a possible file, because this route
+    // puts the user's words last. Tied here so a reordering of the blocks fails a test.
+    it('stores the words last, so a reopened chat shows them with one 📎 line naming the files', async () => {
+      mockSessionRun.mockResolvedValueOnce('ok');
+      const res = await jsonFetch('/api/sessions/test/run', {
+        method: 'POST',
+        body: JSON.stringify({
+          task: 'Was kostet A1?',
+          files: [
+            { name: 'preise.txt', type: 'text/plain', data: Buffer.from('sku;preis\nA1;12.50').toString('base64') },
+            { name: 'foto.png', type: 'image/png', data: Buffer.from('\x89PNG\r\n\x1a\n').toString('base64') },
+          ],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const taskArg = mockSessionRun.mock.calls[0]?.[0] as Array<{ type: string; text?: string }> | undefined;
+      expect(Array.isArray(taskArg)).toBe(true);
+      const texts = taskArg!.filter(b => b.type === 'text');
+      expect(texts[texts.length - 1]!.text).toBe('Was kostet A1?');
+      const shown = projectMessages([{
+        id: 1, thread_id: 't', seq: 1, role: 'user', content_json: JSON.stringify(taskArg),
+        usage_json: null, display_only: 0, author: null, created_at: '2026-12-15T00:00:00Z',
+      }]);
+      expect(shown[0]!.content).toBe('Was kostet A1?\n📎 preise.txt, foto.png');
     });
 
     it('sanitizes newlines from filename to prevent prompt-injection in [File: ...] header', async () => {
@@ -12243,7 +12270,7 @@ describe('LynoxHTTPApi', () => {
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual(footprint);
         expect(captured[0]![0]).toBe('s1');
-        expect(captured[0]![1]).toEqual({ limit: 10 });
+        expect(captured[0]![1]).toEqual({ limit: 10, reader: { kind: 'owner' } });
       });
     });
 
@@ -12271,8 +12298,8 @@ describe('LynoxHTTPApi', () => {
       }, async () => {
         await jsonFetch('/api/subjects/s1/footprint?limit=500');
         await jsonFetch('/api/subjects/s1/footprint?limit=abc');
-        expect(captured[0]![1]).toEqual({ limit: 200 }); // over-cap clamped
-        expect(captured[1]![1]).toEqual({ limit: 50 });   // NaN → default
+        expect(captured[0]![1]).toEqual({ limit: 200, reader: { kind: 'owner' } }); // over-cap clamped
+        expect(captured[1]![1]).toEqual({ limit: 50, reader: { kind: 'owner' } });   // NaN → default
       });
     });
 
@@ -24879,7 +24906,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'broken') throw new Error('disk I/O error');
           return (p as { afterId?: number }).afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null, readStampOf: () => null };
       };
       const huge = await exportWith<DsBody>({ getDataStore: () => dsOf(['small', 'huge']) });
       expect(huge.datastore_may_be_incomplete, 'a collection cut at the budget').toBe(true);
@@ -24907,7 +24934,7 @@ describe('managed instance: data-lifecycle admin routes are system-controlled', 
           if (p.collection === 'contacts' || p.collection === 'deals') return again(p);
           return p.afterId === undefined ? [{ _id: 1 }] : [];
         });
-        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport };
+        return { listCollections: () => names.map(name => ({ name })), listRecordsForExport, stampOf: () => null, readStampOf: () => null };
       };
       const full = await exportWith<Body>({ getCRM: () => crmOf(BUDGET - 1, 0), getDataStore: dsWith() });
       expect(full.datastore['user_rows'], 'the user collection still fits').toHaveLength(1);

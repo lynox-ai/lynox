@@ -7,7 +7,7 @@ import type { TargetWriter } from './bulk-apply.js';
 import { externalWriter, parseBulkContract, writeMethodOf, type ExternalClient, type ExternalImage } from './bulk-external.js';
 import { droppedTagsOf, htmlFieldsOfListForm, markupAddedByHost, sameHtmlField } from './bulk-html.js';
 import { externalHostOf, type BulkLedger, type BulkRunForApply } from './bulk-ledger.js';
-import { shopifyMetafieldTargetIo, shopifyTargetIo } from './bulk-shopify.js';
+import { shopifyMetafieldTargetIo, shopifyTargetIo, shopifyTranslationTargetIo } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
 import { shopifyGraphqlEndpoint } from './shopify-graphql.js';
 import { withListQuery, withShopifyApply, withShopifyRead, type ListQueryConstraints, type ShopifyApplyPhase, type ShopifyReadPhase } from '../tools/permission-guard.js';
@@ -44,6 +44,11 @@ export function externalRunWriter(
       const types = ledger.metafieldTypesOf?.(run.id) ?? null;
       if (types === null || shopifyApply.metafields === undefined) return null;
       const io = shopifyMetafieldTargetIo(client, endpoint, { writes: shopifyApply.writes, fields: shopifyApply.metafields.fields, types, unguarded: shopifyApply.metafields.unguarded ?? [] });
+      return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
+    }
+    // Each text written with the digest its grant holds; nothing is read back beyond the text.
+    if (shopifyApply.form === 'shopify_product_translation') {
+      const io = shopifyTranslationTargetIo(client, endpoint, shopifyApply.writes);
       return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
     }
     const io = shopifyTargetIo(client, endpoint, shopifyApply.form);

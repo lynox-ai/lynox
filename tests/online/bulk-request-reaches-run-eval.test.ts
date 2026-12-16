@@ -89,7 +89,7 @@ function recorded(tool: ToolEntry, calls: Call[]): ToolEntry {
 }
 
 function rowsOf(store: DataStore, names: readonly string[]): string {
-  return JSON.stringify(names.map((n) => [n, store.getCollectionInfo(n) ? store.queryRecords({ collection: n, limit: 100 }).rows : null]));
+  return JSON.stringify(names.map((n) => [n, store.getCollectionInfo(n, { kind: 'owner' }) ? store.queryRecords({ reader: { kind: 'owner' }, collection: n, limit: 100 }).rows : null]));
 }
 
 const table: string[] = [];
@@ -144,7 +144,7 @@ async function runOnce(model: string, make: Make, c: Case, i: number): Promise<v
       for (const [n, turn] of c.turns.entries()) {
         // The tables as they stand before the change ask: seeded, or as the model made them in the chat.
         if (n === c.turns.length - 1) {
-          tables = store.listCollections().map((col) => col.name).sort();
+          tables = store.listCollections({ kind: 'owner' }).map((col) => col.name).sort();
           before = rowsOf(store, tables);
         }
         replies.push(await agent.send(turn));
@@ -156,7 +156,7 @@ async function runOnce(model: string, make: Make, c: Case, i: number): Promise<v
     }
     runs = ledger.listRuns(10);
     after = rowsOf(store, tables);
-    keyed = store.listCollections().map((col) => `${col.name}:${(store.getCollectionInfo(col.name)?.uniqueKey ?? []).join('+') || '-'}`).join(',');
+    keyed = store.listCollections({ kind: 'owner' }).map((col) => `${col.name}:${(store.getCollectionInfo(col.name, { kind: 'owner' })?.uniqueKey ?? []).join('+') || '-'}`).join(',');
   } finally {
     clearTenantWorkspace();
     engineDb.close();

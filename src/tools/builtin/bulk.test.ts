@@ -310,7 +310,7 @@ describe('bulk_plan over data-store rows', () => {
   function allRows(): Record<string, unknown>[] {
     const out: Record<string, unknown>[] = [];
     for (let offset = 0; ; offset += 500) {
-      const { rows, total } = store.queryRecords({ collection: 'products', limit: 500, offset, sort: [{ field: 'sku', direction: 'asc' }] });
+      const { rows, total } = store.queryRecords({ reader: { kind: 'owner' }, collection: 'products', limit: 500, offset, sort: [{ field: 'sku', direction: 'asc' }] });
       out.push(...rows);
       if (offset + 500 >= total) return out;
     }
@@ -330,7 +330,7 @@ describe('bulk_plan over data-store rows', () => {
     );
 
     expect(allRows()).toEqual(rowsBefore);
-    expect(store.getCollectionInfo('products')!.recordCount).toBe(210);
+    expect(store.getCollectionInfo('products', { kind: 'owner' })!.recordCount).toBe(210);
     expect(result).toContain('Targets: 210 — update 200, create 5, unchanged 5, invalid 0');
     expect(result).not.toContain(MARK);
 

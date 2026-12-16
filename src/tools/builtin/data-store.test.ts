@@ -124,8 +124,14 @@ describe('DataStore tools', () => {
         columns: [{ name: 'y', type: 'number' }],
       }, mockAgent);
 
+      // A run without a chat is not told that the name exists (a stamped table answers it alike),
+      // but it is pointed at the table it can list, so a second run writes there, not to a copy.
       expect(result).toContain('Error');
-      expect(result).toContain('already exists');
+      expect(result).toContain('If the list of tables shows a table with this name, write to that table.');
+      expect(await dataStoreListTool.handler({}, mockAgent)).toContain('dupe');
+      expect(await dataStoreInsertTool.handler({ collection: 'dupe', records: [{ x: 'second run' }] }, mockAgent)).not.toContain('Error');
+      expect(ds.listCollections({ kind: 'owner' }).map((c) => c.name)).toEqual(['dupe']);
+      expect(ds.queryRecords({ reader: { kind: 'owner' }, collection: 'dupe' }).rows.map((r) => r['x'])).toEqual(['second run']);
     });
 
     it('returns unavailable when store is null', async () => {
@@ -150,7 +156,7 @@ describe('DataStore tools', () => {
 
       expect(result).toContain('subjectKind');
       // Nothing was created.
-      expect(ds.listCollections().find(c => c.name === 'appointments')).toBeUndefined();
+      expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === 'appointments')).toBeUndefined();
     });
 
     it('rejects a subject column with an invalid subjectKind', async () => {
@@ -162,7 +168,7 @@ describe('DataStore tools', () => {
       }, mockAgent);
 
       expect(result).toContain('not valid');
-      expect(ds.listCollections().find(c => c.name === 'appointments')).toBeUndefined();
+      expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === 'appointments')).toBeUndefined();
     });
 
     it('accepts a subject column with a valid subjectKind and resolves through insert', async () => {
@@ -187,7 +193,7 @@ describe('DataStore tools', () => {
         records: [{ note: 'first visit', patient: 'Anna Meier' }],
       }, mockAgent);
 
-      const { rows } = ds.queryRecords({ collection: 'appointments' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'appointments' });
       expect(rows[0]!['patient']).toBe('subj:person:anna meier');
     });
 
@@ -201,7 +207,7 @@ describe('DataStore tools', () => {
           columns: [{ name: 'ref', type: 'subject', subjectKind: kind }],
         }, mockAgent);
         expect(result).toContain('not valid');
-        expect(ds.listCollections().find(c => c.name === `projects_${kind}`)).toBeUndefined();
+        expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === `projects_${kind}`)).toBeUndefined();
       }
     });
 
@@ -216,7 +222,7 @@ describe('DataStore tools', () => {
         records: [{ buyer: 'Clara Vogt' }],
       }, mockAgent);
 
-      const { rows } = ds.queryRecords({ collection: 'orders' });
+      const { rows } = ds.queryRecords({ reader: { kind: 'owner' }, collection: 'orders' });
       expect(rows[0]!['buyer']).toBe('Clara Vogt');
     });
 
@@ -232,7 +238,7 @@ describe('DataStore tools', () => {
         ],
       }, mockAgent);
       expect(created).toContain('Created collection "events"');
-      const info = ds.getCollectionInfo('events');
+      const info = ds.getCollectionInfo('events', { kind: 'owner' });
       expect(info?.columns.find(c => c.name === 'happened_on')?.role).toBe('occurred_at');
     });
 
@@ -242,7 +248,7 @@ describe('DataStore tools', () => {
         columns: [{ name: 'when', type: 'string', role: 'occurred_at' }],
       }, mockAgent);
       expect(result).toContain('Only a "date" column');
-      expect(ds.listCollections().find(c => c.name === 'bad_role')).toBeUndefined();
+      expect(ds.listCollections({ kind: 'owner' }).find(c => c.name === 'bad_role')).toBeUndefined();
     });
 
     it('drops an out-of-enum role rather than persisting it (R2a)', async () => {
@@ -253,7 +259,7 @@ describe('DataStore tools', () => {
         columns: [{ name: 'a', type: 'date', role: 'bogus' }],
       }, mockAgent);
       expect(created).toContain('Created collection "role_drop"');
-      expect(ds.getCollectionInfo('role_drop')?.columns.find(c => c.name === 'a')?.role).toBeUndefined();
+      expect(ds.getCollectionInfo('role_drop', { kind: 'owner' })?.columns.find(c => c.name === 'a')?.role).toBeUndefined();
     });
   });
 
@@ -375,12 +381,13 @@ describe('DataStore tools', () => {
       expect(result).toContain('No results found');
     });
 
-    it('returns error for non-existent collection', async () => {
+    it('answers a run without a chat for a non-existent collection as for a stamped one', async () => {
+      // mockAgent has no chat: it is told the name does not exist or is readable in a chat only.
       const result = await dataStoreQueryTool.handler({
         collection: 'nonexistent',
       }, mockAgent);
 
-      expect(result).toContain('Error');
+      expect(result).toMatch(/^No table with this name can be read here: it does not exist/);
     });
 
     it('returns unavailable when store is null', async () => {

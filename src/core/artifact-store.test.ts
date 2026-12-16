@@ -20,7 +20,7 @@ describe('ArtifactStore', () => {
   it('creates an artifact at version 1', () => {
     const a = store.save({ title: 'Doc', content: '# hi', type: 'markdown' }, { kind: 'owner' });
     expect(a.version).toBe(1);
-    expect(store.get(a.id)?.version).toBe(1);
+    expect(store.get(a.id, { kind: 'owner' })?.version).toBe(1);
   });
 
   it('bumps version on every update via save(id)', () => {
@@ -33,15 +33,15 @@ describe('ArtifactStore', () => {
 
   it('titleOf gives the title of an indexed artifact whose file is there, and nothing else', () => {
     const a = store.save({ title: 'angebot-brunner.md', content: '<p>x</p>' }, { kind: 'owner' });
-    expect(store.titleOf(a.id)).toBe('angebot-brunner.md');
+    expect(store.titleOf(a.id, { kind: 'owner' })).toBe('angebot-brunner.md');
     store.save({ id: a.id, title: 'angebot-brunner-v2.md', content: '<p>y</p>' }, { kind: 'owner' });
-    expect(store.titleOf(a.id)).toBe('angebot-brunner-v2.md');
+    expect(store.titleOf(a.id, { kind: 'owner' })).toBe('angebot-brunner-v2.md');
     // Nothing the index has not: not a made-up id, and not a file that lies there without an entry.
     writeFileSync(join(dir, 'deadbeef.html'), '<p>z</p>');
-    for (const id of ['../index', '..%2Fx', 'ZZZZZZZZ', '', 'deadbeef']) expect(store.titleOf(id), id).toBeUndefined();
+    for (const id of ['../index', '..%2Fx', 'ZZZZZZZZ', '', 'deadbeef']) expect(store.titleOf(id, { kind: 'owner' }), id).toBeUndefined();
     // The file removed behind the index's back.
     rmSync(store.pathFor(a.id));
-    expect(store.titleOf(a.id)).toBeUndefined();
+    expect(store.titleOf(a.id, { kind: 'owner' })).toBeUndefined();
   });
 
   it('titleOf gives no title for an index entry whose id is not an artifact id', () => {
@@ -56,9 +56,9 @@ describe('ArtifactStore', () => {
     index.push({ ...index[0], id: 'ZZZZZZZZ', title: 'planted.md' }, { ...index[0], id: '../escape', title: 'outside.md' });
     writeFileSync(join(inner, 'index.json'), JSON.stringify(index));
     const reopened = new ArtifactStore(inner);
-    expect(reopened.titleOf(a.id)).toBe('real.md');
-    expect(reopened.titleOf('ZZZZZZZZ')).toBeUndefined();
-    expect(reopened.titleOf('../escape')).toBeUndefined();
+    expect(reopened.titleOf(a.id, { kind: 'owner' })).toBe('real.md');
+    expect(reopened.titleOf('ZZZZZZZZ', { kind: 'owner' })).toBeUndefined();
+    expect(reopened.titleOf('../escape', { kind: 'owner' })).toBeUndefined();
   });
 
   it('pathFor returns the content file path the agent can edit', () => {
@@ -77,21 +77,21 @@ describe('ArtifactStore', () => {
     const future = new Date(Date.now() + 60_000);
     utimesSync(p, future, future);
 
-    const got = store.get(a.id);
+    const got = store.get(a.id, { kind: 'owner' });
     expect(got?.content).toBe('edited by file tool');
     expect(got?.version).toBe(2); // 1 (create) → 2 (external edit)
     // list() also reflects it without a second bump (idempotent)
-    expect(store.list().find(m => m.id === a.id)?.version).toBe(2);
+    expect(store.list({ kind: 'owner' }).find(m => m.id === a.id)?.version).toBe(2);
   });
 
   it('adopts orphan <id>.html files dropped in directly', () => {
     const orphanId = 'abcdef12';
     writeFileSync(join(dir, `${orphanId}.html`), '<p>dropped in</p>', 'utf-8');
-    const listed = store.list();
+    const listed = store.list({ kind: 'owner' });
     const adopted = listed.find(m => m.id === orphanId);
     expect(adopted).toBeDefined();
     expect(adopted?.version).toBe(1);
-    expect(store.get(orphanId)?.content).toBe('<p>dropped in</p>');
+    expect(store.get(orphanId, { kind: 'owner' })?.content).toBe('<p>dropped in</p>');
   });
 
   it('backs up the previous content and reports overwrite info on update', () => {
@@ -122,17 +122,17 @@ describe('ArtifactStore', () => {
     const a = store.save({ title: 'Doc', content: 'one' }, { kind: 'owner' });
     store.save({ id: a.id, title: 'Doc', content: 'two' }, { kind: 'owner' });
     // The versions/ subdir + its files are invisible to the orphan scan.
-    expect(store.list().filter(m => m.id === a.id)).toHaveLength(1);
-    expect(store.list()).toHaveLength(1);
+    expect(store.list({ kind: 'owner' }).filter(m => m.id === a.id)).toHaveLength(1);
+    expect(store.list({ kind: 'owner' })).toHaveLength(1);
   });
 
   it('keeps a version history and restores a prior version (itself reversible)', () => {
     const a = store.save({ title: 'Doc', content: 'v1-content' }, { kind: 'owner' });        // v1
     store.save({ id: a.id, title: 'Doc', content: 'v2-content' }, { kind: 'owner' });        // v2 (snapshots v1)
     store.save({ id: a.id, title: 'Doc', content: 'v3-content' }, { kind: 'owner' });        // v3 (snapshots v2)
-    expect(store.get(a.id)?.version).toBe(3);
+    expect(store.get(a.id, { kind: 'owner' })?.version).toBe(3);
 
-    const hist = store.history(a.id);
+    const hist = store.history(a.id, { kind: 'owner' });
     expect(hist.map(h => h.version)).toEqual([2, 1]); // newest-first, prior versions only
     expect(hist[0]).toMatchObject({ version: 2 });
     expect(typeof hist[0]!.bytes).toBe('number');
@@ -143,9 +143,9 @@ describe('ArtifactStore', () => {
     const restored = store.restore(a.id, 1, { kind: 'owner' });
     expect(restored?.content).toBe('v1-content');
     expect(restored?.version).toBe(4);
-    expect(store.get(a.id)?.content).toBe('v1-content');
+    expect(store.get(a.id, { kind: 'owner' })?.content).toBe('v1-content');
     // v3 was snapshotted during the restore → now in history.
-    expect(store.history(a.id).map(h => h.version)).toEqual([3, 2, 1]);
+    expect(store.history(a.id, { kind: 'owner' }).map(h => h.version)).toEqual([3, 2, 1]);
 
     expect(store.restore(a.id, 99, { kind: 'owner' })).toBeNull(); // missing version
     expect(store.restore('ffffffff', 1, { kind: 'owner' })).toBeNull(); // missing artifact
@@ -155,7 +155,7 @@ describe('ArtifactStore', () => {
     const a = store.save({ title: 'Doc', content: 'gen-0' }, { kind: 'owner' });
     for (let i = 1; i <= 14; i++) store.save({ id: a.id, title: 'Doc', content: `gen-${i}` }, { kind: 'owner' });
     // 15 total saves → 14 prior versions exist, but only the newest 10 kept.
-    const versions = store.history(a.id).map(h => h.version);
+    const versions = store.history(a.id, { kind: 'owner' }).map(h => h.version);
     expect(versions).toHaveLength(10);
     expect(versions[0]).toBe(14);  // newest prior
     expect(versions[versions.length - 1]).toBe(5); // oldest kept (14..5)
@@ -167,9 +167,9 @@ describe('ArtifactStore', () => {
   it('removes version snapshots when the artifact is deleted', () => {
     const a = store.save({ title: 'Doc', content: 'one' }, { kind: 'owner' });
     store.save({ id: a.id, title: 'Doc', content: 'two' }, { kind: 'owner' });
-    expect(store.history(a.id)).toHaveLength(1);
-    store.delete(a.id);
-    expect(store.history(a.id)).toHaveLength(0);
+    expect(store.history(a.id, { kind: 'owner' })).toHaveLength(1);
+    store.delete(a.id, { kind: 'owner' });
+    expect(store.history(a.id, { kind: 'owner' })).toHaveLength(0);
   });
 
   it('normalizes legacy index entries without a version field to 1', () => {
@@ -181,7 +181,7 @@ describe('ArtifactStore', () => {
     writeFileSync(indexPath, JSON.stringify(legacy), 'utf-8');
 
     const reloaded = new ArtifactStore(dir);
-    expect(reloaded.get(a.id)?.version).toBe(1);
+    expect(reloaded.get(a.id, { kind: 'owner' })?.version).toBe(1);
   });
 
   it('reads an index entry that names a run, written by an older version or by hand, without the run', () => {
@@ -192,9 +192,9 @@ describe('ArtifactStore', () => {
     writeFileSync(indexPath, JSON.stringify(named), 'utf-8');
 
     const reloaded = new ArtifactStore(dir);
-    expect(reloaded.get(a.id)?.title).toBe('Doc');
-    expect('runId' in reloaded.get(a.id)!).toBe(false);
-    expect('runId' in reloaded.list()[0]!).toBe(false);
+    expect(reloaded.get(a.id, { kind: 'owner' })?.title).toBe('Doc');
+    expect('runId' in reloaded.get(a.id, { kind: 'owner' })!).toBe(false);
+    expect('runId' in reloaded.list({ kind: 'owner' })[0]!).toBe(false);
     // The next write of the index leaves it out too.
     reloaded.save({ id: a.id, title: 'Doc', content: 'y' }, { kind: 'owner' });
     expect(readFileSync(indexPath, 'utf-8')).not.toContain('runId');
@@ -208,13 +208,13 @@ describe('ArtifactStore', () => {
     const created = store.save({ id: wanted, title: 'Doc', content: 'v1' }, { kind: 'owner' });
     expect(created.id).toBe(wanted);
     expect(created.version).toBe(1);
-    expect(store.get(wanted)?.content).toBe('v1');
+    expect(store.get(wanted, { kind: 'owner' })?.content).toBe('v1');
 
     // Same id again → update in place, no duplicate.
     const updated = store.save({ id: wanted, title: 'Doc', content: 'v2' }, { kind: 'owner' });
     expect(updated.id).toBe(wanted);
     expect(updated.version).toBe(2);
-    expect(store.list()).toHaveLength(1);
+    expect(store.list({ kind: 'owner' })).toHaveLength(1);
   });
 
   it('falls back to a generated id when the supplied id is not well-formed', () => {
@@ -223,7 +223,7 @@ describe('ArtifactStore', () => {
     const a = store.save({ id: '../../etc/passwd', title: 'Doc', content: 'x' }, { kind: 'owner' });
     expect(a.id).not.toBe('../../etc/passwd');
     expect(a.id).toMatch(/^[a-f0-9]{8}$/);
-    expect(store.get(a.id)?.content).toBe('x');
+    expect(store.get(a.id, { kind: 'owner' })?.content).toBe('x');
   });
 });
 
@@ -242,7 +242,7 @@ describe('ArtifactStore — lostOnSave marks a file that holds the save placehol
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const listed = (id: string) => store.list().find(a => a.id === id);
+  const listed = (id: string) => store.list({ kind: 'owner' }).find(a => a.id === id);
   const LIMIT = 2048;
   // The store refuses to save the placeholder, so a damaged file is made the way it arrived on an
   // instance before that: written over a saved artifact.
@@ -259,9 +259,9 @@ describe('ArtifactStore — lostOnSave marks a file that holds the save placehol
     expect(listed(lost.id)?.lostOnSave).toBe(true);
     expect(listed(under.id)?.lostOnSave).toBe(true);
     expect(listed(fine.id)?.lostOnSave).toBeUndefined();
-    expect(store.get(lost.id)?.lostOnSave).toBe(true);
-    expect(store.get(under.id)?.lostOnSave).toBe(true);
-    expect(store.get(fine.id)?.lostOnSave).toBeUndefined();
+    expect(store.get(lost.id, { kind: 'owner' })?.lostOnSave).toBe(true);
+    expect(store.get(under.id, { kind: 'owner' })?.lostOnSave).toBe(true);
+    expect(store.get(fine.id, { kind: 'owner' })?.lostOnSave).toBeUndefined();
   });
 
   it('does not mark a file larger than a placeholder can leave, and the edge is inclusive', () => {
@@ -270,11 +270,11 @@ describe('ArtifactStore — lostOnSave marks a file that holds the save placehol
     const pad = (n: number) => `${PH}\n${'x'.repeat(n - Buffer.byteLength(PH) - 1)}`;
     const atEdge = damaged({ title: 'Edge', content: pad(LIMIT) });
     const over = damaged({ title: 'Over', content: pad(LIMIT + 1) });
-    expect(Buffer.byteLength(store.get(atEdge.id)!.content)).toBe(LIMIT);
+    expect(Buffer.byteLength(store.get(atEdge.id, { kind: 'owner' })!.content)).toBe(LIMIT);
     expect(listed(atEdge.id)?.lostOnSave).toBe(true);
-    expect(store.get(atEdge.id)?.lostOnSave).toBe(true);
+    expect(store.get(atEdge.id, { kind: 'owner' })?.lostOnSave).toBe(true);
     expect(listed(over.id)?.lostOnSave).toBeUndefined();
-    expect(store.get(over.id)?.lostOnSave).toBeUndefined();
+    expect(store.get(over.id, { kind: 'owner' })?.lostOnSave).toBeUndefined();
   });
 
   it('list() and get() agree on a file that is not valid UTF-8', () => {
@@ -285,13 +285,13 @@ describe('ArtifactStore — lostOnSave marks a file that holds the save placehol
     writeFileSync(p, Buffer.concat([head, Buffer.alloc(LIMIT - head.length - 2, 0x78), Buffer.from([0xff, 0xfe])]));
     expect(statSync(p).size).toBe(LIMIT);
     expect(listed(a.id)?.lostOnSave).toBe(true);
-    expect(store.get(a.id)?.lostOnSave).toBe(true);
+    expect(store.get(a.id, { kind: 'owner' })?.lostOnSave).toBe(true);
   });
 
   it('never writes the mark into index.json', () => {
     const lost = damaged({ title: 'Pitch', content: PH });
-    store.list();
-    store.get(lost.id);
+    store.list({ kind: 'owner' });
+    store.get(lost.id, { kind: 'owner' });
     store.save({ title: 'Other', content: 'x' }, { kind: 'owner' });
     expect(readFileSync(join(dir, 'index.json'), 'utf-8')).not.toContain('lostOnSave');
   });

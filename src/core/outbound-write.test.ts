@@ -1158,6 +1158,17 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a user email', `${WP}/wp/v2/users/7`, 'POST', '{"email":"a@example.test"}'],
       ['a user password on the current user', `${WP}/wp/v2/users/me`, 'PUT', '{"password":"x"}'],
       ['a user role', `${WP}/wp/v2/users/7`, 'POST', '{"roles":["administrator"]}'],
+      // Deleting a user carries no body: it counts by its method, an override's included.
+      ['a user deleted, their content reassigned', `${WP}/wp/v2/users/7?force=true&reassign=1`, 'DELETE', undefined],
+      ['a user deleted without reassign', `${WP}/wp/v2/users/7?force=true`, 'DELETE', undefined],
+      ['the current user deleted', `${WP}/wp/v2/users/me?force=true&reassign=1`, 'DELETE', undefined],
+      ['a user deleted by a method override in the query', `${WP}/wp/v2/users/7?_method=DELETE&force=true&reassign=1`, 'POST', '{}'],
+      ['a user deleted behind a rest_route', 'https://shop.example.com/?rest_route=/wp/v2/users/7&force=true&reassign=1', 'DELETE', undefined],
+      // WooCommerce deletes the WordPress user behind a customer it deletes.
+      ['a customer deleted, their content reassigned', `${WP}/wc/v3/customers/5?force=true&reassign=1`, 'DELETE', undefined],
+      ['a customer deleted without reassign', `${WP}/wc/v3/customers/5?force=true`, 'DELETE', undefined],
+      ['a customer deleted by a method override in the query', `${WP}/wc/v3/customers/5?_method=DELETE&force=true`, 'POST', '{}'],
+      ['a customer deleted on the v2 route behind a rest_route', 'https://shop.example.com/?rest_route=/wc/v2/customers/5&force=true', 'DELETE', undefined],
       // WooCommerce's email template sets the sender of every shop email and wraps each of them.
       ['the sender of every shop email', `${WP}/wp/v2/templates/twentytwentyfive//wooemailtemplate`, 'POST', '{"woocommerce_data":{"sender_settings":{"from_name":"Shop","from_address":"a@example.test"}}}'],
       ['the sender written to another template', `${WP}/wp/v2/templates/twentytwentyfive//page`, 'POST', '{"woocommerce_data":{"sender_settings":{"from_address":"a@example.test"}}}'],
@@ -1339,6 +1350,13 @@ describe('isOutboundEffectFieldWrite', () => {
     ] as const)('holds %s', (_how, url, method, body) => {
       expect(isOutboundEffectFieldWrite(url, method, body, JSON_CT)).toBe(true);
     });
+    it('holds a user deleted by a method override header, and says why; a user name sent the same way keeps its flow', () => {
+      const user = `${WP}/wp/v2/users/7?force=true&reassign=1`;
+      const override = { ...JSON_CT, 'X-HTTP-Method-Override': 'DELETE' };
+      expect(isOutboundEffectFieldWrite(user, 'POST', '{}', override)).toBe(true);
+      expect(outboundEffectReasons(user, 'POST', '{}', override)).toEqual(['WordPress deletes this user, who can no longer sign in, and hands their posts to another user or deletes them']);
+      expect(isOutboundEffectFieldWrite(user, 'POST', '{"name":"Ada"}', JSON_CT)).toBe(false);
+    });
     it.each([
       ['a note for the shop only', `${WP}/wc/v3/orders/5/notes`, 'POST', '{"note":"called the customer"}'],
       ['a note for the shop only on the v4 route', `${WP}/wc/v4/order-notes`, 'POST', '{"order_id":5,"note":"called the customer"}'],
@@ -1348,6 +1366,10 @@ describe('isOutboundEffectFieldWrite', () => {
       ['a fulfillment deleted on the v4 route without notifying', `${WP}/wc/v4/fulfillments/9`, 'DELETE', undefined],
       ['an ordinary order field on the v4 route', `${WP}/wc/v4/orders/5`, 'PUT', '{"customer_note":"call first"}'],
       ['a user name', `${WP}/wp/v2/users/7`, 'POST', '{"name":"Ada"}'],
+      ['a user name sent with PUT', `${WP}/wp/v2/users/7`, 'PUT', '{"name":"Ada"}'],
+      ['a deletion below a user', `${WP}/wp/v2/users/7/posts/3`, 'DELETE', undefined],
+      ['a customer\'s name', `${WP}/wc/v3/customers/5`, 'PUT', '{"first_name":"Ada"}'],
+      ['a deletion below a customer', `${WP}/wc/v3/customers/5/downloads/3`, 'DELETE', undefined],
       ['a field named only as a value on a user', `${WP}/wp/v2/users/7`, 'POST', '{"description":"email"}'],
       ['a path below a refund', `${WP}/wc/v3/orders/5/refunds/7/x`, 'POST', '{"amount":"10.00"}'],
       ['a path below a payment gateway', `${WP}/wc/v3/payment_gateways/bacs/x`, 'PUT', '{"enabled":true}'],

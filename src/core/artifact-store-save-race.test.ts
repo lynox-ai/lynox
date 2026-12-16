@@ -76,7 +76,7 @@ describe('an update', () => {
     failWrite = true;
     expect(() => store.save({ id: a.id, title: 'changed', content: 'second' }, { kind: 'owner' })).toThrow(/ENOSPC/);
     expect(failWrite).toBe(false); // the hook ran
-    const meta = new ArtifactStore(dir).list().find(m => m.id === a.id);
+    const meta = new ArtifactStore(dir).list({ kind: 'owner' }).find(m => m.id === a.id);
     expect(meta?.version).toBe(1);
     expect(meta?.title).toBe('t');
   });
