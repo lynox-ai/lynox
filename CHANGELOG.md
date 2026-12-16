@@ -3,12 +3,13 @@
 ## 2.23.0 — 2026-12-16
 
 This release makes a connected store safe to read and to erase. Chats that
-read a store connection's data are tracked, what they leave behind (tables,
-reports, queued mails, plans, workflows, memories, subjects) is kept apart and
-removed when the connection is erased, and a bulk run that holds such data
-writes only to its own store. Reading your own Shopify store in chat no longer
-asks each time, WooCommerce products are read as stored, and follow-up chips
-arrive after the answer instead of before it. Product translations get their
+read a store connection's data are tracked. The tables and reports they write
+are kept apart, and what they leave behind (tables, reports, queued mails,
+plans, workflows, memories, subjects) is removed when the connection is
+erased. A bulk run that holds such data writes only to its own store.
+Reading your own Shopify store in chat no longer asks each time, WooCommerce
+products are read as stored, and follow-up chips arrive after the answer
+instead of before it. Product translations get their
 checks and write path in the engine, but are not offered to the planner yet.
 
 ### Added
@@ -53,8 +54,9 @@ checks and write path in the engine, but are not offered to the planner yet.
 - A `run_workflow` trigger records the id of its last run, the one
   `diagnose_workflow_run` opens. Every other trigger kind stores none.
   (#3326)
-- The files a conversation read are kept in its thread, so they survive a
-  reload and a compaction. (#3305)
+- The Google files a conversation read are kept in its thread, so a write to
+  one of them after outside content is still asked about after a reload or a
+  compaction. (#3305)
 
 ### Changed
 
@@ -93,7 +95,7 @@ checks and write path in the engine, but are not offered to the planner yet.
 - The inbox overview says when it looked at unread mail only, and names a
   failed account or a reached limit. (#3333)
 - A reopened chat shows its attached files by name. (#3330)
-- On an instance that holds an exact store connection, run text is kept out
+- On an instance with a connected store, run text is kept out
   of records no erasure reaches: security events carry no input preview and
   name only the kind of a source, the write diff preview is not printed, and
   a read-aloud's cost line keeps its character count. Older security rows are
@@ -117,7 +119,8 @@ checks and write path in the engine, but are not offered to the planner yet.
   tool, and the whole body is read for it, including bodies that are
   encoded in layers or cannot be read. (#3311)
 - Stamped data and its directory are held to the read rule on every route the
-  API registers, in the file tools, in `batch_files` and in the shell.
+  API registers, in the file tools and in `batch_files`. The shell is kept
+  away from them by its isolation; its own path check is a best effort.
   (#3323, #3331)
 - A contained chat's bulk run cannot be pointed at another store, host or
   connection than the one its data came from. (#3317, #3318)
@@ -129,13 +132,18 @@ checks and write path in the engine, but are not offered to the planner yet.
   are unchanged. There is no down path. Version 98 adds the store host of
   each contained chat, 99 tightens when it can be written, 100 marks whether
   a plan or workflow was made from a chat, 101 stores the collection id a
-  data-store run was planned on; 82 in `history.db` adds the files a thread
-  read. (#3318, #3322, #3328, #3339, #3305)
+  data-store run was planned on; 82 in `history.db` adds the Google files a
+  thread read. The data store gains two tables when it opens,
+  `collection_stamps` and `stamp_scrub_owed`. (#3317, #3318, #3328, #3339,
+  #3305, #3322, #3338)
+- A chat that read a store connection before the upgrade has no recorded
+  store host. It reads on, but feeds no bulk run; start a new chat to plan
+  one. (#3317)
 - An instance that goes back to 2.22.0 after 2.23.0 has run starts on the
   upgraded files. While 2.22.0 runs, it does not read the new columns and
-  tables: contained chats read before 2.23.0 are held at an unknown store
-  host, so they read on but feed no bulk run; plans and workflows made from a
-  chat are not told apart from the owner's own; stamps on tables and reports
+  tables: a contained chat's bulk run is not held to its one store; plans
+  and workflows made from a chat are not told apart from the owner's own;
+  stamps on tables and reports
   are not honoured, so a report in the stamped directory is not shown and
   such data is not erased with a store connection. Keep 2.23.0 or later
   running once a store connection's data has been stamped.
@@ -158,8 +166,9 @@ checks and write path in the engine, but are not offered to the planner yet.
   with. A contained run against a workspace file or a data-store table that
   was planned before the upgrade is refused after it, its undo included;
   plan it again. (#3317, #3339)
-- After going back to 2.22.0, every export from 2.22.0 is marked as possibly
-  incomplete, because the data store now holds tables 2.22.0 does not know.
+- After going back to 2.22.0, every archive export from 2.22.0 is marked as
+  possibly incomplete, because the data store now holds tables 2.22.0 does
+  not know.
 
 ## 2.22.0 — 2026-12-14
 
