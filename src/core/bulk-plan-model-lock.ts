@@ -1,4 +1,5 @@
 import { isMistralHost } from '../types/models.js';
+import { isFeatureEnabled } from './features.js';
 
 /** The planning tool the lock withholds; `bulk_status` and the run page are not locked. */
 export const BULK_PLAN_TOOL_NAME = 'bulk_plan';
@@ -62,5 +63,23 @@ export const PLAN_WAY_SOURCES: readonly PlanWaySource[] = Object.keys(PLAN_WAY) 
  */
 export function planWayFor(source: PlanWaySource, locked: boolean): string {
   const way = PLAN_WAY[source];
-  return locked ? way.locked : way.open;
+  const text = locked ? way.locked : way.open;
+  return isFeatureEnabled('contained-tools') ? withStoreTools(source, text) : text;
+}
+
+/**
+ * With tables and reports open to a chat that read a store (the contained-tools switch), such a
+ * chat no longer "only reads": it keeps what it finds in tables and reports. What it still does
+ * not do is change the store, and the texts say that instead (U-740). Off, every text is as before.
+ */
+const STORE_TOOLS_WORDING: Readonly<Partial<Record<PlanWaySource, ReadonlyArray<readonly [string, string]>>>> = {
+  'write-refusal': [['this chat only reads now', 'this chat changes nothing in the store now']],
+  'plan-refusal': [['this chat only reads now', 'this chat changes nothing in the store now']],
+  'shopify-plan-steps': [['After that this chat can only read; you then plan the change', 'After that this chat changes nothing in the store. You then plan the change']],
+};
+
+function withStoreTools(source: PlanWaySource, text: string): string {
+  let out = text;
+  for (const [from, to] of STORE_TOOLS_WORDING[source] ?? []) out = out.split(from).join(to);
+  return out;
 }

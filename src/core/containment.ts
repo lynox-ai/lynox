@@ -1055,12 +1055,12 @@ export interface ContainedRefusal {
  * it is sent.
  */
 export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
-  if (name === 'bulk_plan') return planLocked ? REFUSED_PLAN_LOCKED : REFUSED_PLAN;
+  if (name === 'bulk_plan') return refusedPlan(planLocked);
   if (!CONTAINED_TOOLS.has(name)) return CONTAINED_STORE_TOOLS.has(name) && containedStoreToolsOpen() ? null : REFUSED_CALL;
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
   if (typeof url !== 'string') return REFUSED_CALL;
-  if (!storeRequestUrl(url)) return otherServiceUrl(url) ? REFUSED_OTHER_SERVICE : REFUSED_CALL;
+  if (!storeRequestUrl(url)) return otherServiceUrl(url) ? (containedStoreToolsOpen() ? REFUSED_OTHER_SERVICE_STORE_TOOLS : REFUSED_OTHER_SERVICE) : REFUSED_CALL;
   const method = fieldOf(input, 'method') ?? 'GET';
   const headers = fieldOf(input, 'headers') ?? {};
   const body = fieldOf(input, 'body');
@@ -1070,7 +1070,7 @@ export function containedCallRefusal(name: string, input: unknown, planLocked = 
   // before anything is sent when such a value names a method.
   if (typeof method !== 'string') return null;
   if (typeof headers !== 'object' || headers === null || Object.values(headers).some((v) => typeof v !== 'string')) return null;
-  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? (planLocked ? REFUSED_WRITE_LOCKED : REFUSED_WRITE) : null;
+  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? refusedWrite(planLocked) : null;
 }
 
 /**
@@ -1136,6 +1136,15 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL =
   + 'Tell the user in one sentence that this chat only reads now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
 
 /**
+ * {@link CONTAINED_OTHER_SERVICE_REFUSAL} with tables and reports open to such a chat (the
+ * contained-tools switch): the chat no longer only reads, so the sentence says what it does not do
+ * (U-740).
+ */
+export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
+  + 'Tell the user in one sentence that this chat reaches no other service now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
+
+/**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only
  * reads. It names the way (a new chat) and the button the chat's view shows for it, without a
  * place: after a reload the button stands only in the bar, and over the API there is none. The
@@ -1165,10 +1174,10 @@ export const CONTAINED_PLAN_REFUSAL = CONTAINED_PLAN_HEAD + planWayFor('plan-ref
 
 const REFUSED_CALL: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
 const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL });
-const REFUSED_WRITE: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
-const REFUSED_PLAN: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_REFUSAL });
-// On a model that may not plan a bulk run (`bulk-plan-model-lock.ts`) the way on names the model
-// switch first and the new chat after it, since the switch does not end containment; the reason,
-// and so the chat view's button, stays.
-const REFUSED_WRITE_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', true) });
-const REFUSED_PLAN_LOCKED: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', true) });
+const REFUSED_OTHER_SERVICE_STORE_TOOLS: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
+// Built per call: the way on reads the contained-tools switch (`planWayFor`). On a model that may
+// not plan a bulk run (`bulk-plan-model-lock.ts`) it names the model switch first and the new chat
+// after it, since the switch does not end containment; the reason, and so the chat view's button,
+// stays.
+const refusedWrite = (locked: boolean): ContainedRefusal => Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', locked) });
+const refusedPlan = (locked: boolean): ContainedRefusal => Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', locked) });
