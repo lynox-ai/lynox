@@ -58,7 +58,7 @@ export async function backupOnVersionChange(
 }
 
 export { OMITTED_SIDECAR };
-import { releaseRestoreLock, restoreLockCode, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockHeld, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
 export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
 import { closeAnchor, copyOut, FOLD_PROBE_NAME, isRestoreStageName, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
 
@@ -396,6 +396,13 @@ export interface BackupConfig {
    * instance the hosting provisioned, from the environment, which no setting reaches.
    */
   maxAgeDays?: number | undefined;
+  /**
+   * Other folders that hold this instance's backups, pruned under {@link maxAgeDays} as well: a
+   * folder backups went to before `backupDir` was changed. Each folder keeps its own newest and its
+   * own way back, and only folders with a backup's name are touched in them. Without a bound they
+   * are left alone.
+   */
+  formerBackupDirs?: readonly string[] | undefined;
 }
 
 /** The name `createBackup` gives a backup's folder, and its temp while it is written. */
@@ -774,6 +781,7 @@ export class BackupManager {
   private readonly backupDir: string;
   private readonly retentionDays: number;
   private readonly maxAgeDays: number | undefined;
+  private readonly formerBackupDirs: readonly string[];
   private readonly encrypt: boolean;
   private readonly vaultKey: string | null;
   /** The bound on `manifest.json`, the same for writing it and for every read of it. */
@@ -807,6 +815,7 @@ export class BackupManager {
     this.backupDir = config.backupDir;
     this.retentionDays = config.retentionDays;
     this.maxAgeDays = config.maxAgeDays;
+    this.formerBackupDirs = config.formerBackupDirs ?? [];
     // `!!vaultKey`, not `vaultKey !== null`. The two differ on exactly one value — the empty
     // string — and they used to sit in different places: this line said `!== null`, while the
     // encryption pass in `createBackup` asks for a truthy key. `LYNOX_VAULT_KEY=` (set, empty)
@@ -1672,7 +1681,10 @@ export class BackupManager {
    * except the newest; within it the last backup of every uninterrupted run of one version stays,
    * whoever prunes and whatever it passes, and folders with a backup's name it cannot read go by
    * their age too. A version is the package version the manifest names: two builds that carry the
-   * same one count as one run, and so does every backup whose version is not known.
+   * same one count as one run, and so does every backup whose version is not known. Under the
+   * bound a backup dated in the future goes by its folder's age, and the folders in
+   * {@link BackupConfig.formerBackupDirs} are pruned too, each on its own. While a restore or a
+   * migration import holds the data dir, nothing is pruned.
    */
   pruneBackups(retentionDays?: number | undefined, keepVersions?: readonly string[] | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
@@ -1687,15 +1699,36 @@ export class BackupManager {
     // Under a bound, a longer retention counts as the bound, and so does a switched-off one.
     const days = max === undefined ? asked : asked > 0 ? Math.min(asked, max) : max;
     if (days <= 0) return 0;
+    // Never beside a restore or a migration import: the folder a restore reads from must stay.
+    if (restoreLockHeld(this.lynoxDir)) return 0;
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - days);
     const maxCutoff = new Date();
     if (max !== undefined) maxCutoff.setDate(maxCutoff.getDate() - max);
 
-    if (!existsSync(this.backupDir)) return 0;
+    let pruned = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false);
+    if (max !== undefined) {
+      for (const dir of this.formerBackupDirs) {
+        if (dir === this.backupDir) continue;
+        try {
+          pruned += this.pruneFolder(dir, cutoff, maxCutoff, keepVersions, true);
+        } catch { /* best effort: the folder in use is pruned either way */ }
+      }
+    }
+    return pruned;
+  }
 
-    const entries = readdirSync(this.backupDir, { withFileTypes: true });
+  /**
+   * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
+   * touched, for a folder that is not the one in use and may hold other things.
+   */
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean): number {
+    const max = this.maxAgeDays;
+    if (!existsSync(dir)) return 0;
+    const now = Date.now();
+
+    const entries = readdirSync(dir, { withFileTypes: true });
     const backups: Array<{ name: string; createdAt: Date; version: unknown }> = [];
     // Folders with a backup's name the prune cannot read as one: a temp, no manifest, an unreadable
     // or undated one. Only a bound removes them, by their own age.
@@ -1703,11 +1736,12 @@ export class BackupManager {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
+      if (namedOnly && !BACKUP_FOLDER_NAME.test(entry.name)) continue;
       if (entry.name.endsWith('.tmp')) {
         if (BACKUP_FOLDER_NAME.test(entry.name)) unread.push(entry.name);
         continue;
       }
-      const manifestPath = join(this.backupDir, entry.name, 'manifest.json');
+      const manifestPath = join(dir, entry.name, 'manifest.json');
       let backup: { name: string; createdAt: Date; version: unknown } | null = null;
       if (existsSync(manifestPath)) {
         try {
@@ -1720,12 +1754,15 @@ export class BackupManager {
           backup = null;
         }
       }
-      if (backup !== null && !Number.isNaN(backup.createdAt.getTime())) backups.push(backup);
-      else if (BACKUP_FOLDER_NAME.test(entry.name)) unread.push(entry.name);
+      // Under a bound a date in the future is not believed: such a copy would be the newest for
+      // good and never past the bound. It goes by its folder's own age instead.
+      const dated = backup !== null && !Number.isNaN(backup.createdAt.getTime()) && (max === undefined || backup.createdAt.getTime() <= now);
+      if (dated) backups.push(backup!);
+      else if (BACKUP_FOLDER_NAME.test(entry.name) || (max !== undefined && backup !== null)) unread.push(entry.name);
     }
 
-    // Sort oldest first
-    backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    // Sort oldest first; the name decides between two of the same moment.
+    backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     const keep = new Set<string>();
     // Never delete the most recent backup.
@@ -1753,7 +1790,7 @@ export class BackupManager {
       const kept = keep.has(backup.name) && (max === undefined || backup === newest || !(backup.createdAt < maxCutoff));
       if (kept || !(backup.createdAt < cutoff)) continue;
       try {
-        rmSync(join(this.backupDir, backup.name), { recursive: true, force: true });
+        rmSync(join(dir, backup.name), { recursive: true, force: true });
         pruned++;
       } catch { /* best effort */ }
     }
@@ -1767,7 +1804,7 @@ export class BackupManager {
     const newestUnread = newest === undefined || (latestUnread !== undefined && latestUnread > newest.name) ? latestUnread : undefined;
     for (const name of unread) {
       if (name === newestUnread) continue;
-      const path = join(this.backupDir, name);
+      const path = join(dir, name);
       try {
         // The folder's own age; a link was never listed as a folder (`withFileTypes` does not follow it).
         if (!(lstatSync(path).mtime < maxCutoff)) continue;

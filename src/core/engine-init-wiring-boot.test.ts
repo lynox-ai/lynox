@@ -350,11 +350,32 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     // A retention shorter than the bound; the way back is older than it and younger than the bound.
     writeUserConfig(dir, { backup_retention_days: 7 });
     const backupDir = join(dir, 'backups');
+    // Past the bound, of the version the update keeps the way back for: only the bound removes it.
+    const ancient = seedBackup(backupDir, 45);
     const wayBack = seedBackup(backupDir, 10);
     await boot();
     const folders = readdirSync(backupDir).filter((n) => !n.endsWith('.tmp'));
+    expect(existsSync(join(backupDir, ancient)), 'nothing past the bound, way back or not').toBe(false);
     expect(folders.length, 'the pre-update backup was taken').toBe(2);
     expect(existsSync(join(backupDir, wayBack)), 'the copy from before the update stays').toBe(true);
+  });
+
+  it('a start prunes the default folder too when the backups went elsewhere, and only backups in it', async () => {
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const dir = freshDataDir('backup-moved');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0004');
+    writeFileSync(join(dir, '.last_version'), version);
+    writeUserConfig(dir, { backup_dir: join(dir, 'elsewhere') });
+    const formerDir = join(dir, 'backups');
+    const old = seedBackup(formerDir, 45);
+    const lastThere = seedBackup(formerDir, 40);
+    // Not a backup's name: never touched in a folder that is not the one in use.
+    mkdirSync(join(formerDir, 'notes'));
+    writeFileSync(join(formerDir, 'notes', 'manifest.json'), JSON.stringify({ version: '0.0.1', created_at: new Date(0).toISOString() }));
+    await boot();
+    expect(existsSync(join(formerDir, old)), 'past the bound in the former folder').toBe(false);
+    expect(existsSync(join(formerDir, lastThere)), 'the newest there stays').toBe(true);
+    expect(existsSync(join(formerDir, 'notes')), 'a foreign folder stays').toBe(true);
   });
 
   it('the SHIPPED default — setting absent — uploads nothing, end to end', async () => {
