@@ -18,6 +18,7 @@ import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
+import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN } from '../../../../../src/core/bulk-notices.js';
 import { MERGE_REFUSAL_CODES } from '../../../../../src/core/subject-merge-runner.js';
 
 /** A sentence's isolated names (FSI … PDI) read without the two marks, for the word-for-word cases. */
@@ -1601,6 +1602,20 @@ describe('going on from a run that halted', () => {
 				bulkHaltCause(any(haltKey, { phase, haltReason: engine, probe: haltKey === 'probeRequired' ? PROBE : null }), true, 'Ziele lesen', DE));
 			expect(said.some((x) => x !== engine && !/bulk\.|\{/.test(x)), haltKey).toBe(true);
 		}
+	});
+
+	// A halt whose cause is the owner's alone reaches any other reader under one key (U-752): the page
+	// says the owner sees why, in every phase, whatever reason text came with it.
+	it('says for the owner-only key that only the owner sees why, in the server\'s words in English', () => {
+		for (const phase of ['planned', 'approved', 'writing', 'aborted'] as const) {
+			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
+				const run = any(BULK_HALT_OWNER_ONLY_KEY, { phase, haltReason: BULK_HALT_OWNER_ONLY_SHOWN });
+				expect(bulkHaltCause(run, true, null, i, true), `${phase} ${lang}`).toBe(i.t('bulk.halt.ownerOnly'));
+				expect(bulkHaltCause(run, true, 'Ziele lesen', i, false), `${phase} ${lang}`).toBe(i.t('bulk.halt.ownerOnly'));
+			}
+		}
+		expect(EN.t('bulk.halt.ownerOnly')).toBe(BULK_HALT_OWNER_ONLY_SHOWN);
+		expect(DE.t('bulk.halt.ownerOnly')).toBe('Dieser Lauf kann vorerst nicht weitergehen. Den Grund sehen und beheben kann nur der Inhaber dieser Instanz. Brauchst du den Lauf, wende dich an den Inhaber.');
 	});
 
 	// Bulk runs turned off by the lynox team, not the owner: the page opens only once they are on
