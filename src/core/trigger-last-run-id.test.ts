@@ -43,6 +43,14 @@ describe('a trigger\'s last run id', () => {
     expect(history.getPipelineRun(id!)?.id).toBe('wf-run-1');
   });
 
+  it('comes back with the trigger the list reads, and goes again once a run names none', () => {
+    const t = tm.create({ title: 'Prices', assignee: 'lynox', scheduleCron: '0 9 * * *' }) as TriggerRecord;
+    tm.recordTaskRun(t.id, 'Workflow failed (run wf-run-2)', 'failed', { runId: 'wf-run-2' });
+    expect(tm.listTriggers().find((r) => r.id === t.id)?.last_run_id).toBe('wf-run-2');
+    tm.recordTaskRun(t.id, 'All done.', 'success');
+    expect(tm.listTriggers().find((r) => r.id === t.id)?.last_run_id).toBeUndefined();
+  });
+
   it('is cleared by a run that has no workflow run, and an agent run never writes one', () => {
     const t = tm.create({ title: 'Prices', assignee: 'lynox', scheduleCron: '0 9 * * *' }) as TriggerRecord;
     tm.recordTaskRun(t.id, 'Workflow completed (run wf-run-1)', 'success', { runId: 'wf-run-1' });

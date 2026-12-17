@@ -94,6 +94,8 @@ describe('the host record (v98)', () => {
     const insertRun = raw.prepare(`INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic) VALUES (?, NULL, 'h', ?, 'none', 'planned', 0, 0)`);
     insertRun.run('r-http', `http:${ACME}`);
     insertRun.run('r-ws', 'workspace');
+    // The run read its target through the connection it is contained for, so its host stays (v104).
+    raw.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, read_connection_id) VALUES ('r-http', 0, 'k0', 'update', 'shop-x')").run();
     const insertContained = raw.prepare("INSERT INTO contained VALUES (?, ?, 'api', 'shop-x', '2026-12-01 00:00:00')");
     insertContained.run('thread', 't-old');
     insertContained.run('bulk_run', 'r-http');
@@ -111,13 +113,229 @@ describe('the host record (v98)', () => {
       { container_kind: 'bulk_run', container_id: 'r-ws', connection_id: 'shop-x', host: '?', first_at: '2026-12-01 00:00:00' },
       { container_kind: 'thread', container_id: 't-old', connection_id: 'shop-x', host: '?', first_at: '2026-12-01 00:00:00' },
     ]);
-    // The migrated run writes to its store; the chat of before reads on and feeds no run.
+    // While the erasure is open, the lock holds the run back; once it is released, the migrated run
+    // writes to its store, and the chat of before reads on and feeds no run.
+    expect(runTargetLock(e.getDb(), 'r-http', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
+    e.getDb().prepare("UPDATE containment_erasures SET released_at = 'then' WHERE id = 'e1'").run();
     expect(runTargetLock(e.getDb(), 'r-http', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
     expect(runTargetLock(e.getDb(), 'r-ws', 'workspace')).toEqual({ kind: 'refused', cause: 'unknown_host' });
     e.close();
     const again = new EngineDb(path, '');
     expect(shape(again)).toEqual(first);
     again.close();
+  });
+});
+
+describe('a run keeps its store host only where it read or wrote its target through that connection (v104)', () => {
+  /** An engine.db one version before v104, with `seed` run on it, then opened so v104 runs. */
+  const migrated = (seed: (raw: Database.Database) => void): EngineDb => {
+    const path = join(dir, 'v103.db');
+    new EngineDb(path, '').close();
+    const raw = new Database(path);
+    raw.exec('DELETE FROM schema_version WHERE version >= 104;');
+    seed(raw);
+    raw.close();
+    return new EngineDb(path, '');
+  };
+  const run = (raw: Database.Database, id: string, targetSystem = `http:${ACME}`): void => {
+    raw.prepare(`INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic) VALUES (?, NULL, 'h', ?, 'none', 'planned', 0, 0)`).run(id, targetSystem);
+  };
+  /** A run's connection at the host v98 gave it: the host its target names. */
+  const backfilled = (raw: Database.Database, id: string, connectionId: string, host = ACME, kind: 'bulk_run' | 'thread' = 'bulk_run'): void => {
+    raw.prepare("INSERT INTO contained VALUES (?, ?, 'api', ?, '2026-12-01 00:00:00')").run(kind, id, connectionId);
+    raw.prepare("INSERT INTO contained_store_host VALUES (?, ?, 'api', ?, ?, '2026-12-01 00:00:00')").run(kind, id, connectionId, host);
+  };
+  const target = (raw: Database.Database, id: string, seq: number, read: string | null, write: string | null = null): void => {
+    raw.prepare("INSERT INTO bulk_targets (run_id, seq, target_key, change, read_connection_id, write_connection_id) VALUES (?, ?, ?, 'update', ?, ?)").run(id, seq, `k${String(seq)}`, read, write);
+  };
+  const hostsIn = (e: EngineDb, kind: 'thread' | 'bulk_run', id: string, connectionId?: string): string[] =>
+    (e.getDb().prepare(`SELECT host FROM contained_store_host WHERE container_kind = ? AND container_id = ?${connectionId === undefined ? '' : ' AND connection_id = ?'} ORDER BY host`)
+      .all(...[kind, id, ...(connectionId === undefined ? [] : [connectionId])]) as { host: string }[]).map((r) => r.host);
+
+  /** The hosts v104 leaves a connection v98 gave a host it cannot vouch for: that host and the unknown one beside it. */
+  const doubted = [STORE_HOST_UNKNOWN, ACME];
+
+  it('a run whose chat read another store than the one it targets gets the unknown host beside the one v98 gave it, and the lock refuses it', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-other');
+      // Contained by the store its chat read (shop-y); its target was read through shop-x.
+      backfilled(raw, 'r-other', 'shop-y');
+      target(raw, 'r-other', 0, 'shop-x');
+    });
+    expect(hostsIn(e, 'bulk_run', 'r-other')).toEqual(doubted);
+    expect(runTargetLock(e.getDb(), 'r-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'connections' });
+    e.close();
+  });
+
+  it('a run that read or wrote its target through its own connection keeps its one host and stays held; the row stays as it was', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-read');
+      backfilled(raw, 'r-read', 'shop-x');
+      target(raw, 'r-read', 0, 'shop-x');
+      run(raw, 'r-write');
+      backfilled(raw, 'r-write', 'shop-x');
+      // Written through the connection, with no read recorded.
+      target(raw, 'r-write', 0, null, 'shop-x');
+    });
+    for (const id of ['r-read', 'r-write']) {
+      expect(hostsIn(e, 'bulk_run', id)).toEqual([ACME]);
+      expect(runTargetLock(e.getDb(), id, `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
+    }
+    expect(e.getDb().prepare("SELECT first_at FROM contained_store_host WHERE container_id = 'r-read'").get()).toEqual({ first_at: '2026-12-01 00:00:00' });
+    e.close();
+  });
+
+  it('a run that read none of its targets yet gets the unknown host beside its own, and the lock refuses it', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-unread');
+      backfilled(raw, 'r-unread', 'shop-x');
+      target(raw, 'r-unread', 0, null);
+      run(raw, 'r-none');
+      backfilled(raw, 'r-none', 'shop-x');
+    });
+    for (const id of ['r-unread', 'r-none']) {
+      expect(hostsIn(e, 'bulk_run', id)).toEqual(doubted);
+      expect(runTargetLock(e.getDb(), id, `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'connections' });
+    }
+    e.close();
+  });
+
+  it('several targets through mixed connections: each connection is judged on its own, and a run left with two still holds neither', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-mixed');
+      backfilled(raw, 'r-mixed', 'shop-x');
+      backfilled(raw, 'r-mixed', 'shop-y');
+      backfilled(raw, 'r-mixed', 'shop-z');
+      target(raw, 'r-mixed', 0, 'shop-x');
+      target(raw, 'r-mixed', 1, 'shop-y', 'shop-x');
+    });
+    expect(hostsIn(e, 'bulk_run', 'r-mixed', 'shop-x')).toEqual([ACME]);
+    expect(hostsIn(e, 'bulk_run', 'r-mixed', 'shop-y')).toEqual([ACME]);
+    expect(hostsIn(e, 'bulk_run', 'r-mixed', 'shop-z')).toEqual(doubted);
+    expect(runTargetLock(e.getDb(), 'r-mixed', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'connections' });
+    e.close();
+  });
+
+  it('a connection id that matches but is not a store connection, or only a target of another run, vouches for nothing', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-kind');
+      raw.prepare("INSERT INTO contained VALUES ('bulk_run', 'r-kind', 'mail', 'shop-x', '2026-12-01 00:00:00')").run();
+      raw.prepare("INSERT INTO contained_store_host VALUES ('bulk_run', 'r-kind', 'mail', 'shop-x', ?, '2026-12-01 00:00:00')").run(ACME);
+      target(raw, 'r-kind', 0, 'shop-x');
+      run(raw, 'r-alien');
+      backfilled(raw, 'r-alien', 'shop-y');
+      run(raw, 'r-neighbour');
+      target(raw, 'r-neighbour', 0, 'shop-y');
+    });
+    expect(hostsIn(e, 'bulk_run', 'r-kind')).toEqual(doubted);
+    expect(hostsIn(e, 'bulk_run', 'r-alien')).toEqual(doubted);
+    e.close();
+  });
+
+  it('chats, the unknown and the erased host are left as they are, and a second open changes nothing', () => {
+    const path = join(dir, 'v103.db');
+    const shape = (e: EngineDb): unknown => e.getDb().prepare('SELECT container_kind, container_id, connection_id, host FROM contained_store_host ORDER BY container_id, host').all();
+    const e = migrated((raw) => {
+      backfilled(raw, 't-chat', 'shop-y', OTHER, 'thread');
+      run(raw, 'r-unknown');
+      backfilled(raw, 'r-unknown', 'shop-x', STORE_HOST_UNKNOWN);
+      run(raw, 'r-erased');
+      // The erased host is written only while its erasure is open, after the run's contained row.
+      raw.prepare("INSERT INTO contained VALUES ('bulk_run', 'r-erased', 'api', 'shop-w', '2026-12-01 00:00:00')").run();
+      raw.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-w', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+      raw.prepare("INSERT INTO contained_store_host VALUES ('bulk_run', 'r-erased', 'api', 'shop-w', '!', '2026-12-01 00:00:00')").run();
+      // The erasure ended: the erased host stands alone, and nothing is put beside it.
+      raw.prepare("UPDATE containment_erasures SET released_at = 'then' WHERE id = 'e1'").run();
+      run(raw, 'r-other');
+      backfilled(raw, 'r-other', 'shop-y');
+    });
+    const first = shape(e);
+    expect(first).toEqual([
+      { container_kind: 'bulk_run', container_id: 'r-erased', connection_id: 'shop-w', host: '!' },
+      { container_kind: 'bulk_run', container_id: 'r-other', connection_id: 'shop-y', host: STORE_HOST_UNKNOWN },
+      { container_kind: 'bulk_run', container_id: 'r-other', connection_id: 'shop-y', host: ACME },
+      { container_kind: 'bulk_run', container_id: 'r-unknown', connection_id: 'shop-x', host: STORE_HOST_UNKNOWN },
+      { container_kind: 'thread', container_id: 't-chat', connection_id: 'shop-y', host: OTHER },
+    ]);
+    e.close();
+    const again = new EngineDb(path, '');
+    expect(shape(again)).toEqual(first);
+    again.close();
+  });
+
+  it('a connection whose erasure is open gets nothing written, so the upgrade does not stop on its trigger, and the lock refuses its run while the mark is open', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-other');
+      backfilled(raw, 'r-other', 'shop-y');
+      target(raw, 'r-other', 0, 'shop-x');
+      run(raw, 'r-beside');
+      backfilled(raw, 'r-beside', 'shop-v');
+      raw.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-y', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+    });
+    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(104);
+    expect(hostsIn(e, 'bulk_run', 'r-other')).toEqual([ACME]);
+    expect(runTargetLock(e.getDb(), 'r-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
+    // Another connection in the same database is judged all the same.
+    expect(hostsIn(e, 'bulk_run', 'r-beside')).toEqual(doubted);
+    e.close();
+  });
+
+  it('a kept run whose connection points at another store since is refused by the funnel, not passed', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-read');
+      backfilled(raw, 'r-read', 'shop-x');
+      target(raw, 'r-read', 0, 'shop-x');
+    });
+    const c = new Containment(e.getDb(), null);
+    expect(c.attachRefusal({ kind: 'bulk_run', id: 'r-read' }, X, OTHER)).toBe('other_host');
+    expect(c.attachRefusal({ kind: 'bulk_run', id: 'r-read' }, Y, ACME)).toBe('second_connection');
+    expect(c.attachRefusal({ kind: 'bulk_run', id: 'r-read' }, X, ACME)).toBeNull();
+    e.close();
+  });
+
+  it('an undo planned after it copies what v104 left: refused for a run it doubted, held for one it kept', () => {
+    const e = migrated((raw) => {
+      run(raw, 'r-other');
+      backfilled(raw, 'r-other', 'shop-y');
+      target(raw, 'r-other', 0, 'shop-x');
+      run(raw, 'r-read');
+      backfilled(raw, 'r-read', 'shop-x');
+      target(raw, 'r-read', 0, 'shop-x');
+    });
+    e.getDb().transaction(() => { containRunFromRun(e.getDb(), 'r-other', 'undo-other'); containRunFromRun(e.getDb(), 'r-read', 'undo-read'); })();
+    expect(runTargetLock(e.getDb(), 'undo-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'connections' });
+    expect(runTargetLock(e.getDb(), 'undo-read', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
+    e.close();
+  });
+});
+
+describe('an undo whose hosts the lock refuses', () => {
+  it('ends with the contained-target halt before its writer is built, and writes nothing back', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const state = new Map<string, string>([['k0', 'v0'], ['k1', 'v1']]);
+    const writer: TargetWriter = {
+      read: async (k) => ({ absent: false, value: state.get(k)! }),
+      write: async (k, a) => { state.set(k, a.absent ? '' : String(a.value)); return 'ok'; },
+    };
+    const id = cleanRun();
+    const ok = ledger.approve(id, { checksum: ledger.computeChecksum(id)!, maxTargets: 2 });
+    if (!ok.ok) throw new Error(ok.reason);
+    await runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => writer });
+    expect(state.get('k0')).toBe('w0');
+    // The source as v104 leaves a run it doubts: its connection at the host it had and the unknown one.
+    db().prepare("INSERT INTO contained VALUES ('bulk_run', ?, 'api', 'shop-y', '2026-12-01 00:00:00')").run(id);
+    db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', ?, 'api', 'shop-y', ?, '2026-12-01 00:00:00')").run(id, ACME);
+    db().prepare("INSERT INTO contained_store_host VALUES ('bulk_run', ?, 'api', 'shop-y', '?', '2026-12-01 00:00:00')").run(id);
+    const undo = ledger.planUndo(id);
+    if (!undo.ok) throw new Error(undo.reason);
+    const approvedUndo = ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)!, maxTargets: 2 });
+    if (!approvedUndo.ok) throw new Error(approvedUndo.reason);
+    let built = 0;
+    const out = await runBulkEffect(undo.status.id, 'bulk_undo', { ledger, trailFor: () => null, writerFor: () => { built++; return writer; } });
+    expect(out.status).toBe('refused');
+    expect(built).toBe(0);
+    expect(ledger.getStatus(undo.status.id)!.haltReason).toBe(BULK_HALT_REASONS.containedTarget);
+    expect(state.get('k0')).toBe('w0');
   });
 });
 
@@ -296,6 +514,19 @@ describe('runTargetLock', () => {
     expect(runTargetLock(db(), 'r1', 'mail')).toEqual({ kind: 'refused', cause: 'target' });
   });
 
+  it('a run held at its store is refused while its connection\'s erasure is open, and held again once the mark is released; another connection\'s erasure does not touch it', () => {
+    chats.contain({ kind: 'bulk_run', id: 'r1' }, X, ACME);
+    const mark = (id: string, connectionId: string): void => {
+      db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES (?, 'api', ?, 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run(id, connectionId);
+    };
+    mark('e-other', 'shop-y');
+    expect(runTargetLock(db(), 'r1', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
+    mark('e1', 'shop-x');
+    expect(runTargetLock(db(), 'r1', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
+    db().prepare("UPDATE containment_erasures SET released_at = 'then' WHERE id = 'e1'").run();
+    expect(runTargetLock(db(), 'r1', `http:${ACME}`)).toEqual({ kind: 'held', host: ACME });
+  });
+
   it('two connections, one connection at two hosts, the unknown host, a row without a host, or a record it cannot read: refused', () => {
     const run = (id: string, rows: [string, string | null][]): void => {
       for (const [conn, host] of rows) {
@@ -349,6 +580,21 @@ describe('the lock before anything is sent', () => {
     expect(out.summary).not.toContain('cause');
   });
 
+  it('a run whose one connection is being erased halts by that name before its writer is built', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const id = cleanRun();
+    approved(id);
+    chats.contain({ kind: 'bulk_run', id }, X, ACME);
+    db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
+    // The erasure is asked before the target: the halt names it.
+    expect(runTargetLock(db(), id, 'workspace')).toEqual({ kind: 'refused', cause: 'erasing' });
+    let built = 0;
+    const out = await runBulkEffect(id, 'bulk_apply', { ledger, trailFor: () => null, writerFor: () => { built++; return null; } });
+    expect(out.status).toBe('refused');
+    expect(built).toBe(0);
+    expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.connectionErasing);
+  });
+
   it('a lock that cannot be read halts the same way', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const id = cleanRun();
@@ -375,9 +621,9 @@ describe('the lock before anything is sent', () => {
     expect(state.get('k0')).toBe('w0');
   });
 
-  it('a Shopify list run at a host its connection does not hold builds no client in its preview, and halts by name', async () => {
+  it('a Shopify list run at a host its connection does not hold, or whose connection is being erased, builds no client in its preview, and halts by name', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    const preview = async (containAt: string): Promise<{ status: string; built: number; halt: string | null }> => {
+    const preview = async (containAt: string, erasing = false): Promise<{ status: string; built: number; halt: string | null }> => {
       const src = parseListSource(ACME, { form: 'shopify', after: { seo_title: 'New title' } }, 'PATCH', () => null);
       const out = ledger.recordExternalListPlan({ createdBy: undefined, principal: OWNER_PRINCIPAL, host: ACME, source: src, readContract: listReadContract(ACME, src) });
       if (!out.ok) throw new Error(out.reason);
@@ -385,6 +631,7 @@ describe('the lock before anything is sent', () => {
       const started = ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! });
       if (!started.ok) throw new Error(started.reason);
       chats.contain({ kind: 'bulk_run', id }, X, containAt);
+      if (erasing) db().prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-x', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
       let built = 0;
       const result = await runBulkPreview(id, {
         ledger, budget: new BulkHostBudget(100_000, 0), sleep: async () => {}, shopifyEnabled: () => true,
@@ -398,6 +645,8 @@ describe('the lock before anything is sent', () => {
     expect(await preview(OTHER)).toEqual({ status: 'halted', built: 0, halt: BULK_HALT_REASONS.containedTarget });
     // Control: the same run contained at its own host asks for a client.
     expect((await preview(ACME)).built).toBeGreaterThan(0);
+    // The same run at its own host, while its connection's erasure is open: halted as the erasure would.
+    expect(await preview(ACME, true)).toEqual({ status: 'halted', built: 0, halt: BULK_HALT_REASONS.connectionErasing });
   });
 });
 

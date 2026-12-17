@@ -522,7 +522,11 @@ function measureStaticPrefixTokens(): number {
 // 2026-12-14: −245 (24233 → 23988, measured) — the Web UI suffix is empty: the chips no longer
 // come from the turn model but from one call after the run (`followUpsAfterRun`), so the turn's
 // prompt no longer asks for `suggest_follow_ups` or for the reply before it.
-const STATIC_PREFIX_BUDGET = 23988;
+// 2026-12-16: +126 (23988 → 24114, measured with the budget set to 1, the new tool the only
+// prefix change) — `keyword_card_propose`, registered wherever engine.db is: the model proposes
+// search terms for a connected store, the engine checks them against the catalog and the owner
+// decides on the card. Its description was cut to two sentences before the bump.
+const STATIC_PREFIX_BUDGET = 24114;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

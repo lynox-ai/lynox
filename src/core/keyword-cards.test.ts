@@ -75,6 +75,18 @@ describe('KeywordCardStore', () => {
       expect(store.listForThread('t1').map((c) => c.id).sort()).toEqual([a.card.id, b.card.id].sort());
     });
 
+    it('counts the cards of one chat, damaged ones too, and no other chat\'s', () => {
+      expect(store.countForThread('t1')).toBe(0);
+      const a = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
+      store.propose('t1', SHOP, match([['glas', 'glas']]));
+      store.propose('t2', SHOP, match([['glas', 'glas']]));
+      if (!a.ok) throw new Error('fixture');
+      engine.getDb().prepare('UPDATE keyword_cards SET accepted_json = ? WHERE id = ?').run('x', a.card.id);
+      expect(store.countForThread('t1')).toBe(2);
+      expect(store.countForThread('t2')).toBe(1);
+      expect(store.countForThread('t3')).toBe(0);
+    });
+
     it('throws for a form the catalog match does not build: upper case, a format character, a line separator, empty, a fullwidth letter', () => {
       for (const bad of ['Lampe', 'lam\u200Bpe', 'lampe\u2028rot', '', 'lampe  rot', ' lampe', 'x\uFF41', '\uFB01nale']) {
         expect(() => store.propose('t1', SHOP, match([['x', bad]])), JSON.stringify(bad)).toThrow(/catalog forms/);

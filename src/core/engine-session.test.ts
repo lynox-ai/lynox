@@ -294,6 +294,7 @@ vi.mock('../tools/builtin/index.js', () => ({
   CALENDAR_FEED_PREFIX: 'CALENDAR_FEED_',
   suggestFollowUpsTool: { definition: { name: 'suggest_follow_ups' }, handler: vi.fn() },
   mediaProcessTool: { definition: { name: 'media_process' }, handler: vi.fn() },
+  keywordCardProposeTool: { definition: { name: 'keyword_card_propose' }, handler: vi.fn() },
 }));
 
 vi.mock('../integrations/mail/state.js', () => ({
@@ -691,7 +692,8 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
-      expect([45, 50]).toContain(mockRegister.mock.calls.length);
+      // +1 `keyword_card_propose` since 2026-12-16: registered wherever engine.db opens.
+      expect([46, 51]).toContain(mockRegister.mock.calls.length);
 
       // Agent should have been created by Session
       expect(Agent).toHaveBeenCalled();
@@ -2017,7 +2019,8 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
-      expect([45, 50]).toContain(mockRegister.mock.calls.length);
+      // +1 `keyword_card_propose` since 2026-12-16: registered wherever engine.db opens.
+      expect([46, 51]).toContain(mockRegister.mock.calls.length);
     });
 
     it('does NOT register calendar_read while the flag is off', async () => {
