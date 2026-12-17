@@ -218,13 +218,17 @@ describe('a due time', () => {
     expect(pushedPlanWords(p)).toBe(false);
   });
 
-  it('pushes nothing with the plan words when recording the refusal throws, and builds no session', async () => {
+  it('pushes nothing with the plan words when the refusal\'s own write throws, writes the run no second time, and builds no session', async () => {
     const p = boot();
     plan(p);
     recordErased(p, 'p');
     // The first write fails; a second one, from any catch that tried again, would go through.
-    vi.spyOn(p.manager, 'recordTaskRun').mockImplementationOnce(() => { throw new Error('SQLITE_BUSY: database is locked'); });
+    const write = vi.spyOn(p.manager, 'recordTaskRun').mockImplementationOnce(() => { throw new Error('SQLITE_BUSY: database is locked'); });
     await tick(p);
+    // The throw hit the refusal's own write, and nothing wrote the run after it.
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls[0]!.slice(0, 3)).toEqual(['p', ERASED_PLAN_RESULT, 'stopped']);
+    expect(row(p)!.last_run_result).toBeNull();
     expect(p.sessionsBuilt()).toBe(0);
     expect(p.agentRuns()).toBe(0);
     expect(pushedPlanWords(p)).toBe(false);
