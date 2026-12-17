@@ -1583,7 +1583,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       expect(lastError?.message).toBe(GOOGLE_MAILBOX_UNCHECKED_MESSAGE);
       expect(lastError?.code).toBe('unknown');
       expect(Object.keys(lastError ?? {}).sort()).toEqual(['at', 'code', 'message']);
-      expect(GOOGLE_MAILBOX_UNCHECKED_MESSAGE).toBe('lynox could not check the Google mailbox at startup. It tries again every 15 minutes.');
+      expect(GOOGLE_MAILBOX_UNCHECKED_MESSAGE).toBe('lynox could not check the Google mailbox yet. It keeps trying, at first within a few minutes and then every 15 minutes.');
       expect(GOOGLE_MAILBOX_UNCHECKED_MESSAGE).not.toMatch(/@|example|unavailable|500/);
       addresses['tok-a'] = 'a@example.com';
       await vi.advanceTimersByTimeAsync(5_000);
@@ -1654,25 +1654,57 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     } finally { await c.close(); }
   });
 
-  it('removing the Google row while a retry waits: nothing is attached or re-inserted, also without a held token', async () => {
+  it('removing the Google row while a retry waits, with no token held and the credential disconnected: no mark is written, the retry is cancelled, the mailbox is in step, and nothing is attached or re-inserted', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
     const google = fakeGoogle('tok-a');
     const c = ctxOver(() => google, { googleTokenHeld: () => false });
     try {
       await c.syncGoogle();
       expect(googleProviders(c)).toEqual([]);
       expect(retryTimer(c), 'a retry waits').not.toBeNull();
-      // No held token: the erasure revoked it first, so no credential is connected any more.
+      // No held token: the erasure revoked it first, so no credential is connected any more. It
+      // stays disconnected through every assertion below.
       google.authed = false;
       await c.removeAccount('gmail-a-example.com');
       expect(retryTimer(c), 'the retry is gone').toBeNull();
-      google.authed = true;
       expect(stateDb.googleMailboxMark(), 'no token held, no mark').toBe('kept');
+      expect(c.googleOutOfStep(), 'disconnected and nothing attached: in step').toBe(false);
+      const before = lookups;
       addresses['tok-a'] = 'a@example.com';
-      await vi.advanceTimersByTimeAsync(200_000);
+      await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      expect(lookups, 'no lookup after the removal').toBe(before);
+      expect(retryTimer(c), 'no timer set again').toBeNull();
       expect(googleRows()).toEqual([]);
       expect(googleProviders(c)).toEqual([]);
+      expect(google.authed, 'still disconnected').toBe(false);
+    } finally { await c.close(); }
+  });
+
+  it('a detach starts the waits again: after the slow stage, a new grant whose lookup fails is retried after 5 s, not 15 minutes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      for (const wait of [5_000, 30_000, 120_000]) {
+        const before = lookups;
+        await vi.advanceTimersByTimeAsync(wait);
+        await vi.waitFor(() => { expect(lookups).toBe(before + 1); });
+      }
+      expect(lookups, 'one lookup and three retries: the next wait is the slow one').toBe(4);
+      // A new event (a grant or a reload): detach, then sync; its lookup fails as well.
+      c.detachGoogle();
+      await c.syncGoogle();
+      expect(lookups).toBe(5);
+      expect(retryTimer(c), 'a retry waits').not.toBeNull();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(lookups, 'not before 5 s').toBe(5);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => { expect(lookups).toBe(6); });
     } finally { await c.close(); }
   });
 

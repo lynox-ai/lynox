@@ -20,7 +20,8 @@ vi.mock('node:dns/promises', () => ({
  * and the owner's removal of it sticks until a new consent. Real engines, booted on a temp data
  * dir; the Gmail profile is answered per access token, so the account a call used is visible.
  */
-describe('Engine — the Google mailbox follows the credential', () => {
+// Several engine boots per test: under a loaded box one took past the default 10 s.
+describe('Engine — the Google mailbox follows the credential', { timeout: 30_000 }, () => {
   const READ = 'https://www.googleapis.com/auth/gmail.readonly';
   const SEND = 'https://www.googleapis.com/auth/gmail.send';
   const CAL = 'https://www.googleapis.com/auth/calendar.events';
@@ -72,7 +73,7 @@ describe('Engine — the Google mailbox follows the credential', () => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
     dirs.length = 0;
     reloadConfig();
-  });
+  }, 30_000);
 
   /** A token as a claim or a consent stores it, valid for an hour so nothing refreshes. */
   function token(account: 'a' | 'b', opts: { scopes?: string[]; handle?: boolean } = {}) {

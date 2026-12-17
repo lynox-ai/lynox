@@ -93,8 +93,8 @@ describe('the Google mailbox has one attach door', () => {
 /**
  * The owner of each line of `source`: the class member it belongs to (as `memberOfLines`), except
  * that a line at class-body level that is no method header (a field and its initializer, a
- * closing brace) belongs to `<class body>`, so code in a field initializer is not hidden in the
- * member before it.
+ * closing brace) belongs to `<class body>`, and so do the lines after it up to the next member, so
+ * code in a field initializer, also one over several lines, is not hidden in the member before it.
  */
 function ownerOfLines(source: string): string[] {
   const header = /^ {2}(?:(?:private|public|protected|static|async|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\s*[(<]/;
@@ -102,10 +102,42 @@ function ownerOfLines(source: string): string[] {
   return source.split('\n').map((line) => {
     const m = header.exec(line);
     if (m) { current = m[1]!; return current; }
-    if (/^ {2}\S/.test(line)) return '<class body>';
+    if (/^ {2}\S/.test(line)) { current = '<class body>'; return current; }
     return current;
   });
 }
+
+/**
+ * `source` with its comments blanked out, line breaks kept, so a comment that names a member is
+ * not read as code and every line keeps its owner. A `//` after a `:` (a URL in a string) stays.
+ */
+function withoutComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '))
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
+/** `text` without any whitespace, so a call or an assignment split across lines reads as one. */
+const compact = (text: string): string => text.replace(/\s+/g, '');
+
+/** The text of each owner's lines (see `ownerOfLines`), whitespace removed. */
+function ownerTexts(source: string): Map<string, string> {
+  const owners = ownerOfLines(source);
+  const texts = new Map<string, string>();
+  source.split('\n').forEach((line, i) => { texts.set(owners[i]!, (texts.get(owners[i]!) ?? '') + compact(line)); });
+  return texts;
+}
+
+/** The owners whose whitespace-free text matches `pattern`, sorted. */
+function ownersWhoseTextMatches(source: string, pattern: RegExp): string[] {
+  return [...ownerTexts(source)].filter(([, text]) => pattern.test(text)).map(([owner]) => owner).sort();
+}
+
+/** `name` as a token: `this.name`, `this['name']`, a bare `name` or a string holding it. */
+const token = (name: string, flags = ''): RegExp => new RegExp(`(?<![\\w$])${name}(?![\\w$])`, flags);
+
+/** The Google timer field, written as `this._googleRetryTimer` or `this['_googleRetryTimer']`, in whitespace-free text. */
+const TIMER_FIELD = String.raw`this(?:\._googleRetryTimer|\[(['"\x60])_googleRetryTimer\1\])`;
 
 /** The owners of the lines of `source` that match `pattern`, each once, sorted. */
 function ownersMatching(source: string, pattern: RegExp): string[] {
@@ -128,15 +160,24 @@ function memberBody(source: string, name: string): string {
 interface LivenessScan {
   /** Members that start a timer (`setTimeout`/`setInterval` called). */
   timerStarters: string[];
-  /** Members that assign the Google timer field anything but null. */
+  /**
+   * Members that assign the Google timer field anything but null: by `=`, `??=`, `||=`, `&&=`, by
+   * string index, or through `Object.assign(this, …)` that names it.
+   */
   timerSetters: string[];
   /** Members that assign it null. */
   timerClearers: string[];
+  /** Members that name the timer field at all (also in a string). */
+  timerTouchers: string[];
   /** Members that touch the chain promise itself. */
   chainUsers: string[];
-  /** The `*OnChain` steps the class declares. */
+  /** The `*OnChain` steps: every such token, also one only named in a string. */
   steps: string[];
-  /** References to a step that are not the step handed to the runner (`this._runGoogleStep(() => this.<step>(`). */
+  /**
+   * Steps named anywhere but in their declaration and as the step handed to the runner
+   * (`this._runGoogleStep(() => this.<step>(`, read without whitespace): a direct call, a call by
+   * string index, a reference handed on.
+   */
   bypasses: string[];
   /** Members that call the reconcile, and whether the runner calls it in a `finally`. */
   reconcileCallers: string[];
@@ -145,20 +186,29 @@ interface LivenessScan {
   callbackOnlyQueues: boolean;
 }
 
-function scanLiveness(source: string): LivenessScan {
-  const steps = [...new Set([...source.matchAll(/^ {2}(?:(?:private|public|protected|static|async)\s+)*([A-Za-z_$][\w$]*OnChain)\s*\(/gm)].map((m) => m[1]!))].sort();
+function scanLiveness(raw: string): LivenessScan {
+  const source = withoutComments(raw);
+  const flat = compact(source);
+  // A step is any `*OnChain` token, also one only named in a string, not only a declared method.
+  const steps = [...new Set([...source.matchAll(/(?<![\w$])(_[\w$]*OnChain)(?![\w$])/g)].map((m) => m[1]!))].sort();
+  const declarations = (step: string): number =>
+    source.split('\n').filter((line) => new RegExp(`^ {2}(?:(?:private|public|protected|static|async)\\s+)*${step}\\s*\\(`).test(line)).length;
   const bypasses: string[] = [];
   for (const step of steps) {
-    const all = source.split('\n').filter((line) => new RegExp(`this\\.${step}\\b`).test(line));
-    const viaRunner = all.filter((line) => new RegExp(`this\\._runGoogleStep\\(\\s*\\(\\)\\s*=>\\s*this\\.${step}\\(`).test(line));
-    if (all.length !== viaRunner.length) bypasses.push(step);
+    const all = (source.match(token(step, 'g')) ?? []).length;
+    const viaRunner = (flat.match(new RegExp(`this\\._runGoogleStep\\(\\(\\)=>this\\.${step}\\(`, 'g')) ?? []).length;
+    if (all !== declarations(step) + viaRunner) bypasses.push(step);
   }
   const runner = memberBody(source, '_runGoogleStep');
   const reconcile = memberBody(source, '_reconcileGoogleLiveness');
   return {
     timerStarters: ownersMatching(source, /\bset(?:Timeout|Interval)\s*\(/),
-    timerSetters: ownersMatching(source, /this\._googleRetryTimer\s*=(?!=)(?!\s*null\b)/),
-    timerClearers: ownersMatching(source, /this\._googleRetryTimer\s*=(?!=)\s*null\b/),
+    timerSetters: [...new Set([
+      ...ownersWhoseTextMatches(source, new RegExp(`${TIMER_FIELD}(?:\\?\\?|\\|\\||&&)?=(?!=)(?!null(?![\\w$]))`)),
+      ...ownersWhoseTextMatches(source, /Object\.assign\(this,[^;]*_googleRetryTimer/),
+    ])].sort(),
+    timerClearers: ownersWhoseTextMatches(source, new RegExp(`${TIMER_FIELD}=null(?![\\w$])`)),
+    timerTouchers: ownersMatching(source, token('_googleRetryTimer')),
     chainUsers: ownersMatching(source, /this\._googleChain\b/),
     steps,
     bypasses,
@@ -177,6 +227,7 @@ describe('the Google mailbox has one liveness rule, run after every chain step',
     expect(scan.timerStarters).toEqual(['_reconcileGoogleLiveness']);
     expect(scan.timerSetters).toEqual(['_reconcileGoogleLiveness']);
     expect(scan.timerClearers).toEqual(['_cancelGoogleRetry']);
+    expect(scan.timerTouchers, 'the field, the runner releasing a fired timer, the reconcile and the cancel').toEqual(['<class body>', '_cancelGoogleRetry', '_reconcileGoogleLiveness', '_runGoogleStep']);
     expect(scan.chainUsers).toEqual(['_runGoogleStep']);
     expect(scan.steps, 'the scan reads the steps').toEqual(['_initOnChain', '_syncGoogleOnChain']);
     expect(scan.bypasses).toEqual([]);
@@ -218,6 +269,58 @@ describe('the Google mailbox has one liveness rule, run after every chain step',
     expect(newStep.bypasses).toEqual(['_otherOnChain']);
     const beside = scanLiveness(withMember('  private _besideRunner(): void {\n    this._googleChain = this._googleChain.then(() => this._removeAccountNow(\'x\')).then(() => undefined);\n  }'));
     expect(beside.chainUsers).toContain('_besideRunner');
+  });
+
+  it('positive control: the timer set by a logical assignment, by string index, through Object.assign or across lines is found', () => {
+    const forms: Record<string, string> = {
+      nullish: 'this._googleRetryTimer ??= this._sideHandle;',
+      or: 'this._googleRetryTimer ||= this._sideHandle;',
+      and: 'this._googleRetryTimer &&= this._sideHandle;',
+      singleQuoted: "this['_googleRetryTimer'] = this._sideHandle;",
+      doubleQuoted: 'this["_googleRetryTimer"] = this._sideHandle;',
+      assign: 'Object.assign(this, {\n      _googleRetryTimer: this._sideHandle,\n    });',
+      splitLines: 'this\n      ._googleRetryTimer\n      = this._sideHandle;',
+    };
+    for (const [form, statement] of Object.entries(forms)) {
+      const scan = scanLiveness(withMember(`  private _sideSet(): void {\n    ${statement}\n  }`));
+      expect(scan.timerSetters, form).toContain('_sideSet');
+      expect(scan.timerTouchers, form).toContain('_sideSet');
+      expect(scan.timerClearers, `${form}: not a clear`).not.toContain('_sideSet');
+    }
+    const quotedClear = scanLiveness(withMember("  private _sideClear(): void {\n    this['_googleRetryTimer'] = null;\n  }"));
+    expect(quotedClear.timerClearers).toContain('_sideClear');
+    expect(quotedClear.timerSetters, 'clearing by string index is not setting').not.toContain('_sideClear');
+    const read = scanLiveness(withMember('  private _sideRead(): boolean {\n    return this._googleRetryTimer !== null || this._googleRetryTimer === undefined;\n  }'));
+    expect(read.timerSetters, 'a comparison is not an assignment').not.toContain('_sideRead');
+    expect(read.timerTouchers, 'but it is a touch').toContain('_sideRead');
+  });
+
+  it('positive control: a step called by string index, across lines or handed on is found; a runner call across lines is not a bypass', () => {
+    const anchor = 'return this._queueGoogleSync(null);';
+    const before = (statement: string): string => {
+      const out = source.replace(anchor, `${statement}\n    ${anchor}`);
+      expect(out).not.toBe(source);
+      return out;
+    };
+    const forms: Record<string, string> = {
+      singleQuoted: "void this['_syncGoogleOnChain']();",
+      doubleQuoted: 'void this["_syncGoogleOnChain"]();',
+      splitLines: 'void this\n      ._syncGoogleOnChain();',
+      handedOn: 'const step = this._syncGoogleOnChain;\n    void step;',
+      runnerOtherStep: 'void this._runGoogleStep(\n      () => this._initOnChain(),\n    ).then(() => this._syncGoogleOnChain());',
+    };
+    for (const [form, statement] of Object.entries(forms)) {
+      expect(scanLiveness(before(statement)).bypasses, form).toEqual(['_syncGoogleOnChain']);
+    }
+    const onlyInString = scanLiveness(before("void (this as unknown as Record<string, () => void>)['_otherOnChain']!();"));
+    expect(onlyInString.steps, 'a step named only in a string').toContain('_otherOnChain');
+    expect(onlyInString.bypasses).toEqual(['_otherOnChain']);
+    const runnerCall = 'return this._runGoogleStep(() => this._syncGoogleOnChain(), queuedBy)';
+    expect(source).toContain(runnerCall);
+    const splitRunner = scanLiveness(source.replace(runnerCall, 'return this._runGoogleStep(\n      () =>\n        this\n          ._syncGoogleOnChain(),\n      queuedBy,\n    )'));
+    expect(splitRunner.bypasses, 'the runner call read as one').toEqual([]);
+    const commented = scanLiveness(before('// this._syncGoogleOnChain() would skip the reconcile\n    /* so would this[\'_syncGoogleOnChain\']() */'));
+    expect(commented.bypasses, 'a comment is not a call').toEqual([]);
   });
 
   it('positive control: a reconcile not in a finally, or one called elsewhere, is found; so is a callback that does more than queue', () => {

@@ -66,7 +66,7 @@ export const GOOGLE_SLOW_SYNC_INTERVAL_MS = 15 * 60_000;
  * What the Google row reports while its mailbox is out of step after a failed profile lookup. One
  * fixed sentence: never the provider's error text, never an address.
  */
-export const GOOGLE_MAILBOX_UNCHECKED_MESSAGE = 'lynox could not check the Google mailbox at startup. It tries again every 15 minutes.';
+export const GOOGLE_MAILBOX_UNCHECKED_MESSAGE = 'lynox could not check the Google mailbox yet. It keeps trying, at first within a few minutes and then every 15 minutes.';
 
 /** The Google credential mail reads, resolved per use; an instance is taken as a fixed resolver. */
 export type MailGoogleAuthSource = GoogleAuth | (() => GoogleAuth | null) | null;
@@ -907,8 +907,10 @@ export class MailContext {
     this._googleGeneration++;
     this._cancelGoogleRetry();
     // A failure of the account detached here is not one of the next: its row would otherwise show
-    // the time of an earlier failure until the new lookup answers.
+    // the time of an earlier failure until the new lookup answers. Nor are its waits: the next
+    // account starts again at the first, short wait.
     this._googleUncheckedSince = null;
+    this._googleRetriesUsed = 0;
     this._removeGoogleProviders();
   }
 
