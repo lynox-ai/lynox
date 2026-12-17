@@ -1383,122 +1383,109 @@ function styleNotRead(style: string): boolean {
 }
 
 /** Schemes a reader may follow where a text names one without `//`. */
-const MARK_SCHEMES: ReadonlySet<string> = new Set(['mailto', 'tel', 'javascript', 'data', 'vbscript']);
-/** What a word may be wrapped in, before and after, and still name a link or an address. */
+const MARK_SCHEMES = /(?:^|[^\p{L}\p{N}])(?:mailto|tel|javascript|data|vbscript)\s*:/iu;
+/** What a word may be wrapped in, before and after. */
 const WORD_WRAP = new Set([...'()[]{}<>"\'«»‹›„“”‚‘’.,;:!?']);
-// A label of letters and marks in any script, digits and `-`: a browser takes an internationalised
-// host (`évil.example`, `कंपनी.भारत`) as it is written.
-const HOST_LABEL = /^[\p{L}\p{M}\p{N}-]+$/u;
-const TOP_LABEL = /^(?:[\p{L}\p{M}]{2,}|xn--[a-z0-9-]+)$/iu;
-/** The top label of a host joined by a dot of another script: ASCII letters or `xn--`. In Chinese
- *  and Japanese `。` ends a sentence, and their texts have no spaces, so two sentences would read as
- *  a host of two labels; a link a reader follows there still ends in a top label of ASCII. */
-const ASCII_TOP_LABEL = /^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/i;
-const IPV4_LABEL = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
-/** Characters a browser reads as the dot between two labels of a host (IDNA). */
-const HOST_DOTS = /[\u3002\uFF0E\uFF61]/g;
-/** What may join a host to the word around it: every character a host label cannot hold. */
-const MARK_JOINS = /[^\p{L}\p{M}\p{N}.-]/u;
-const MARK_JOINS_ALL = /[^\p{L}\p{M}\p{N}.-]+/u;
-/** Top labels a link is commonly made of: with one of these, a host of one-letter labels and no
- *  path (`x.co`) is a host. Others are read as an abbreviation (`p.ex.`, `z.Zt.`). */
-const LINK_TOP_LABELS: ReadonlySet<string> = new Set(['com', 'net', 'org', 'co', 'io', 'ai', 'app', 'dev', 'me', 'ly', 'to', 'gg', 'cc', 'tv', 'xyz', 'info', 'biz', 'shop', 'store', 'site', 'online', 'link', 'click', 'top', 'de', 'ch', 'at', 'fr', 'it', 'uk', 'eu', 'nl', 'be', 'ru', 'cn', 'us']);
+/** Characters a browser reads as the dot between two labels of a host (IDNA), besides `.`; NFKC
+ *  folds the others (`．`, `․`, `﹒`) to `.` and `｡` to `。`. */
+const HOST_DOTS = /\u3002/g;
+/** A dot before a letter: what every host has between its last two labels. */
+const DOT_BEFORE_LETTER = /[^.]\.+[\p{L}\p{M}]/u;
+const IPV4_LIKE = /\d\.\d+\.\d+\.\d/;
 
-/** Whether a word, as given, names something a reader may follow: it holds `://`, begins with
- *  `www.` or a scheme of {@link MARK_SCHEMES}, is an address, an IPv4 address with a path, or a host
- *  with or without a path (`evil-shop.example/fr`). `otherDots`: its dots were of another script. */
-function wholeMarkOf(word: string, otherDots: boolean): string | null {
-  const lower = word.toLowerCase();
-  const colon = lower.indexOf(':');
-  if (word.includes('://') || lower.startsWith('www.') || (colon > 0 && MARK_SCHEMES.has(lower.slice(0, colon)))) return word;
-  const at = word.indexOf('@');
-  if (at > 0 && word.indexOf('.', at) > at + 1) return word;
-  let end = word.length;
-  for (const stop of ['/', ':', '?', '#']) {
-    const i = word.indexOf(stop);
-    if (i >= 0 && i < end) end = i;
-  }
-  const labels = word.slice(0, end).split('.');
-  if (end < word.length && labels.length === 4 && labels.every((l) => IPV4_LABEL.test(l))) return word;
-  const top = labels[labels.length - 1]!;
-  if (labels.length < 2 || !labels.every((l) => HOST_LABEL.test(l)) || !(otherDots ? ASCII_TOP_LABEL : TOP_LABEL).test(top)) return null;
-  // Without a path, a label of one letter is an abbreviation (`p.ex.`, `z.B.`), not a host,
-  // unless the top label is one links are made of (`x.co`).
-  return end < word.length || labels.slice(0, -1).every((l) => l.length >= 2) || LINK_TOP_LABELS.has(top.toLowerCase()) ? word : null;
+/** A word as this check compares it: in its compatibility form (full-width letters as ASCII, `…`
+ *  as `...`), every dot a host may be spelled with as `.`, its wrapping taken off at both ends. */
+function comparedWord(raw: string): string {
+  const word = raw.normalize('NFKC').replace(HOST_DOTS, '.');
+  let from = 0;
+  let to = word.length;
+  while (from < to && WORD_WRAP.has(word[from]!)) from++;
+  while (to > from && WORD_WRAP.has(word[to - 1]!)) to--;
+  return word.slice(from, to);
 }
 
-/** Every mark a word names, its wrapping taken off: the word itself where {@link wholeMarkOf} reads
- *  it as one, else each part of it between characters a host cannot hold (`l'evil-shop.example`,
- *  `shop.example.com→evil.example`, `Info:evil.example`), every one of them. The word is read in
- *  its compatibility form, full-width letters and the dots of other scripts as ASCII. Tests on one
- *  word, no pattern that backtracks. */
-function marksOfWord(raw: string): string[] {
-  let from = 0;
-  let to = raw.length;
-  while (from < to && WORD_WRAP.has(raw[from]!)) from++;
-  while (to > from && WORD_WRAP.has(raw[to - 1]!)) to--;
-  const compatible = raw.slice(from, to).normalize('NFKC');
-  const word = compatible.replace(HOST_DOTS, '.');
-  if (word === '') return [];
-  const otherDots = word !== compatible;
-  const whole = wholeMarkOf(word, otherDots);
-  if (whole !== null) return [whole];
-  if (!MARK_JOINS.test(word)) return [];
+/**
+ * The words of a text, split at white space, as {@link comparedWord} gives them; with `marked`,
+ * only those that may name something a reader follows: a word with `//`, an `@`, a dot before a
+ * letter or four dotted numbers, or one that begins a scheme of {@link MARK_SCHEMES}.
+ *
+ * The check does not tell a host from an abbreviation (`evil.example` from `z.B.`, two Chinese
+ * sentences joined by `。` from a host of their labels): it asks the source for the same word.
+ * Reading what a browser takes for a host is the reading that let one through before.
+ */
+function wordsOf(text: string, marked: boolean): string[] {
   const out: string[] = [];
-  for (const part of word.split(MARK_JOINS_ALL)) {
-    const mark = part === '' ? null : wholeMarkOf(part, otherDots);
-    if (mark !== null) out.push(mark);
+  for (const raw of text.split(/\s/)) {
+    const word = comparedWord(raw);
+    if (word === '') continue;
+    if (!marked || word.includes('//') || word.includes('@') || DOT_BEFORE_LETTER.test(word) || IPV4_LIKE.test(word) || MARK_SCHEMES.test(raw.normalize('NFKC'))) out.push(word);
   }
   return out;
 }
 
-/** Every mark of {@link marksOfWord} in a text, word by word: a split on white space, no pattern over
- *  the whole text, so a text of any length costs time in its length. */
-function marksIn(text: string): string[] {
-  return text.split(/\s/).flatMap(marksOfWord);
-}
-
-/** Liquid output and tags: what a store's server may run when it renders a value. */
-const LIQUID_PAIRS = [['{{', '}}'], ['{%', '%}']] as const;
-const LIQUID_OPENERS = ['{{', '{%'] as const;
-
-/** Every Liquid output or tag of a value, from an opener to the first closer after it, read left
- *  to right. A scan, not a pattern: a pattern read from every opener to the end of a value without
- *  a closer, quadratic in a value of many braces. Here every character is read a bounded number of
- *  times. */
-function liquidTagsOf(value: string): string[] {
-  return liquidTagSpans(value).map(([from, to]) => value.slice(from, to));
-}
-
-/** The spans of {@link liquidTagsOf}, each from its opener to past its closer. */
-function liquidTagSpans(value: string): [number, number][] {
-  // Left to right: the earliest opener of either kind wins and runs to its own closer, so a `{{`
-  // inside a `{% … %}` is part of that tag and opens nothing. Liquid's own reading of a broken
-  // tag (an opener without its closer) may differ; this one reads only well-formed tags alike.
-  const out: [number, number][] = [];
-  const next = LIQUID_PAIRS.map(([open]) => value.indexOf(open));
+/**
+ * The Liquid outputs and tags of a value as Liquid's tokenizer reads them, left to right: the
+ * earlier opener wins, `{%` runs to the first `%}`, `{{` to the first `}` (and a second `}` right
+ * after it). `stray`: the first opener without its closer, which Liquid refuses or reads as text.
+ * Every character is read a bounded number of times.
+ */
+function liquidSpansOf(value: string): { spans: [number, number][]; stray: string | null } {
+  const spans: [number, number][] = [];
+  let output = value.indexOf('{{');
+  let tag = value.indexOf('{%');
+  let brace = -1;
+  let percent = -1;
   let at = 0;
-  // run-group-starter: a synchronous scan over one string; it ends with the string and reports no spend.
+  // run-group-starter: a scan of one string in memory; it starts no run, call or timer, and ends at the string's end.
   for (;;) {
-    for (let k = 0; k < LIQUID_PAIRS.length; k++) {
-      if (next[k]! >= 0 && next[k]! < at) next[k] = value.indexOf(LIQUID_PAIRS[k]![0], at);
+    if (output >= 0 && output < at) output = value.indexOf('{{', at);
+    if (tag >= 0 && tag < at) tag = value.indexOf('{%', at);
+    if (output < 0 && tag < 0) return { spans, stray: null };
+    const isTag = tag >= 0 && (output < 0 || tag < output);
+    const start = isTag ? tag : output;
+    let end: number;
+    if (isTag) {
+      if (percent < start + 2) percent = value.indexOf('%}', start + 2);
+      end = percent < 0 ? -1 : percent + 2;
+    } else {
+      if (brace < start + 2) brace = value.indexOf('}', start + 2);
+      end = brace < 0 ? -1 : value[brace + 1] === '}' ? brace + 2 : brace + 1;
     }
-    let k = -1;
-    for (let m = 0; m < LIQUID_PAIRS.length; m++) {
-      if (next[m]! >= 0 && (k < 0 || next[m]! < next[k]!)) k = m;
-    }
-    if (k < 0) return out;
-    const [open, close] = LIQUID_PAIRS[k]!;
-    const j = value.indexOf(close, next[k]! + open.length);
-    // No closer after this opener: Liquid reads nothing after it as a tag of this kind; one of the
-    // other kind may still open later.
-    if (j < 0) {
-      next[k] = -1;
-      continue;
-    }
-    out.push([next[k]!, j + close.length]);
-    at = j + close.length;
+    if (end < 0) return { spans, stray: isTag ? '{%' : '{{' };
+    spans.push([start, end]);
+    at = end;
   }
+}
+
+/**
+ * The Liquid spans and shortcodes a value runs, in order, each as its stored bytes, with those that
+ * start where nothing runs left out: in an inert stretch of {@link inertMask}, or inside a
+ * WordPress escape (`[[` to the next `]]`, which runs nothing between). Null when Liquid cannot
+ * read the value (an opener without its closer): such a source vouches for no tag at all.
+ */
+function templateSequenceOf(value: string): { liquid: string[]; shortcodes: string[] } | null {
+  const liquid = liquidSpansOf(value);
+  if (liquid.stray !== null) return null;
+  const inert = inertMask(value);
+  // run-group-starter: a scan of one string in memory; it starts no run, call or timer, and ends at the string's end.
+  for (let i = value.indexOf('[['); i >= 0; i = value.indexOf('[[', i)) {
+    const end = value.indexOf(']]', i + 2);
+    const to = end < 0 ? value.length : end + 2;
+    inert.fill(1, i, to);
+    i = to;
+  }
+  return {
+    liquid: liquid.spans.filter(([from]) => inert[from] === 0).map(([from, to]) => value.slice(from, to)),
+    shortcodes: shortcodeTagSpans(value, 'read').filter(([from]) => inert[from] === 0).map(([from, to]) => value.slice(from, to)),
+  };
+}
+
+/** The first place two sequences differ, as `got … where the source has …`, or null. */
+function sequenceDiffers(got: readonly string[], want: readonly string[]): string | null {
+  for (let i = 0; i < Math.max(got.length, want.length); i++) {
+    if (got[i] !== want[i]) return `${got[i] ?? 'none'} where the source has ${want[i] ?? 'none'}`;
+  }
+  return null;
 }
 
 export type TranslatedMarkupRefusal =
@@ -1625,12 +1612,6 @@ function translationShapeOf(tree: HtmlFragment): TranslationShape {
   return { blocks, inline };
 }
 
-function occurrencesIn(text: string, needle: string): number {
-  let n = 0;
-  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) n++;
-  return n;
-}
-
 /** Whether the multiset `xs` holds an item more often than `ys`; the first such item, or null. */
 function firstBeyond(xs: Iterable<string>, ys: Iterable<string>): string | null {
   const left = counts(ys);
@@ -1657,8 +1638,6 @@ function liveTexts(tree: HtmlFragment, kind: 'text' | 'attribute'): string[] {
  *  raw text, escapable raw text, and `template`'s inert content. `plaintext` runs to the end. */
 const INERT_CONTENT = /<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext|template)(?=[\t\n\f\r />])/gi;
 const INERT_CLOSE = /<\/(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|template)(?=[\t\n\f\r />])/gi;
-const LIQUID_INERT_OPEN = /\{%-?\s*(raw|comment)\s*-?%\}/g;
-const LIQUID_INERT_CLOSE = /\{%-?\s*end(raw|comment)\s*-?%\}/g;
 
 /**
  * Where in a value's stored bytes a template tag or a shortcode runs nowhere: a mask, 1 for such a
@@ -1689,76 +1668,43 @@ function inertMask(value: string): Uint8Array {
     i = to - 1;
   }
   // The start of the last closing of each name, and where it ends; one `>` search per name.
-  const lastClose = (close: RegExp, endOf: (start: number, match: string) => number): Map<string, [number, number]> => {
-    const last = new Map<string, [number, string]>();
-    close.lastIndex = 0;
-    for (let m = close.exec(value); m !== null; m = close.exec(value)) last.set(m[1]!.toLowerCase(), [m.index, m[0]]);
-    return new Map([...last].map(([name, [start, match]]) => [name, [start, endOf(start, match)]]));
-  };
-  const stretches = (open: RegExp, closes: Map<string, [number, number]>, contentOnly: boolean, toEnd: (name: string) => boolean): void => {
-    open.lastIndex = 0;
-    for (let m = open.exec(value); m !== null; m = open.exec(value)) {
-      const name = m[1]!.toLowerCase();
-      const last = closes.get(name);
-      const from = contentOnly ? m.index + m[0].length : m.index;
-      const unclosed = toEnd(name) || last === undefined || last[0] < from;
-      const to = unclosed ? value.length : contentOnly ? last[0] : last[1];
-      mask.fill(1, from, to);
-      if (unclosed) break;
-      open.lastIndex = Math.max(to, from);
-    }
-  };
-  stretches(INERT_CONTENT, lastClose(INERT_CLOSE, (start) => {
+  // Past the last closing of each name: one `>` search per name.
+  const lastClose = new Map<string, number>();
+  INERT_CLOSE.lastIndex = 0;
+  for (let m = INERT_CLOSE.exec(value); m !== null; m = INERT_CLOSE.exec(value)) lastClose.set(m[1]!.toLowerCase(), m.index);
+  for (const [name, start] of lastClose) {
     const gt = value.indexOf('>', start);
-    return gt < 0 ? value.length : gt + 1;
-  }), false, (name) => name === 'plaintext');
-  // A Liquid block's own tags run; what stands between them does not.
-  stretches(LIQUID_INERT_OPEN, lastClose(LIQUID_INERT_CLOSE, (start, match) => start + match.length), true, () => false);
+    lastClose.set(name, gt < 0 ? value.length : gt + 1);
+  }
+  INERT_CONTENT.lastIndex = 0;
+  for (let m = INERT_CONTENT.exec(value); m !== null; m = INERT_CONTENT.exec(value)) {
+    const name = m[1]!.toLowerCase();
+    const last = lastClose.get(name);
+    const unclosed = name === 'plaintext' || last === undefined || last <= m.index;
+    const to = unclosed ? value.length : last;
+    mask.fill(1, m.index, to);
+    if (unclosed) break;
+    INERT_CONTENT.lastIndex = to;
+  }
   return mask;
 }
 
-/** The Liquid tags and shortcodes a value runs in its stored bytes, and how often a string stands
- *  where it may run: outside the inert stretches of {@link inertMask} and outside every tag that
- *  starts in one (all of such a tag is inert, the openers it holds included). */
-function templateTagsRun(value: string): { liquid: string[]; shortcodes: string[]; count: (needle: string) => number } {
-  const inert = inertMask(value);
-  const dropped = new Uint8Array(value.length);
-  const kept = (spans: [number, number][]): string[] => {
-    const out: string[] = [];
-    for (const [from, to] of spans) {
-      if (inert[from] === 1) dropped.fill(1, from, to);
-      else out.push(value.slice(from, to));
-    }
-    return out;
-  };
-  const liquid = kept(liquidTagSpans(value));
-  const shortcodes = kept(shortcodeTagSpans(value));
-  const count = (needle: string): number => {
-    let n = 0;
-    for (let i = value.indexOf(needle); i >= 0; i = value.indexOf(needle, i + needle.length)) {
-      if (inert[i] === 0 && dropped[i] === 0) n++;
-    }
-    return n;
-  };
-  return { liquid, shortcodes, count };
-}
+/** A tag opener of HTML, with its name: `<` before a letter, `/`, `!` or `?`. A `<` before anything
+ *  else is text. */
+const TAG_OPENER = /<\/?[A-Za-z][A-Za-z0-9]*|<[!?]/g;
 
-/** A tag opener of HTML: `<` before a letter, `/`, `!` or `?`. A `<` before anything else is text. */
-const TAG_OPENER = /<[A-Za-z/!?]/g;
-
-/** How often a tag opener ({@link TAG_OPENER}) stands in a tree's translated attributes outside a
- *  `template`'s content, per attribute name (`alt`). */
-function translatedAttributeOpeners(tree: HtmlFragment): Map<string, number> {
-  const m = new Map<string, number>();
+/** The tag openers ({@link TAG_OPENER}) in a tree's translated attributes outside a `template`'s
+ *  content, each with its attribute's name (`title <b`, `alt </b`), names in lower case. */
+function translatedAttributeOpeners(tree: HtmlFragment): string[] {
+  const out: string[] = [];
   for (const [c, inTemplate] of descendants(tree, false)) {
     if (inTemplate || !isElement(c)) continue;
     for (const a of c.attrs) {
       if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
-      const n = a.value.match(TAG_OPENER)?.length ?? 0;
-      if (n > 0) m.set(a.name, (m.get(a.name) ?? 0) + n);
+      for (const m of a.value.match(TAG_OPENER) ?? []) out.push(`${a.name} ${m.toLowerCase()}`);
     }
   }
-  return m;
+  return out;
 }
 
 /** Every hidden character of some texts, counted per code point. */
@@ -1783,12 +1729,13 @@ function hiddenIn(texts: readonly string[]): Map<number, number> {
  *   element stays inside the block the source has it in.
  * - Hidden characters, per code point, no more often than in the source, in its text and in its
  *   attribute values apart.
- * - `{{`, `{%`, `[` and every Liquid tag or shortcode, as the bytes written spell them (a character
- *   reference resolves before they are counted), no more often than the source runs them in its
- *   stored bytes ({@link templateTagsRun}): one spelled with references there, or starting in a
- *   comment, an end tag, raw text, a `template` or a Liquid `raw` or `comment` block, runs nothing.
- * - A URL, a `www.`, a host or an address in a translated attribute is one the source names; a tag
- *   opener in a translated attribute no more often than in the source's attributes of that name.
+ * - The Liquid spans and shortcodes the bytes written hold are the source's ({@link
+ *   templateSequenceOf}), byte for byte and in order, read in the source's stored bytes and in its
+ *   tree serialised alike; none written where Liquid reads no closer, and no `[[`. One the source
+ *   spells with references, or starts in a comment, an end tag, raw text, a `template` or a
+ *   WordPress escape, vouches for nothing.
+ * - A word in a translated attribute that may name a link ({@link wordsOf}) is a word of the
+ *   source; a tag opener there is one the source's attributes of that name hold, name for name.
  * - A `template`'s content in the source is inert and holds nothing for the target.
  * Comments fall away and are never written. Every check reads the tree of the bytes returned, so
  * what passes is what the store will hold. It never throws.
@@ -1816,9 +1763,6 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
     const safety = translationSafetyRefusal(tree);
     if (safety !== null) return safety;
-    // What the source runs, in the bytes it is stored as: a tag spelled with character references
-    // or starting where nothing runs it vouches for none the target writes raw.
-    const sourceRuns = templateTagsRun(source);
     const sourceTree = withoutComments(sourceRead);
 
     const t = translationShapeOf(tree);
@@ -1849,39 +1793,46 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
       }
     }
 
-    // Every `[`: a shortcode's opening. In the bytes written a `<!` before a `[` can only stand in
-    // an attribute value (a text escapes its `<`, and no foreign element passes), where it declares
-    // nothing: the shortcode scan reads past it there.
-    if (occurrencesIn(serialized, '[') > sourceRuns.count('[')) return translationRefused('template_syntax', '[');
-    for (const opener of LIQUID_OPENERS) {
-      if (occurrencesIn(serialized, opener) > sourceRuns.count(opener)) return translationRefused('template_syntax', opener);
+    // Template tags: the target's Liquid spans and shortcodes are the source's, byte for byte, in the
+    // same order, none dropped and none added; a translation has no reason to touch one. Keeping
+    // them in order keeps each inside the block it stood in (`{% if %} … {% endif %}`). The source's
+    // are read twice, in its stored bytes and in its tree serialised, and both must agree: a tag
+    // spelled with character references, or carried where the browser drops it (an end tag's
+    // attribute, a repeated attribute), reads differently in the two and vouches for nothing.
+    const targetLiquid = liquidSpansOf(serialized);
+    if (targetLiquid.stray !== null) return translationRefused('template_syntax', targetLiquid.stray);
+    if (serialized.includes('[[')) return translationRefused('template_syntax', '[[');
+    const targetSequence = {
+      liquid: targetLiquid.spans.map(([from, to]) => serialized.slice(from, to)),
+      shortcodes: shortcodeTagSpans(serialized, 'read').map(([from, to]) => serialized.slice(from, to)),
+    };
+    const sourceSequences = [templateSequenceOf(source), templateSequenceOf(serialize(sourceTree))];
+    for (const sourceSequence of sourceSequences) {
+      for (const kind of ['liquid', 'shortcodes'] as const) {
+        const differs = sequenceDiffers(targetSequence[kind], sourceSequence?.[kind] ?? []);
+        if (differs !== null) return translationRefused('template_syntax', differs);
+      }
     }
-    const liquid = firstBeyond(liquidTagsOf(serialized), sourceRuns.liquid);
-    if (liquid !== null) return translationRefused('template_syntax', liquid);
-    const shortcode = firstBeyond(shortcodeTagsOf(serialized, 'read'), sourceRuns.shortcodes);
-    if (shortcode !== null) return translationRefused('template_syntax', shortcode);
 
-    // A mark is held when the source names the same one, word for word: a host that merely begins
-    // the source's (`shop.example.co` in `shop.example.com`) is another.
-    const sourceMarks = new Set([...liveTexts(sourceTree, 'text'), ...liveTexts(sourceTree, 'attribute')].flatMap(marksIn));
+    // A word in a translated attribute that may name a link (a dot before a letter, `//`, `@`, a
+    // scheme) is a word of the source, the same after its compatibility form.
+    const sourceWords = new Set([...liveTexts(sourceTree, 'text'), ...liveTexts(sourceTree, 'attribute')].flatMap((text) => wordsOf(text, false)));
     for (const [c] of descendants(tree, false)) {
       if (!isElement(c)) continue;
       for (const a of c.attrs) {
         if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
-        for (const mark of marksIn(a.value)) {
-          if (!sourceMarks.has(mark)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${mark}`);
+        for (const word of wordsOf(a.value, true)) {
+          if (!sourceWords.has(word)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${word}`);
         }
       }
     }
 
     // Serialising leaves a `<` raw in an attribute value, where a page that copies the value into
     // its markup (a theme's tooltip, a lightbox caption) reads a tag it opens. A translated attribute
-    // holds no more tag openers than the source's attributes of that name; a `<` before a space or
-    // a digit opens none.
-    const sourceOpeners = translatedAttributeOpeners(sourceTree);
-    for (const [name, n] of translatedAttributeOpeners(tree)) {
-      if (n > (sourceOpeners.get(name) ?? 0)) return translationRefused('attribute_text_mark', `${name}: <`);
-    }
+    // holds no tag opener the source's attributes of that name do not hold, name for name; a `<`
+    // before a space or a digit opens none.
+    const opener = firstBeyond(translatedAttributeOpeners(tree), translatedAttributeOpeners(sourceTree));
+    if (opener !== null) return translationRefused('attribute_text_mark', `${opener}`);
     return { ok: true, serialized };
   } catch {
     return translationRefused('not_canonical', 'The translation could not be read as HTML.');
