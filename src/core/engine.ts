@@ -2223,7 +2223,8 @@ export class Engine {
 
     // A keyword list from a store's catalog, behind `keyword_cards_enabled` (default off) and
     // registered conditionally for the same byte-identical-when-OFF reason as the calendar. The
-    // cards live in engine.db, so the tool also needs engine.db. Off, no chat can call it.
+    // cards live in engine.db, so the tool also needs engine.db. Read here at boot only, like the
+    // calendar: a change to the switch takes effect at the next start.
     const keywordCards = this.userConfig.keyword_cards_enabled === true ? this.getKeywordCardStore() : null;
     if (keywordCards !== null) {
       this._toolContext.keywordCards = keywordCards;
