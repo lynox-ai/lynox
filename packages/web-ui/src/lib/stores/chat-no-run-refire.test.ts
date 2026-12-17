@@ -186,7 +186,7 @@ describe('chat store — no client-side run re-fire', () => {
 		if (abortStart < 0) throw new Error('anchor lost: abortRun');
 		const abortEnd = SRC.indexOf('\nexport ', abortStart + 40);
 		const abortBody = SRC.slice(abortStart, abortEnd < 0 ? SRC.length : abortEnd);
-		const stamp = abortBody.indexOf('_userStopEpoch = streamEpoch;');
+		const stamp = abortBody.indexOf('_userStoppedEpochs.add(streamEpoch);');
 		expect(stamp).toBeGreaterThan(-1);
 		// The real fetch (not the word "abort" in a comment above it).
 		const abortFetch = abortBody.indexOf('sessions/${sessionId}/abort');
@@ -197,7 +197,7 @@ describe('chat store — no client-side run re-fire', () => {
 		// returns false for a stop before it looks at anything else. Asserted on
 		// the ARGUMENT, so deleting the input from the call site fails here even
 		// though the rule itself stays green in its own unit tests.
-		expect(executeRunBody()).toContain('userStopped: _userStopEpoch === epoch');
+		expect(executeRunBody()).toContain('userStopped: stoppedByUserStamp(epoch)');
 	});
 
 	it('queue entries originate only from a user send or the reconnect retry', () => {

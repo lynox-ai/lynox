@@ -28,14 +28,14 @@ let store: Store;
 let urls: string[];
 
 /** Every request goes to `route` first; a session request opens t1. */
-function serve(route: (url: string, n: number) => Response | Promise<Response> | undefined): void {
+function serve(route: (url: string, n: number, signal?: AbortSignal) => Response | Promise<Response> | undefined): void {
 	const seen: Record<string, number> = {};
-	vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
 		const url = String(input);
 		urls.push(url);
 		const key = url.replace(/^.*\/api/, '');
 		seen[key] = (seen[key] ?? 0) + 1;
-		const r = await route(url, seen[key]!);
+		const r = await route(url, seen[key]!, init?.signal ?? undefined);
 		if (r) return r;
 		if (url.endsWith('/sessions')) return json({ sessionId: 't1' });
 		if (url.endsWith('/runs/active')) return json({ runs: [] });
@@ -48,6 +48,14 @@ const runPosts = (): string[] => urls.filter((u) => u.endsWith('/run'));
 const ownMsg = () => store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
 const heldForReview = (): Response => json({ error: 'held', code: 'review_pending', runId: 'run-7' }, 409);
 const reviewCard = (): Response => json({ hasChanges: true, runId: 'run-7', files: [{ file: 'notes.md', status: 'modified', diff: '+a' }] });
+
+/** A request that is never answered and fails as a browser's does when its signal is aborted. */
+function cutByAbort(signal: AbortSignal | undefined): Promise<Response> {
+	return new Promise<Response>((_, reject) => {
+		signal?.addEventListener('abort', () => { reject(new DOMException('The operation was aborted.', 'AbortError')); }, { once: true });
+	});
+}
+const busy = (): Response => json({ error: 'A run is already in progress for this session' }, 409);
 
 /** A promise held open until the test lets it go. */
 function held<T>(): { promise: Promise<T>; release: (v: T) => void } {
@@ -239,11 +247,9 @@ describe('a turn stopped before its stream is not sent again', () => {
 		await settle();
 	});
 
-	it('stopped while a busy poll asks again, then held for the review: not put back to wait, ends stopped', async () => {
-		const poll = held<Response>();
-		serve((url, n) => {
-			if (url.endsWith('/run')) return n === 1 ? json({ error: 'A run is already in progress for this session' }, 409) : poll.promise;
-			if (url.endsWith('/changeset')) return reviewCard();
+	it('stopped while a busy poll asks again: the poll ends there, nothing more is sent, ends stopped', async () => {
+		serve((url, n, signal) => {
+			if (url.endsWith('/run')) return n === 1 ? busy() : cutByAbort(signal);
 			return undefined;
 		});
 		void store.sendMessage('go');
@@ -252,10 +258,65 @@ describe('a turn stopped before its stream is not sent again', () => {
 		await settle();
 		expect(runPosts(), 'the poll asks again').toHaveLength(2);
 		await store.abortRun();
-		poll.release(heldForReview());
+		await settle();
+		await wait(3_300); // a second poll, were the loop still running
 		await settle();
 		expectEndedStopped(2);
-		expect(urls.some((u) => u.endsWith('/changeset')), 'the review card is not fetched for it').toBe(false);
+	});
+
+	it('stopped, then another turn sent and stopped, then the first is answered busy: no poll sends it again', async () => {
+		const first = held<Response>();
+		serve((url, n) => (url.endsWith('/run') ? (n === 1 ? first.promise : n === 2 ? new Promise<Response>(() => {}) : busy()) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		await settle();
+		void store.sendMessage('next');
+		await settle();
+		await store.abortRun();
+		await settle();
+		first.release(busy());
+		await settle();
+		await wait(3_300); // past one busy-poll interval: a poll would have asked again
+		await settle();
+		expect(runPosts(), 'the first turn is not sent again').toHaveLength(2);
+		expect(ownMsg()?.stoppedByUser, 'the first turn is marked stopped').toBe(true);
+	});
+
+	it('stopped, then another turn sent and stopped, then the first is answered as still running: no wait sends it again', async () => {
+		const first = held<Response>();
+		serve((url, n) => (url.endsWith('/run') ? (n === 1 ? first.promise : n === 2 ? new Promise<Response>(() => {}) : json({ error: 'running', code: 'turn_in_progress', retryAfterMs: 50 }, 409)) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		await settle();
+		void store.sendMessage('next');
+		await settle();
+		await store.abortRun();
+		await settle();
+		first.release(json({ error: 'running', code: 'turn_in_progress', retryAfterMs: 50 }, 409));
+		await settle();
+		await wait(300);
+		await settle();
+		expect(runPosts(), 'the first turn is not sent again').toHaveLength(2);
+		expect(ownMsg()?.stoppedByUser, 'the first turn is marked stopped').toBe(true);
+	});
+
+	it('a turn stopped before its rate limit came leaves the retry notice of a newer turn alone', async () => {
+		const first = held<Response>();
+		serve((url, n) => (url.endsWith('/run') ? (n === 1 ? first.promise : json({ error: 'slow down' }, 429, { 'Retry-After': '30' })) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		await settle();
+		void store.sendMessage('next');
+		await settle();
+		expect(store.getRetryStatus(), 'the newer turn waits to send again').not.toBeNull();
+		first.release(json({ error: 'slow down' }, 429, { 'Retry-After': '0' }));
+		await settle();
+		await wait(50);
+		expect(store.getRetryStatus(), 'still the newer turn\'s notice').not.toBeNull();
+		expect(ownMsg()?.stoppedByUser, 'the first turn ended stopped').toBe(true);
 	});
 
 	it('stopped after a lost session was opened again, then rate-limited: not sent a third time, ends refused', async () => {

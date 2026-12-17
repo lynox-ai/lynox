@@ -775,7 +775,7 @@ let _queuePollController: AbortController | null = null;
 /** Held for the duration of the reconnect probe so a burst of `online` events
  *  cannot start two probes — and therefore two billed refires — for one turn. */
 let _offlineProbeInFlight = false;
-// streamEpoch of the run the user DELIBERATELY stopped (abortRun). Set
+// The streamEpochs of the runs the user DELIBERATELY stopped (abortRun). Set
 // SYNCHRONOUSLY, before the /abort round-trip: the server ends an aborted
 // run's stream cleanly WITHOUT a done/error terminal (RunAbortedError →
 // res.end(), http-api.ts), so if the stopped run's read loop unblocks
@@ -785,10 +785,9 @@ let _offlineProbeInFlight = false;
 // duplicate-run bug this store's guard tests pin). Per-run comparison: a
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
-let _userStopEpoch = -1;
 /** Every stream the user stopped, not only the last: a turn still waiting to be sent again keeps
  *  its stop when the user then sends and stops another. One number per stop, never pruned, so no
- *  waiting turn loses its stop. */
+ *  waiting turn loses its stop. Read only through `stoppedByUserStamp`. */
 const _userStoppedEpochs = new Set<number>();
 /** Whether the user stopped this turn: a stop stamps the stream it saw, and the turn claimed
  *  that stream. Read at every end of a turn, so a stop is kept whichever way the turn ends. */
@@ -799,7 +798,7 @@ function stoppedByUserStamp(epoch: number): boolean {
  *  claimed: a stop of that turn ends the wait at once. */
 const _retryWaits = new Map<number, () => void>();
 /** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
- *  of the waiting turn (`_userStopEpoch`), marks the waiting message `stoppedByUser`: the same
+ *  of the waiting turn (`stoppedByUserStamp`), marks the waiting message `stoppedByUser`: the same
  *  controller is also cut by a review, or by a new send that finds a question open, which marks
  *  nothing. A thread switch leaves the loop without cutting it. A set, not the
  *  last one: a second stop before the loop has read the first must not unmark it. */
@@ -2387,9 +2386,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 
 	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
-		retryStatus = { attempt: 1, maxAttempts: 1 };
+		// A turn stopped before this answer shows no retry notice and clears none: the screen may be
+		// a newer turn's by now.
+		const notice = !stoppedByUserStamp(epoch);
+		if (notice) retryStatus = { attempt: 1, maxAttempts: 1 };
 		await retryWait(retryAfterWaitMs(res.headers.get('Retry-After')));
-		retryStatus = null;
+		if (notice) retryStatus = null;
 		retried = true;
 		res = await sendRun();
 	}
@@ -2402,9 +2404,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// the wait the server names.
 	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
 	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
-		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
+		// As after a rate limit: a turn stopped before this answer shows no notice and clears none.
+		const notice = !stoppedByUserStamp(epoch);
+		if (notice) retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
 		await retryWait(2000);
-		retryStatus = null;
+		if (notice) retryStatus = null;
 		retried = true;
 		res = await sendRun();
 	}
@@ -2498,7 +2502,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			// A stop given while no wait was open (before this answer came, or between two waits) is
 			// this turn's too: no further wait, nothing sent again.
-			if (_userStopEpoch === epoch) {
+			if (stoppedByUserStamp(epoch)) {
 				failKeyedTurn(null, answer.code === 'turn_in_progress', true);
 				return true;
 			}
@@ -2511,8 +2515,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					const timer = setTimeout(resolve, turnKeyWaitMs(answer.retryAfterMs));
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
-				if (controller.signal.aborted || sessionId !== sid || _userStopEpoch === epoch) {
-					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || _userStopEpoch === epoch);
+				if (controller.signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) {
+					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch));
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2523,7 +2527,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
-				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || _userStopEpoch === epoch); return true; }
+				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch)); return true; }
 				throw err;
 			} finally {
 				if (!shared && _queuePollController === controller) _queuePollController = null;
@@ -2681,14 +2685,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				// messages[] reactive store has been reassigned to the other thread
 				// by then, so we must not mutate userMsgIdx after this point.
 				// A stop given before this poll opened (before the first busy answer) is this turn's too.
-				if (signal.aborted || sessionId !== sid || _userStopEpoch === epoch) { bailedOut = true; break; }
+				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				retryStatus = { attempt, maxAttempts: MAX_POLLS, reason: 'busy' };
 				// Interruptible sleep — abort resolves immediately so stop feels instant.
 				await new Promise<void>((resolve) => {
 					const t = setTimeout(resolve, POLL_MS);
 					signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
 				});
-				if (signal.aborted || sessionId !== sid || _userStopEpoch === epoch) { bailedOut = true; break; }
+				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				try {
 					res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
 						method: 'POST',
@@ -2735,7 +2739,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				if (own) {
 					own.queued = false;
 					own.failed = true;
-					if (_userStoppedPolls.has(pollController) || _userStopEpoch === epoch) own.stoppedByUser = true;
+					if (_userStoppedPolls.has(pollController) || stoppedByUserStamp(epoch)) own.stoppedByUser = true;
 				}
 				const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 				if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
@@ -2929,7 +2933,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		sawDone: sawTerminal,
 		sawErrorEvent,
 		isStreaming,
-		userStopped: _userStopEpoch === epoch,
+		userStopped: stoppedByUserStamp(epoch),
 	})) {
 		if (sessionId === sid) {
 			const reattachOutcome = await reattachToActiveRun(sid, assistantIdx);
@@ -4422,10 +4426,9 @@ export async function abortRun(): Promise<boolean> {
 	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;
-	// Stamp the stop BEFORE the round-trip — see _userStopEpoch. The server
+	// Stamp the stop BEFORE the round-trip — see _userStoppedEpochs. The server
 	// may end the stream (terminal-less) before this fetch resolves, and the
 	// run's own cleanup then reads this flag.
-	_userStopEpoch = streamEpoch;
 	_userStoppedEpochs.add(streamEpoch);
 	_retryWaits.get(streamEpoch)?.();
 	try {
