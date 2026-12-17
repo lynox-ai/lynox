@@ -1,8 +1,9 @@
 /**
  * What a reader other than the owner reads of a bulk run, on every route that answers with one: an
- * allowlist, never a denylist, so a field added to the run's status or to the run page's answer
- * reaches such a reader only once it is named here. A field named in `BULK_RUN_MANDATE_NEUTRAL`
- * reads its neutral value; one named in neither is left out.
+ * allowlist of top-level fields, never a denylist, so a top-level field added to the run's status or
+ * to the run page's answer reaches such a reader only once it is named here. A field named in
+ * `BULK_RUN_MANDATE_NEUTRAL` reads its neutral value; one named in neither is left out. A named
+ * field that holds an object passes whole: what it holds is not projected here.
  */
 
 /** Fields such a reader reads as the owner does. */
@@ -16,16 +17,17 @@ export const BULK_RUN_MANDATE_SEES: ReadonlySet<string> = new Set([
   'unread', 'writeForm', 'writeMethod',
   // What the run page adds to it.
   'consentFields', 'hiddenAddsTargets', 'hiddenUncheckedTargets', 'judgeModel', 'judgeOutliers', 'judgeOwnKey',
-  'judgeSeen', 'judgeServedBy', 'judgesHtml', 'listFilters', 'listFirstPage', 'listForm', 'listNote',
-  'listStartChecksum', 'listTitlesNotFound', 'plannedFromShopChat', 'probe', 'probeBlock', 'probeOwn', 'resumesAt',
+  'judgeServedBy', 'judgesHtml', 'listFilters', 'listFirstPage', 'listForm', 'listNote',
+  'listTitlesNotFound', 'plannedFromShopChat', 'probe', 'probeBlock', 'probeOwn', 'resumesAt',
   'retentionBlocked', 'undoOpen', 'undoUntil', 'undoable', 'undoableParts', 'undoneBy', 'unsourced',
   'valuesFromShopData',
 ]);
 
 /**
  * Fields for the owner's acts and the owner's reading alone, with what any other reader reads in
- * their place: the checksum an approval presents, the judge's rule, the connection's owner, and the
- * confirmation of an unmeasured write form, which names a halt whose cause is the owner's alone.
+ * their place: the checksum an approval or a list's start presents, the judge's rule, the owner's own
+ * reading of the verdicts, the connection's owner, and the confirmation of an unmeasured write form,
+ * which names a halt whose cause is the owner's alone.
  */
 export const BULK_RUN_MANDATE_NEUTRAL: Readonly<Record<string, null | false>> = {
   checksum: null,
@@ -33,6 +35,8 @@ export const BULK_RUN_MANDATE_NEUTRAL: Readonly<Record<string, null | false>> = 
   judgeRule: null,
   judgeRuleHash: null,
   judgeSample: null,
+  judgeSeen: null,
+  listStartChecksum: null,
   ruleFromArtifact: null,
   wooProductsOnly: false,
   writeFormAsks: false,

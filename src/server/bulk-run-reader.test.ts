@@ -23,6 +23,10 @@ describe('a bulk run as a reader other than the owner reads it', () => {
     expect(bulkRunForReader(owners, false)).toEqual({ writeFormAsks: false, writeFormNote: null, writeFormConfirmation: null, checksum: null, judgeRule: null, judgeRuleHash: null, judgeSample: null, ruleFromArtifact: null, connectedBy: null, wooProductsOnly: false });
   });
 
+  it('gives any other reader neither the checksum a list\'s start presents nor the owner\'s reading of the verdicts', () => {
+    expect(bulkRunForReader({ listStartChecksum: 'l', judgeSeen: { shown: 3, confirmed: true } }, false)).toEqual({ listStartChecksum: null, judgeSeen: null });
+  });
+
   it('names no field both ways', () => {
     for (const field of Object.keys(BULK_RUN_MANDATE_NEUTRAL)) expect(BULK_RUN_MANDATE_SEES.has(field), field).toBe(false);
   });

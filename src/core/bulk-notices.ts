@@ -646,8 +646,8 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
 
 /**
  * Halt causes for the owner's surfaces alone: the run page and the owner's push. Every text a model
- * or a mandate reads names such a halt only in a fixed sentence (`bulkHaltForModel`), never its
- * cause: the write form lynox counts as unchecked, or a target table removed and created again or
+ * or a mandate reads names such a halt only in a fixed sentence, never its cause (`bulkHaltForModel`
+ * for a model and a mandate's history and push, `BULK_HALT_OWNER_ONLY_SHOWN` on the run routes): the write form lynox counts as unchecked, or a target table removed and created again or
  * holding data a store chat read, which a chat that does not see the table must not learn. Built
  * when asked, like `ownerContinues`, for the same import cycle.
  */
