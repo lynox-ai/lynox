@@ -211,7 +211,7 @@ describe('noteHeldByContainment', () => {
     expect(slot.heldWithoutQuestion).toBeUndefined();
   });
 
-  it('is a no-op outside a call', () => {
+  it('does not throw outside a call', () => {
     expect(() => noteHeldByContainment(first, { asked: false })).not.toThrow();
   });
 });
