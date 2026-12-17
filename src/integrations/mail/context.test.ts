@@ -1516,7 +1516,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     } finally { await c.close(); }
   });
 
-  it('slow sync: none starts for an attached mailbox whose lookup fails (it is not out of step)', async () => {
+  it('an attached mailbox whose lookup fails is in step: no retry and no slow sync', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     addresses['tok-a'] = 'a@example.com';
     let lookups = 0;
@@ -1527,12 +1527,11 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       expect(googleProviders(c)).toEqual(['gmail-a-example.com']);
       delete addresses['tok-a'];
       await c.syncGoogle();
-      await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000);
-      await vi.waitFor(() => { expect(lookups, 'attach, the failed sync and three retries').toBe(5); });
+      expect(retryTimer(c), 'in step: no timer').toBeNull();
+      await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      expect(lookups, 'the attach and the failed sync, nothing after').toBe(2);
       expect(googleProviders(c), 'the attached mailbox stays').toEqual(['gmail-a-example.com']);
       expect(c.googleOutOfStep()).toBe(false);
-      await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
-      expect(lookups, 'no slow sync').toBe(5);
     } finally { await c.close(); }
   });
 
@@ -1541,7 +1540,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
     let lookups = 0;
     onProfile = () => { lookups++; };
-    const c = ctxOver(() => fakeGoogle('tok-a'), { googleTokenHeld: () => false });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
     try {
       await c.syncGoogle();
       await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000);
@@ -1584,6 +1583,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       expect(lastError?.message).toBe(GOOGLE_MAILBOX_UNCHECKED_MESSAGE);
       expect(lastError?.code).toBe('unknown');
       expect(Object.keys(lastError ?? {}).sort()).toEqual(['at', 'code', 'message']);
+      expect(GOOGLE_MAILBOX_UNCHECKED_MESSAGE).toBe('lynox could not check the Google mailbox at startup. It tries again every 15 minutes.');
       expect(GOOGLE_MAILBOX_UNCHECKED_MESSAGE).not.toMatch(/@|example|unavailable|500/);
       addresses['tok-a'] = 'a@example.com';
       await vi.advanceTimersByTimeAsync(5_000);
@@ -1662,7 +1662,12 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     try {
       await c.syncGoogle();
       expect(googleProviders(c)).toEqual([]);
+      expect(retryTimer(c), 'a retry waits').not.toBeNull();
+      // No held token: the erasure revoked it first, so no credential is connected any more.
+      google.authed = false;
       await c.removeAccount('gmail-a-example.com');
+      expect(retryTimer(c), 'the retry is gone').toBeNull();
+      google.authed = true;
       expect(stateDb.googleMailboxMark(), 'no token held, no mark').toBe('kept');
       addresses['tok-a'] = 'a@example.com';
       await vi.advanceTimersByTimeAsync(200_000);
@@ -1671,7 +1676,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     } finally { await c.close(); }
   });
 
-  it('a newer sync cancels a waiting retry and starts the count again', async () => {
+  it('a newer sync while a retry waits sets no second timer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let lookups = 0;
     onProfile = () => { lookups++; };
@@ -1682,6 +1687,255 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       expect(lookups).toBe(2);
       await vi.advanceTimersByTimeAsync(5_000);
       await vi.waitFor(() => { expect(lookups).toBe(3); });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(lookups, 'one timer: the second sync queued no sync of its own at 5 s').toBe(3);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => { expect(lookups).toBe(4); });
+    } finally { await c.close(); }
+  });
+
+  // ── Liveness: one reconcile after every chain step is the only thing that queues the next sync ──
+
+  /** The reconcile's timer, read off the context: null when none is set. */
+  const retryTimer = (c: MailContext): unknown => (c as unknown as { _googleRetryTimer: unknown })._googleRetryTimer;
+  const reconcile = (c: MailContext): void => { (c as unknown as { _reconcileGoogleLiveness(): void })._reconcileGoogleLiveness(); };
+
+  it('liveness, init without a Google row: a failed lookup queues a sync that inserts the row and attaches it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.init();
+      expect(googleRows(), 'no row yet').toEqual([]);
+      expect(googleProviders(c)).toEqual([]);
+      expect(lookups).toBe(1);
+      expect(retryTimer(c), 'a sync is queued').not.toBeNull();
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups, 'the boot lookup and one retry').toBe(2);
+      expect(googleRows().map(r => r.id)).toEqual(['gmail-a-example.com']);
+      expect(retryTimer(c), 'in step: the timer is cleared').toBeNull();
+    } finally { await c.close(); }
+  });
+
+  it('liveness, init with a Google row: a failed lookup queues a sync that attaches the row', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.init();
+      expect(googleProviders(c)).toEqual([]);
+      expect(retryTimer(c)).not.toBeNull();
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(2);
+    } finally { await c.close(); }
+  });
+
+  it('liveness, init while the removal mark reads unknown: a sync is queued and attaches once the mark reads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    addresses['tok-a'] = 'a@example.com';
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const restore = unreadableMark();
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      try {
+        await c.init();
+        expect(googleProviders(c)).toEqual([]);
+        expect(lookups, 'no lookup on an unreadable mark').toBe(0);
+        expect(retryTimer(c)).not.toBeNull();
+      } finally { restore(); }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(1);
+    } finally { await c.close(); }
+  });
+
+  it('liveness, sync step 1: a mark that reads unknown queues a sync that attaches once it reads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    addresses['tok-a'] = 'a@example.com';
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      const restore = unreadableMark();
+      try {
+        await c.syncGoogle();
+        expect(googleProviders(c)).toEqual([]);
+        expect(lookups).toBe(0);
+        expect(retryTimer(c)).not.toBeNull();
+      } finally { restore(); }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(1);
+    } finally { await c.close(); }
+  });
+
+  it('liveness, sync step 2: a failed profile lookup queues a sync that attaches once the profile resolves', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual([]);
+      expect(retryTimer(c)).not.toBeNull();
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(2);
+    } finally { await c.close(); }
+  });
+
+  it('liveness, sync step 3: a mark that turns unreadable during the lookup queues a sync that attaches once it reads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    addresses['tok-a'] = 'a@example.com';
+    let lookups = 0;
+    let restore: (() => void) | undefined;
+    onProfile = () => { lookups++; if (lookups === 1) restore = unreadableMark(); };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      try {
+        await c.syncGoogle();
+        expect(googleProviders(c)).toEqual([]);
+        expect(googleRows(), 'step 3 ends the sync before the row').toEqual([]);
+        expect(retryTimer(c)).not.toBeNull();
+      } finally { restore?.(); }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(2);
+    } finally { await c.close(); }
+  });
+
+  it('liveness, the door refuses: a mark that turns unreadable while attaching queues a sync that attaches once it reads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    addresses['tok-a'] = 'a@example.com';
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    const attach = c.watcher.attach.bind(c.watcher);
+    let restore: (() => void) | undefined;
+    const spy = vi.spyOn(c.watcher, 'attach').mockImplementation(async (provider, options) => {
+      const stop = await attach(provider, options);
+      if (restore === undefined) restore = unreadableMark();
+      return stop;
+    });
+    try {
+      try {
+        await c.syncGoogle();
+        expect(googleProviders(c), 'the door took the provider back').toEqual([]);
+        expect(retryTimer(c)).not.toBeNull();
+      } finally { restore?.(); }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(2);
+    } finally { spy.mockRestore(); await c.close(); }
+  });
+
+  it('liveness: a retry that fails again queues the next one after the next wait, which attaches', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(lookups).toBe(2); });
+      expect(googleProviders(c)).toEqual([]);
+      expect(retryTimer(c), 'the next wait is set').not.toBeNull();
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(lookups, 'not before the 30 s wait').toBe(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(lookups).toBe(3);
+    } finally { await c.close(); }
+  });
+
+  it('liveness: two reconciles in a row leave one pending timer; a reconcile in step clears it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      const first = retryTimer(c);
+      expect(first).not.toBeNull();
+      const pending = vi.getTimerCount();
+      reconcile(c);
+      reconcile(c);
+      expect(vi.getTimerCount(), 'no second timer').toBe(pending);
+      expect(retryTimer(c), 'the same timer').toBe(first);
+      // A token change brings it in step before the timer fires: the reconcile after that sync clears it.
+      addresses['tok-a'] = 'a@example.com';
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual(['gmail-a-example.com']);
+      expect(retryTimer(c)).toBeNull();
+    } finally { await c.close(); }
+  });
+
+  it('liveness: a step that throws still leaves a timer, and the sync it queues attaches', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    addresses['tok-a'] = 'a@example.com';
+    const spy = vi.spyOn(stateDb, 'googleMailboxMark').mockImplementationOnce(() => { throw new Error('boom'); });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      expect(spy, 'the step threw at its first read').toHaveBeenCalled();
+      expect(googleProviders(c)).toEqual([]);
+      expect(retryTimer(c), 'the reconcile ran after the throw').not.toBeNull();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+    } finally { spy.mockRestore(); await c.close(); }
+  });
+
+  it('liveness: a detach, the removal of the Google row and close() each leave no pending timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const detached = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await detached.syncGoogle();
+      expect(retryTimer(detached)).not.toBeNull();
+      const pending = vi.getTimerCount();
+      detached.detachGoogle();
+      expect(vi.getTimerCount(), 'detach').toBe(pending - 1);
+      expect(retryTimer(detached)).toBeNull();
+    } finally { await detached.close(); }
+
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    const removed = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await removed.syncGoogle();
+      expect(retryTimer(removed)).not.toBeNull();
+      const pending = vi.getTimerCount();
+      await removed.removeAccount('gmail-a-example.com');
+      expect(vi.getTimerCount(), 'removal of the Google row').toBe(pending - 1);
+      expect(retryTimer(removed)).toBeNull();
+    } finally { await removed.close(); }
+
+    stateDb.setGoogleMailboxRemoved(false);
+    const closed = ctxOver(() => fakeGoogle('tok-a'));
+    await closed.syncGoogle();
+    expect(retryTimer(closed)).not.toBeNull();
+    const pending = vi.getTimerCount();
+    await closed.close();
+    expect(vi.getTimerCount(), 'close').toBe(pending - 1);
+    expect(retryTimer(closed)).toBeNull();
+  });
+
+  it('a detach clears the unchecked state: the row does not show an earlier failure once detached', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      expect(c.listAccounts().find(a => a.id === 'gmail-a-example.com')?.lastError?.message).toBe(GOOGLE_MAILBOX_UNCHECKED_MESSAGE);
+      c.detachGoogle();
+      expect(c.googleOutOfStep(), 'still out of step').toBe(true);
+      expect(c.listAccounts().find(a => a.id === 'gmail-a-example.com')?.lastError).toBeUndefined();
     } finally { await c.close(); }
   });
 

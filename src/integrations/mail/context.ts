@@ -51,14 +51,14 @@ import { inArrivalOrder, parentMessageIds } from './thread-key.js';
 const MAX_REPLY_SENDERS = 5;
 
 /**
- * The waits before each retry of a Google mailbox sync whose profile lookup failed. Three tries,
- * then a slow sync every `GOOGLE_SLOW_SYNC_INTERVAL_MS` while the mailbox stays out of step.
+ * The waits before each sync the liveness reconcile queues while the Google mailbox is out of step
+ * with the credential. Three tries, then a slow sync every `GOOGLE_SLOW_SYNC_INTERVAL_MS`.
  */
 export const GOOGLE_SYNC_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000];
 
 /**
- * The wait between two slow syncs of a Google mailbox whose profile lookup kept failing after the
- * bounded retries. They run only while the mailbox is out of step with the credential.
+ * The wait between two slow syncs of a Google mailbox once the bounded retries are spent. They run
+ * only while the mailbox is out of step with the credential.
  */
 export const GOOGLE_SLOW_SYNC_INTERVAL_MS = 15 * 60_000;
 
@@ -66,7 +66,7 @@ export const GOOGLE_SLOW_SYNC_INTERVAL_MS = 15 * 60_000;
  * What the Google row reports while its mailbox is out of step after a failed profile lookup. One
  * fixed sentence: never the provider's error text, never an address.
  */
-export const GOOGLE_MAILBOX_UNCHECKED_MESSAGE = 'The Google mailbox could not be checked; it is retried every 15 minutes.';
+export const GOOGLE_MAILBOX_UNCHECKED_MESSAGE = 'lynox could not check the Google mailbox at startup. It tries again every 15 minutes.';
 
 /** The Google credential mail reads, resolved per use; an instance is taken as a fixed resolver. */
 export type MailGoogleAuthSource = GoogleAuth | (() => GoogleAuth | null) | null;
@@ -434,16 +434,22 @@ export class MailContext {
 
   /**
    * Moved by every detach of the Google mailbox (`detachGoogle`, the removal of its row). A sync
-   * that began under an older value attaches nothing, and a retry scheduled under one does not run.
+   * that began under an older value attaches nothing.
    */
   private _googleGeneration = 0;
-  /** The one chain every Google mailbox sync, `init()` and the removal of the Google row run on. */
+  /**
+   * The one chain every Google mailbox sync, `init()` and the removal of the Google row run on.
+   * Only `_runGoogleStep` touches it.
+   */
   private _googleChain: Promise<void> = Promise.resolve();
   /** Syncs queued or running on the chain; the erasure waits for them (`googleSyncRunning`). */
   private _googleSyncsPending = 0;
-  /** The pending retry of a sync whose profile lookup failed, with the generation it belongs to. */
-  private _googleRetry: { timer: ReturnType<typeof setTimeout>; generation: number } | null = null;
-  /** Retries spent since the last sync a token change asked for. */
+  /**
+   * The timer that queues the next sync while the Google mailbox is out of step. Set only by
+   * `_reconcileGoogleLiveness`; cleared by `_cancelGoogleRetry`.
+   */
+  private _googleRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Timers the reconcile set since the mailbox was last in step; picks the next wait. */
   private _googleRetriesUsed = 0;
   /**
    * Since when the Google profile lookup has failed (the last lookup failed); null once one
@@ -571,9 +577,7 @@ export class MailContext {
     this.initialized = true;
     // On the Google chain, so a sync that a token change queues meanwhile does not attach the
     // same mailbox beside it.
-    const run = this._googleChain.then(() => this._detached(() => this._initOnChain()));
-    this._googleChain = run.catch(() => { /* init reports nothing; the next step runs anyway */ });
-    await run;
+    await this._runGoogleStep(() => this._initOnChain());
   }
 
   private async _initOnChain(): Promise<void> {
@@ -586,15 +590,15 @@ export class MailContext {
     const resolved = await this._migrateOAuthGmailRow();
 
     const accounts = this.stateDb.listAccounts();
-    let googleUnresolved = false;
     for (const account of accounts) {
       // A sync that ran before init may already have attached the Google row.
       if (this.registry.get(account.id)) continue;
       try {
         if (account.authType === 'oauth_google') {
           if (!this._googleMailboxBuildable()) continue;
-          if (resolved === 'lookup_failed') { googleUnresolved = true; continue; }
-          if (resolved === null) continue;
+          // The profile lookup failed, so whose mailbox the row is cannot be told: nothing is
+          // attached. The mailbox is out of step, so the reconcile after this step queues a sync.
+          if (resolved === 'lookup_failed' || resolved === null) continue;
           await this._attachGoogleMailbox(account, { generation, resolvedAddress: resolved.address, insertedRowId: resolved.insertedRowId, claimDefault: resolved.claimDefault });
           continue;
         }
@@ -606,9 +610,6 @@ export class MailContext {
         // Non-fatal: one bad account should not block the rest
       }
     }
-    // The profile lookup failed, so whose mailbox the row is cannot be told: nothing is attached
-    // until a sync resolves it, off the chain after the first of the bounded waits.
-    if (googleUnresolved) this._scheduleGoogleRetry(generation);
 
     if (this._skippedGoogleMailboxes > 0) {
       // One line for the whole init, not one per account and not one per poll.
@@ -905,6 +906,9 @@ export class MailContext {
   detachGoogle(): void {
     this._googleGeneration++;
     this._cancelGoogleRetry();
+    // A failure of the account detached here is not one of the next: its row would otherwise show
+    // the time of an earlier failure until the new lookup answers.
+    this._googleUncheckedSince = null;
     this._removeGoogleProviders();
   }
 
@@ -923,27 +927,80 @@ export class MailContext {
   /**
    * Bring the Google mailbox in step with the credential: attach it when the credential is
    * connected with a Gmail read scope, under the row of the connected account's address; detach
-   * it otherwise. Queued on one chain per context, so two syncs never run at once. A new call
-   * cancels a pending retry and starts the retry count again.
+   * it otherwise. Queued on one chain per context, so two syncs never run at once. Whether another
+   * sync follows is decided by the reconcile after the step (`_reconcileGoogleLiveness`), not here.
    */
   syncGoogle(): Promise<void> {
-    this._cancelGoogleRetry();
-    this._googleRetriesUsed = 0;
-    return this._queueGoogleSync();
+    return this._queueGoogleSync(null);
   }
 
-  private _queueGoogleSync(): Promise<void> {
+  /** Queue a sync on the chain; `queuedBy` is the reconcile's timer when that fired it. */
+  private _queueGoogleSync(queuedBy: ReturnType<typeof setTimeout> | null): Promise<void> {
     this._googleSyncsPending++;
-    // A sync can be queued from inside a call (a mail tool's address mismatch). What it attaches
-    // (the provider, the watcher's timers) outlives that call, so the chain step runs detached.
-    // run-group-starter: the step runs under this._detached (boot snapshot, outside every run scope), so nothing it starts carries a run's group.
-    const step = this._googleChain.then(() => this._detached(() => this._syncGoogleOnChain()));
-    // run-group-starter: only counts the pending syncs down once the step ended.
-    const run = step
-      .catch(() => { /* a failed sync leaves the mailbox detached; the next event retries */ })
+    // run-group-starter: only counts the pending syncs down once the step ended; the step itself runs under this._detached.
+    return this._runGoogleStep(() => this._syncGoogleOnChain(), queuedBy)
+      .catch(() => { /* a failed sync leaves the mailbox detached; the reconcile queues the next */ })
       .finally(() => { this._googleSyncsPending--; });
-    this._googleChain = run;
+  }
+
+  /**
+   * The one place a step of the Google chain runs: `init()`, every sync (also one the reconcile's
+   * timer queued) and the removal of the Google row. Each step runs after the one before, under
+   * `this._detached` — a step can be queued from inside a call (a mail tool's address mismatch),
+   * and what it attaches (the provider, the watcher's timers) outlives that call. After every step,
+   * also one that threw, the liveness reconcile decides whether a sync follows. `queuedBy` is the
+   * reconcile's timer when it queued this step: that timer has fired, so it is released here, and
+   * the reconcile after the step can set the next one.
+   */
+  private _runGoogleStep<T>(step: () => Promise<T>, queuedBy: ReturnType<typeof setTimeout> | null = null): Promise<T> {
+    // run-group-starter: the step runs under this._detached (boot snapshot, outside every run scope), so nothing it starts carries a run's group.
+    const run = this._googleChain.then(() => this._detached(async () => {
+      if (queuedBy !== null && this._googleRetryTimer === queuedBy) this._cancelGoogleRetry();
+      try {
+        return await step();
+      } finally {
+        this._reconcileGoogleLiveness();
+      }
+    }));
+    // run-group-starter: the next step waits for this one, whatever its outcome.
+    this._googleChain = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /**
+   * The one rule that keeps the Google mailbox alive, run after every chain step. Out of step with
+   * the credential (`googleOutOfStep`) and no timer set: set one that queues a sync after the next
+   * of the bounded waits, then every `GOOGLE_SLOW_SYNC_INTERVAL_MS`. In step: clear the timer, the
+   * count of waits and the unchecked state. Called twice in a row, it leaves one timer. The timer
+   * only queues a step; it runs under `this._detached`, is unref'd, and is cancelled by a detach,
+   * the removal of the Google row and `close()`. An erasure does not cancel it: it needs the Google
+   * token gone first, so a sync it queues during or after one stops at step 1.
+   */
+  private _reconcileGoogleLiveness(): void {
+    if (this._closed) {
+      this._cancelGoogleRetry();
+      return;
+    }
+    let outOfStep: boolean;
+    try {
+      outOfStep = this.googleOutOfStep();
+    } catch {
+      // Whether it is in step cannot be told: try again rather than leave it as it is.
+      outOfStep = true;
+    }
+    if (!outOfStep) {
+      this._cancelGoogleRetry();
+      this._googleRetriesUsed = 0;
+      this._googleUncheckedSince = null;
+      return;
+    }
+    if (this._googleRetryTimer !== null) return;
+    const wait = GOOGLE_SYNC_RETRY_DELAYS_MS[this._googleRetriesUsed] ?? GOOGLE_SLOW_SYNC_INTERVAL_MS;
+    if (this._googleRetriesUsed < GOOGLE_SYNC_RETRY_DELAYS_MS.length) this._googleRetriesUsed++;
+    // run-group-starter: queues one sync of one mailbox, run under this._detached; cancelled by close() and unref'd, holds nothing open.
+    const timer = setTimeout(() => this._detached(() => { void this._queueGoogleSync(timer); }), wait);
+    timer.unref?.();
+    this._googleRetryTimer = timer;
   }
 
   private async _syncGoogleOnChain(): Promise<void> {
@@ -957,26 +1014,19 @@ export class MailContext {
       this._removeGoogleProviders();
       return;
     }
-    // A mark that cannot be read: stay as is (a live mailbox is not detached), and try again.
-    if (mark === 'unknown') {
-      this._scheduleGoogleRetry(generation);
-      return;
-    }
-    // 2. The connected account's address. On failure stay as is, and try again off the chain.
+    // A mark that cannot be read: stay as is (a live mailbox is not detached). A detached one is
+    // out of step, so the reconcile after this step queues the next sync.
+    if (mark === 'unknown') return;
+    // 2. The connected account's address. On failure stay as is.
     const email = await this._fetchGoogleProfileEmail(google);
     if (email === null) {
       this._googleLookupFailed();
-      this._scheduleGoogleRetry(generation);
       return;
     }
     this._googleUncheckedSince = null;
     // 3. Anything that changed meanwhile ends this sync: a detach, the removal of the row, the
-    //    loss of the connection or its scope.
-    if (!this._googleSyncStillCurrent(generation)) {
-      // A mark that became unreadable meanwhile: try again, as at step 1.
-      if (this.stateDb.googleMailboxMark() === 'unknown') this._scheduleGoogleRetry(generation);
-      return;
-    }
+    //    loss of the connection or its scope, a mark that became unreadable.
+    if (!this._googleSyncStillCurrent(generation)) return;
     const attached = this._googleProviderIds();
     const current = this.stateDb.listAccounts().find(a => a.authType === 'oauth_google');
     if (current !== undefined && current.address.toLowerCase() === email.toLowerCase() && attached.length === 1 && attached[0] === current.id) {
@@ -1067,45 +1117,11 @@ export class MailContext {
     this._googleUncheckedSince ??= new Date().toISOString();
   }
 
-  /**
-   * Whether a slow sync is still wanted once the bounded retries are spent: only while the mailbox
-   * is out of step with the credential. Asked when one is scheduled and again when it fires.
-   */
-  private _slowGoogleSyncWanted(): boolean {
-    return this.googleOutOfStep();
-  }
-
-  /**
-   * Retry a sync whose profile lookup failed, off the chain, after the next of the bounded waits;
-   * once those are spent, a slow sync every `GOOGLE_SLOW_SYNC_INTERVAL_MS` while the mailbox is out
-   * of step. Each attempt is a sync on the chain, so it attaches only through the door. Cancelled
-   * by a newer sync, a detach, the removal of the Google row and `close()`; a slow one also ends
-   * by itself once the mailbox is in step. An erasure does not cancel it: it needs the Google
-   * token gone first, so a retry that fires during or after one stops at step 1.
-   */
-  private _scheduleGoogleRetry(generation: number): void {
-    if (this._closed || generation !== this._googleGeneration) return;
-    const bounded = GOOGLE_SYNC_RETRY_DELAYS_MS[this._googleRetriesUsed];
-    const slow = bounded === undefined;
-    if (slow && !this._slowGoogleSyncWanted()) return;
-    if (!slow) this._googleRetriesUsed++;
-    this._cancelGoogleRetry();
-    // run-group-starter: a retry or slow sync of one mailbox, run under this._detached; cancelled by close() and unref'd, holds nothing open.
-    const timer = setTimeout(() => this._detached(() => {
-      if (this._googleRetry?.timer !== timer) return;
-      this._googleRetry = null;
-      if (generation !== this._googleGeneration || this._closed) return;
-      if (slow && !this._slowGoogleSyncWanted()) return;
-      void this._queueGoogleSync();
-    }), slow ? GOOGLE_SLOW_SYNC_INTERVAL_MS : bounded);
-    timer.unref?.();
-    this._googleRetry = { timer, generation };
-  }
-
+  /** Clear the reconcile's timer, whether it is pending or has fired. */
   private _cancelGoogleRetry(): void {
-    if (this._googleRetry === null) return;
-    clearTimeout(this._googleRetry.timer);
-    this._googleRetry = null;
+    if (this._googleRetryTimer === null) return;
+    clearTimeout(this._googleRetryTimer);
+    this._googleRetryTimer = null;
   }
 
   /**
@@ -1180,14 +1196,13 @@ export class MailContext {
     const row = this.stateDb.getAccount(accountId);
     if (row?.authType === 'oauth_google') {
       // Synchronously, before the turn on the chain comes: no pending retry or running sync may
-      // attach this mailbox again. The owner's removal sticks while a token is held; without one
-      // (the erasure revokes first) there is nothing that could bring it back.
+      // attach this mailbox again. The owner's removal sticks while a token is held, so the
+      // reconcile after the step finds the mailbox in step; without one (the erasure revokes
+      // first) there is no connected credential, and it is in step as well.
       this._googleGeneration++;
       this._cancelGoogleRetry();
       if (this.googleTokenHeld()) this.stateDb.setGoogleMailboxRemoved(true);
-      const run = this._googleChain.then(() => this._removeAccountNow(accountId));
-      this._googleChain = run.then(() => undefined, () => undefined);
-      return run;
+      return this._runGoogleStep(() => this._removeAccountNow(accountId));
     }
     return this._removeAccountNow(accountId);
   }

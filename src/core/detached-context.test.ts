@@ -17,12 +17,22 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-/** The names `AsyncLocalStorage` is imported under from `node:async_hooks`, aliases included. */
+/**
+ * The names `AsyncLocalStorage` goes by in `source`: its own, an alias in an `import { … as X }`
+ * from `async_hooks`, and an alias in a destructured `require(…)` or `import(…)` of it
+ * (`const { AsyncLocalStorage: X } = require('node:async_hooks')`).
+ */
 function storageClassNames(source: string): string[] {
   const names = new Set(['AsyncLocalStorage']);
   for (const m of source.matchAll(/import\s*(?:type\s+)?\{([^}]*)\}\s*from\s*['"](?:node:)?async_hooks['"]/g)) {
     for (const part of m[1]!.split(',')) {
       const alias = /^\s*AsyncLocalStorage\s+as\s+([\w$]+)\s*$/.exec(part);
+      if (alias) names.add(alias[1]!);
+    }
+  }
+  for (const m of source.matchAll(/\{([^}]*)\}\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*['"](?:node:)?async_hooks['"]\s*\)/g)) {
+    for (const part of m[1]!.split(',')) {
+      const alias = /^\s*AsyncLocalStorage\s*:\s*([\w$]+)\s*(?:=[^,]*)?$/.exec(part);
       if (alias) names.add(alias[1]!);
     }
   }
@@ -43,61 +53,102 @@ function codeOnly(source: string): string {
 }
 
 /**
- * How many storages `source` builds beyond the run scopes it registers: every `new` of
- * `AsyncLocalStorage` (also behind a namespace, `new hooks.AsyncLocalStorage`, or an import alias),
- * in any form (const, let, var, typed, class field, argument), counted against the distinct
- * arguments of `registerRunScope(...)` calls in code. Constructions are counted over the whole
- * source, comments included, so a commented-out one fails rather than hides; registrations only
- * in code, so one in a comment does not count.
+ * The storages `source` builds that it does not register as run scopes. What it checks:
+ * - every `new` of `AsyncLocalStorage` under a name `storageClassNames` finds, also behind a
+ *   namespace (`new hooks.AsyncLocalStorage`), read over the whole source, comments included, so a
+ *   commented-out one fails rather than hides;
+ * - a construction bound to a name on its own line (`const`/`let`/`var`, typed or not, a class
+ *   field, `this.x =`) needs `registerRunScope(<that name>)` or `registerRunScope(this.<that name>)`
+ *   in code (a registration in a comment does not count);
+ * - a construction bound to no name (an argument, a return value) counts against the registrations
+ *   in code that no named construction matched;
+ * - a `class X extends AsyncLocalStorage` is always reported: its instances are built under a name
+ *   this scan does not follow.
+ * It does not follow a storage across files, nor a class name re-bound by plain assignment.
  */
-function unregisteredStorages(source: string): number {
+function unregisteredStorages(source: string): string[] {
   const classes = storageClassNames(source).join('|');
-  const built = [...source.matchAll(new RegExp(`\\bnew\\s+(?:[\\w$]+\\s*\\.\\s*)*(?:${classes})\\b`, 'g'))].length;
+  const code = codeOnly(source);
   const registered = new Set(
-    [...codeOnly(source).matchAll(/(?<!function\s+)\bregisterRunScope\(\s*([^)]*?)\s*\)/g)].map((m) => m[1]!.replace(/\s+/g, '')),
+    [...code.matchAll(/(?<!function\s+)\bregisterRunScope\(\s*([^)]*?)\s*\)/g)].map((m) => m[1]!.replace(/\s+/g, '')),
   );
-  return Math.max(0, built - registered.size);
+  const missing: string[] = [];
+  let anonymous = 0;
+  const matched = new Set<string>();
+  for (const m of source.matchAll(new RegExp(`\\bnew\\s+(?:[\\w$]+\\s*\\.\\s*)*(?:${classes})\\b`, 'g'))) {
+    const lineStart = source.lastIndexOf('\n', m.index) + 1;
+    const before = source.slice(lineStart, m.index);
+    const bound = /(?:\b(?:const|let|var)\s+|\bthis\.|^\s*(?:(?:export|private|public|protected|readonly|static|declare|override)\s+)*#?)([\w$]+)\s*(?::[^=]*)?=\s*$/.exec(before);
+    if (bound === null) { anonymous++; continue; }
+    const name = bound[1]!;
+    const forms = [name, `this.${name}`];
+    const hit = forms.find((f) => registered.has(f));
+    if (hit === undefined) missing.push(name);
+    else matched.add(hit);
+  }
+  const spare = [...registered].filter((r) => !matched.has(r)).length;
+  for (let i = spare; i < anonymous; i++) missing.push('<anonymous>');
+  for (const m of source.matchAll(new RegExp(`\\bclass\\s+([\\w$]+)\\s+extends\\s+(?:[\\w$]+\\s*\\.\\s*)*(?:${classes})\\b`, 'g'))) {
+    missing.push(`class ${m[1]!}`);
+  }
+  return missing;
 }
 
 describe('detached-context', () => {
   it('every AsyncLocalStorage in src is registered as a run scope', () => {
     const files = sourceFiles(SRC);
-    const missing = files.flatMap((f) => {
-      const n = unregisteredStorages(readFileSync(f, 'utf-8'));
-      return n > 0 ? [`${f}: ${n}`] : [];
-    });
+    const missing = files.flatMap((f) => unregisteredStorages(readFileSync(f, 'utf-8')).map((name) => `${f}: ${name}`));
     expect(missing).toEqual([]);
     // The scan reads what it should: the storages in src are found as constructions.
     const built = files.reduce((sum, f) => sum + [...readFileSync(f, 'utf-8').matchAll(/\bnew\s+AsyncLocalStorage\b/g)].length, 0);
     expect(built).toBeGreaterThan(0);
   });
 
-  it('positive control: an unregistered storage is found', () => {
+  it('positive control: an unregistered storage is found by its name', () => {
     expect(unregisteredStorages('const a = new AsyncLocalStorage<string>();\nconst b = new AsyncLocalStorage<string>();\nregisterRunScope(b);'))
-      .toBe(1);
+      .toEqual(['a']);
   });
 
-  it('positive control: typed, var, class-field and argument forms are found', () => {
-    expect(unregisteredStorages('const s: AsyncLocalStorage<string> = new AsyncLocalStorage<string>();')).toBe(1);
-    expect(unregisteredStorages('var v = new AsyncLocalStorage();')).toBe(1);
-    expect(unregisteredStorages('class C {\n  private readonly store = new AsyncLocalStorage<number>();\n}')).toBe(1);
-    expect(unregisteredStorages('use(new AsyncLocalStorage());')).toBe(1);
+  it('positive control: a registration of another name does not cover a storage (an imported store, a typo)', () => {
+    expect(unregisteredStorages('const a = new AsyncLocalStorage();\nregisterRunScope(importedStore);')).toEqual(['a']);
+    expect(unregisteredStorages('const store = new AsyncLocalStorage();\nregisterRunScope(stor);')).toEqual(['store']);
+  });
+
+  it('positive control: typed, var, export, class-field, this. and argument forms are found', () => {
+    expect(unregisteredStorages('const s: AsyncLocalStorage<string> = new AsyncLocalStorage<string>();')).toEqual(['s']);
+    expect(unregisteredStorages('var v = new AsyncLocalStorage();')).toEqual(['v']);
+    expect(unregisteredStorages('export const e = new AsyncLocalStorage();')).toEqual(['e']);
+    expect(unregisteredStorages('class C {\n  private readonly store = new AsyncLocalStorage<number>();\n}')).toEqual(['store']);
+    expect(unregisteredStorages('class C {\n  constructor() { this.store = new AsyncLocalStorage(); }\n}')).toEqual(['store']);
+    expect(unregisteredStorages('use(new AsyncLocalStorage());')).toEqual(['<anonymous>']);
     // Registered, the same forms pass.
-    expect(unregisteredStorages('const s: AsyncLocalStorage<string> = new AsyncLocalStorage<string>();\nregisterRunScope(s);')).toBe(0);
+    expect(unregisteredStorages('const s: AsyncLocalStorage<string> = new AsyncLocalStorage<string>();\nregisterRunScope(s);')).toEqual([]);
+    expect(unregisteredStorages('class C {\n  private readonly store = new AsyncLocalStorage<number>();\n  constructor() { registerRunScope(this.store); }\n}')).toEqual([]);
+    expect(unregisteredStorages('registerRunScope(new AsyncLocalStorage());')).toEqual([]);
   });
 
-  it('positive control: an import alias and a namespace import are found', () => {
-    expect(unregisteredStorages("import { AsyncLocalStorage as Als } from 'node:async_hooks';\nconst a = new Als<string>();")).toBe(1);
-    expect(unregisteredStorages("import { type Foo, AsyncLocalStorage as Als } from 'async_hooks';\nconst a = new Als();\nregisterRunScope(a);")).toBe(0);
-    expect(unregisteredStorages("import * as hooks from 'node:async_hooks';\nconst a = new hooks.AsyncLocalStorage<string>();")).toBe(1);
+  it('positive control: an import alias, a namespace import and destructured require/import() aliases are found', () => {
+    expect(unregisteredStorages("import { AsyncLocalStorage as Als } from 'node:async_hooks';\nconst a = new Als<string>();")).toEqual(['a']);
+    expect(unregisteredStorages("import { type Foo, AsyncLocalStorage as Als } from 'async_hooks';\nconst a = new Als();\nregisterRunScope(a);")).toEqual([]);
+    expect(unregisteredStorages("import * as hooks from 'node:async_hooks';\nconst a = new hooks.AsyncLocalStorage<string>();")).toEqual(['a']);
+    expect(unregisteredStorages("const { AsyncLocalStorage: Als } = require('node:async_hooks');\nconst a = new Als();")).toEqual(['a']);
+    expect(unregisteredStorages("const { executionAsyncId, AsyncLocalStorage: Als } = await import('async_hooks');\nconst a = new Als();")).toEqual(['a']);
+    expect(unregisteredStorages("const { AsyncLocalStorage: Als } = require('node:async_hooks');\nconst a = new Als();\nregisterRunScope(a);")).toEqual([]);
   });
 
-  it('positive control: a registration in a comment does not count, and one storage registered twice counts once', () => {
-    expect(unregisteredStorages('const a = new AsyncLocalStorage();\n// registerRunScope(a);')).toBe(1);
-    expect(unregisteredStorages('const a = new AsyncLocalStorage();\n/* registerRunScope(a); */')).toBe(1);
-    expect(unregisteredStorages('const a = new AsyncLocalStorage();\n/**\n * registerRunScope(a);\n */')).toBe(1);
-    expect(unregisteredStorages('const a = new AsyncLocalStorage();\nconst b = new AsyncLocalStorage();\nregisterRunScope(a);\nregisterRunScope(a);')).toBe(1);
-    expect(unregisteredStorages('const a = new AsyncLocalStorage(); // registerRunScope(a)')).toBe(1);
+  it('positive control: a class extending AsyncLocalStorage is reported, also under an alias', () => {
+    expect(unregisteredStorages('class Scoped extends AsyncLocalStorage<string> {}')).toEqual(['class Scoped']);
+    expect(unregisteredStorages("import { AsyncLocalStorage as Als } from 'node:async_hooks';\nexport class Mine extends Als<number> {}")).toEqual(['class Mine']);
+    expect(unregisteredStorages("import * as hooks from 'node:async_hooks';\nclass Ns extends hooks.AsyncLocalStorage {}")).toEqual(['class Ns']);
+  });
+
+  it('positive control: a registration in a comment does not count, and one storage registered twice covers one', () => {
+    expect(unregisteredStorages('const a = new AsyncLocalStorage();\n// registerRunScope(a);')).toEqual(['a']);
+    expect(unregisteredStorages('const a = new AsyncLocalStorage();\n/* registerRunScope(a); */')).toEqual(['a']);
+    expect(unregisteredStorages('const a = new AsyncLocalStorage();\n/**\n * registerRunScope(a);\n */')).toEqual(['a']);
+    expect(unregisteredStorages('const a = new AsyncLocalStorage();\nconst b = new AsyncLocalStorage();\nregisterRunScope(a);\nregisterRunScope(a);')).toEqual(['b']);
+    expect(unregisteredStorages('const a = new AsyncLocalStorage(); // registerRunScope(a)')).toEqual(['a']);
+    expect(unregisteredStorages('// const a = new AsyncLocalStorage();')).toEqual(['a']);
   });
 
   it('runOutsideEveryRunScope leaves every registered scope, and the runner leaves a scope it was built in', () => {
