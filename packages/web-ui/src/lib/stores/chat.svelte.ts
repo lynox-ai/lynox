@@ -1831,7 +1831,8 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		persistChat();
 		return;
 	}
-	// Stopped: no error to tell, and the queue waits for the user, as after any stop.
+	// Stopped: no error to tell, and the queue waits for the user, as after the other stops before
+	// a stream (the busy poll, a keyed wait).
 	if (stopped && !threadDeleted) {
 		persistChat();
 		return;

@@ -274,6 +274,71 @@ describe('a run request that finds its session gone (404)', () => {
 		expect(own?.stoppedByUser, 'saved as stopped in its thread').toBe(true);
 	});
 
+	it('when the user stops and the turn then ends by a throw: a message queued behind it waits, it is not sent', async () => {
+		const reopened = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
+			if (url.endsWith('/sessions') && n === 2) return reopened.promise.then(() => { throw new TypeError('Failed to fetch'); });
+			if (url.endsWith('/abort')) return json({ ok: true });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		void store.sendMessage('next');
+		await settle();
+		expect(store.getMessages().find((m) => m.content === 'next')?.queued, 'queued behind the turn').toBe(true);
+		await store.abortRun();
+		reopened.release(json({}));
+		await settle();
+		await new Promise((r) => setTimeout(r, 300));
+		await settle();
+		expect(runPosts(), 'the queued message is not sent').toHaveLength(1);
+		expect(store.getMessages().find((m) => m.content === 'next')?.queued, 'still waiting').toBe(true);
+	});
+
+	it('when the user stops while the first send is out and that send then fails: the turn ends stopped, with no error', async () => {
+		const answer = held<Response>();
+		serve((url) => {
+			if (url.endsWith('/run')) return answer.promise.then(() => { throw new TypeError('Failed to fetch'); });
+			if (url.endsWith('/abort')) return json({ ok: true });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		answer.release(json({}));
+		await settle();
+		const msg = store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
+		expect(msg?.stoppedByUser, 'marked as stopped').toBe(true);
+		expect(store.getChatError(), 'a stop is not told as an error').toBeNull();
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('a later turn that fails is not taken for the stopped one: it gets its error and no stop mark', async () => {
+		let failNext = false;
+		const answer = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) {
+				if (n === 1) return answer.promise.then(() => { throw new TypeError('Failed to fetch'); });
+				if (failNext) throw new TypeError('Failed to fetch');
+			}
+			if (url.endsWith('/abort')) return json({ ok: true });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		answer.release(json({}));
+		await settle();
+		failNext = true;
+		void store.sendMessage('later');
+		await settle();
+		const later = store.getMessages().find((m) => m.role === 'user' && m.content === 'later');
+		expect(later?.failed, 'failed').toBe(true);
+		expect(later?.stoppedByUser, 'not marked as stopped').toBeFalsy();
+		expect(store.getChatError(), 'its error is told').toBe(t('chat.error_connection'));
+	});
+
 	it('when the login ran out while another thread was opened: that thread\'s messages are left as they are, and the login is asked for', async () => {
 		vi.stubGlobal('window', { addEventListener: () => {}, location: { pathname: '/app', search: '', href: '/app' } });
 		const reopened = held<Response>();
