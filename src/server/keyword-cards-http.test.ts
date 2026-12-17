@@ -274,7 +274,7 @@ describe('the keyword card routes (real engine)', () => {
       }
     });
 
-    it('count as not set when the stored value is off the lists, and the rest of the config still loads', async () => {
+    it('count as not set when the stored value is off the lists, the rest still loads, the value saves back unchanged and a change off the lists is refused', async () => {
       writeFileSync(join(dir, 'config.json'), JSON.stringify({ display_name: 'Probe', keyword_settings: { location_code: 2208, language_code: 'pt' } }));
       reloadConfig();
       await engine().reloadUserConfig();
@@ -288,10 +288,18 @@ describe('the keyword card routes (real engine)', () => {
       const again = await put({ display_name: 'Probe 2', keyword_settings: { location_code: 2208, language_code: 'pt' } });
       expect(again.status, await again.text()).toBe(200);
       expect(engine().getUserConfig().display_name).toBe('Probe 2');
+      expect(engine().getUserConfig().keyword_settings).toEqual({ location_code: 2208, language_code: 'pt' });
       expect(engine().getKeywordCardSettings()).toBeNull();
-      // Changed to another value off the lists, it is refused.
+      // The same value with its keys in the other order is still unchanged.
+      const reordered = await put({ display_name: 'Probe 3', keyword_settings: { language_code: 'pt', location_code: 2208 } });
+      expect(reordered.status, await reordered.text()).toBe(200);
+      expect(engine().getUserConfig().display_name).toBe('Probe 3');
+      // Changed to another value off the lists, or given a third key, it is refused and the stored value stays.
       const changed = await put({ keyword_settings: { location_code: 2208, language_code: 'it' } });
       expect(changed.status).toBe(400);
+      const extra = await put({ keyword_settings: { location_code: 2208, language_code: 'pt', x: 1 } });
+      expect(extra.status).toBe(400);
+      expect(engine().getUserConfig().keyword_settings).toEqual({ location_code: 2208, language_code: 'pt' });
     });
 
     it('are not written by a mandate', async () => {

@@ -9957,8 +9957,15 @@ export class LynoxHTTPApi {
       // value because the schema takes only their shape (so the loader never fails on a dropped code).
       // Only a CHANGE is checked, like the caps below: a stored value a later version no longer lists
       // (the engine reads it as not set) must not block saving it back with everything else.
-      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(bodyObj['keyword_settings'])
-        && JSON.stringify(bodyObj['keyword_settings']) !== JSON.stringify(readUserConfig().keyword_settings)) {
+      // Unchanged = exactly the two fields, each equal to the stored one, in any key order.
+      const sentKeywords = bodyObj['keyword_settings'];
+      const storedKeywords = readUserConfig().keyword_settings;
+      const keywordsUnchanged = storedKeywords !== undefined
+        && typeof sentKeywords === 'object' && sentKeywords !== null && !Array.isArray(sentKeywords)
+        && Object.keys(sentKeywords).length === 2
+        && (sentKeywords as Record<string, unknown>)['location_code'] === storedKeywords.location_code
+        && (sentKeywords as Record<string, unknown>)['language_code'] === storedKeywords.language_code;
+      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(sentKeywords) && !keywordsUnchanged) {
         errorResponse(res, 400, 'Invalid config: keyword_settings must name a supported country and language.');
         return;
       }
