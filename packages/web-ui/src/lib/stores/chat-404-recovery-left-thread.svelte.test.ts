@@ -1,0 +1,158 @@
+// Runs in the browser-compile project (vitest.config.ts): Svelte state behaves as in the browser.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// A turn whose run request finds its session gone (404) opens the session again for its own
+// thread and sends once more. That happens only while the turn's thread is still the open one: a
+// new chat or another thread opened in the meantime keeps its own session, gets nothing of the
+// old thread's run, and the turn ends as one that did not run.
+
+type Store = typeof import('./chat.svelte.js');
+
+vi.mock('./toast.svelte.js', () => ({ addToast: () => 1 }));
+
+const json = (body: unknown, status = 200): Response =>
+	new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const settle = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+function sseStream(): { body: ReadableStream<Uint8Array>; close: () => void } {
+	let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+	const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+	return { body, close: () => ctrl.close() };
+}
+
+let store: Store;
+/** Each request, with the thread a session request names (undefined for a new chat). */
+let calls: Array<{ url: string; threadId?: string }>;
+
+/** Every request goes to `route` first; a session request opens the thread it names, else t1. */
+function serve(route: (url: string, n: number) => Response | Promise<Response> | undefined): void {
+	const seen: Record<string, number> = {};
+	vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+		const url = String(input);
+		const asked = url.endsWith('/sessions') && typeof init?.body === 'string'
+			? (JSON.parse(init.body) as { threadId?: string }).threadId
+			: undefined;
+		calls.push({ url, ...(asked !== undefined ? { threadId: asked } : {}) });
+		const key = url.replace(/^.*\/api/, '');
+		seen[key] = (seen[key] ?? 0) + 1;
+		const r = await route(url, seen[key]!);
+		if (r) return r;
+		if (url.endsWith('/sessions')) return json({ sessionId: asked ?? 't1' });
+		if (url.endsWith('/runs/active')) return json({ runs: [] });
+		return json({ messages: [], activeRun: null });
+	}));
+}
+
+const runPosts = (): string[] => calls.filter((c) => c.url.endsWith('/run')).map((c) => c.url);
+const resumes = (): Array<string | undefined> => calls.filter((c) => c.url.endsWith('/sessions')).map((c) => c.threadId);
+
+/** A promise held open until the test lets it go. */
+function held<T>(): { promise: Promise<T>; release: (v: T) => void } {
+	let release!: (v: T) => void;
+	const promise = new Promise<T>((r) => { release = r; });
+	return { promise, release };
+}
+
+beforeEach(async () => {
+	const data = new Map<string, string>();
+	vi.stubGlobal('localStorage', {
+		getItem: (k: string) => data.get(k) ?? null,
+		setItem: (k: string, v: string) => { data.set(k, v); },
+		removeItem: (k: string) => { data.delete(k); },
+	});
+	vi.stubGlobal('navigator', { onLine: true });
+	vi.stubGlobal('window', { addEventListener: () => {} });
+	vi.resetModules();
+	store = await import('./chat.svelte.js');
+	calls = [];
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('a run request that finds its session gone (404)', () => {
+	it('control: in its own thread, the session is opened again for that thread and the run sent once more', async () => {
+		const s = sseStream();
+		serve((url, n) => (url.endsWith('/run') ? (n === 1 ? json({ error: 'no session' }, 404) : new Response(s.body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		expect(resumes()).toEqual([undefined, 't1']);
+		expect(runPosts()).toEqual([expect.stringMatching(/\/sessions\/t1\/run$/), expect.stringMatching(/\/sessions\/t1\/run$/)]);
+		expect(store.getSessionId()).toBe('t1');
+		s.close();
+		await settle();
+	});
+
+	it('answered after a new chat was opened: no session is opened for the old thread, the new chat keeps none', async () => {
+		const answer = held<Response>();
+		serve((url) => (url.endsWith('/run') ? answer.promise : undefined));
+		void store.sendMessage('go');
+		await settle();
+		store.newChat();
+		answer.release(json({ error: 'no session' }, 404));
+		await settle();
+		expect(store.getSessionId(), 'the new chat is not bound to the old thread').toBeNull();
+		expect(resumes(), 'no session request for the old thread').toEqual([undefined]);
+		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+		expect(store.getMessages(), 'the new chat shows nothing of the old turn').toEqual([]);
+		expect(store.getIsStreaming()).toBe(false);
+		// Back in its thread, the message is failed: the server answered, so it did not run.
+		await store.resumeThread('t1');
+		await settle();
+		const msg = store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
+		expect(msg?.failed).toBe(true);
+		expect(msg?.sendUnconfirmed).toBeFalsy();
+	});
+
+	it('when a new chat is opened while the session is being opened again: the new chat keeps none, nothing is sent', async () => {
+		const reopened = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
+			if (url.endsWith('/sessions') && n === 2) return reopened.promise;
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		expect(resumes()).toEqual([undefined, 't1']);
+		store.newChat();
+		reopened.release(json({ sessionId: 't1' }));
+		await settle();
+		expect(store.getSessionId(), 'the new chat is not bound to the old thread').toBeNull();
+		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+		expect(store.getMessages()).toEqual([]);
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('when another thread is opened while the session is being opened again: that thread keeps its session', async () => {
+		const reopened = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
+			if (url.endsWith('/sessions') && n === 2) return reopened.promise;
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		reopened.release(json({ sessionId: 't1' }));
+		await settle();
+		expect(store.getSessionId()).toBe('t2');
+		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+	});
+
+	it('when its own thread is opened again meanwhile: that opening is a new list, and nothing is sent into it', async () => {
+		const reopened = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
+			if (url.endsWith('/sessions') && n === 2) return reopened.promise;
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t1');
+		await settle();
+		reopened.release(json({ sessionId: 't1' }));
+		await settle();
+		expect(store.getSessionId()).toBe('t1');
+		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+		expect(store.getIsStreaming()).toBe(false);
+	});
+});

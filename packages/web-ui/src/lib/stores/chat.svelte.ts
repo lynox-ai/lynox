@@ -1005,6 +1005,22 @@ if (typeof window !== 'undefined') {
  */
 export async function ensureSession(resumeThreadId?: string | null): Promise<string> {
 	if (sessionId) return sessionId;
+	return takeSession(await requestSession(resumeThreadId));
+}
+
+/** A session the server opened, before the chat takes it as its own. */
+interface OpenedSession { readonly sessionId: string; readonly model?: string; readonly contextWindow?: number }
+
+/** Make an opened session the one this chat sends to. */
+function takeSession(opened: OpenedSession): string {
+	sessionId = opened.sessionId;
+	if (opened.model) { sessionModel = opened.model; sessionTier = opened.model; }
+	if (opened.contextWindow) contextWindow = opened.contextWindow;
+	return opened.sessionId;
+}
+
+/** Ask the server for a session (see {@link ensureSession}); writes nothing of the chat's state. */
+async function requestSession(resumeThreadId?: string | null): Promise<OpenedSession> {
 	// Fire the hosting-tier probe alongside session creation — by the time
 	// any LLM error surfaces, the tier is known and error copy branches
 	// correctly.
@@ -1033,10 +1049,11 @@ export async function ensureSession(resumeThreadId?: string | null): Promise<str
 	if (!res.ok) throw new SessionStartRefusedError(res.status);
 	const data = (await res.json()) as { sessionId?: unknown; model?: string; contextWindow?: number };
 	if (typeof data.sessionId !== 'string' || data.sessionId === '') throw new SessionStartRefusedError(res.status);
-	sessionId = data.sessionId;
-	if (data.model) { sessionModel = data.model; sessionTier = data.model; }
-	if (data.contextWindow) contextWindow = data.contextWindow;
-	return sessionId;
+	return {
+		sessionId: data.sessionId,
+		...(data.model ? { model: data.model } : {}),
+		...(data.contextWindow ? { contextWindow: data.contextWindow } : {}),
+	};
 }
 
 class SessionExpiredError extends Error {
@@ -2290,11 +2307,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// history despite the UI showing all prior messages (2026-05-18 staging
 	// QA: F-404-Recovery from our own prod instance). Distinct from 401 which is a
 	// cookie-level auth failure handled below.
+	// The session is opened again for the turn's own thread, and made the chat's only while that
+	// thread is still the open one, before and after the request: a new chat or another thread
+	// opened meanwhile keeps its own session, and the turn ends there as one not run.
 	if (res.status === 404) {
 		const previousThreadId = sid;
-		sessionId = null;
+		const threadLeft = (): boolean => sessionId !== previousThreadId || _resumeGeneration !== turnGen;
+		if (threadLeft()) throw new SessionStartRefusedError(404);
+		let opened: OpenedSession;
 		try {
-			sid = await ensureSession(previousThreadId);
+			opened = await requestSession(previousThreadId);
 		} catch (err) {
 			if (err instanceof SessionExpiredError) {
 				handleSessionExpired(assistantIdx, userMsgIdx);
@@ -2302,6 +2324,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			throw err;
 		}
+		if (threadLeft()) throw new SessionStartRefusedError(404);
+		sid = takeSession(opened);
 		res = await sendRun();
 	}
 
