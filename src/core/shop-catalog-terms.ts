@@ -143,7 +143,6 @@ export interface CatalogMatcherDeps {
 type DashMode = 'term' | 'dash_space' | 'dash_drop';
 
 const DASH = /\p{Pd}/u;
-const SPACE = /\s/u;
 /**
  * The grammar every sent form has: lower-case words of letters and digits, each letter or digit
  * with the marks that follow it, one space or one hyphen between two words.
@@ -248,16 +247,27 @@ export function sendableCatalogForm(form: string): boolean {
 /**
  * Whether `ch` separates title units on the catalog side under `mode`: wherever the word split
  * ({@link catalogWords}) sees a gap, so each word on either side of it is a unit of its own. That
- * is white space, punctuation and symbols after NFKC, and every character that renders as nothing
- * (format and default-ignorable characters, the Hangul fillers among them). A join hint is not a
- * gap: the word split drops it and keeps the word whole. Under `dash_drop` a dash joins.
+ * is white space, punctuation and symbols after NFKC, every character that renders as nothing
+ * (format and default-ignorable characters, the Hangul fillers among them), and a spacing accent,
+ * whose NFKC is a space and a mark the word split drops. A join hint is not a gap: the word split
+ * drops it and keeps the word whole. Under `dash_drop` a dash joins. The test is per character: one
+ * whose NFKC holds a letter or digit never separates, even where it also holds a gap (U+2474 is
+ * "(1)"), so the words of a unit's slice are always the words its normal form names.
  */
 function separates(ch: string, mode: DashMode): boolean {
   if (JOIN_HINT_ONE.test(ch)) return false;
+  let gap = false;
   for (const c of ch.normalize('NFKC')) {
-    if (INVISIBLE.test(c) || SPACE.test(c)) continue;
+    // Invisible first, as in the word split: the Hangul fillers are letters by category.
+    if (INVISIBLE.test(c)) { gap = true; continue; }
     if (mode === 'dash_drop' && DASH.test(c)) return false;
-    if (WORD_CHAR.test(c) || MARK.test(c)) return false;
+    if (WORD_CHAR.test(c)) return false;
+    // A mark first in the character joins the word before it; a mark after a gap is dropped.
+    if (MARK.test(c)) {
+      if (!gap) return false;
+      continue;
+    }
+    gap = true;
   }
   return true;
 }
@@ -360,7 +370,11 @@ export function catalogProductOf(node: unknown): CatalogProduct | null {
 export class CatalogTermIndex {
   private readonly best = new Map<string, string>();
   private walked = 0;
-  constructor(private readonly wanted: ReadonlySet<string>) {}
+  /** The longest wanted normal form: a pair whose two forms are longer together is no term's. */
+  private readonly longest: number;
+  constructor(private readonly wanted: ReadonlySet<string>) {
+    this.longest = Math.max(0, ...[...wanted].map((w) => w.length));
+  }
 
   /** How many pairs of parts {@link add} has looked at so far, for the bound on its cost. */
   get pairsWalked(): number {
@@ -389,7 +403,7 @@ export class CatalogTermIndex {
       const a = few[i]!;
       for (const b of [...few.slice(i + 1), ...title]) {
         this.walked += 1;
-        if (a.rank === b.rank || a.words + b.words > CATALOG_RULE_MAX_WORDS) continue;
+        if (a.rank === b.rank || a.words + b.words > CATALOG_RULE_MAX_WORDS || a.norm.length + 1 + b.norm.length > this.longest) continue;
         this.offer(`${a.norm} ${b.norm}`, `${a.span} ${b.span}`);
         this.offer(`${b.norm} ${a.norm}`, `${b.span} ${a.span}`);
       }

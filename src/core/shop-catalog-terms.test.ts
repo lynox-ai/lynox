@@ -390,6 +390,19 @@ describe('createCatalogMatcher — the rule', () => {
     }
   });
 
+  it('splits a title at a spacing accent, whose marks the word split drops, but keeps a word with its own marks whole', async () => {
+    for (const accent of [0x00b4, 0x00a8, 0x02d8, 0x0384, 0x309b, 0xfe70].map((c) => String.fromCodePoint(c))) {
+      const r = await run(deps([page([node({ title: `Akku${accent}Lampe`, vendor: null, productType: null, category: null })])]), ['akku', 'lampe', 'akku lampe']);
+      expect(accepted(r), JSON.stringify(accent)).toEqual({ akku: 'akku', lampe: 'lampe', 'akku lampe': 'akku lampe' });
+    }
+    // A combining mark alone after a letter is part of its word, and one character holding a digit
+    // between two gaps does not split the title either: the unit's words stay the words of its span.
+    const r = await run(deps([page([node({ title: 'Flaschenbu\u0308rste Licht\u2474Lampe', vendor: null, productType: null, category: null })])]), ['flaschenbürste', 'flaschenbu', 'licht', 'licht 1 lampe']);
+    if (!r.ok) throw new Error('refused');
+    expect(accepted(r)).toEqual({ 'flaschenbürste': 'flaschenbürste', 'licht 1 lampe': 'licht 1 lampe' });
+    expect(r.match.notInCatalog).toEqual(['flaschenbu', 'licht']);
+  });
+
   it('keeps a word around a join hint whole, so neither half is accepted alone', async () => {
     for (const hint of ['\u00ad', '\u200c', '\u200d']) {
       const r = await run(deps([page([node({ title: `Fahrrad${hint}helm Rot`, vendor: null, productType: null, category: null })])]), ['fahrradhelm', 'fahrrad', 'helm', 'helm rot']);
