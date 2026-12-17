@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { BULK_RUN_MANDATE_NEUTRAL, BULK_RUN_MANDATE_SEES, bulkRunForReader } from './bulk-run-reader.js';
+import { BULK_RUN_MANDATE_NESTED_NEUTRAL, BULK_RUN_MANDATE_NEUTRAL, BULK_RUN_MANDATE_SEES, bulkRunForReader } from './bulk-run-reader.js';
 
 describe('a bulk run as a reader other than the owner reads it', () => {
   it('gives the owner the run as it is', () => {
@@ -28,10 +28,14 @@ describe('a bulk run as a reader other than the owner reads it', () => {
   });
 
   it('gives any other reader the counts of the targets marked for claims without a source, but not how many of them the owner went through', () => {
-    const unsourced = { targets: 4, of: 10, read: true, products: 2, seen: 3 };
-    expect(bulkRunForReader({ unsourced }, false)).toEqual({ unsourced: { targets: 4, of: 10, read: true, products: 2, seen: 0 } });
+    const unsourced = { targets: 4, of: 10, read: true, products: true, seen: 3 };
+    expect(bulkRunForReader({ unsourced }, false)).toEqual({ unsourced: { targets: 4, of: 10, read: true, products: true, seen: 0 } });
     expect(bulkRunForReader({ unsourced: null }, false)).toEqual({ unsourced: null });
     expect(bulkRunForReader({ unsourced }, true)).toEqual({ unsourced });
+  });
+
+  it('names a field inside another only where that other is one the reader reads', () => {
+    for (const field of Object.keys(BULK_RUN_MANDATE_NESTED_NEUTRAL)) expect(BULK_RUN_MANDATE_SEES.has(field), field).toBe(true);
   });
 
   it('names no field both ways', () => {
