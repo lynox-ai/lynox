@@ -69,8 +69,9 @@ export const exportWorkflowTool: ToolEntry<ExportWorkflowInput> = {
       return `Error: "${planned.id}" is a one-shot run, not a saved workflow, so it cannot be exported. Save it as a workflow first.`;
     }
     // Within the run of a plan, what the run writes from this export carries the chats that hide it.
-    // Noted once nothing but the export can follow: the refusal above quotes only the id, so a
-    // refused call leaves what the run writes after it as readable as before.
+    // Noted once nothing but the export can follow: the refusal above quotes the id and says it
+    // is not saved, never its words, so a refused call leaves what the run writes after it as
+    // readable as before.
     try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
     let block: string;

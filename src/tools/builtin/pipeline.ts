@@ -1405,8 +1405,10 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   }
   // Its steps and results come back to the run, so within the run of a plan its chats go with what
   // the run writes after this (`noteWorkflowWordsRead`). Noted after the refusals above (whom it
-  // runs for, interactive, stamp, consent), which quote only its id: a refused call leaves what the
-  // run writes after it as readable as before. Before anything of it runs or comes back.
+  // runs for, interactive, stamp, consent). They quote its id and say a state of it (whether it asks
+  // and how, whether it waits for a stamp or a confirmation), never its words (name, goal, steps,
+  // parameters, results): a refused call leaves what the run writes after it as readable as before.
+  // Before anything of it runs or comes back.
   try { noteWorkflowWordsRead(deps.parentAgent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
   const resultLimit = deps.config.pipeline_step_result_limit ?? DEFAULT_RESULT_BYTES;

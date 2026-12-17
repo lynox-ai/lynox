@@ -116,10 +116,12 @@ describe('a saved workflow and a person with access who may not read the chat th
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-open',
     });
     // Saved, written in the owner's contained chat, and scheduled: an edit without "confirm" is refused.
+    // Due far in the future: the engine's worker would otherwise run it on a tick, find it unconfirmed
+    // and switch the plan off, and a plan switched off no longer counts as a schedule.
     workflow('wf-scheduled-closed', true, 'c-owner-closed');
     history.insertTrigger({
       id: 'p-runs-scheduled', title: 'Runs it', description: 'words of p-runs-scheduled', source: 'cron', effect: 'run_workflow',
-      pipelineId: 'wf-scheduled-closed', scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-open',
+      pipelineId: 'wf-scheduled-closed', scheduleCron: '0 9 * * 1', nextRunAt: '2099-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-open',
     });
     // Saved, written in the owner's contained chat, and interactive: a run with nobody to ask is refused.
     history.insertPlannedPipeline({

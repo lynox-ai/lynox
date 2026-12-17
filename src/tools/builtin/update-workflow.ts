@@ -125,7 +125,9 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     }
     // From here on what this call returns can quote the workflow (step ids in a refused edit, the
     // change itself), so within the run of a plan its chats go with what the run writes after this
-    // (`sourceChatsOf`). The two refusals above quote only its id and counts, so they note nothing.
+    // (`sourceChatsOf`). The two refusals above quote its id and say
+    // a state of it (not saved; scheduled, how often, whether it was confirmed), never its words, so
+    // they note nothing.
     try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
     // Apply edits to a deep copy — discarded on any validation error below. The
