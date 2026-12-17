@@ -391,7 +391,8 @@ Bulk runs are off on this instance. When the user asks about them, start the ans
 /**
  * {@link SHOPIFY_PRESET_PROMPT_SUFFIX} when the switch is on, else nothing; without its planning
  * steps when the turn's model may not plan a bulk run. With bulk runs off on the instance, the
- * planning steps give way to one step: say before the first read that the chat then only reads.
+ * planning steps give way to one step: ask before the first read whether to read, saying that the
+ * chat then only reads, and read only on a clear yes.
  */
 export function shopifyPresetSuffix(switchOn: boolean, planLocked = false, bulkRunsOn = true): string {
   if (!switchOn) return '';
