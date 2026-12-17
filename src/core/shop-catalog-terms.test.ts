@@ -480,8 +480,8 @@ describe('CatalogTermIndex — the cost of pairs', () => {
 
 describe('CatalogTermIndex — the cost of one lookup', () => {
   it('looks up no form longer than the longest a term could be sent as, however long the terms and fields grow under NFKC', () => {
-    // A 200-character term of a ligature that NFKC spreads to 18 characters, and fields of 255
-    // characters that grow to three times that: no lookup of a part or pair is longer than CATALOG_FORM_MAX.
+    // A 200-character term of a ligature that NFKC spreads to 18 characters, and fields of 85
+    // ligatures that NFKC spreads to 255 characters: no lookup of a part or pair is longer than CATALOG_FORM_MAX.
     const longTerm = normalizeCatalogText('\ufdfa'.repeat(200), 'term');
     expect(longTerm.length).toBeGreaterThan(3000);
     const wide = '\ufb03'.repeat(85);
