@@ -19,7 +19,7 @@ import { resolveGuardedAckHosts } from '../../core/tool-context.js';
 import { externalClient, type ExternalClient } from '../../core/bulk-external.js';
 import { httpTarget, outwardReadRecorder } from '../../core/audit-log.js';
 import { presetStoreHost } from '../../core/oauth-presets.js';
-import { currentCallSignal } from '../../core/call-connection.js';
+import { joinCallSignal } from '../../core/call-connection.js';
 import {
   chatIsContained, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, STAMP_HOST_UNKNOWN,
   type Stamp, type StoreConnection,
@@ -40,13 +40,15 @@ export interface KeywordCardProposeInput {
 export const KEYWORD_TERM_MAX_LENGTH = 200;
 
 /**
- * C0 and C1 controls (U+0085 among them), the line and paragraph separators, every format
- * character (`Cf`: zero-width, bidi controls, tags) and the other characters that show as nothing
- * (soft hyphen, combining grapheme joiner, Hangul fillers, Khmer inherent vowels, Mongolian and
- * other variation selectors).
+ * Controls (`Cc`, U+0085 among them), the line and paragraph separators, every format character
+ * (`Cf`: zero-width, bidi controls, tags), lone surrogates (`Cs`), every default-ignorable code
+ * point (soft hyphen, combining grapheme joiner, Hangul fillers, variation selectors, and the
+ * unassigned ones Unicode reserves to show as nothing) and the blank Braille pattern.
  */
-// eslint-disable-next-line no-control-regex, no-misleading-character-class
-const CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029\p{Cf}\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0000}-\u{E0FFF}]/u;
+const CONTROL = /[\p{Cc}\u2028\u2029\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2800]/u;
+
+/** A term made only of combining marks shows as nothing, or on whatever stands before it. */
+const ONLY_MARKS = /^\p{M}+$/u;
 
 const NOTHING_STORED = 'No keyword card was made.';
 
@@ -80,6 +82,7 @@ function termsRefusal(terms: unknown): string | null {
     if (typeof t !== 'string' || t.trim() === '') return 'Not run: every search term must be non-empty text. Nothing was read.';
     if (t.length > KEYWORD_TERM_MAX_LENGTH) return `Not run: a search term is at most ${KEYWORD_TERM_MAX_LENGTH} characters long. Nothing was read.`;
     if (CONTROL.test(t)) return 'Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.';
+    if (ONLY_MARKS.test(t.trim())) return 'Not run: a search term holds only combining marks. Nothing was read.';
   }
   return null;
 }
@@ -134,13 +137,6 @@ function catalogClientFor(agent: IAgent, toolContext: ToolContext): (contract: P
   };
 }
 
-/** The catalog read stops when this call is stopped or when the run is: either signal aborts it. */
-function readSignal(agent: IAgent): AbortSignal {
-  const signals = [currentCallSignal(), agent.runSignal].filter((s): s is AbortSignal => s !== undefined);
-  if (signals.length === 0) return new AbortController().signal;
-  return signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
-}
-
 /** Whether `stamp` is exactly this one connection at this store host. */
 function stampIsThisConnection(stamp: Stamp | 'clean' | typeof STAMP_HOST_UNKNOWN, connection: StoreConnection): stamp is Stamp {
   if (stamp === 'clean' || stamp === STAMP_HOST_UNKNOWN || stamp.length !== 1) return false;
@@ -150,7 +146,7 @@ function stampIsThisConnection(stamp: Stamp | 'clean' | typeof STAMP_HOST_UNKNOW
 
 function resultText(cardId: string, acceptedStored: number, match: CatalogMatch, total: number): string {
   const lines = [
-    `Keyword card ${cardId} proposed: ${acceptedStored} of ${total} search terms are in the store's catalog, ${match.notInCatalog.length} are not.`,
+    `Keyword card ${cardId} proposed. On the card: ${acceptedStored} search terms from the store's catalog. Not in the catalog: ${match.notInCatalog.length} of the ${total} terms asked for. The same term in another spelling counts once.`,
   ];
   if (match.nothingPublic) lines.push('No product in this store is public, so the card has no terms from the catalog.');
   else if (match.truncated !== null) lines.push(`Only the first ${match.truncated.productsRead} products were read, so terms from further products are missing from the card.`);
@@ -207,7 +203,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
       stampOf: () => [connection],
       readPage: catalogPageReader(catalogClientFor(agent, toolContext)),
     });
-    const outcome = await matcher({ threadId }, wanted, readSignal(agent));
+    const outcome = await matcher({ threadId }, wanted, joinCallSignal(agent.runSignal ?? new AbortController().signal));
     if (!outcome.ok) return READ_REFUSAL[outcome.refusal];
 
     // The stamp as recorded now, not as assumed: a card is stored only for a chat contained for

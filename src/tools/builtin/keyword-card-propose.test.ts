@@ -181,7 +181,7 @@ describe('keyword_card_propose in a chat that has not read the store', () => {
     expect(stored[0]!.stamp).toEqual([CONNECTION]);
     expect(stored[0]!.accepted.map((t) => t.catalogForm)).toEqual(['kerze', 'lampe']);
     expect(stored[0]!.notInCatalog).toEqual(['fenster']);
-    expect(out).toContain(`Keyword card ${stored[0]!.id} proposed: 2 of 3 search terms are in the store's catalog, 1 are not.`);
+    expect(out).toContain(`Keyword card ${stored[0]!.id} proposed. On the card: 2 search terms from the store's catalog. Not in the catalog: 1 of the 3 terms asked for. The same term in another spelling counts once.`);
     expect(out).toContain('only what the owner of this instance ticks on it goes to DataForSEO');
     // The owner's reads leave no row.
     expect(catalogRows()).toEqual([]);
@@ -250,15 +250,18 @@ describe('refusals that read nothing and store nothing', () => {
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 
-  it('a term with a control, format or invisible character, a line separator or over 200 characters is refused without reading', async () => {
+  it('a term with a control, format, surrogate or invisible character, a line separator, only combining marks or over 200 characters is refused without reading', async () => {
     const invisible = [
       'ker\u0000ze', 'ker\u0085ze', 'ker\u2028ze', 'ker\u00ADze', 'ker\u200Bze', 'ker\u202Eze', 'ker\u2066ze', 'ker\u034Fze',
       'ker\u115Fze', 'ker\u17B4ze', 'ker\u180Bze', 'ker\u3164ze', 'ker\uFE0Fze', 'ker\uFFA0ze', 'ker\u{E0041}ze', 'ker\u{E01EF}ze',
+      'ker\u2065ze', 'ker\uFFF0ze', 'ker\uFFF8ze', 'ker\uD800ze', 'ker\u2800ze',
     ];
     for (const bad of invisible) {
       const out = await propose(chat('chat-1'), ['lampe', bad]);
       expect(out, JSON.stringify(bad)).toBe('Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.');
     }
+    const marks = await propose(chat('chat-1'), ['lampe', ' \u0301\u0308 ']);
+    expect(marks).toBe('Not run: a search term holds only combining marks. Nothing was read.');
     const long = await propose(chat('chat-1'), ['lampe', 'k'.repeat(201)]);
     expect(long).toMatch(/^Not run: a search term is at most 200 characters long\./);
     expect(received).toEqual([]);
@@ -363,7 +366,7 @@ describe('after the read', () => {
     const stored = cards.listForThread('chat-1');
     expect(stored).toHaveLength(1);
     expect(stored[0]!.accepted).toHaveLength(1);
-    expect(out).toContain(`Keyword card ${stored[0]!.id} proposed: 1 of 3 search terms are in the store's catalog, 1 are not.`);
+    expect(out).toContain(`Keyword card ${stored[0]!.id} proposed. On the card: 1 search terms from the store's catalog. Not in the catalog: 1 of the 3 terms asked for. The same term in another spelling counts once.`);
   });
 
   it('two calls of one turn store one card, and the other is told to start a new chat', async () => {
