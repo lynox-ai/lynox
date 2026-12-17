@@ -144,6 +144,32 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     expect(r.code).toBe(0);
   });
 
+  it('does not read a parent directory listing as the parent\'s lines', () => {
+    commit('notes', 'n\n', 'notes as a file');
+    git('checkout', '-qb', 'side');
+    git('rm', '-q', 'notes');
+    mkdirSync(join(dir, 'notes'));
+    commit(join('notes', ID), 'x\n', 'notes as a directory');
+    git('checkout', '-q', '-');
+    const mainTip = commit('notes', 'm\n', 'main');
+    git('checkout', '-q', 'side');
+    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'merge', '-q', mainTip], { cwd: dir, env: GIT_ENV });
+    // Resolved as a file: drop every unmerged path and what git left aside, then write it.
+    for (const f of git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)) git('rm', '-q', '--cached', '--', f);
+    rmSync(join(dir, 'notes'), { recursive: true, force: true });
+    git('clean', '-fdq');
+    writeFileSync(join(dir, 'notes'), `${ID}\n`);
+    git('add', '--', 'notes');
+    git('commit', '-qm', 'resolve');
+    const merge = git('rev-parse', 'HEAD');
+    expect(git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
+    // The side parent has a directory named notes whose entry carries the id; the resolution
+    // types it as a line of the file notes, which no parent has.
+    const r = guard(mainTip, 'HEAD');
+    expect(r.out).toContain(`commit ${merge.slice(0, 9)} notes:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
   it('refuses an octopus merge, which git cannot show as typed', () => {
     const base = git('rev-parse', 'HEAD');
     for (const b of ['one', 'two']) {
