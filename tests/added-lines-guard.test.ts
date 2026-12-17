@@ -170,6 +170,33 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     expect(r.code).toBe(1);
   });
 
+  it('reads the real commits when a local replace ref grafts a parent that carries the line', () => {
+    const base = git('rev-parse', 'HEAD');
+    const adding = commit('note.md', `see ${ID}\n`, 'add');
+    git('checkout', '-qb', 'hidden', base);
+    const hidden = commit('note.md', `see ${ID}\n`, 'hidden');
+    git('checkout', '-q', '-');
+    // With replace refs honoured, the commit would read as a merge whose parent has the line.
+    git('replace', '--graft', adding, base, hidden);
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${adding.slice(0, 9)} note.md:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
+  it('reads the root commit of a merged unrelated history under log.showRoot=false', () => {
+    const base = git('rev-parse', 'HEAD');
+    const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+    git('checkout', '-q', '--orphan', 'other');
+    git('rm', '-rqf', '.');
+    const root = commit('o.md', `see ${ID}\n`, 'orphan root');
+    git('checkout', '-q', branch);
+    git('merge', '-q', '--allow-unrelated-histories', '--no-edit', 'other');
+    git('config', 'log.showRoot', 'false');
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${root.slice(0, 9)} o.md:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
   it('refuses an octopus merge, which git cannot show as typed', () => {
     const base = git('rev-parse', 'HEAD');
     for (const b of ['one', 'two']) {
@@ -346,7 +373,7 @@ describe('the pragma is an exception surface whose size is visible', () => {
   const PINNED_PRAGMA_LINES = 10;
   const SELF = new Set([
     'scripts/public-repo-guard.sh', 'scripts/added-lines-guard.mjs',
-    'tests/public-repo-guard.test.ts', 'tests/added-lines-guard.test.ts',
+    'tests/public-repo-guard.test.ts', 'tests/added-lines-guard.test.ts', 'tests/added-lines-guard-read-range.test.ts',
     '.github/workflows/public-repo-guard.yml', 'lefthook.yml', 'CLAUDE.md',
   ]);
 
