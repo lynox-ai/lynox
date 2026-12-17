@@ -189,7 +189,7 @@ const STORE_PRODUCTS = JSON.stringify({
   products: [
     { id: 1, title: 'Glaskaraffe 1 l', body_html: '<p>Karaffe aus Borosilikatglas, 1 Liter.</p>', vendor: 'Happy Paws Labs', product_type: 'Karaffen', tags: '' },
     { id: 2, title: 'Trinkflasche 0,5 l', body_html: '<p>Trinkflasche aus Edelstahl, 0,5 Liter.</p>', vendor: 'Happy Paws Labs', product_type: 'Flaschen', tags: '' },
-    { id: 3, title: 'Filterkartusche', body_html: '<p>Ersatzkartusche für den Wasserfilter.</p>', vendor: 'Happy Paws Labs', product_type: 'Filter', tags: '' },
+    { id: 3, title: 'Ersatzdeckel', body_html: '<p>Ersatzdeckel für die Glaskaraffe.</p>', vendor: 'Happy Paws Labs', product_type: 'Zubehör', tags: '' },
   ],
 });
 

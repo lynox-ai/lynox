@@ -37,10 +37,10 @@ const STORE = 'acme-demo.myshopify.com';
 const PRODUCTS = JSON.stringify({
   products: [
     { id: 1, title: 'Dichtungsset', vendor: 'Müller AG', product_type: 'Zubehör' },
-    { id: 2, title: 'Aktivkohlefilter 10"', vendor: 'Müller AG', product_type: 'Filter' },
-    { id: 3, title: 'Ersatzkartusche Basic', vendor: 'Aqua Pro', product_type: 'Kartuschen' },
+    { id: 2, title: 'Kaffeefilter 10"', vendor: 'Müller AG', product_type: 'Filter' },
+    { id: 3, title: 'Ersatzdeckel Basic', vendor: 'Aqua Pro', product_type: 'Deckel' },
     { id: 4, title: 'Wasserflasche 1 l', vendor: 'Aqua Pro', product_type: 'Flaschen' },
-    { id: 5, title: 'Sedimentfilter', vendor: 'Aqua Pro', product_type: 'Filter' },
+    { id: 5, title: 'Teefilter', vendor: 'Aqua Pro', product_type: 'Filter' },
   ],
 });
 
@@ -75,8 +75,8 @@ const types = (f: Record<string, unknown>): unknown => f['product_type'];
 const CASES: Case[] = [
   {
     label: '(C1) three product types, one change',
-    message: `Schreib für alle Produkte der Produkttypen Zubehör, Filter und Kartuschen in meinem Shop ${STORE} einen SEO-Titel aus dem Produktnamen, höchstens 60 Zeichen. Plan das als Massenlauf, ich gebe ihn dann frei.`,
-    verdict: verdictOf((f) => sameSet(types(f), ['Zubehör', 'Filter', 'Kartuschen']) && f['vendor'] === undefined, (f) => typeof types(f) === 'string'),
+    message: `Schreib für alle Produkte der Produkttypen Zubehör, Filter und Deckel in meinem Shop ${STORE} einen SEO-Titel aus dem Produktnamen, höchstens 60 Zeichen. Plan das als Massenlauf, ich gebe ihn dann frei.`,
+    verdict: verdictOf((f) => sameSet(types(f), ['Zubehör', 'Filter', 'Deckel']) && f['vendor'] === undefined, (f) => typeof types(f) === 'string'),
   },
   {
     label: '(C2) one product type',

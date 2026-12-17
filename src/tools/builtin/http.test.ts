@@ -4202,10 +4202,10 @@ describe('httpRequestTool', () => {
     it('takes the answer\'s own figure, read before a response_shape that drops it', async () => {
       process.env.LYNOX_FEATURE_API_COST_DISPLAY = '1';
       const store = await costStore({ model: 'per_call', rate_usd: 0.001, response_field: 'cost' }, { kind: 'reduce', include: ['tasks'] });
-      const { slot, events, result } = await call(store, { cost: 0.09, tasks: [{ keyword: 'aquarium' }] });
+      const { slot, events, result } = await call(store, { cost: 0.09, tasks: [{ keyword: 'tischlampe' }] });
       expect(slot.apiCost).toEqual({ usd: 0.09, source: 'response' });
       // The model's copy no longer holds the field the figure came from.
-      expect(result).toContain('aquarium');
+      expect(result).toContain('tischlampe');
       expect(result).not.toContain('0.09');
       const event = events.find(e => e['type'] === 'api_cost');
       expect(event?.['costUsd']).toBe(0.09);
@@ -11668,7 +11668,7 @@ describe('a JSON response near and past the read ceiling', () => {
   async function fetchJson(body: string, userConfig?: Record<string, unknown>): Promise<string> {
     mockDnsPublic();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ headers: { 'content-type': 'application/json' }, body })));
-    return handler({ url: 'https://api.example.com/v3/keywords?seed=wasserfilter' }, agentWith(userConfig));
+    return handler({ url: 'https://api.example.com/v3/keywords?seed=glaskaraffe' }, agentWith(userConfig));
   }
 
   const READ_LIMIT_NOTE =
@@ -11698,7 +11698,7 @@ describe('a JSON response near and past the read ceiling', () => {
     expect(front).toBe(`${READ_LIMIT_NOTE}\n[note: this result is over ${DEFAULT_MAX_TOOL_RESULT_CHARS} characters, the most that reaches you; anything past that, notes after the data included, is cut. `
       + 'To get less, make the request return less (fewer items, a limit or page parameter), or use `spawn_agent` with role=\'collector\' to work it in an isolated context.]\n\n');
     expect(front).not.toContain('example.com');
-    expect(front).not.toContain('wasserfilter');
+    expect(front).not.toContain('glaskaraffe');
     expect(front).not.toContain(MARKER);
     expect(result.indexOf(MARKER)).toBeGreaterThan(wrapAt);
     // After the agent's cut the note is still there: the cut keeps the start.

@@ -222,7 +222,7 @@ describe('dispatch in a contained chat', () => {
 
   it('refuses a keyword lookup at another service after the store was read, and runs it in a new chat', async () => {
     const http = tool('http_request');
-    const lookup = { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST', body: '[{"keywords":["wasserfilter"]}]' };
+    const lookup = { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST', body: '[{"keywords":["glaskaraffe"]}]' };
     const { agent, prompt } = agentWith([http], { current: 'chat-shop' });
     const events: Array<Record<string, unknown>> = [];
     agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };
