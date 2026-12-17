@@ -157,9 +157,13 @@ beforeEach(() => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const fromRequest = input instanceof Request ? headersOf(input.headers) : {};
     const headers = { ...fromRequest, ...headersOf(init?.headers) };
+    // Pushed before the body is read: a body that cannot be read still leaves the send on record.
+    const entry: Sent = { via: 'fetch', url, headers, body: '', contained };
+    sent.push(entry);
     const raw = init?.body ?? (input instanceof Request ? input.body : null);
-    const body = raw === null || raw === undefined ? '' : await new Response(raw).text();
-    sent.push({ via: 'fetch', url, headers, body, contained });
+    if (raw !== null && raw !== undefined) {
+      try { entry.body = await new Response(raw).text(); } catch { entry.body = '<unreadable>'; }
+    }
     return page(url);
   });
   vi.mocked(llmHelper.callForStructuredJson).mockReset();
@@ -321,7 +325,9 @@ describe('every request that carries a store credential contains the chat; no ot
     expectNoCredentialPath(atStore + atShop + asSpec);
   });
 
-  it('api_setup delete of the store connection asks the user, starts the erasure for it, sends nothing, never reads the access token out, and leaves the chat uncontained', async () => {
+  // Up to the hand-off to the erasure: the erasure run itself reads the token slots to purge them
+  // from the vault (a read to remove, never a send); that run is tested in its own files.
+  it('api_setup delete of the store connection asks the user and starts the erasure for it; up to that hand-off it sends nothing, never reads the access token out, and leaves the chat uncontained', async () => {
     const restoreErasure = setContainmentErasureForTests(true);
     try {
       const begun: string[] = [];
