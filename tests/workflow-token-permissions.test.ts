@@ -3,11 +3,14 @@
  *
  * A required check is trusted by its name and by the app that posted it. A job whose token can
  * write checks or statuses could post a result under that name itself, so no workflow may hold
- * that right, and no step may call those APIs. A workflow without a top-level `permissions:` block
- * falls back to the repository default, which can be read-write, so every workflow carries one.
+ * that right. A workflow without a top-level `permissions:` block falls back to the repository
+ * default, which can be read-write, so every workflow carries one, and that top-level block grants
+ * read access only (the few workflows listed in TOP_WRITE excepted): a job without its own block
+ * inherits it. The permissions are the control. On top, a text scan looks for calls to the checks
+ * and status APIs in step scripts; it is a backstop that catches the plain forms, not a proof.
  *
- * Read from the files as GitHub reads them (YAML), plus the run: text of every step, in the
- * workflows and in the local composite actions they use.
+ * Read from the files as GitHub reads them (YAML), plus the run: and github-script text of every
+ * step, in the workflows and in the local composite actions they use.
  */
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
@@ -22,8 +25,15 @@ const ACTIONS = join(ROOT, '.github/actions');
 /** Workflows allowed to hold checks: write or statuses: write. Empty on purpose. */
 const MAY_REPORT: readonly string[] = [];
 
-type Permissions = string | Record<string, string> | undefined;
-interface Step { run?: string }
+/** Workflows whose top-level block may grant a write, and which scope. Everything else reads. */
+const TOP_WRITE: Readonly<Record<string, readonly string[]>> = {
+  'dep-scan-daily.yml': ['issues'],
+  'main-version-watch.yml': ['issues'],
+  'run-alert.yml': ['issues'],
+};
+
+type Permissions = string | Record<string, string> | null | undefined;
+interface Step { run?: string; with?: Record<string, unknown> }
 interface Job { permissions?: Permissions; steps?: Step[] }
 interface Workflow { permissions?: Permissions; jobs?: Record<string, Job> }
 
@@ -32,12 +42,12 @@ const workflows: Array<{ file: string; wf: Workflow }> = readdirSync(WORKFLOWS)
   .sort()
   .map((file) => ({ file, wf: parse(readFileSync(join(WORKFLOWS, file), 'utf8')) as Workflow }));
 
-const actionRuns: Array<{ file: string; run: string }> = existsSync(ACTIONS)
+const actionSteps: Array<{ file: string; step: Step }> = existsSync(ACTIONS)
   ? readdirSync(ACTIONS).flatMap((dir) => {
       const file = ['action.yml', 'action.yaml'].map((n) => join(ACTIONS, dir, n)).find((p) => existsSync(p));
       if (file === undefined) return [];
       const action = parse(readFileSync(file, 'utf8')) as { runs?: { steps?: Step[] } };
-      return (action.runs?.steps ?? []).flatMap((s) => (s.run === undefined ? [] : [{ file: `${dir}/action`, run: s.run }]));
+      return (action.runs?.steps ?? []).map((step) => ({ file: `${dir}/action`, step }));
     })
   : [];
 
@@ -52,13 +62,26 @@ function blocks(file: string, wf: Workflow): Array<{ where: string; perms: Permi
 
 /** The rights a block grants that let a token report a result, as `scope: level`. */
 function reportingRights(perms: Permissions): string[] {
-  if (perms === undefined) return [];
+  if (perms === undefined || perms === null) return [];
   if (typeof perms === 'string') return perms === 'write-all' ? ['write-all'] : [];
   return ['checks', 'statuses'].filter((k) => perms[k] === 'write').map((k) => `${k}: write`);
 }
 
-/** A run: text that calls the checks or commit-status API. */
-const REPORTING_CALL = /check-runs|check-suites|\/statuses\b|\bstatuses\/|checks\.create|createCommitStatus|repos\.createStatus/i;
+/** The scopes a block grants write on (`write-all` counts as one). */
+function writeScopes(perms: Permissions): string[] {
+  if (perms === undefined || perms === null) return [];
+  if (typeof perms === 'string') return perms === 'write-all' ? ['write-all'] : [];
+  return Object.keys(perms).filter((k) => perms[k] === 'write');
+}
+
+/** The script text of a step: its run:, and the script of an actions/github-script step. */
+function scriptOf(step: Step): string {
+  const script = step.with?.['script'];
+  return [step.run ?? '', typeof script === 'string' ? script : ''].join('\n');
+}
+
+/** A script that calls the checks or commit-status API, REST or GraphQL. */
+const REPORTING_CALL = /check-runs|check-suites|\/statuses\b|\bstatuses\/|checks\.create|createCheckRun|createCheckSuite|createCommitStatus|repos\.createStatus/i;
 
 describe('workflow token permissions', () => {
   it('reads every workflow', () => {
@@ -66,8 +89,14 @@ describe('workflow token permissions', () => {
   });
 
   it('gives every workflow a top-level permissions block', () => {
-    const missing = workflows.filter(({ wf }) => wf.permissions === undefined).map(({ file }) => file);
+    const missing = workflows.filter(({ wf }) => wf.permissions === undefined || wf.permissions === null).map(({ file }) => file);
     expect(missing).toEqual([]);
+  });
+
+  it('grants write at the top level only where TOP_WRITE says so', () => {
+    const found = workflows.flatMap(({ file, wf }) =>
+      writeScopes(wf.permissions).filter((s) => !(TOP_WRITE[file] ?? []).includes(s)).map((s) => `${file}: ${s}`));
+    expect(found).toEqual([]);
   });
 
   it('grants checks: write, statuses: write or write-all nowhere, top or job level', () => {
@@ -78,12 +107,12 @@ describe('workflow token permissions', () => {
     expect(found).toEqual([]);
   });
 
-  it('calls the checks or status API from no step, in workflows or local actions', () => {
+  it('finds no call to the checks or status API in a step script, in workflows or local actions', () => {
     const found = [
       ...workflows.flatMap(({ file, wf }) =>
         Object.entries(wf.jobs ?? {}).flatMap(([name, job]) =>
-          (job.steps ?? []).filter((s) => s.run !== undefined && REPORTING_CALL.test(s.run)).map(() => `${file} job ${name}`))),
-      ...actionRuns.filter(({ run }) => REPORTING_CALL.test(run)).map(({ file }) => file),
+          (job.steps ?? []).filter((s) => REPORTING_CALL.test(scriptOf(s))).map(() => `${file} job ${name}`))),
+      ...actionSteps.filter(({ step }) => REPORTING_CALL.test(scriptOf(step))).map(({ file }) => file),
     ];
     expect(found).toEqual([]);
   });
@@ -96,6 +125,25 @@ describe('the rules themselves', () => {
     expect(reportingRights({ checks: 'write', statuses: 'write', contents: 'write' })).toEqual(['checks: write', 'statuses: write']);
     expect(reportingRights({ checks: 'read', statuses: 'read' })).toEqual([]);
     expect(reportingRights(undefined)).toEqual([]);
+    expect(reportingRights(null)).toEqual([]);
+  });
+
+  it('lists every scope a block writes', () => {
+    expect(writeScopes({ contents: 'read', issues: 'write', packages: 'write' })).toEqual(['issues', 'packages']);
+    expect(writeScopes('write-all')).toEqual(['write-all']);
+    expect(writeScopes('read-all')).toEqual([]);
+    expect(writeScopes(null)).toEqual([]);
+  });
+
+  it('reads job-level blocks as well as the top-level one', () => {
+    const wf: Workflow = { permissions: {}, jobs: { a: { permissions: { checks: 'write' } }, b: {} } };
+    expect(blocks('x.yml', wf).flatMap(({ where, perms }) => reportingRights(perms).map((r) => `${where}: ${r}`)))
+      .toEqual(['x.yml job a: checks: write']);
+  });
+
+  it('reads the script of a github-script step', () => {
+    expect(REPORTING_CALL.test(scriptOf({ with: { script: 'await github.rest.checks.create({})' } }))).toBe(true);
+    expect(REPORTING_CALL.test(scriptOf({ with: { script: 'console.log(1)' } }))).toBe(false);
   });
 
   it('recognises the API calls a step would make', () => {
@@ -105,6 +153,7 @@ describe('the rules themselves', () => {
       'gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA"',
       'await github.rest.checks.create({ name: "test" })',
       'github.rest.repos.createCommitStatus({})',
+      "gh api graphql -f query='mutation { createCheckRun(input: {}) { checkRun { id } } }'",
     ]) expect(REPORTING_CALL.test(call), call).toBe(true);
     for (const plain of ['gh pr view 1 --json statusCheckRollup', 'echo checks passed', 'npm run check']) {
       expect(REPORTING_CALL.test(plain), plain).toBe(false);
