@@ -1071,6 +1071,11 @@ class SessionStartRefusedError extends Error {
 	constructor(readonly status: number) { super(`session_refused_${status}`); this.name = 'SessionStartRefusedError'; }
 }
 
+/** The user stopped a turn before it was sent again. Whether a run started is not known. */
+class TurnStoppedBeforeSendError extends Error {
+	constructor() { super('turn_stopped_before_send'); this.name = 'TurnStoppedBeforeSendError'; }
+}
+
 /** The conversation was deleted (410). It is not opened again, so nothing retries it. */
 class ThreadDeletedError extends Error {
 	constructor() { super('thread_deleted'); this.name = 'ThreadDeletedError'; }
@@ -2294,17 +2299,28 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// send then fails as one without an answer (RunSendTimeoutError). The bound applies to the wait
 	// for the headers.
 	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
+	/** The status of the last answer to a send of this turn, null before the first. */
+	let lastStatus: number | null = null;
 	const sendRun = async (): Promise<Response> => {
+		// A stop the user gave since the turn began ends it here: nothing is sent again. After a
+		// lost session or a rate limit the server said that no run started, so the turn ends as
+		// refused; after any other answer it may have run, so it ends unconfirmed. Either way it is
+		// marked stopped, and nothing sends it again by itself.
+		if (stoppedByUserStamp(epoch)) {
+			throw lastStatus === 404 || lastStatus === 429 ? new SessionStartRefusedError(lastStatus) : new TurnStoppedBeforeSendError();
+		}
 		const own = new AbortController();
 		// run-group-starter: the bound on one send's wait for the headers of its answer.
 		const timer = setTimeout(() => own.abort(), headersMs);
 		try {
-			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+			const answer = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload),
 				signal: own.signal,
 			});
+			lastStatus = answer.status;
+			return answer;
 		} catch (err) {
 			if (own.signal.aborted) throw new RunSendTimeoutError();
 			throw err;
@@ -2504,6 +2520,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// answer to the review sends it. Read before the question fast-fail below and in every poll,
 	// since the review can be what answers there too.
 	const holdForReview = async (): Promise<void> => {
+		// Stopped meanwhile: the message is not put back to wait for the review, whose answer would
+		// send it. The server refused it, so it ends as refused, and stopped.
+		if (stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(409);
 		if (_queuePollController) {
 			_queuePollController.abort();
 			_queuePollController = null;
