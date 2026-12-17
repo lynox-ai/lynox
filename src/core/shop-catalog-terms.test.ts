@@ -13,6 +13,7 @@ import {
   catalogPageReader,
   CATALOG_TERMS_MAX,
   catalogProductOf,
+  CatalogTermIndex,
   compareCatalogForms,
   createCatalogMatcher,
   normalizeCatalogText,
@@ -297,12 +298,13 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.notInCatalog).toEqual(['fahrradlampe front licht 40 lux', 'licht front', 'front 40']);
   });
 
-  it('accepts two parts of two fields of one product (c) in either order, sent in field order', async () => {
+  it('accepts two parts of two fields of one product (c) in either order, sent in the order typed', async () => {
     const plain = node({ title: 'Front-Licht 40 Lux / SCHWARZ' });
-    const r = await run(deps([page([plain])]), ['beleuchtung velomax', 'velomax beleuchtung', 'front licht velomax', 'fahrradlampe licht']);
+    const r = await run(deps([page([plain])]), ['beleuchtung velomax', 'velomax beleuchtung', 'front licht velomax', 'velomax front licht', 'fahrradlampe licht', 'licht fahrradlampe']);
     expect(accepted(r)).toEqual({
-      'beleuchtung velomax': 'velomax beleuchtung', 'velomax beleuchtung': 'velomax beleuchtung',
-      'front licht velomax': 'velomax front-licht', 'fahrradlampe licht': 'fahrradlampe licht',
+      'beleuchtung velomax': 'beleuchtung velomax', 'velomax beleuchtung': 'velomax beleuchtung',
+      'front licht velomax': 'front-licht velomax', 'velomax front licht': 'velomax front-licht',
+      'fahrradlampe licht': 'fahrradlampe licht', 'licht fahrradlampe': 'licht fahrradlampe',
     });
   });
 
@@ -311,13 +313,23 @@ describe('createCatalogMatcher — the rule', () => {
     expect(accepted(r)).toEqual({ akku: 'akku', 'ersatz akku': 'ersatz akku', 'lampe rot': 'lampe rot', 'example com': 'example com' });
   });
 
-  it('picks the smallest form among pairs too, whichever field the shared word came from', async () => {
-    // VELOMAX is the vendor and starts the title: vendor + category and category + title give the
-    // same normal form, and of the two built forms the one starting with b is the smaller.
-    const r = await run(deps([page([node()])]), ['velomax beleuchtung']);
-    expect(accepted(r)).toEqual({ 'velomax beleuchtung': 'beleuchtung velomax' });
-    // The same with the title's VELOMAX gone: only vendor + category is left, so the larger form wins alone.
-    expect(accepted(await run(deps([page([node({ title: 'Fahrradlampe' })])]), ['velomax beleuchtung']))).toEqual({ 'velomax beleuchtung': 'velomax beleuchtung' });
+  it('keeps the typed order of a pair even where the other order is the smaller form', async () => {
+    // VELOMAX is the vendor and starts the title, so the pair can be built in both orders; the
+    // smaller of the two forms starts with b, and the typed order wins anyway.
+    const r = await run(deps([page([node()])]), ['velomax beleuchtung', 'beleuchtung velomax']);
+    expect(accepted(r)).toEqual({ 'velomax beleuchtung': 'velomax beleuchtung', 'beleuchtung velomax': 'beleuchtung velomax' });
+  });
+
+  it('picks the smallest form among pairs in the same order, whichever field the shared word came from', async () => {
+    // "Glas-Flasche" in the title read with the dash dropped and "Glasflasche" as the type both pair with
+    // the vendor as "velomax glasflasche"; the dashed form is the smaller, in either order of the products.
+    const titled = node({ title: 'Glas-Flasche', productType: null, category: null });
+    const typed = node({ id: gid(2), title: 'Becher', productType: 'Glasflasche', category: null });
+    for (const order of [[titled, typed], [typed, titled]]) {
+      expect(accepted(await run(deps([page(order)]), ['velomax glasflasche', 'glasflasche velomax']))).toEqual({
+        'velomax glasflasche': 'velomax glas-flasche', 'glasflasche velomax': 'glas-flasche velomax',
+      });
+    }
   });
 
   it('never pairs parts of two products, nor two parts of one field', async () => {
@@ -368,14 +380,22 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.notInCatalog).toEqual([long, 'speichen']);
   });
 
-  it('keeps the words around an invisible character in one title unit, so a single one of them is not accepted', async () => {
-    // A filler or zero-width character is a gap in the sent form, but it does not split the title into
-    // units: only the stretch across it matches, and each word on its own stays out of the catalog.
-    for (const gap of [0x3164, 0x200b].map((c) => String.fromCodePoint(c))) {
-      const r = await run(deps([page([node({ title: `Akku${gap}Pro Lampe`, vendor: null, productType: null, category: null })])]), ['akku pro lampe', 'akku', 'pro', 'pro lampe', 'lampe']);
+  it('splits a title into units at an invisible character, so each word around it is accepted alone', async () => {
+    // Fillers, zero-width, format and default-ignorable characters are gaps in the word split, and so
+    // are they between title units: each word on either side matches on its own.
+    for (const gap of [0x3164, 0x115f, 0x1160, 0xffa0, 0x200b, 0x2060, 0x034f, 0xfe0f, 0x202e].map((c) => String.fromCodePoint(c))) {
+      const r = await run(deps([page([node({ title: `Akku${gap}Plus Lampe`, vendor: null, productType: null, category: null })])]), ['akku plus lampe', 'akku', 'plus', 'plus lampe', 'lampe']);
       if (!r.ok) throw new Error('refused');
-      expect(accepted(r)).toEqual({ 'akku pro lampe': 'akku pro lampe', lampe: 'lampe' });
-      expect(r.match.notInCatalog).toEqual(['akku', 'pro', 'pro lampe']);
+      expect(accepted(r), JSON.stringify(gap)).toEqual({ 'akku plus lampe': 'akku plus lampe', akku: 'akku', plus: 'plus', 'plus lampe': 'plus lampe', lampe: 'lampe' });
+    }
+  });
+
+  it('keeps a word around a join hint whole, so neither half is accepted alone', async () => {
+    for (const hint of ['\u00ad', '\u200c', '\u200d']) {
+      const r = await run(deps([page([node({ title: `Fahrrad${hint}helm Rot`, vendor: null, productType: null, category: null })])]), ['fahrradhelm', 'fahrrad', 'helm', 'helm rot']);
+      if (!r.ok) throw new Error('refused');
+      expect(accepted(r), JSON.stringify(hint)).toEqual({ fahrradhelm: 'fahrradhelm' });
+      expect(r.match.notInCatalog).toEqual(['fahrrad', 'helm', 'helm rot']);
     }
   });
 
@@ -393,9 +413,39 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.nothingPublic).toBe(true);
   });
 
+  it('reads no page when no term has a normal form, and says nothing about the catalog', async () => {
+    for (const terms of [[], ['!!!'], ['', ' - ', '\u200b']]) {
+      const d = deps([page([node()])]);
+      expect(await run(d, terms)).toEqual({ ok: true, match: { accepted: [], notInCatalog: terms, truncated: null, nothingPublic: false } });
+      expect(d.afters).toEqual([]);
+    }
+    // One term with a normal form among them is enough to read.
+    const d = deps([page([node()])]);
+    expect(accepted(await run(d, ['!!!', 'velomax']))).toEqual({ velomax: 'velomax' });
+    expect(d.afters).toEqual([0]);
+  });
+
   it('throws on more terms than one call takes', async () => {
     await expect(run(deps([page([])]), Array.from({ length: CATALOG_TERMS_MAX + 1 }, (_, i) => `t${i}`))).rejects.toThrow();
     await expect(run(deps([page([])]), Array.from({ length: CATALOG_TERMS_MAX }, (_, i) => `t${i}`))).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('CatalogTermIndex — the cost of pairs', () => {
+  it('walks only pairs that hold a part of a field other than the title, however long the title', () => {
+    // 200 one-word title units give a stretch of up to four words from each start: 4 * 197 + 3 + 2 + 1
+    // = 794 title parts. Three other fields give three parts. Each title part is walked with each of
+    // the three, and the three with each other: 3 * 794 + 3, where every pair of all 797 parts would
+    // be 797 * 796 / 2.
+    const title = Array.from({ length: 200 }, (_, i) => `w${String(i)}`).join(' ');
+    const titleParts = 4 * 197 + 3 + 2 + 1;
+    const index = new CatalogTermIndex(new Set(['velomax w0']));
+    index.add({ title, vendor: 'VELOMAX', productType: 'Fahrradlampe', category: 'Beleuchtung' });
+    expect(index.pairsWalked).toBe(3 * titleParts + 3);
+    expect(index.formOf('velomax w0')).toBe('velomax w0');
+    // A second product adds its own pairs, no more.
+    index.add({ title: 'Lampe', vendor: 'VELOMAX', productType: null, category: null });
+    expect(index.pairsWalked).toBe(3 * titleParts + 3 + 1);
   });
 });
 

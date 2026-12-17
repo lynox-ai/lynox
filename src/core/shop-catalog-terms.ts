@@ -142,7 +142,6 @@ export interface CatalogMatcherDeps {
 /** How a separator is read: the term side and the catalog side's two forms of a dash. */
 type DashMode = 'term' | 'dash_space' | 'dash_drop';
 
-const PUNCT_OR_SYMBOL = /[\p{P}\p{S}]/u;
 const DASH = /\p{Pd}/u;
 const SPACE = /\s/u;
 /**
@@ -163,6 +162,8 @@ const FINAL_SIGMA = /\u03c2/gu;
  * decomposed would look like the composed one on the card while its bytes differ.
  */
 const JOIN_HINT = /[\u00ad\u200c\u200d]/gu;
+/** One join hint alone, for the title units ({@link separates}). */
+const JOIN_HINT_ONE = /^[\u00ad\u200c\u200d]$/u;
 /**
  * Marks a sent form may not carry: enclosing ones, or more than {@link MAX_MARKS} non-spacing or
  * enclosing marks on one letter or digit. Spacing marks are not counted: they take their own width
@@ -244,12 +245,19 @@ export function sendableCatalogForm(form: string): boolean {
     && form === form.toLowerCase();
 }
 
-/** Whether `ch` separates words on the catalog side under `mode`: white space, or punctuation and symbols after NFKC. */
+/**
+ * Whether `ch` separates title units on the catalog side under `mode`: wherever the word split
+ * ({@link catalogWords}) sees a gap, so each word on either side of it is a unit of its own. That
+ * is white space, punctuation and symbols after NFKC, and every character that renders as nothing
+ * (format and default-ignorable characters, the Hangul fillers among them). A join hint is not a
+ * gap: the word split drops it and keeps the word whole. Under `dash_drop` a dash joins.
+ */
 function separates(ch: string, mode: DashMode): boolean {
+  if (JOIN_HINT_ONE.test(ch)) return false;
   for (const c of ch.normalize('NFKC')) {
-    if (SPACE.test(c)) continue;
+    if (INVISIBLE.test(c) || SPACE.test(c)) continue;
     if (mode === 'dash_drop' && DASH.test(c)) return false;
-    if (!PUNCT_OR_SYMBOL.test(c)) return false;
+    if (WORD_CHAR.test(c) || MARK.test(c)) return false;
   }
   return true;
 }
@@ -276,10 +284,10 @@ function titleUnits(title: string, mode: DashMode): TitleUnit[] {
   return units;
 }
 
-/** One matchable part of a product: its field's rank in the sent order, its normal form, the catalog span it was read from. */
+/** One matchable part of a product: its field's rank, its normal form, the catalog span it was read from. */
 interface Part { readonly rank: number; readonly norm: string; readonly span: string; readonly words: number }
 
-/** Field order of a pair (rule c) when sent: vendor, product type, category, title. */
+/** The field a part was read from; two parts of one field never form a pair (rule c). */
 const RANK_VENDOR = 0;
 const RANK_TYPE = 1;
 const RANK_CATEGORY = 2;
@@ -346,11 +354,18 @@ export function catalogProductOf(node: unknown): CatalogProduct | null {
 
 /**
  * Collects, for each wanted normal form, the smallest sendable catalog form ({@link
- * compareCatalogForms}) the products give it under rules (a), (b) and (c).
+ * compareCatalogForms}) the products give it under rules (a), (b) and (c). A pair is sent in the
+ * order its normal form names its two parts, so a term typed in either order keeps that order.
  */
 export class CatalogTermIndex {
   private readonly best = new Map<string, string>();
+  private walked = 0;
   constructor(private readonly wanted: ReadonlySet<string>) {}
+
+  /** How many pairs of parts {@link add} has looked at so far, for the bound on its cost. */
+  get pairsWalked(): number {
+    return this.walked;
+  }
 
   private offer(norm: string, span: string): void {
     if (!this.wanted.has(norm)) return;
@@ -360,18 +375,23 @@ export class CatalogTermIndex {
     if (had === undefined || compareCatalogForms(form, had) < 0) this.best.set(norm, form);
   }
 
+  /**
+   * Offers every part of `product`, then every pair of parts of two fields. A title gives hundreds
+   * of parts and the other fields a few, and two title parts never pair: so each pair holds at
+   * least one part of the few, and the walk is the few times all the parts, not all parts squared.
+   */
   add(product: CatalogProduct): void {
     const parts = partsOf(product);
     for (const p of parts) this.offer(p.norm, p.span);
-    for (let i = 0; i < parts.length; i += 1) {
-      for (let j = i + 1; j < parts.length; j += 1) {
-        const a = parts[i]!;
-        const b = parts[j]!;
+    const few = parts.filter((p) => p.rank !== RANK_TITLE);
+    const title = parts.filter((p) => p.rank === RANK_TITLE);
+    for (let i = 0; i < few.length; i += 1) {
+      const a = few[i]!;
+      for (const b of [...few.slice(i + 1), ...title]) {
+        this.walked += 1;
         if (a.rank === b.rank || a.words + b.words > CATALOG_RULE_MAX_WORDS) continue;
-        const [first, second] = a.rank < b.rank ? [a, b] : [b, a];
-        const form = `${first.span} ${second.span}`;
-        this.offer(`${a.norm} ${b.norm}`, form);
-        this.offer(`${b.norm} ${a.norm}`, form);
+        this.offer(`${a.norm} ${b.norm}`, `${a.span} ${b.span}`);
+        this.offer(`${b.norm} ${a.norm}`, `${b.span} ${a.span}`);
       }
     }
   }
@@ -431,7 +451,10 @@ export function createCatalogMatcher(deps: CatalogMatcherDeps): CatalogMatcher {
     const connection = stamp[0]!;
 
     const norms = terms.map((t) => normalizeCatalogText(t, 'term'));
-    const index = new CatalogTermIndex(new Set(norms.filter((n) => n !== '')));
+    const wanted = new Set(norms.filter((n) => n !== ''));
+    // No term can match: nothing is read, and nothing is said about the catalog it did not read.
+    if (wanted.size === 0) return { ok: true, match: { accepted: [], notInCatalog: [...terms], truncated: null, nothingPublic: false } };
+    const index = new CatalogTermIndex(wanted);
     const started = Date.now();
     const timer = AbortSignal.timeout(readMs);
     const both = AbortSignal.any([signal, timer]);
