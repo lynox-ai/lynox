@@ -58,7 +58,7 @@ export async function backupOnVersionChange(
 }
 
 export { OMITTED_SIDECAR };
-import { releaseRestoreLock, restoreLockCode, restoreLockHeld, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
+import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockCode, restoreLockRefusal, restoreLockState, takeRestoreLock } from './restore-lock.js';
 export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
 import { closeAnchor, copyOut, FOLD_PROBE_NAME, isRestoreStageName, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
 
@@ -1684,7 +1684,8 @@ export class BackupManager {
    * same one count as one run, and so does every backup whose version is not known. Under the
    * bound a backup dated in the future goes by its folder's age, and the folders in
    * {@link BackupConfig.formerBackupDirs} are pruned too, each on its own. While a restore or a
-   * migration import holds the data dir, nothing is pruned.
+   * migration import that is proven alive holds the data dir, nothing is pruned; a lock whose
+   * holder cannot be checked does not stop it.
    */
   pruneBackups(retentionDays?: number | undefined, keepVersions?: readonly string[] | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
@@ -1699,20 +1700,28 @@ export class BackupManager {
     // Under a bound, a longer retention counts as the bound, and so does a switched-off one.
     const days = max === undefined ? asked : asked > 0 ? Math.min(asked, max) : max;
     if (days <= 0) return 0;
-    // Never beside a restore or a migration import: the folder a restore reads from must stay.
-    if (restoreLockHeld(this.lynoxDir)) return 0;
+    // Never beside a restore or a migration import whose holder is alive: the folder a restore reads
+    // from must stay. A lock whose holder cannot be checked (a folder under the name, another
+    // identity, a file that cannot be read) does not stop the prune: anything that can write the
+    // data dir could leave one, and no backup would ever go again.
+    const lock = restoreLockState(this.lynoxDir);
+    if (lock === 'held') return 0;
+    if (lock === 'unchecked') process.stderr.write(`[lynox:backup] the restore lock (${RESTORE_LOCK_FILE}) cannot be checked; pruning anyway\n`);
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - days);
     const maxCutoff = new Date();
     if (max !== undefined) maxCutoff.setDate(maxCutoff.getDate() - max);
 
-    let pruned = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false);
+    const inUse = this.pruneFolder(this.backupDir, cutoff, maxCutoff, keepVersions, false, true);
+    let pruned = inUse.pruned;
     if (max !== undefined) {
       for (const dir of this.formerBackupDirs) {
         if (dir === this.backupDir) continue;
         try {
-          pruned += this.pruneFolder(dir, cutoff, maxCutoff, keepVersions, true);
+          // Nothing is written to a former folder again, so its newest would never age out: it is
+          // kept past the bound only while the folder in use holds no backup it can read.
+          pruned += this.pruneFolder(dir, cutoff, maxCutoff, keepVersions, true, !inUse.hasBackup).pruned;
         } catch { /* best effort: the folder in use is pruned either way */ }
       }
     }
@@ -1721,11 +1730,12 @@ export class BackupManager {
 
   /**
    * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
-   * touched, for a folder that is not the one in use and may hold other things.
+   * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
+   * folder's newest outlives the bound. `hasBackup`: the folder held a backup it could read.
    */
-  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean): number {
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean): { pruned: number; hasBackup: boolean } {
     const max = this.maxAgeDays;
-    if (!existsSync(dir)) return 0;
+    if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
     const now = Date.now();
 
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -1787,14 +1797,14 @@ export class BackupManager {
     let pruned = 0;
     for (const backup of backups) {
       // Under a bound only the newest outlives it; the way back across a version change holds within it.
-      const kept = keep.has(backup.name) && (max === undefined || backup === newest || !(backup.createdAt < maxCutoff));
+      const kept = keep.has(backup.name) && (max === undefined || (backup === newest && keepNewest) || !(backup.createdAt < maxCutoff));
       if (kept || !(backup.createdAt < cutoff)) continue;
       try {
         rmSync(join(dir, backup.name), { recursive: true, force: true });
         pruned++;
       } catch { /* best effort */ }
     }
-    if (max === undefined) return pruned;
+    if (max === undefined) return { pruned, hasBackup: newest !== undefined };
     // The newest folder by name stays too when none could be read: it may be the only copy there is.
     // So does one named later than the newest readable backup: a manifest that failed to read this
     // once does not make the latest copy the one that goes. Not a name in the future, which no
@@ -1803,7 +1813,7 @@ export class BackupManager {
     const latestUnread = [...unread].filter((n) => !n.endsWith('.tmp') && n.slice(0, nowName.length) <= nowName).sort().pop();
     const newestUnread = newest === undefined || (latestUnread !== undefined && latestUnread > newest.name) ? latestUnread : undefined;
     for (const name of unread) {
-      if (name === newestUnread) continue;
+      if (name === newestUnread && keepNewest) continue;
       const path = join(dir, name);
       try {
         // The folder's own age; a link was never listed as a folder (`withFileTypes` does not follow it).
@@ -1812,7 +1822,7 @@ export class BackupManager {
         pruned++;
       } catch { /* best effort */ }
     }
-    return pruned;
+    return { pruned, hasBackup: newest !== undefined };
   }
 
   // ── Verify ──

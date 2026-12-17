@@ -366,6 +366,7 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0004');
     writeFileSync(join(dir, '.last_version'), version);
     writeUserConfig(dir, { backup_dir: join(dir, 'elsewhere') });
+    const inUse = seedBackup(join(dir, 'elsewhere'), 2);
     const formerDir = join(dir, 'backups');
     const old = seedBackup(formerDir, 45);
     const lastThere = seedBackup(formerDir, 40);
@@ -374,8 +375,10 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     writeFileSync(join(formerDir, 'notes', 'manifest.json'), JSON.stringify({ version: '0.0.1', created_at: new Date(0).toISOString() }));
     await boot();
     expect(existsSync(join(formerDir, old)), 'past the bound in the former folder').toBe(false);
-    expect(existsSync(join(formerDir, lastThere)), 'the newest there stays').toBe(true);
+    // The folder in use holds a backup of its own: the former folder's newest is past the bound too.
+    expect(existsSync(join(formerDir, lastThere)), 'the newest there goes once the folder in use has one').toBe(false);
     expect(existsSync(join(formerDir, 'notes')), 'a foreign folder stays').toBe(true);
+    expect(existsSync(join(dir, 'elsewhere', inUse)), 'the newest in use stays').toBe(true);
   });
 
   it('the SHIPPED default — setting absent — uploads nothing, end to end', async () => {

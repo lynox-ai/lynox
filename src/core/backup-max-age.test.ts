@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chmodSync } from 'node:fs';
 import { BackupManager, backupOnVersionChange, PROVISIONED_BACKUP_MAX_AGE_DAYS } from './backup.js';
-import { releaseRestoreLock, takeRestoreLock } from './restore-lock.js';
+import { RESTORE_LOCK_FILE, releaseRestoreLock, takeRestoreLock } from './restore-lock.js';
 
 /**
  * Under a bound (`maxAgeDays`, set on an instance the hosting provisioned) no backup outlives it
@@ -302,20 +302,62 @@ describe('pruneBackups under a bound', () => {
       expect(left(backupDir)).not.toContain(old);
     });
 
+    it('a restore lock whose holder cannot be checked does not stop the prune, and says so', () => {
+      const cases: ReadonlyArray<readonly [string, (lockPath: string) => void]> = [
+        ['a folder under the lock\'s name', (p) => { mkdirSync(p); }],
+        ['a lock of another identity', (p) => { writeFileSync(p, JSON.stringify({ who: 'restore', identity: 'some-other-host', bootId: null, pid: 1, startTicks: null, token: 'not-ours', at: Date.now() })); }],
+      ];
+      for (const [label, plant] of cases) {
+        const { manager, backupDir, lynoxDir } = setup(30, 7);
+        const old = backup(backupDir, 60, OLD);
+        backup(backupDir, 1, NEW);
+        plant(join(lynoxDir, RESTORE_LOCK_FILE));
+        const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        try {
+          manager.pruneBackups();
+          expect(left(backupDir), label).not.toContain(old);
+          const lines = said.mock.calls.map((c) => String(c[0]));
+          expect(lines.some((l) => l.includes('cannot be checked') && l.includes(RESTORE_LOCK_FILE)), label).toBe(true);
+          expect(lines.join(''), 'no content of the lock').not.toContain('some-other-host');
+        } finally {
+          said.mockRestore();
+        }
+      }
+    });
+
     it('two backups of the same moment: the later name is the newest, whatever the folder order', () => {
-      const { manager, backupDir } = setup(30, 7);
-      const first = backup(backupDir, 40, OLD);
-      const second = `${first}-1`;
-      mkdirSync(join(backupDir, second));
-      writeFileSync(join(backupDir, second, 'manifest.json'), readFileSync(join(backupDir, first, 'manifest.json')));
-      manager.pruneBackups();
-      expect(left(backupDir)).toEqual([second]);
+      // Several pairs, each written base first: a listing in any fixed order, or in hash order,
+      // gets at least one pair wrong without the name deciding.
+      for (const days of [40, 41, 42, 43, 44, 45, 46, 47]) {
+        const { manager, backupDir } = setup(30, 7);
+        const first = backup(backupDir, days, OLD);
+        const second = `${first}-1`;
+        mkdirSync(join(backupDir, second));
+        writeFileSync(join(backupDir, second, 'manifest.json'), readFileSync(join(backupDir, first, 'manifest.json')));
+        manager.pruneBackups();
+        expect(left(backupDir), String(days)).toEqual([second]);
+      }
+    });
+
+    it('a former folder\'s newest goes past the bound once the folder in use holds a backup', () => {
+      const { backupDir, lynoxDir } = setup(30, 7);
+      const former = join(lynoxDir, 'former');
+      mkdirSync(former);
+      backup(backupDir, 1, NEW);
+      backup(former, 45, OLD);
+      new BackupManager(lynoxDir, { backupDir, retentionDays: 30, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [former] }, null).pruneBackups();
+      expect(readdirSync(former)).toEqual([]);
     });
 
     it('a former backup folder is pruned on its own under the bound, and only folders with a backup\'s name', () => {
       const { backupDir, lynoxDir } = setup(30, 7);
       const former = join(lynoxDir, 'former');
       mkdirSync(former);
+      // While the folder in use holds no backup, the former folder's newest is the only copy and stays.
+      const onlyCopy = backup(former, 60, OLD);
+      new BackupManager(lynoxDir, { backupDir, retentionDays: 30, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [former] }, null).pruneBackups();
+      expect(readdirSync(former)).toEqual([onlyCopy]);
+      rmSync(join(former, onlyCopy), { recursive: true });
       const moved = new BackupManager(lynoxDir, { backupDir, retentionDays: 30, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [former] }, null);
       backup(backupDir, 1, NEW);
       const oldThere = backup(former, 60, OLD);
