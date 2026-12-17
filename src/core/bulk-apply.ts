@@ -379,8 +379,10 @@ async function applyRunEffect(
   // when the run was planned: a run planned before the lock, and an undo, never met that check.
   const lock = ledger.targetLock(runId, run.targetSystem);
   if (lock.kind === 'refused') {
-    if (ledger.halt(runId, BULK_HALT_REASONS.containedTarget, lease) === 'lease') return displaced();
-    return { status: 'refused', haltReason: BULK_HALT_REASONS.containedTarget, summary: summarize(ledger, runId, say.halted('apply', BULK_HALT_REASONS.containedTarget), say) };
+    // A connection being erased halts the run as the erasure itself would: by that name.
+    const reason = lock.cause === 'erasing' ? BULK_HALT_REASONS.connectionErasing : BULK_HALT_REASONS.containedTarget;
+    if (ledger.halt(runId, reason, lease) === 'lease') return displaced();
+    return { status: 'refused', haltReason: reason, summary: summarize(ledger, runId, say.halted('apply', reason), say) };
   }
   const lockedHost = lock.kind === 'held' ? lock.host : null;
   const host = externalHostOf(run.targetSystem);

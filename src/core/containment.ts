@@ -76,7 +76,7 @@ function notAStoreHost(host: string): boolean {
  * What a container's host rows for one connection say, as the only input of {@link
  * Containment.attachRefusal} and {@link Containment.holds}, and of what {@link Containment.contain}
  * writes (a chat at `none` or `unknown` is `bound` after it):
- * - `erased`: the erasure closed it ({@link STORE_HOST_ERASED}), whatever else is there;
+ * - `erased`: closed with {@link STORE_HOST_ERASED} ({@link Containment.scrubStoreHost}), whatever else is there;
  * - `conflict`: two real hosts, which a copy across a moved connection leaves (two hosts for one id
  *   are two connections, so it holds neither);
  * - `bound`: exactly one real host; `unknown` says whether {@link STORE_HOST_UNKNOWN} stands beside it;
@@ -425,7 +425,7 @@ export class Containment {
     const db = this.engine();
     const connections = threadStoreConnections(db, this.mirror, sourceThreadId);
     // The reader's connections as they stand: one it holds without a host row, or in history.db's
-    // copy alone, reads as the unknown host (or the erased one, when the erasure closed it or its host
+    // copy alone, reads as the unknown host (or the erased one, when it was closed with that host or its host
     // rows cannot be read). A real host copied beside it would end that reading, so the unknown host
     // is written for it first, as `contain` does; beside a real erased host it changes nothing.
     const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
@@ -661,7 +661,7 @@ function hostsOf(db: Database.Database, kind: 'thread' | 'bulk_run', id: string,
  * The connections a container is contained for, each with every host engine.db records for it
  * (one entry per host). A connection without a host row, and for a thread one held by history.db's
  * copy alone, comes with {@link STORE_HOST_UNKNOWN}; one held by the copy alone whose host rows name
- * {@link STORE_HOST_ERASED} (the erasure closed it before engine.db had its `contained` row back)
+ * {@link STORE_HOST_ERASED} (closed with it before engine.db had its `contained` row back)
  * comes with that host instead, so a copy carries the closure on, and so does one whose host rows
  * cannot be read. Throws when either record cannot be read otherwise.
  */
@@ -768,10 +768,12 @@ export function containRunFromSource(db: Database.Database, runId: string, stamp
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
   | 'connections'
-  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}) or the erasure closed it ({@link STORE_HOST_ERASED}). */
+  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}) or it was closed with {@link STORE_HOST_ERASED}. */
   | 'unknown_host'
   /** Its target is not `http:` at its one connection's host. */
   | 'target'
+  /** Its one connection is being erased: the erasure deletes the connection's runs before it releases its mark, so nothing is sent for it meanwhile. */
+  | 'erasing'
   /** Its record could not be read. */
   | 'unreadable';
 
@@ -796,8 +798,20 @@ export function runTargetLock(db: Database.Database, runId: string, targetSystem
   }
   if (connections.length === 0) return { kind: 'clean' };
   if (connections.length > 1) return { kind: 'refused', cause: 'connections' };
-  const host = connections[0]!.host;
+  const connection = connections[0]!;
+  const host = connection.host;
   if (notAStoreHost(host)) return { kind: 'refused', cause: 'unknown_host' };
+  // An open erasure has not closed the connection here yet. A host recorded for a run without
+  // proof (engine.db v104 writes nothing while the mark is open) must not hold it meanwhile, and a
+  // target outside the store funnel would not meet the erasure's own refusal.
+  try {
+    const erasing = db.prepare(
+      'SELECT 1 FROM containment_erasures WHERE kind = ? AND connection_id = ? AND released_at IS NULL LIMIT 1',
+    ).get(connection.kind, connection.connectionId) !== undefined;
+    if (erasing) return { kind: 'refused', cause: 'erasing' };
+  } catch {
+    return { kind: 'refused', cause: 'unreadable' };
+  }
   const target = targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
   if (target === null || normalizeHostForMatch(target) !== normalizeHostForMatch(host)) return { kind: 'refused', cause: 'target' };
   return { kind: 'held', host };
