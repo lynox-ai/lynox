@@ -2691,7 +2691,7 @@ export class LynoxHTTPApi {
     if (mail !== null && mail.googleSyncRunning) {
       return {
         code: 'mail_google_sync_running',
-        error: 'The Google mailbox is being brought in step with the connection. Wait a moment, then erase.' + restart,
+        error: 'The Google mailbox is being updated to match the Google connection. Wait a moment, then erase.' + restart,
       };
     }
     if (google.some(g => g.grantPending)) {
