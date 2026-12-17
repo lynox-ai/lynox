@@ -230,7 +230,7 @@ describe('Engine — the Google mailbox follows the credential', () => {
     let engine = await boot({ managed: true, token: token('a') });
     expect(googleProviders(engine)).toEqual(['gmail-a-example.com']);
     await mail(engine).removeAccount('gmail-a-example.com');
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(true);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('removed');
 
     fireTokenChange(engine, { reason: 'refresh', tokenData: { scopes: [READ, SEND], expires_at: Date.now() + 3_600_000 } });
     await settled(engine);
@@ -244,20 +244,20 @@ describe('Engine — the Google mailbox follows the credential', () => {
     engine = await restart(engine, { managed: true });
     expect(googleRows(engine), 'a restart').toEqual([]);
     expect(googleProviders(engine)).toEqual([]);
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(true);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('removed');
 
     // A new consent clears the mark and attaches.
     await engine.getGoogleAuth()!.setTokens(token('a'));
     await vi.waitFor(() => { expect(googleProviders(engine)).toEqual(['gmail-a-example.com']); });
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(false);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('kept');
   });
 
   it('a disconnect clears the mark', async () => {
     const engine = await boot({ managed: true, token: token('a') });
     await mail(engine).removeAccount('gmail-a-example.com');
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(true);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('removed');
     engine.getGoogleAuth()!.disconnect();
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(false);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('kept');
   });
 
   it('a vault token no credential took still counts as held: the removal is recorded and a restart with a pair attaches nothing', async () => {
@@ -270,7 +270,7 @@ describe('Engine — the Google mailbox follows the credential', () => {
       authType: 'oauth_google', oauthProviderKey: GOOGLE_OAUTH_TOKENS_KEY, type: 'personal',
     });
     await mail(engine).removeAccount('gmail-a-example.com');
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(true);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('removed');
     engine = await restart(engine, { pair: true });
     expect(engine.getGoogleAuth()?.isAuthenticated(), 'the pair takes the token now').toBe(true);
     expect(googleRows(engine)).toEqual([]);
@@ -281,6 +281,6 @@ describe('Engine — the Google mailbox follows the credential', () => {
     let engine = await boot({ managed: true });
     mail(engine).stateDb.setGoogleMailboxRemoved(true);
     engine = await restart(engine, { managed: true });
-    expect(mail(engine).stateDb.googleMailboxRemoved()).toBe(false);
+    expect(mail(engine).stateDb.googleMailboxMark()).toBe('kept');
   });
 });

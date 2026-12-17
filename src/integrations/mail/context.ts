@@ -52,9 +52,21 @@ const MAX_REPLY_SENDERS = 5;
 
 /**
  * The waits before each retry of a Google mailbox sync whose profile lookup failed. Three tries,
- * then the next token change or the next boot tries again.
+ * then a slow sync every `GOOGLE_SLOW_SYNC_INTERVAL_MS` while the mailbox stays out of step.
  */
 export const GOOGLE_SYNC_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000];
+
+/**
+ * The wait between two slow syncs of a Google mailbox whose profile lookup kept failing after the
+ * bounded retries. They run only while the mailbox is out of step with the credential.
+ */
+export const GOOGLE_SLOW_SYNC_INTERVAL_MS = 15 * 60_000;
+
+/**
+ * What the Google row reports while its mailbox is out of step after a failed profile lookup. One
+ * fixed sentence: never the provider's error text, never an address.
+ */
+export const GOOGLE_MAILBOX_UNCHECKED_MESSAGE = 'The Google mailbox could not be checked; it is retried every 15 minutes.';
 
 /** The Google credential mail reads, resolved per use; an instance is taken as a fixed resolver. */
 export type MailGoogleAuthSource = GoogleAuth | (() => GoogleAuth | null) | null;
@@ -67,12 +79,15 @@ interface GoogleAttachTicket {
   readonly resolvedAddress: string;
   /** The id of a row the caller inserted for this attach, deleted if the attach does not happen. */
   readonly insertedRowId: string | null;
+  /** No account held the default when the row was resolved: the row takes it once it is attached. */
+  readonly claimDefault: boolean;
 }
 
 /** The Google row the boot migration resolved: the profile's address, and whether it inserted the row. */
 interface GoogleRowResolved {
   readonly address: string;
   readonly insertedRowId: string | null;
+  readonly claimDefault: boolean;
 }
 
 export interface MailContextOptions {
@@ -109,7 +124,7 @@ export interface TestAccountResult {
 }
 
 /** Safe projection used by the HTTP layer — no secrets. */
-function lastErrorField(e: { code: MailErrorCode; at: string } | null): { lastError?: { code: MailErrorCode; at: string } } {
+function lastErrorField(e: { code: MailErrorCode; at: string; message?: string } | null): { lastError?: { code: MailErrorCode; at: string; message?: string } } {
   return e ? { lastError: e } : {};
 }
 
@@ -144,8 +159,10 @@ export interface MailAccountView {
   /**
    * The last background polling error, while it lasts: only the code and when it
    * started, never the provider's raw message. The UI turns the code into text.
+   * A Google row whose profile lookup failed carries one fixed `message` instead
+   * (`GOOGLE_MAILBOX_UNCHECKED_MESSAGE`).
    */
-  lastError?: { code: MailErrorCode; at: string } | undefined;
+  lastError?: { code: MailErrorCode; at: string; message?: string } | undefined;
 }
 
 /**
@@ -428,6 +445,11 @@ export class MailContext {
   private _googleRetry: { timer: ReturnType<typeof setTimeout>; generation: number } | null = null;
   /** Retries spent since the last sync a token change asked for. */
   private _googleRetriesUsed = 0;
+  /**
+   * Since when the Google profile lookup has failed (the last lookup failed); null once one
+   * succeeds. Shown on the Google row while the mailbox is out of step (`listAccounts`).
+   */
+  private _googleUncheckedSince: string | null = null;
   private _closed = false;
   /**
    * Runs the Google chain's steps and its retry timer in the async context of the boot that built
@@ -573,7 +595,7 @@ export class MailContext {
           if (!this._googleMailboxBuildable()) continue;
           if (resolved === 'lookup_failed') { googleUnresolved = true; continue; }
           if (resolved === null) continue;
-          await this._attachGoogleMailbox(account, { generation, resolvedAddress: resolved.address, insertedRowId: resolved.insertedRowId });
+          await this._attachGoogleMailbox(account, { generation, resolvedAddress: resolved.address, insertedRowId: resolved.insertedRowId, claimDefault: resolved.claimDefault });
           continue;
         }
         const provider = this._buildProvider(account);
@@ -623,8 +645,12 @@ export class MailContext {
    *   3. No persisted default has ever been set → fresh-install fallback:
    *      pick the first registered provider and persist the choice.
    *   4. No persisted default and nothing registered → leave both null.
+   *
+   * `persistFallback: false` keeps case 3 in memory: a Google mailbox detached or refused on its
+   * way in is not the owner picking another default, and the Google row takes the default no
+   * account holds once it is attached again (`_attachGoogleMailbox`).
    */
-  private _reconcileDefault(): void {
+  private _reconcileDefault(opts: { persistFallback: boolean } = { persistFallback: true }): void {
     const persistedId = this.stateDb.defaultAccountId();
     const registered = this.registry.list();
 
@@ -638,7 +664,7 @@ export class MailContext {
     }
     if (registered.length === 0) return;
     const fallback = registered[0]!;
-    this.stateDb.setDefaultAccount(fallback);
+    if (opts.persistFallback) this.stateDb.setDefaultAccount(fallback);
     this.registry.setDefault(fallback);
   }
 
@@ -749,8 +775,11 @@ export class MailContext {
   private async _migrateOAuthGmailRow(): Promise<GoogleRowResolved | 'lookup_failed' | null> {
     const google = this.googleAuth;
     if (!google || !google.isAuthenticated()) return null;
-    // The owner removed this mailbox: it comes back only with a new consent.
-    if (this.stateDb.googleMailboxRemoved()) return null;
+    // The owner removed this mailbox: it comes back only with a new consent. A mark that cannot be
+    // read changes nothing now; the retry reads it again.
+    const mark = this.stateDb.googleMailboxMark();
+    if (mark === 'removed') return null;
+    if (mark === 'unknown') return 'lookup_failed';
     // Before the profile fetch, not after: `users.getProfile` is itself
     // authorised by a Gmail read scope, so without one this would spend a 403
     // on every init to learn what the grant already says.
@@ -762,20 +791,24 @@ export class MailContext {
     // longer matches the live Google profile, the user re-linked to a new
     // mailbox and we drop+recreate the row.
     const email = await this._fetchGoogleProfileEmail(google);
-    if (!email) return 'lookup_failed'; // a retry resolves it; so does the next init
+    if (!email) {
+      this._googleLookupFailed();
+      return 'lookup_failed'; // a retry resolves it; so does the next init
+    }
+    this._googleUncheckedSince = null;
 
-    const { row, inserted } = this._ensureGoogleRow(email);
-    return { address: email, insertedRowId: inserted ? row.id : null };
+    const { row, inserted, claimDefault } = this._ensureGoogleRow(email);
+    return { address: email, insertedRowId: inserted ? row.id : null, claimDefault };
   }
 
   /**
    * The `oauth_google` row for `email`: the existing one when its address matches, otherwise a new
    * one in place of the old (whose dedup state is forgotten).
    */
-  private _ensureGoogleRow(email: string): { row: MailAccountConfig; inserted: boolean } {
+  private _ensureGoogleRow(email: string): { row: MailAccountConfig; inserted: boolean; claimDefault: boolean } {
     const existing = this.stateDb.listAccounts().find(a => a.authType === 'oauth_google');
     if (existing) {
-      if (existing.address.toLowerCase() === email.toLowerCase()) return { row: existing, inserted: false };
+      if (existing.address.toLowerCase() === email.toLowerCase()) return { row: existing, inserted: false, claimDefault: false };
       // Mailbox identity changed — drop the stale row before creating the new
       // one. Forget dedup state too so the new mailbox doesn't silently
       // suppress messages that look identical to old ones.
@@ -786,11 +819,13 @@ export class MailContext {
     const slug = this._slugForEmail(email);
     const id = `gmail-${slug}`;
 
-    // If no row currently holds the default flag, take it. This is the
-    // explicit fix for the "DEFAULT badge wandert" bug: users who connected
+    // If no row currently holds the default flag, the new row takes it. This is
+    // the explicit fix for the "DEFAULT badge wandert" bug: users who connected
     // OAuth-Gmail BEFORE the unification refactor never had a row to mark
     // default. When that row is now created by this migration, we reclaim
     // the default for the OAuth account ahead of any later-added IMAP.
+    // Taken only once the row is attached (`_attachGoogleMailbox`): a row the door
+    // refuses is deleted again, and must not move the default on its way out.
     const claimDefault = this.stateDb.defaultAccountId() === null;
 
     const row: MailAccountConfig = {
@@ -806,10 +841,10 @@ export class MailContext {
       authType: 'oauth_google',
       oauthProviderKey: 'GOOGLE_OAUTH_TOKENS',
       type: 'personal',
-      isDefault: claimDefault,
+      isDefault: false,
     };
     this.stateDb.upsertAccount(row);
-    return { row: this.stateDb.getAccount(id) ?? row, inserted: true };
+    return { row: this.stateDb.getAccount(id) ?? row, inserted: true, claimDefault };
   }
 
   /** Returns the live Google profile email, or null on transient failure. */
@@ -848,8 +883,13 @@ export class MailContext {
    * a sync only then, so an ordinary refresh costs nothing.
    */
   googleOutOfStep(): boolean {
-    const wanted = this.hasMailboxScope() && !this.stateDb.googleMailboxRemoved();
-    return wanted !== this._googleProviderIds().length > 0;
+    const attached = this._googleProviderIds().length > 0;
+    const mark = this.stateDb.googleMailboxMark();
+    // A mark that cannot be read: an attached mailbox stays as it is; a detached one that has the
+    // scope is out of step, so it is tried again (the door attaches nothing until the mark reads).
+    if (mark === 'unknown') return !attached && this.hasMailboxScope();
+    const wanted = this.hasMailboxScope() && mark === 'kept';
+    return wanted !== attached;
   }
 
   private _googleProviderIds(): string[] {
@@ -877,7 +917,7 @@ export class MailContext {
       void provider?.close().catch(() => { /* closed is set before the first await */ });
       this.registry.remove(id);
     }
-    if (ids.length > 0) this._reconcileDefault();
+    if (ids.length > 0) this._reconcileDefault({ persistFallback: false });
   }
 
   /**
@@ -912,19 +952,31 @@ export class MailContext {
     // 1. Not connected, no Gmail read scope, or removed by the owner: nothing is attached. The row
     //    stays, as at boot.
     const google = this.googleAuth;
-    if (google === null || !this.hasMailboxScope() || this.stateDb.googleMailboxRemoved()) {
+    const mark = this.stateDb.googleMailboxMark();
+    if (google === null || !this.hasMailboxScope() || mark === 'removed') {
       this._removeGoogleProviders();
+      return;
+    }
+    // A mark that cannot be read: stay as is (a live mailbox is not detached), and try again.
+    if (mark === 'unknown') {
+      this._scheduleGoogleRetry(generation);
       return;
     }
     // 2. The connected account's address. On failure stay as is, and try again off the chain.
     const email = await this._fetchGoogleProfileEmail(google);
     if (email === null) {
+      this._googleLookupFailed();
       this._scheduleGoogleRetry(generation);
       return;
     }
+    this._googleUncheckedSince = null;
     // 3. Anything that changed meanwhile ends this sync: a detach, the removal of the row, the
     //    loss of the connection or its scope.
-    if (!this._googleSyncStillCurrent(generation)) return;
+    if (!this._googleSyncStillCurrent(generation)) {
+      // A mark that became unreadable meanwhile: try again, as at step 1.
+      if (this.stateDb.googleMailboxMark() === 'unknown') this._scheduleGoogleRetry(generation);
+      return;
+    }
     const attached = this._googleProviderIds();
     const current = this.stateDb.listAccounts().find(a => a.authType === 'oauth_google');
     if (current !== undefined && current.address.toLowerCase() === email.toLowerCase() && attached.length === 1 && attached[0] === current.id) {
@@ -933,9 +985,9 @@ export class MailContext {
     }
     // 4. The row of this address, in place of one of another address.
     this._removeGoogleProviders();
-    const { row, inserted } = this._ensureGoogleRow(email);
+    const { row, inserted, claimDefault } = this._ensureGoogleRow(email);
     // 5. Attach, unless something moved since step 3.
-    const provider = await this._attachGoogleMailbox(row, { generation, resolvedAddress: email, insertedRowId: inserted ? row.id : null });
+    const provider = await this._attachGoogleMailbox(row, { generation, resolvedAddress: email, insertedRowId: inserted ? row.id : null, claimDefault });
     if (provider === null) return;
     // 6. The default, and the hook (the inbox backfill skips an account it already read).
     this._reconcileDefault();
@@ -973,13 +1025,17 @@ export class MailContext {
       this._dropInsertedGoogleRow(row, ticket);
       return null;
     }
+    // Attached: the row takes the default no account held when it was resolved.
+    if (ticket.claimDefault && this.stateDb.defaultAccountId() === null) this.stateDb.setDefaultAccount(row.id);
+    this._googleUncheckedSince = null;
     return provider;
   }
 
   private _googleAttachAllowed(row: MailAccountConfig, ticket: GoogleAttachTicket): boolean {
     if (row.authType !== 'oauth_google' || this._closed) return false;
-    // (a) The owner removed the mailbox.
-    if (this.stateDb.googleMailboxRemoved()) return false;
+    // (a) The owner removed the mailbox, or the mark cannot be read: only the door reads an
+    //     unknown mark as removed, and attaches nothing on it.
+    if (this.stateDb.googleMailboxMark() !== 'kept') return false;
     // (b) A detach, a grant or a removal since the caller started.
     if (ticket.generation !== this._googleGeneration) return false;
     if (!this.hasMailboxScope()) return false;
@@ -994,35 +1050,54 @@ export class MailContext {
     if (ticket.insertedRowId !== row.id || this.registry.get(row.id)) return;
     this.stateDb.forgetAccount(row.id);
     this.stateDb.deleteAccount(row.id);
-    this._reconcileDefault();
+    // An inserted row takes the default only once attached, so it does not hold it here. If the
+    // row it replaced held it, no account holds it now, and none is given it here.
+    this._reconcileDefault({ persistFallback: false });
   }
 
   private _googleSyncStillCurrent(generation: number): boolean {
     return generation === this._googleGeneration
       && !this._closed
       && this.hasMailboxScope()
-      && !this.stateDb.googleMailboxRemoved();
+      && this.stateDb.googleMailboxMark() === 'kept';
+  }
+
+  /** A profile lookup failed: the Google row reports it while the mailbox is out of step. */
+  private _googleLookupFailed(): void {
+    this._googleUncheckedSince ??= new Date().toISOString();
   }
 
   /**
-   * Retry a sync whose profile lookup failed, off the chain, after the next of the bounded waits.
-   * Cancelled by a newer sync, a detach, the removal of the Google row and `close()`. An erasure
-   * does not cancel it: it needs the Google token gone first, so a retry that fires during or
-   * after one stops at step 1.
+   * Whether a slow sync is still wanted once the bounded retries are spent: only while the mailbox
+   * is out of step with the credential. Asked when one is scheduled and again when it fires.
+   */
+  private _slowGoogleSyncWanted(): boolean {
+    return this.googleOutOfStep();
+  }
+
+  /**
+   * Retry a sync whose profile lookup failed, off the chain, after the next of the bounded waits;
+   * once those are spent, a slow sync every `GOOGLE_SLOW_SYNC_INTERVAL_MS` while the mailbox is out
+   * of step. Each attempt is a sync on the chain, so it attaches only through the door. Cancelled
+   * by a newer sync, a detach, the removal of the Google row and `close()`; a slow one also ends
+   * by itself once the mailbox is in step. An erasure does not cancel it: it needs the Google
+   * token gone first, so a retry that fires during or after one stops at step 1.
    */
   private _scheduleGoogleRetry(generation: number): void {
     if (this._closed || generation !== this._googleGeneration) return;
-    const delay = GOOGLE_SYNC_RETRY_DELAYS_MS[this._googleRetriesUsed];
-    if (delay === undefined) return; // the next token change or the next boot tries again
-    this._googleRetriesUsed++;
+    const bounded = GOOGLE_SYNC_RETRY_DELAYS_MS[this._googleRetriesUsed];
+    const slow = bounded === undefined;
+    if (slow && !this._slowGoogleSyncWanted()) return;
+    if (!slow) this._googleRetriesUsed++;
     this._cancelGoogleRetry();
-    // run-group-starter: a bounded retry of one mailbox sync, run under this._detached; cancelled by close() and unref'd, holds nothing open.
+    // run-group-starter: a retry or slow sync of one mailbox, run under this._detached; cancelled by close() and unref'd, holds nothing open.
     const timer = setTimeout(() => this._detached(() => {
       if (this._googleRetry?.timer !== timer) return;
       this._googleRetry = null;
-      if (generation !== this._googleGeneration) return;
+      if (generation !== this._googleGeneration || this._closed) return;
+      if (slow && !this._slowGoogleSyncWanted()) return;
       void this._queueGoogleSync();
-    }), delay);
+    }), slow ? GOOGLE_SLOW_SYNC_INTERVAL_MS : bounded);
     timer.unref?.();
     this._googleRetry = { timer, generation };
   }
@@ -1213,8 +1288,14 @@ export class MailContext {
       ...(account.authType === 'oauth_google' && !this.hasMailboxScope()
         ? { warning: 'needs_mailbox_scope' as const }
         : {}),
-      ...lastErrorField(this.watcher.lastError(account.id)),
+      ...lastErrorField(this.watcher.lastError(account.id) ?? (account.authType === 'oauth_google' ? this._googleUncheckedError() : null)),
     }));
+  }
+
+  /** The Google row's error while its mailbox is out of step after a failed profile lookup. */
+  private _googleUncheckedError(): { code: MailErrorCode; at: string; message: string } | null {
+    if (this._googleUncheckedSince === null || !this.googleOutOfStep()) return null;
+    return { code: 'unknown', at: this._googleUncheckedSince, message: GOOGLE_MAILBOX_UNCHECKED_MESSAGE };
   }
 
   /**

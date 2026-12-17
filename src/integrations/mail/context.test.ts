@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MailContext, followupDuePush, type AddAccountInput } from './context.js';
+import { GOOGLE_MAILBOX_UNCHECKED_MESSAGE, GOOGLE_SLOW_SYNC_INTERVAL_MS, MailContext, followupDuePush, type AddAccountInput } from './context.js';
 import { MailStateDb } from './state.js';
 import { MailError, type MailAccountConfig, type MailEnvelope, type MailProvider, type MailWatchEvent, type MailWatchHandle, type MailWatchHandler } from './provider.js';
 import { InboundMailDeferred } from './inbound-deferred.js';
@@ -1427,6 +1427,17 @@ describe('MailContext — the Google mailbox follows the credential', () => {
   });
 
   const googleRows = () => stateDb.listAccounts().filter(a => a.authType === 'oauth_google');
+
+  /** Make the removal mark unreadable (a busy database); returns the undo. */
+  function unreadableMark(): () => void {
+    const db = stateDb.getConnection();
+    const prepare = db.prepare.bind(db);
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+      if (sql.includes('FROM inbox_settings')) throw new Error('database is locked');
+      return prepare(sql);
+    }) as unknown as typeof db.prepare);
+    return () => { spy.mockRestore(); };
+  }
   const googleProviders = (c: MailContext) => c.registry.list().filter(id => c.registry.get(id)?.authType === 'oauth_google');
 
   function ctxOver(resolve: () => FakeGoogle | null, opts: { googleTokenHeld?: () => boolean } = {}): MailContext {
@@ -1462,7 +1473,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     } finally { await c.close(); }
   });
 
-  it('gives up after three retries (5 s, 30 s, 2 min)', async () => {
+  it('after three retries (5 s, 30 s, 2 min) a slow sync runs every 15 minutes while the mailbox is out of step', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let lookups = 0;
     onProfile = () => { lookups++; };
@@ -1474,8 +1485,172 @@ describe('MailContext — the Google mailbox follows the credential', () => {
         await vi.advanceTimersByTimeAsync(wait);
         await vi.waitFor(() => { expect(lookups).toBe(before + 1); });
       }
-      await vi.advanceTimersByTimeAsync(600_000);
       expect(lookups, 'one lookup and three retries').toBe(4);
+      // `vi.waitFor` moves the fake clock a little on each check, so the first wait stops short.
+      await vi.advanceTimersByTimeAsync(GOOGLE_SLOW_SYNC_INTERVAL_MS - 5_000);
+      expect(lookups, 'no slow sync before its interval').toBe(4);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(lookups).toBe(5); });
+      await vi.advanceTimersByTimeAsync(GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      await vi.waitFor(() => { expect(lookups).toBe(6); });
+    } finally { await c.close(); }
+  });
+
+  it('slow sync: a lookup failing past the last retry still attaches once the profile resolves, and the slow sync then ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000);
+      await vi.waitFor(() => { expect(lookups).toBe(4); });
+      expect(googleProviders(c)).toEqual([]);
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(c.googleOutOfStep()).toBe(false);
+      const after = lookups;
+      await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      expect(lookups, 'in step: no further slow sync').toBe(after);
+    } finally { await c.close(); }
+  });
+
+  it('slow sync: none starts for an attached mailbox whose lookup fails (it is not out of step)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    addresses['tok-a'] = 'a@example.com';
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual(['gmail-a-example.com']);
+      delete addresses['tok-a'];
+      await c.syncGoogle();
+      await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000);
+      await vi.waitFor(() => { expect(lookups, 'attach, the failed sync and three retries').toBe(5); });
+      expect(googleProviders(c), 'the attached mailbox stays').toEqual(['gmail-a-example.com']);
+      expect(c.googleOutOfStep()).toBe(false);
+      await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      expect(lookups, 'no slow sync').toBe(5);
+    } finally { await c.close(); }
+  });
+
+  it('slow sync: removing the Google row leaves no timer pending and no further attempt', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'), { googleTokenHeld: () => false });
+    try {
+      await c.syncGoogle();
+      await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000);
+      await vi.waitFor(() => { expect(lookups).toBe(4); });
+      const pending = vi.getTimerCount();
+      expect(pending, 'the slow sync waits').toBeGreaterThan(0);
+      await c.removeAccount('gmail-a-example.com');
+      expect(vi.getTimerCount(), 'its timer is gone').toBe(pending - 1);
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
+      expect(lookups, 'no attempt after the removal').toBe(4);
+      expect(googleRows()).toEqual([]);
+      expect(googleProviders(c)).toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it('slow sync: close() leaves no timer pending and no further attempt', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    await c.syncGoogle();
+    await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000);
+    await vi.waitFor(() => { expect(lookups).toBe(4); });
+    const pending = vi.getTimerCount();
+    await c.close();
+    expect(vi.getTimerCount()).toBe(pending - 1);
+    await vi.advanceTimersByTimeAsync(4 * GOOGLE_SLOW_SYNC_INTERVAL_MS);
+    expect(lookups).toBe(4);
+  });
+
+  it('a failed lookup shows one fixed sentence on the Google row, with no address and no provider text; an attach clears it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      expect(c.listAccounts().find(a => a.id === 'gmail-a-example.com')?.lastError, 'nothing failed yet').toBeUndefined();
+      await c.syncGoogle();
+      const lastError = c.listAccounts().find(a => a.id === 'gmail-a-example.com')?.lastError;
+      expect(lastError?.message).toBe(GOOGLE_MAILBOX_UNCHECKED_MESSAGE);
+      expect(lastError?.code).toBe('unknown');
+      expect(Object.keys(lastError ?? {}).sort()).toEqual(['at', 'code', 'message']);
+      expect(GOOGLE_MAILBOX_UNCHECKED_MESSAGE).not.toMatch(/@|example|unavailable|500/);
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(c.listAccounts().find(a => a.id === 'gmail-a-example.com')?.lastError).toBeUndefined();
+    } finally { await c.close(); }
+  });
+
+  it('a removal mark that cannot be read: a sync leaves a live mailbox attached, and the door attaches nothing on it', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual(['gmail-a-example.com']);
+      const restore = unreadableMark();
+      try {
+        expect(stateDb.googleMailboxMark()).toBe('unknown');
+        expect(c.googleOutOfStep(), 'an attached mailbox stays as it is').toBe(false);
+        await c.syncGoogle();
+        expect(googleProviders(c), 'not detached').toEqual(['gmail-a-example.com']);
+      } finally { restore(); }
+      // The door: the mark turns unreadable while attaching.
+      c.detachGoogle();
+      const attach = c.watcher.attach.bind(c.watcher);
+      let restoreDuring: (() => void) | undefined;
+      const spy = vi.spyOn(c.watcher, 'attach').mockImplementation(async (provider, options) => {
+        const stop = await attach(provider, options);
+        restoreDuring = unreadableMark();
+        return stop;
+      });
+      try {
+        await c.syncGoogle();
+      } finally { spy.mockRestore(); restoreDuring?.(); }
+      expect(googleProviders(c), 'the door read the unknown mark as removed').toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it('a Google row the door refuses does not move the default to another account', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    addresses['tok-b'] = 'b@example.com';
+    const google = fakeGoogle('tok-a');
+    const c = ctxOver(() => google);
+    try {
+      await c.syncGoogle();
+      expect(stateDb.defaultAccountId()).toBe('gmail-a-example.com');
+      await c.addAccount(INPUT_ICLOUD);
+      expect(stateDb.defaultAccountId(), 'adding an account keeps the default').toBe('gmail-a-example.com');
+      // Connected to B: the row of A is replaced, and the attach of B's row is overtaken.
+      google.token = 'tok-b';
+      const attach = c.watcher.attach.bind(c.watcher);
+      let defaultWhileAttaching: string | null | undefined;
+      const spy = vi.spyOn(c.watcher, 'attach').mockImplementation(async (provider, options) => {
+        const stop = await attach(provider, options);
+        defaultWhileAttaching = stateDb.defaultAccountId();
+        c.detachGoogle();
+        return stop;
+      });
+      await c.syncGoogle();
+      spy.mockRestore();
+      expect(defaultWhileAttaching, 'the new row takes the default only once attached').not.toBe('gmail-b-example.com');
+      expect(googleRows(), 'the refused row is deleted').toEqual([]);
+      expect(stateDb.defaultAccountId(), 'the default did not move to the IMAP account').not.toBe(ICLOUD_ACCOUNT.id);
+      expect(stateDb.defaultAccountId()).toBeNull();
+      // The next attach takes it.
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual(['gmail-b-example.com']);
+      expect(stateDb.defaultAccountId()).toBe('gmail-b-example.com');
     } finally { await c.close(); }
   });
 
@@ -1488,7 +1663,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       await c.syncGoogle();
       expect(googleProviders(c)).toEqual([]);
       await c.removeAccount('gmail-a-example.com');
-      expect(stateDb.googleMailboxRemoved(), 'no token held, no mark').toBe(false);
+      expect(stateDb.googleMailboxMark(), 'no token held, no mark').toBe('kept');
       addresses['tok-a'] = 'a@example.com';
       await vi.advanceTimersByTimeAsync(200_000);
       expect(googleRows()).toEqual([]);
@@ -1518,7 +1693,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       await c.init();
       expect(googleProviders(c)).toEqual(['gmail-a-example.com']);
       await c.removeAccount('gmail-a-example.com');
-      expect(stateDb.googleMailboxRemoved(), 'a token is held: the removal is recorded').toBe(true);
+      expect(stateDb.googleMailboxMark(), 'a token is held: the removal is recorded').toBe('removed');
       // A refresh: nothing is out of step, so the engine queues nothing.
       expect(c.googleOutOfStep()).toBe(false);
       // A scope-change refresh, and a reload (detach, then sync).
@@ -1564,14 +1739,14 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     const c = ctxOver(() => google);
     try {
       await c.removeAccount('gmail-a-example.com');
-      expect(stateDb.googleMailboxRemoved()).toBe(false);
+      expect(stateDb.googleMailboxMark()).toBe('kept');
     } finally { await c.close(); }
   });
 
   it('the removal mark is erased with the mail state', () => {
     stateDb.setGoogleMailboxRemoved(true);
     stateDb.deleteAllData();
-    expect(stateDb.googleMailboxRemoved()).toBe(false);
+    expect(stateDb.googleMailboxMark()).toBe('kept');
   });
 
   it('a scope gained attaches, a scope lost detaches (reload and refresh)', async () => {

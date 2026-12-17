@@ -21972,12 +21972,21 @@ describe('LynoxHTTPApi', () => {
     it('reports the owner\'s removal of the Google mailbox as mailbox_removed, connected or not', async () => {
       repayRateWindow();
       override('getGoogleClientSource', () => 'vault');
-      let removed = true;
-      override('getMailStateDb', () => ({ googleMailboxRemoved: () => removed }));
+      let mark: 'removed' | 'kept' | 'unknown' = 'removed';
+      override('getMailStateDb', () => ({ googleMailboxMark: () => mark }));
       expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(true);
       override('getGoogleAuth', () => null);
       expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(true);
-      removed = false;
+      mark = 'kept';
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
+    });
+
+    it('a removal mark that cannot be read is not reported as removed, and the field stays a boolean', async () => {
+      repayRateWindow();
+      override('getGoogleClientSource', () => 'vault');
+      override('getMailStateDb', () => ({ googleMailboxMark: () => 'unknown' as const }));
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
+      override('getGoogleAuth', () => null);
       expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
     });
 

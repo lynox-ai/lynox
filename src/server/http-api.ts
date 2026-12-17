@@ -14287,8 +14287,9 @@ export class LynoxHTTPApi {
         ? await this._probeBrokerAvailable(engine)
         : false;
 
-      // The owner removed the Google mailbox; it comes back only with a new consent.
-      const mailboxRemoved = engine.getMailStateDb()?.googleMailboxRemoved() ?? false;
+      // The owner removed the Google mailbox; it comes back only with a new consent. A mark that
+      // could not be read is not reported as a removal: the owner did not remove anything.
+      const mailboxRemoved = engine.getMailStateDb()?.googleMailboxMark() === 'removed';
       if (!google) {
         jsonResponse(res, 200, {
           available: false,

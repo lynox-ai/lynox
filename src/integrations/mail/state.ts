@@ -23,6 +23,12 @@ function defaultDbPath(): string {
   return join(getLynoxDir(), 'mail-state.db');
 }
 
+/**
+ * The owner's removal mark of the Google mailbox as read: set, not set, or not readable (a busy or
+ * unreadable database).
+ */
+export type GoogleMailboxMark = 'removed' | 'kept' | 'unknown';
+
 /** The `inbox_settings` key of the owner's removal of the Google mailbox. */
 export const GOOGLE_MAILBOX_REMOVED_KEY = 'google.mailbox_removed';
 
@@ -1839,13 +1845,13 @@ export class MailStateDb {
    * that mailbox again by itself (not a token refresh, a reload or a restart); a new consent or a
    * disconnect clears it. One key of `inbox_settings`, so it is erased with the mail state.
    */
-  googleMailboxRemoved(): boolean {
+  googleMailboxMark(): GoogleMailboxMark {
     try {
-      return readGoogleMailboxRemoved(this.db);
+      return readGoogleMailboxRemoved(this.db) ? 'removed' : 'kept';
     } catch {
-      // Unknown reads as removed: nothing attaches the mailbox on a mark that could not be read.
-      // The next sync, retry or boot reads it again.
-      return true;
+      // A busy or unreadable database: the mark is not known. Each caller decides what that means;
+      // only the attach door reads it as removed (`MailContext._googleAttachAllowed`).
+      return 'unknown';
     }
   }
 

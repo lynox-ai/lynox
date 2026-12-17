@@ -55,7 +55,7 @@ describe('migration — the removal of the Google mailbox travels with the Googl
   function markOf(dir: string): boolean {
     if (!existsSync(join(dir, 'mail-state.db'))) return false;
     const state = new MailStateDb({ path: join(dir, 'mail-state.db') });
-    try { return state.googleMailboxRemoved(); } finally { state.close(); }
+    try { return state.googleMailboxMark() === 'removed'; } finally { state.close(); }
   }
 
   /** Export `src`, import into `dst`; `edit` may rewrite the decoded secrets before the restore. */
