@@ -9,17 +9,24 @@
  *  - `connection_records.label`: the connection's name on its removal records. The rows stay:
  *    their ended grants keep a connection brought back with one of them from being covered.
  *  - `vault_name_bindings.endpoints`: the destinations on the shop's host. A name keeps every
- *    other destination; a name left with none has no row, which is how the bindings say "bound
- *    to none" (an unbound name goes nowhere).
- *  - bulk runs aimed at exactly the shop's host that no container record holds (planned, never
- *    sent, so the bulk sinks never saw them): deleted with their targets, host probes, triggers
- *    and audit rows, as the bulk sinks delete a contained run. A run on any other host stays.
+ *    other destination. A name left with none keeps its row with the one destination
+ *    {@link ERASED_DESTINATION}, which no request can match, so it stays bound elsewhere: a
+ *    `secret:` reference to it is refused at every origin, as it was before, never asked about.
+ *  - bulk runs aimed at exactly the shop's host (`http:<host>`) that no container record holds,
+ *    in any phase and for any connection: the erased shop's data the bulk sinks never saw. Deleted
+ *    with their targets, host probes, triggers and audit rows, as the bulk sinks delete a
+ *    contained run. A run on any other host stays.
  *  - triggers: the shop's host leaves the hosts a stamp confirmed (a run then asks again before
- *    it reads there), and a last run's text that names it is cleared.
- *  - `workflow_grants`: a host pattern that is exactly the shop's host leaves the record of the
- *    acceptance; a record left with no host goes, so a run that names it is refused its grant.
+ *    it reads there), a last run's text that names it is cleared, and so is a schedule's value
+ *    (`params_json`) that names it.
+ *  - workflows: a host pattern that is exactly the shop's host leaves the workflow's own contract
+ *    (`definition_json` `$.capabilityContract.hostPatterns`); a contract left with none grants no
+ *    host at all, never every host. The grant's checksum then no longer holds, and the record of
+ *    the acceptance (`workflow_grants`, with its bound values) is deleted whenever one of its host
+ *    patterns is the shop's host, so a run of it is refused its grant until the owner grants again.
  *  - `inbound_events`: a delivery that names the shop keeps its row and its dedup key (the replay
- *    protection) and loses its headers and values; one still waiting is dropped, not run.
+ *    protection) and loses its headers and values; one still waiting is dropped, not run. A
+ *    reason that names the shop is cleared on any delivery, in any state.
  *
  * Only exact hosts count: a host is compared as DNS reads it ({@link normalizeHostForMatch}), never
  * by prefix, suffix or substring, so a neighbouring shop keeps everything. A host another stored
@@ -34,6 +41,7 @@ import { credentialHosts } from './profile-secret-view.js';
 import { isShopifyStoreHostName } from './shopify-graphql.js';
 import { normalizeHostForMatch } from './shopify-host.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
+import { ERASED_DESTINATION } from './vault-name-bindings.js';
 
 /** The connection's grants as the ledger keeps them, after the profile is gone. */
 const GRANTS_OF = "SELECT grant_id FROM connection_grants WHERE connection_id = ? AND kind = 'api'";
@@ -103,8 +111,9 @@ function onHost(url: string, hosts: ReadonlySet<string>): boolean {
 }
 
 /**
- * The bulk runs aimed at exactly one of `hosts` (`http:<host>`) that no container record holds,
- * for any connection: planned, never sent. A run a record holds is the bulk sinks' to delete.
+ * Every bulk run aimed at exactly one of `hosts` (`http:<host>`) that no container record holds,
+ * in any phase and for any connection: the erased shop's data, whether or not it ever wrote. A run
+ * a record holds is the bulk sinks' to delete.
  */
 export function uncontainedRunsOn(db: Database.Database, hosts: readonly string[]): string[] {
   if (hosts.length === 0) return [];
@@ -122,6 +131,7 @@ export interface StoreHostRemainsCleared {
   readonly bindings: number;
   readonly bulkRuns: number;
   readonly triggers: number;
+  readonly workflows: number;
   readonly workflowGrants: number;
   readonly inboundEvents: number;
 }
@@ -144,13 +154,14 @@ export function clearStoreHostRemains(
     const grantHosts = db.prepare(`DELETE FROM connection_grant_hosts WHERE grant_id IN (${GRANTS_OF})`).run(connectionId).changes;
     const recordLabels = db.prepare("UPDATE connection_records SET label = NULL WHERE connection_id = ? AND connection_kind = 'api' AND label IS NOT NULL")
       .run(connectionId).changes;
-    if (wanted.size === 0) return { grantHosts, recordLabels, bindings: 0, bulkRuns: 0, triggers: 0, workflowGrants: 0, inboundEvents: 0 };
+    if (wanted.size === 0) return { grantHosts, recordLabels, bindings: 0, bulkRuns: 0, triggers: 0, workflows: 0, workflowGrants: 0, inboundEvents: 0 };
     return {
       grantHosts,
       recordLabels,
       bindings: clearBindings(db, wanted),
       bulkRuns: clearRuns(db, runs, wanted),
       triggers: clearTriggers(db, wanted),
+      workflows: clearWorkflows(db, wanted),
       workflowGrants: clearWorkflowGrants(db, wanted),
       inboundEvents: clearInboundEvents(db, wanted, now),
     };
@@ -165,8 +176,9 @@ function clearBindings(db: Database.Database, hosts: ReadonlySet<string>): numbe
     if (!Array.isArray(endpoints)) continue;
     const kept = endpoints.filter((e) => typeof e !== 'string' || !onHost(e, hosts));
     if (kept.length === endpoints.length) continue;
-    if (kept.length === 0) db.prepare('DELETE FROM vault_name_bindings WHERE name = ?').run(r.name);
-    else db.prepare('UPDATE vault_name_bindings SET endpoints = ? WHERE name = ?').run(JSON.stringify(kept), r.name);
+    // Never no row: a name without a binding is asked about at a `secret:` reference, a name bound
+    // elsewhere is refused (`agent.ts`).
+    db.prepare('UPDATE vault_name_bindings SET endpoints = ? WHERE name = ?').run(JSON.stringify(kept.length === 0 ? [ERASED_DESTINATION] : kept), r.name);
     n++;
   }
   return n;
@@ -191,9 +203,9 @@ function clearRuns(db: Database.Database, runs: readonly string[], hosts: Readon
 
 function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): number {
   let n = 0;
-  const rows = db.prepare(`SELECT id, confirmed_hosts, last_run_result, last_run_member_notes FROM triggers
-    WHERE confirmed_hosts IS NOT NULL OR last_run_result IS NOT NULL OR last_run_member_notes IS NOT NULL ORDER BY id`)
-    .all() as Array<{ id: string; confirmed_hosts: string | null; last_run_result: string | null; last_run_member_notes: string | null }>;
+  const rows = db.prepare(`SELECT id, confirmed_hosts, last_run_result, last_run_member_notes, params_json FROM triggers
+    WHERE confirmed_hosts IS NOT NULL OR last_run_result IS NOT NULL OR last_run_member_notes IS NOT NULL OR params_json <> '{}' ORDER BY id`)
+    .all() as Array<{ id: string; confirmed_hosts: string | null; last_run_result: string | null; last_run_member_notes: string | null; params_json: string }>;
   for (const r of rows) {
     let changed = false;
     if (r.confirmed_hosts !== null) {
@@ -215,11 +227,54 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
       db.prepare('UPDATE triggers SET last_run_member_notes = NULL WHERE id = ?').run(r.id);
       changed = true;
     }
+    // A schedule's values, bound to its workflow's grant: a value that names the shop goes.
+    const params = parsed(r.params_json);
+    if (typeof params === 'object' && params !== null && !Array.isArray(params)) {
+      const entries = Object.entries(params as Record<string, unknown>);
+      const kept = entries.filter(([, v]) => !namesHost(JSON.stringify(v), hosts));
+      if (kept.length !== entries.length) {
+        db.prepare('UPDATE triggers SET params_json = ? WHERE id = ?').run(JSON.stringify(Object.fromEntries(kept)), r.id);
+        changed = true;
+      }
+    }
     if (changed) n++;
   }
   return n;
 }
 
+/** The host patterns of `patterns` that are not exactly one of `hosts`; a glob is never one. */
+function keptPatterns(patterns: readonly unknown[], hosts: ReadonlySet<string>): unknown[] {
+  return patterns.filter((p) => typeof p !== 'string' || !hosts.has(normalizeHostForMatch(p)));
+}
+
+/**
+ * The workflow's own contract, the one a run is handed (`decideRunGrant` reads it from the
+ * definition): the shop's host leaves its host patterns. None left is an empty list, which grants
+ * no host (`contractGrants` matches a host against the list, and an empty one matches nothing).
+ * The changed contract no longer has the checksum its acceptance recorded, so the grant is withheld.
+ */
+function clearWorkflows(db: Database.Database, hosts: ReadonlySet<string>): number {
+  let n = 0;
+  const rows = db.prepare(`SELECT id, json_extract(definition_json, '$.capabilityContract.hostPatterns') AS patterns FROM workflows
+    WHERE json_valid(definition_json) AND json_type(definition_json, '$.capabilityContract.hostPatterns') = 'array' ORDER BY id`)
+    .all() as Array<{ id: string; patterns: string }>;
+  for (const r of rows) {
+    const patterns = parsed(r.patterns);
+    if (!Array.isArray(patterns)) continue;
+    const kept = keptPatterns(patterns, hosts);
+    if (kept.length === patterns.length) continue;
+    db.prepare("UPDATE workflows SET definition_json = json_set(definition_json, '$.capabilityContract.hostPatterns', json(?)) WHERE id = ?")
+      .run(JSON.stringify(kept), r.id);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * The record of an acceptance that names the shop's host among its host patterns is deleted, with
+ * the values it bound: a run is matched to it (`decideRunGrant`), and without it the run is refused
+ * its grant, never given a wider one. The owner grants again.
+ */
 function clearWorkflowGrants(db: Database.Database, hosts: ReadonlySet<string>): number {
   let n = 0;
   const rows = db.prepare('SELECT id, contract_json FROM workflow_grants ORDER BY id').all() as Array<{ id: string; contract_json: string }>;
@@ -227,29 +282,32 @@ function clearWorkflowGrants(db: Database.Database, hosts: ReadonlySet<string>):
     const contract = parsed(r.contract_json);
     if (typeof contract !== 'object' || contract === null || Array.isArray(contract)) continue;
     const patterns: unknown = (contract as Record<string, unknown>)['hostPatterns'];
-    if (!Array.isArray(patterns)) continue;
-    const kept = patterns.filter((p) => typeof p !== 'string' || !hosts.has(normalizeHostForMatch(p)));
-    if (kept.length === patterns.length) continue;
-    // The run's grant is matched to this record (`decideRunGrant`): without it the run is refused
-    // its grant, never given a wider one.
-    if (kept.length === 0) db.prepare('DELETE FROM workflow_grants WHERE id = ?').run(r.id);
-    else db.prepare('UPDATE workflow_grants SET contract_json = ? WHERE id = ?').run(JSON.stringify({ ...contract, hostPatterns: kept }), r.id);
-    n++;
+    if (!Array.isArray(patterns) || keptPatterns(patterns, hosts).length === patterns.length) continue;
+    n += db.prepare('DELETE FROM workflow_grants WHERE id = ?').run(r.id).changes;
   }
   return n;
 }
 
 function clearInboundEvents(db: Database.Database, hosts: ReadonlySet<string>, now: string): number {
-  let n = 0;
+  const cleared = new Set<string>();
+  // A row whose headers are already `{}` (cleared here, or a tombstone) names no shop.
   const rows = db.prepare(`SELECT id, json_extract(headers_json, '$."x-shopify-shop-domain"') AS shop FROM inbound_events
-    WHERE json_valid(headers_json) AND json_type(headers_json, '$."x-shopify-shop-domain"') = 'text' ORDER BY id`)
+    WHERE headers_json <> '{}' AND json_valid(headers_json) AND json_type(headers_json, '$."x-shopify-shop-domain"') = 'text' ORDER BY id`)
     .all() as Array<{ id: string; shop: string }>;
   for (const r of rows) {
     if (!hosts.has(normalizeHostForMatch(r.shop))) continue;
     // A delivery still waiting would run on the shop's data: dropped, with nothing left to report.
     db.prepare(`UPDATE inbound_events SET reason = NULL, reported_at = ?, state = 'dropped' WHERE id = ? AND state = 'received'`).run(now, r.id);
     db.prepare(`UPDATE inbound_events SET headers_json = '{}', values_json = NULL, updated_at = ? WHERE id = ?`).run(now, r.id);
-    n++;
+    cleared.add(r.id);
   }
-  return n;
+  // A reason is the run's result text for a failed delivery (`worker-loop.ts`): one that names the
+  // shop goes, whatever the delivery and its state. Other reasons stay for the owner's report.
+  const reasons = db.prepare('SELECT id, reason FROM inbound_events WHERE reason IS NOT NULL ORDER BY id').all() as Array<{ id: string; reason: string }>;
+  for (const r of reasons) {
+    if (!namesHost(r.reason, hosts)) continue;
+    db.prepare('UPDATE inbound_events SET reason = NULL, updated_at = ? WHERE id = ?').run(now, r.id);
+    cleared.add(r.id);
+  }
+  return cleared.size;
 }

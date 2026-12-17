@@ -1,9 +1,10 @@
 /**
  * The erasure of a store connection clears what engine.db still says about the shop outside the
  * containers, after the profile and its removal record and before the release: the grants' host
- * snapshots, the record's label, the shop's destinations in the vault bindings, bulk runs on its
- * host that were never sent, its host on kept plans and workflow grants, and the deliveries that
- * name it. A neighbouring shop keeps all of its own. Real engine.db and history.db.
+ * snapshots, the record's label, the shop's destinations in the vault bindings, the bulk runs on
+ * exactly its host that no container record holds, its host on kept plans, on workflows' contracts
+ * and their schedules' values, the grant records that name it, and the deliveries that name it. A
+ * neighbouring shop keeps all of its own. Real engine.db and history.db.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -25,8 +26,14 @@ import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { TriggerStore } from './trigger-store.js';
 import { setErasureOnDeleteForTests } from './connection-erasure.js';
 import { erasedStoreHosts } from './store-host-remains.js';
-import { ContainmentErasure, E6_MAX_ATTEMPTS, setContainmentErasureForTests, type ErasureBulkFence } from './containment-erasure.js';
+import { BULK_LEASE_WAIT_MS, ContainmentErasure, E6_MAX_ATTEMPTS, REMAINS_WAIT, setContainmentErasureForTests, type ErasureApiStore, type ErasureBulkFence } from './containment-erasure.js';
+import { ERASED_DESTINATION, VaultNameBindings } from './vault-name-bindings.js';
+import { decideRunGrant, grantChecksum, type GrantDecision } from './workflow-grant.js';
+import { WorkflowStore } from './workflow-store.js';
+import { contractGrants } from '../tools/permission-guard.js';
 import type { SecretStoreLike } from '../types/index.js';
+import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
+import type { PlannedPipeline } from '../types/pipeline.js';
 
 const X = 'shop-acme';
 const Y = 'shop-other';
@@ -79,10 +86,10 @@ function registry(): ContainedSinkRegistry {
   return r;
 }
 
-function erasureWith(bulk: (() => ErasureBulkFence | null) | undefined = undefined, now?: () => Date): ContainmentErasure {
+function erasureWith(bulk: (() => ErasureBulkFence | null) | undefined = undefined, now?: () => Date, apiStore: () => ErasureApiStore | null = () => store): ContainmentErasure {
   const reg = registry();
   return new ContainmentErasure({
-    db: engine.getDb(), mirror, apiStore: () => store, containment: () => containment, secretStore: () => secrets(),
+    db: engine.getDb(), mirror, apiStore, containment: () => containment, secretStore: () => secrets(),
     runs: () => null, waitBoundMs: 30, historyDb: () => history.getDb(), sinks: () => reg,
     ...(bulk !== undefined ? { bulk } : {}), ...(now !== undefined ? { now } : {}),
   });
@@ -117,10 +124,59 @@ const SWEEPS: ReadonlyArray<{ table: string; columns: readonly string[] }> = [
   { table: 'bulk_runs', columns: ['target_system'] },
   { table: 'bulk_host_probes', columns: ['host'] },
   { table: 'audit_log', columns: ['target'] },
-  { table: 'triggers', columns: ['confirmed_hosts', 'last_run_result', 'last_run_member_notes'] },
-  { table: 'workflow_grants', columns: ['contract_json'] },
-  { table: 'inbound_events', columns: ['headers_json', 'values_json'] },
+  { table: 'triggers', columns: ['confirmed_hosts', 'last_run_result', 'last_run_member_notes', 'params_json'] },
+  { table: 'workflow_grants', columns: ['contract_json', 'bound_params_json'] },
+  { table: 'inbound_events', columns: ['headers_json', 'values_json', 'reason'] },
+  // A workflow's contract only: its steps are the owner's text and are not swept.
+  { table: 'workflows', columns: ["json_extract(definition_json, '$.capabilityContract')"] },
 ];
+
+const CRON = '0 3 * * *';
+const ACCEPTED_AT = '2026-12-01T00:00:00.000Z';
+const reviewed = (hosts: string[]): CapabilityContract => ({
+  version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'PUT'], hostPatterns: hosts, pathPatterns: ['/admin/*'], paramConstraints: {},
+} as CapabilityContract);
+
+/**
+ * A saved workflow with an accepted grant, as the acceptance writes it: the contract and stamp on
+ * the workflow, its schedule with the bound values, and the record of the acceptance with the
+ * checksum over all of it.
+ */
+function acceptedWorkflow(id: string, hosts: string[], params: Record<string, unknown>): void {
+  const base = {
+    id, name: id, goal: 'g', steps: [{ id: 's1', task: 'update stock' }], reasoning: 'r', estimatedCost: 0,
+    createdAt: ACCEPTED_AT, executed: false, template: true, mode: 'autonomous', parameters: [],
+  } as unknown as PlannedPipeline;
+  const contract = reviewed(hosts);
+  const { checksum, binding } = grantChecksum(engine, { contract, steps: base.steps, mode: base.mode, parameters: [], boundParams: params, cron: CRON, afterUntrusted: false });
+  const stamp: ReviewedGrantStamp = { by: 'local', at: ACCEPTED_AT, checksum, binding, triggerId: `sched-${id}`, afterUntrusted: false, grantId: `rec-${id}` };
+  const d = db();
+  d.prepare('INSERT INTO workflows (id, name, definition_json) VALUES (?, ?, ?)').run(id, id, JSON.stringify({ ...base, capabilityContract: contract, reviewedGrant: stamp, confirmedAt: ACCEPTED_AT }));
+  d.prepare('INSERT INTO triggers (id, title, source, target_workflow_id, params_json) VALUES (?, ?, \'cron\', ?, ?)').run(`sched-${id}`, `schedule ${id}`, id, JSON.stringify(params));
+  d.prepare(`INSERT INTO workflow_grants (id, workflow_id, contract_json, accepted_by, name, accepted_at, checksum, binding, trigger_id, cron, bound_params_json, after_untrusted)
+    VALUES (?, ?, ?, 'local', NULL, ?, ?, ?, ?, ?, ?, 0)`).run(`rec-${id}`, id, JSON.stringify(contract), ACCEPTED_AT, checksum, binding, `sched-${id}`, CRON, JSON.stringify(params));
+}
+
+/** Whether a scheduled run of workflow `id` is handed its grant, decided over what engine.db holds now. */
+function decide(id: string): GrantDecision {
+  const planned = JSON.parse((db().prepare('SELECT definition_json FROM workflows WHERE id = ?').get(id) as { definition_json: string }).definition_json) as PlannedPipeline;
+  const trigger = db().prepare('SELECT target_workflow_id, params_json FROM triggers WHERE id = ?').get(`sched-${id}`) as { target_workflow_id: string | null; params_json: string } | undefined;
+  const workflows = new WorkflowStore(engine);
+  return decideRunGrant(
+    planned,
+    { kind: 'schedule', triggerId: `sched-${id}` },
+    (t) => (t === `sched-${id}` && trigger !== undefined ? { workflowId: trigger.target_workflow_id, cron: CRON, paramsJson: trigger.params_json } : undefined),
+    engine,
+    (grantId) => {
+      const grant = workflows.getGrant(grantId);
+      return grant === undefined ? { state: 'missing', grantId } : { state: 'found', grant };
+    },
+  );
+}
+
+/** The contract workflow `id` holds now. */
+const contractOf = (id: string): CapabilityContract =>
+  (JSON.parse((db().prepare('SELECT definition_json FROM workflows WHERE id = ?').get(id) as { definition_json: string }).definition_json) as PlannedPipeline).capabilityContract!;
 
 /** Whether `text` names `host` as a whole host: not `x<host>`, `sub.<host>` or `<host>.elsewhere`. */
 function namesWholeHost(text: string, host: string): boolean {
@@ -176,14 +232,22 @@ function seedPlaces(): void {
   grant.run('wg-x-mixed', 'wf-2', contract(['ACME.myshopify.com.', 'api.example.com']), 'c2');
   grant.run('wg-y', 'wf-3', contract([Y_HOST]), 'c3');
   grant.run('wg-glob', 'wf-4', contract(['*.myshopify.com', 'acme2.myshopify.com']), 'c4');
+  // Workflows with their accepted grants: the shop alone, the shop beside a neighbour, a glob and
+  // the neighbour. Each schedule binds a value; one names the shop.
+  acceptedWorkflow('wf-shop', [X_HOST], { shop: X_HOST, limit: 5 });
+  acceptedWorkflow('wf-pair', [X_HOST, 'acme2.myshopify.com'], { store: 'acme2.myshopify.com' });
+  acceptedWorkflow('wf-glob', ['*.myshopify.com', 'acme2.myshopify.com'], { store: 'https://acme2.myshopify.com/admin', note: 'xacme.myshopify.com' });
 
   const event = d.prepare("INSERT INTO inbound_events (id, trigger_id, dedup_key, received_at, state, reason, run_id, values_json, headers_json, updated_at) VALUES (?, 'wh', ?, '2026-12-01T00:00:00.000Z', ?, ?, ?, ?, ?, '2026-12-01T00:00:00.000Z')");
   const headers = (shop: string): string => JSON.stringify({ 'x-shopify-topic': 'orders/create', 'x-shopify-shop-domain': shop, 'x-shopify-webhook-id': 'w' });
   event.run('ev-x-done', 'k-x-done', 'done', null, 'run-1', null, headers(X_HOST));
   event.run('ev-x-waiting', 'k-x-waiting', 'received', null, null, JSON.stringify({ values: { order: `#1001 at ${X_HOST}` } }), headers(X_HOST));
-  event.run('ev-x-failed', 'k-x-failed', 'failed', 'run failed', 'run-2', JSON.stringify({ values: { order: '#1002' } }), headers('Acme.myshopify.com'));
+  event.run('ev-x-failed', 'k-x-failed', 'failed', `Could not update order #1002 on ${X_HOST}.`, 'run-2', JSON.stringify({ values: { order: '#1002' } }), headers('Acme.myshopify.com'));
   event.run('ev-y', 'k-y', 'received', null, null, JSON.stringify({ values: { order: '#2001' } }), headers(Y_HOST));
-  event.run('ev-acme2', 'k-acme2', 'done', null, 'run-3', null, headers('acme2.myshopify.com'));
+  event.run('ev-acme2', 'k-acme2', 'failed', 'Could not update order #3 on acme2.myshopify.com.', 'run-3', null, headers('acme2.myshopify.com'));
+  // A delivery from elsewhere whose run's result names the shop, and one whose result does not.
+  event.run('ev-hook-failed', 'k-hook-failed', 'failed', `Stock sync with https://${X_HOST}/admin stopped.`, 'run-4', null, JSON.stringify({ 'x-github-event': 'push' }));
+  event.run('ev-hook-other', 'k-hook-other', 'failed', 'Stock sync stopped: timeout.', 'run-5', null, JSON.stringify({ 'x-github-event': 'push' }));
 }
 
 type Snapshot = Record<string, unknown[]>;
@@ -197,9 +261,10 @@ function othersSnapshot(): Snapshot {
     targets: all("SELECT * FROM bulk_targets WHERE run_id IN ('plan-acme2', 'plan-y') ORDER BY run_id"),
     probes: all("SELECT * FROM bulk_host_probes WHERE run_id IN ('plan-acme2', 'plan-y') ORDER BY host"),
     audit: all("SELECT * FROM audit_log WHERE run_id = 'plan-y'"),
-    triggers: all("SELECT id, title, confirmed_hosts, last_run_result, last_run_member_notes FROM triggers WHERE id IN ('keep-y', 'keep-neighbour', 'bulk-plan-y', 'bulk-preview-plan-y', 'bulk-plan-acme2', 'bulk-preview-plan-acme2') ORDER BY id"),
-    workflowGrants: all("SELECT * FROM workflow_grants WHERE id IN ('wg-y', 'wg-glob') ORDER BY id"),
-    events: all("SELECT * FROM inbound_events WHERE id IN ('ev-y', 'ev-acme2') ORDER BY id"),
+    triggers: all("SELECT id, title, confirmed_hosts, last_run_result, last_run_member_notes, params_json FROM triggers WHERE id IN ('keep-y', 'keep-neighbour', 'bulk-plan-y', 'bulk-preview-plan-y', 'bulk-plan-acme2', 'bulk-preview-plan-acme2', 'sched-wf-glob') ORDER BY id"),
+    workflows: all("SELECT * FROM workflows WHERE id = 'wf-glob'"),
+    workflowGrants: all("SELECT * FROM workflow_grants WHERE id IN ('wg-y', 'wg-glob', 'rec-wf-glob') ORDER BY id"),
+    events: all("SELECT * FROM inbound_events WHERE id IN ('ev-y', 'ev-acme2', 'ev-hook-other') ORDER BY id"),
   };
 }
 
@@ -237,6 +302,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   stderr.mockRestore();
   restoreRecord();
   restoreSwitch();
@@ -276,10 +342,15 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('(c) the shop\'s destinations in the vault bindings survive erasure → gone, each name keeps its others, a name left with none is unbound', async () => {
+  it('(c) the shop\'s destinations in the vault bindings survive erasure → gone, each name keeps its others, a name left with none stays bound to a destination no request reaches', async () => {
     await eraseX();
     expect(binding('S_CID')).toEqual([`https://${Y_HOST}`, `https://${Y_HOST}/admin/oauth/access_token`]);
-    expect(binding('ACME_ONLY')).toBeUndefined();
+    expect(binding('ACME_ONLY')).toEqual([ERASED_DESTINATION]);
+    // It parses as a URL on the reserved domain, and is not spelled as the parser spells one, so no
+    // request's origin and no profile's destination is ever equal to it.
+    const parsedPlaceholder = new URL(ERASED_DESTINATION);
+    expect(parsedPlaceholder.hostname).toBe('erased.invalid');
+    expect([`${parsedPlaceholder.protocol}//${parsedPlaceholder.host}`, parsedPlaceholder.origin, parsedPlaceholder.href]).not.toContain(ERASED_DESTINATION);
     expect(binding('OTHER_ONLY')).toEqual([`https://${Y_HOST}`]);
     expect(binding('NEIGHBOURS')).toEqual(['https://acme2.myshopify.com', 'https://xacme.myshopify.com', 'https://acme.myshopify.com.evil.example']);
     expect(count('SELECT COUNT(*) AS n FROM vault_name_bindings WHERE endpoints LIKE ?', `%//${X_HOST}"%`)).toBe(0);
@@ -287,7 +358,13 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('(d) a bulk run on the shop\'s host that was never sent survives erasure → gone with its targets, probes, triggers and audit rows; runs on any other host stay', async () => {
+  it('(c) a name the owner binds again after the erasure keeps only the new destination, not the placeholder', async () => {
+    await eraseX();
+    new VaultNameBindings(db()).extend({ kind: 'owner' }, 'ACME_ONLY', ['https://acme2.myshopify.com']);
+    expect(binding('ACME_ONLY')).toEqual(['https://acme2.myshopify.com']);
+  });
+
+  it('(d) a bulk run on exactly the shop\'s host that no container record holds survives erasure → gone with its targets, probes, triggers and audit rows; runs on any other host stay', async () => {
     await eraseX();
     expect(all<{ id: string }>('SELECT id FROM bulk_runs ORDER BY id').map((r) => r.id)).toEqual(['plan-acme2', 'plan-xacme', 'plan-y']);
     expect(count("SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = 'plan-x'")).toBe(0);
@@ -311,14 +388,54 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('(f) the shop\'s host in an accepted workflow grant survives erasure → gone; a grant left with no host goes, so its runs are refused, not widened', async () => {
+  it('(f) the shop\'s host in a workflow\'s contract survives erasure → gone from the contract, the neighbour stays, and every grant record naming the shop is deleted', async () => {
+    // Before: both runs are handed their grants, with the request grant switched on.
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
+    expect(decide('wf-shop').contract?.hostPatterns).toEqual([X_HOST]);
+    expect(decide('wf-pair').contract?.hostPatterns).toEqual([X_HOST, 'acme2.myshopify.com']);
     await eraseX();
-    expect(count("SELECT COUNT(*) AS n FROM workflow_grants WHERE id = 'wg-x-only'")).toBe(0);
-    const mixed = JSON.parse((db().prepare("SELECT contract_json FROM workflow_grants WHERE id = 'wg-x-mixed'").get() as { contract_json: string }).contract_json) as Record<string, unknown>;
-    expect(mixed).toEqual({ version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['PUT'], hostPatterns: ['api.example.com'], pathPatterns: ['/admin/*'], paramConstraints: {} });
-    expect(db().prepare("SELECT checksum, trigger_id, workflow_id FROM workflow_grants WHERE id = 'wg-x-mixed'").get()).toEqual({ checksum: 'c2', trigger_id: 't', workflow_id: 'wf-2' });
+    expect(all<{ id: string }>('SELECT id FROM workflow_grants ORDER BY id').map((r) => r.id)).toEqual(['rec-wf-glob', 'wg-glob', 'wg-y']);
+    expect(contractOf('wf-pair')).toEqual(reviewed(['acme2.myshopify.com']));
+    expect(contractOf('wf-shop')).toEqual(reviewed([]));
+    for (const id of ['wf-shop', 'wf-pair']) {
+      const d = decide(id);
+      expect(d.contract).toBeUndefined();
+      expect(d.note).toMatch(/^Ran without its write grant: /);
+    }
+    // The schedule's value that named the shop goes; the others stay.
+    expect(JSON.parse((db().prepare("SELECT params_json FROM triggers WHERE id = 'sched-wf-shop'").get() as { params_json: string }).params_json)).toEqual({ limit: 5 });
+    expect(JSON.parse((db().prepare("SELECT params_json FROM triggers WHERE id = 'sched-wf-pair'").get() as { params_json: string }).params_json)).toEqual({ store: 'acme2.myshopify.com' });
     expect(count("SELECT COUNT(*) AS n FROM workflow_grants WHERE lower(contract_json) LIKE '%\"acme.myshopify.com%'")).toBe(0);
     expect(othersSnapshot()).toEqual(before);
+  });
+
+  it('(f) a workflow whose only host was the shop: its contract keeps an empty host list, which grants a request to no host, the former shop included', async () => {
+    vi.stubEnv('LYNOX_FEATURE_WORKFLOW_REVIEWED_GRANT', '1');
+    const put = (host: string) => ({ url: `https://${host}/admin/products.json`, method: 'PUT' });
+    // The gate a run's request meets before it is sent (`contractGrants`, read by the permission
+    // guard and by http_request's own consent gate): before, the contract handed to the run
+    // grants the write on the shop.
+    const handed = decide('wf-shop').contract;
+    expect(handed).toBeDefined();
+    expect(contractGrants('http_request', put(X_HOST), handed!)).toBe(true);
+    await eraseX();
+    expect(contractOf('wf-shop').hostPatterns).toEqual([]);
+    // The workflow's own contract now grants no host, not every host; the run is not handed it.
+    for (const host of [X_HOST, 'acme2.myshopify.com', 'api.example.com']) {
+      expect(contractGrants('http_request', put(host), contractOf('wf-shop')), host).toBe(false);
+    }
+    expect(decide('wf-shop').contract).toBeUndefined();
+  });
+
+  it('(f) the changed contract alone withholds the grant: with the record of the acceptance put back, the checksum no longer holds', async () => {
+    const record = db().prepare("SELECT * FROM workflow_grants WHERE id = 'rec-wf-pair'").get() as Record<string, unknown>;
+    expect(decide('wf-pair').contract).toBeDefined();
+    await eraseX();
+    const cols = Object.keys(record);
+    db().prepare(`INSERT INTO workflow_grants (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => record[c]));
+    const d = decide('wf-pair');
+    expect(d.contract).toBeUndefined();
+    expect(d.note).toMatch(/changed after the grant was accepted/);
   });
 
   it('(g) a delivery naming the shop survives erasure → gone from its headers and values; its row and dedup key stay, one still waiting is dropped', async () => {
@@ -332,6 +449,12 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     ]);
     // The dropped one has nothing left to report.
     expect(events.find((e) => e.id === 'ev-x-waiting')!.reported_at).not.toBeNull();
+    // A reason that names the shop goes, on the shop's delivery and on any other; other reasons stay.
+    expect(all<{ id: string; reason: string | null; state: string }>("SELECT id, reason, state FROM inbound_events WHERE id IN ('ev-x-failed', 'ev-hook-failed', 'ev-hook-other') ORDER BY id")).toEqual([
+      { id: 'ev-hook-failed', reason: null, state: 'failed' },
+      { id: 'ev-hook-other', reason: 'Stock sync stopped: timeout.', state: 'failed' },
+      { id: 'ev-x-failed', reason: null, state: 'failed' },
+    ]);
     expect(othersSnapshot()).toEqual(before);
   });
 
@@ -360,7 +483,8 @@ describe('the order: the record the profile\'s removal writes still reads the gr
     expect(erasedStoreHosts(db(), X, xProfile, store.knownProfiles())).toEqual([X_HOST]);
     // Without the profile, the grants' snapshots still say it.
     expect(erasedStoreHosts(db(), X, undefined, [])).toEqual([X_HOST]);
-    // A profile the store refuses to hold beside X (one connection per shop), handed in as stored.
+    // A second stored profile on the same shop. Nothing refuses one; what keeps its host is this
+    // filter: a host another stored profile reaches is not cleared.
     const twin = storeProfile('shop-acme-2', 'acme');
     expect(erasedStoreHosts(db(), X, xProfile, [...store.knownProfiles(), twin])).toEqual([]);
     // A snapshot host that is no store host is not cleared anywhere.
@@ -369,17 +493,80 @@ describe('the order: the record the profile\'s removal writes still reads the gr
   });
 });
 
+/** Every row of the places a–g the step writes, but the removal record's label (read apart). */
+function placesSnapshot(): Snapshot {
+  return {
+    grantHosts: all('SELECT * FROM connection_grant_hosts ORDER BY id'),
+    bindings: all('SELECT * FROM vault_name_bindings ORDER BY name'),
+    runs: all('SELECT * FROM bulk_runs ORDER BY id'),
+    targets: all('SELECT * FROM bulk_targets ORDER BY run_id, seq'),
+    probes: all('SELECT * FROM bulk_host_probes ORDER BY host, run_id'),
+    audit: all('SELECT * FROM audit_log WHERE run_id IS NOT NULL ORDER BY id'),
+    triggers: all('SELECT id, confirmed_hosts, last_run_result, last_run_member_notes, params_json FROM triggers ORDER BY id'),
+    workflows: all('SELECT id, definition_json FROM workflows ORDER BY id'),
+    workflowGrants: all('SELECT * FROM workflow_grants ORDER BY id'),
+    events: all('SELECT * FROM inbound_events ORDER BY id'),
+  };
+}
+
+/** The store, with what the import waits on and the profiles it waits to write as given. */
+function storeWithImport(waitsOn: () => number, waiting: () => ApiProfile[]): ErasureApiStore {
+  return new Proxy(store, {
+    get(target, prop, receiver) {
+      if (prop === 'importWaitsOn') return () => Array.from({ length: waitsOn() }, (_, i) => ({ file: `waiting-${String(i)}.json` }));
+      if (prop === 'waitingProfiles') return () => waiting();
+      const v: unknown = Reflect.get(target, prop, receiver);
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+}
+
+describe('what the store has not stored yet', () => {
+  it('a profile the import waits to write on the same shop counts as another stored profile: the shop\'s host is left everywhere', async () => {
+    const twin = storeProfile('shop-acme-2', 'acme');
+    const id = await begin(erasureWith(undefined, undefined, () => storeWithImport(() => 0, () => [twin])));
+    expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
+    // The connection's own rows go; nothing on the shared host does.
+    expect(grantHostsOf(X)).toEqual([]);
+    expect(binding('ACME_ONLY')).toEqual([`https://${X_HOST}`, `https://${X_HOST}/admin/oauth/access_token`]);
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'plan-x'")).toBe(1);
+    expect(contractOf('wf-shop').hostPatterns).toEqual([X_HOST]);
+    expect(count("SELECT COUNT(*) AS n FROM workflow_grants WHERE id = 'rec-wf-shop'")).toBe(1);
+  });
+
+  it('while the import waits on entries, the step writes nothing and the run stays pending there; once it no longer waits, a later attempt clears every place', async () => {
+    let waits = 1;
+    const places = placesSnapshot();
+    const e = erasureWith(undefined, undefined, () => storeWithImport(() => waits, () => []));
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 1, released_at: null });
+    // Not even the grants' host snapshots go: a later attempt reads the shop's host there.
+    expect(placesSnapshot()).toEqual(places);
+    waits = 0;
+    await e.resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
+    expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
+    expect(othersSnapshot()).toEqual(before);
+  });
+});
+
 describe('a step that cannot run keeps the mark until a later attempt gets through', () => {
-  it('a failing write: the run stops at the step with the mark set and nothing of it written; a retry completes and clears every place', async () => {
-    db().exec(`CREATE TEMP TRIGGER fail_remains BEFORE DELETE ON main.connection_grant_hosts BEGIN SELECT RAISE(ABORT, 'not now'); END;`);
+  it('a write that fails last: the run stops at the step with the mark set and none of its earlier writes kept; a retry completes and clears every place', async () => {
+    // The deliveries are the step's last place: the abort comes after every other place was written.
+    db().exec(`CREATE TEMP TRIGGER fail_remains BEFORE UPDATE ON main.inbound_events BEGIN SELECT RAISE(ABORT, 'not now'); END;`);
+    const places = placesSnapshot();
     const e = erasureWith();
     const id = await begin(e);
     expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 1, released_at: null });
     expect(store.storedProfile(X)).toBeUndefined();
-    // One transaction: nothing of the step landed, so the host is still where it was.
+    // One transaction: none of the places a–f written before the abort kept its write.
+    expect(placesSnapshot()).toEqual(places);
     expect(grantHostsOf(X)).toEqual([JSON.stringify([X_HOST])]);
-    expect(binding('ACME_ONLY')).toBeDefined();
+    expect(all<{ label: string | null }>('SELECT label FROM connection_records WHERE connection_id = ?', X)).toEqual([{ label: expect.any(String) }]);
+    expect(binding('ACME_ONLY')).toEqual([`https://${X_HOST}`, `https://${X_HOST}/admin/oauth/access_token`]);
     expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'plan-x'")).toBe(1);
+    expect(contractOf('wf-shop').hostPatterns).toEqual([X_HOST]);
+    expect(count("SELECT COUNT(*) AS n FROM workflow_grants WHERE id IN ('wg-x-only', 'rec-wf-shop', 'rec-wf-pair')")).toBe(3);
     expect(stderr.mock.calls.some(([s]) => String(s).includes('the remains step stopped'))).toBe(true);
     // Every attempt fails at the same step: the row ends failed there, its mark still set.
     for (let i = 1; i < E6_MAX_ATTEMPTS; i++) await e.resumeOpen();
@@ -393,7 +580,7 @@ describe('a step that cannot run keeps the mark until a later attempt gets throu
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('a bulk run never sent whose trigger a loop holds: asked to stop and waited for with the mark set, then deleted once it lets go', async () => {
+  it('a bulk run on the shop\'s host that no container record holds, whose trigger a loop holds: asked to stop and waited for with the mark set, then deleted once it lets go', async () => {
     db().prepare("UPDATE triggers SET lease_until = '2999-01-01T00:00:00.000Z' WHERE id = 'bulk-plan-x'").run();
     const stopped: string[] = [];
     const fence = (): ErasureBulkFence => ({ triggers: new TriggerStore(engine), ledger: { stop: (r) => { stopped.push(r); }, leftWrites: () => false } });
@@ -406,6 +593,41 @@ describe('a step that cannot run keeps the mark until a later attempt gets throu
     await e.resumeOpen();
     expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
     expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id IN ('plan-x', 'plan-x-loud')")).toBe(0);
+    expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
+  });
+
+  it('a held run the step first sees long after the mark still gets the whole wait, counted from that first sight', async () => {
+    let clock = new Date('2026-12-17T08:00:00.000Z');
+    const now = (): Date => clock;
+    // The first attempt stops at the step without a fence, so no trigger is touched.
+    db().exec(`CREATE TEMP TRIGGER fail_remains BEFORE UPDATE ON main.inbound_events BEGIN SELECT RAISE(ABORT, 'not now'); END;`);
+    const id = await begin(erasureWith(undefined, now));
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 1, released_at: null });
+    db().exec('DROP TRIGGER temp.fail_remains;');
+    // Two hours after the mark, well past the mark's own wait, a loop holds the run's trigger.
+    clock = new Date(clock.getTime() + 2 * 60 * 60_000);
+    const firstSeen = clock.toISOString();
+    db().prepare("UPDATE triggers SET lease_until = '2999-01-01T00:00:00.000Z' WHERE id = 'bulk-plan-x'").run();
+    const stopped: string[] = [];
+    const fence = (): ErasureBulkFence => ({ triggers: new TriggerStore(engine), ledger: { stop: (r) => { stopped.push(r); }, leftWrites: () => false } });
+    const e = erasureWith(fence, now);
+    await e.resumeOpen();
+    expect(stopped).toEqual(['plan-x']);
+    expect(row(id)).toMatchObject({ state: 'running', released_at: null, attempts: 1 });
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'plan-x'")).toBe(1);
+    expect(e.readSinks(id)[REMAINS_WAIT]).toMatchObject({ state: 'pending', held: ['plan-x'], since: firstSeen });
+    // Still within the wait from the first sight: it waits on, and the first sight stays.
+    clock = new Date(Date.parse(firstSeen) + BULK_LEASE_WAIT_MS - 1_000);
+    await e.resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'running', released_at: null, attempts: 1 });
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id = 'plan-x'")).toBe(1);
+    expect(e.readSinks(id)[REMAINS_WAIT]?.since).toBe(firstSeen);
+    // Past it: the run and its triggers are deleted under the lease.
+    clock = new Date(Date.parse(firstSeen) + BULK_LEASE_WAIT_MS + 1_000);
+    await e.resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
+    expect(count("SELECT COUNT(*) AS n FROM bulk_runs WHERE id IN ('plan-x', 'plan-x-loud')")).toBe(0);
+    expect(e.readSinks(id)[REMAINS_WAIT]).toMatchObject({ state: 'done', since: firstSeen });
     expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
   });
 
