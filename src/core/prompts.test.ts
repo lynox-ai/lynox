@@ -1015,10 +1015,11 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
   });
 
   // Measured with bulk runs off: the notice was a clause after the planning steps, and models read
-  // the store without saying it. Off, it is the step's own instruction, and no planning step is left.
-  it('with bulk runs off, says before the first read that the chat then only reads, and plans nothing', () => {
+  // the store without saying it. Off, the step asks before the first read, as its whole reply, and
+  // reads only on a clear yes; no planning step is left.
+  it('with bulk runs off, asks before the first read whether to read, says the chat then only reads, and plans nothing', () => {
     const off = shopifyPresetSuffix(true, false, false);
-    expect(off).toContain('\n- The user wants to change products (titles, descriptions, SEO fields, or the products\' own metafields), also when they want to see the current texts first: before your first read of the store, as the first sentence of your reply, say "For this I read your store first. After that this chat can only read." Then read the store in the same reply, without waiting for an answer. Not when the user only wants to read or understand something, without a change in view.');
+    expect(off).toContain('\n- The user wants to change products (titles, descriptions, SEO fields, or the products\' own metafields), also when they want to see the current texts first: do not read the store yet. Ask first, and make the question your whole reply: "For this I read your store first. After that this chat can only read. Shall I read it now?" Read the store only after the user clearly agrees. Any other answer, or a new question, is not a yes: do not read, and answer that message. When the user says no, say in one sentence that you have read nothing and that this chat stays as it is, and do not ask again unless the user asks for a change again. Not when the user only wants to read or understand something, without a change in view.');
     expect(off).not.toContain('bulk_plan');
     expect(off).not.toContain('Plan the bulk run');
     expect(off).not.toContain('A change is planned as a bulk run');
@@ -1036,7 +1037,7 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
   it('with bulk runs on, the default, is the suffix as before, locked or not', () => {
     expect(shopifyPresetSuffix(true, false, true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
     expect(shopifyPresetSuffix(true, true, true)).toBe(shopifyPresetSuffix(true, true));
-    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).not.toContain('Then read the store in the same reply');
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).not.toContain('Shall I read it now?');
   });
 
   it('offers a run over products the user names by title, planned without reading the store, and keeps the read chat read-only', () => {
