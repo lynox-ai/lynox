@@ -266,12 +266,13 @@ describe('the host step without a run stopper, and after a release that did not 
     const id = await begin(erasureWith());
     expect(row(id).state).toBe('done');
     // A crash after the release's transaction and before `done`: released, still running.
-    engine.getDb().prepare("UPDATE containment_erasures SET state = 'running', done_at = NULL, phase = 'released' WHERE id = ?").run(id);
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'running', done_at = NULL, phase = 'released', phase_no = 8 WHERE id = ?").run(id);
     let asked = 0;
     const resumed = erasureWith(() => scrubbingWith(async () => { asked++; throw new Error('the scrub runs only under an open mark'); }));
     await resumed.resumeOpen();
     expect(asked).toBe(0);
     expect(row(id).state).toBe('done');
+    expect(row(id).phase).toBe('done');
     expect(row(id).failed_step).toBeNull();
     expect(hostsOf(X)).toEqual(ERASED_ONLY);
   });
