@@ -78,6 +78,10 @@ function isOpen(call: string): boolean {
   if (JUDGED.some((j) => j.call === call)) return false;
   // The completed workflow passes `resultNamed`: a hidden reader reads that instead.
   if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
+  // `calls` counts brackets, so a bracket in a string, a template, a comment or a regex can end the
+  // call's text early and leave its options unread: a call with any of them is open until judged.
+  // The words an end is written with hold no bracket.
+  if (/['"`/]/.test(call.replace(/'(?:halted|interrupted|stopped)'/g, ''))) return true;
   const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
   // Options can give a hidden reader its own body or the grants their own lines, text the census
   // does not read here. Read only from a literal whose every key is written as a plain name from
@@ -127,9 +131,15 @@ describe('what a run\'s end tells a person with access who may not read its chat
     // a comma and with it a key: open, whatever the keys.
     expect(isOpen("this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: '(', refusedForGrants: () => ')' })")).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: `(`, refusedForGrants: () => `)` })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: "(", refusedForGrants: () => ")" })')).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { runId: x /* ( */, resultNamed: () => /* ) */ task.title })')).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { runId: f(x, resultNamed: () => task.title })')).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { runId: x], resultNamed: () => task.title, noRetry: [ })')).toBe(true);
+    // The same in an argument before the options: `calls` ends the call's text at the bracket in a
+    // comment or a string, so what reaches the census is cut before its options.
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false /*')).toBe(true);
+    expect(isOpen("this.recordAndNotify(task, say.previewEnded, ok('")).toBe(true);
+    expect(calls('this.recordAndNotify(task, say.previewEnded, false /* ) */, undefined, { resultNamed: () => task.title });', 'this.recordAndNotify').filter(isOpen)).toHaveLength(1);
     // Control: the same call with only a halt reason tells the fixed sentence, written in full,
     // as a shorthand, or with a trailing comma, and with the other options that give no text.
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason })')).toBe(false);
