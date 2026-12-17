@@ -168,6 +168,7 @@ import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
 import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN, bulkHaltOwnerOnly } from '../core/bulk-notices.js';
+import { bulkRunForReader } from './bulk-run-reader.js';
 import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
@@ -12206,15 +12207,17 @@ export class LynoxHTTPApi {
     };
     const bulkHaltKey = (haltReason: string | null): string | null =>
       haltReason === null ? null : (Object.entries(BULK_HALT_REASONS).find(([, text]) => text === haltReason)?.[0] ?? null);
-    /** A run's status as the reader of `req` reads it: a reader other than the owner reads an
-     *  owner-only halt (`bulkHaltOwnerOnly`, the set the chat side reads too) under its neutral key
-     *  and sentence, never its cause; the owner reads the cause. */
+    /** A run as the reader of `req` reads it, on every route that answers with one: a reader other
+     *  than the owner reads an owner-only halt (`bulkHaltOwnerOnly`, the set the chat side reads
+     *  too) under its neutral key and sentence, never its cause, and only the fields
+     *  `bulkRunForReader` lets through; the owner reads the run whole. */
     const withBinding = <T extends { checksumBinding: 'keyed' | 'unkeyed'; haltReason: string | null }>(status: T, req: IncomingMessage): T & { checksumNote?: string; haltKey: string | null } => {
-      const hidden = status.haltReason !== null && bulkHaltOwnerOnly().has(status.haltReason) && !isOwnerPrincipal(this._principalOf(req));
+      const owner = isOwnerPrincipal(this._principalOf(req));
+      const hidden = !owner && status.haltReason !== null && bulkHaltOwnerOnly().has(status.haltReason);
       const named = hidden
         ? { ...status, haltReason: BULK_HALT_OWNER_ONLY_SHOWN, haltKey: BULK_HALT_OWNER_ONLY_KEY }
         : { ...status, haltKey: bulkHaltKey(status.haltReason) };
-      return status.checksumBinding === 'unkeyed' ? { ...named, checksumNote: BULK_UNKEYED_CHECKSUM_NOTE } : named;
+      return bulkRunForReader(status.checksumBinding === 'unkeyed' ? { ...named, checksumNote: BULK_UNKEYED_CHECKSUM_NOTE } : named, owner);
     };
     /** When a run that stands still is picked up again, from the lease of the trigger it runs
      *  under (the read phase's, or the write phase's); null when nothing waits on a lease. */
@@ -12399,8 +12402,8 @@ export class LynoxHTTPApi {
       // one whose form became unmeasured after an approval that did not confirm it, and an undo
       // whose own approval and whose chain's apply run both lack the confirmation.
       const writeFormAsks = ledger.writeFormUnconfirmed(params['id']!);
-      jsonResponse(res, 200, {
-        ...withBinding(status, req),
+      jsonResponse(res, 200, withBinding({
+        ...status,
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
         // Whether the values can come from shop data: the approval then says they become public,
         // may hold text from orders or customers, and stay after disconnecting the store.
@@ -12523,7 +12526,7 @@ export class LynoxHTTPApi {
         undoUntil: ledger.undoDeadline(status.id),
         // Emptying idle runs is on and has no effect: no vault key. The page says so.
         retentionBlocked: ledger.retentionBlocked(),
-      });
+      }, req));
     }, READS));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/targets', async (req, res, params) => {

@@ -663,7 +663,8 @@ export const BULK_HALT_OWNER_ONLY_KEY = 'ownerOnly';
 export const BULK_HALT_OWNER_ONLY_SHOWN = 'This run cannot go on for now. Only the owner of this instance can see why and resolve it. If you need the run, ask the owner.';
 
 /**
- * The fixed sentence a model or a mandate reads for an owner-only halt (`bulkHaltOwnerOnly`):
+ * The fixed sentence a model, or a mandate's history and push, reads for an owner-only halt
+ * (`bulkHaltOwnerOnly`; the run routes give a mandate `BULK_HALT_OWNER_ONLY_SHOWN` instead):
  * `status`, the line of `bulk_status` (English, as the tool's other lines), or `history`, the
  * run's recorded result and a mandate's push. Null for every other halt, whose cause any reader may
  * read. The one place every model-facing text of such a halt comes from.

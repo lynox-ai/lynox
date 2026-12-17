@@ -1,0 +1,29 @@
+import { describe, it, expect } from 'vitest';
+import { BULK_RUN_MANDATE_NEUTRAL, BULK_RUN_MANDATE_SEES, bulkRunForReader } from './bulk-run-reader.js';
+
+describe('a bulk run as a reader other than the owner reads it', () => {
+  it('gives the owner the run as it is', () => {
+    const run = { id: 'r', writeFormAsks: true, checksum: 'c', unnamed: 1 };
+    expect(bulkRunForReader(run, true)).toBe(run);
+  });
+
+  it('gives any other reader each owner-only field as its neutral value, whatever the owner reads', () => {
+    const owners: Record<string, unknown> = {};
+    for (const field of Object.keys(BULK_RUN_MANDATE_NEUTRAL)) owners[field] = field === 'wooProductsOnly' || field === 'writeFormAsks' ? true : { owner: field };
+    expect(bulkRunForReader(owners, false)).toEqual(BULK_RUN_MANDATE_NEUTRAL);
+  });
+
+  it('gives any other reader a named field as the owner reads it, and leaves out a field named nowhere', () => {
+    expect(bulkRunForReader({ id: 'r', haltKey: 'x', addedLater: 'secret' }, false)).toEqual({ id: 'r', haltKey: 'x' });
+  });
+
+  // Named here, not read off the table: a field taken out of it must fail here, not pass unchecked.
+  it('gives any other reader no confirmation of an unmeasured write form, no checksum and no rule', () => {
+    const owners = { writeFormAsks: true, writeFormNote: 'note', writeFormConfirmation: 'confirm', checksum: 'c', judgeRule: { rule: 'r' }, judgeRuleHash: 'h', judgeSample: [1], ruleFromArtifact: {}, connectedBy: 'someone', wooProductsOnly: true };
+    expect(bulkRunForReader(owners, false)).toEqual({ writeFormAsks: false, writeFormNote: null, writeFormConfirmation: null, checksum: null, judgeRule: null, judgeRuleHash: null, judgeSample: null, ruleFromArtifact: null, connectedBy: null, wooProductsOnly: false });
+  });
+
+  it('names no field both ways', () => {
+    for (const field of Object.keys(BULK_RUN_MANDATE_NEUTRAL)) expect(BULK_RUN_MANDATE_SEES.has(field), field).toBe(false);
+  });
+});

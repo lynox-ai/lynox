@@ -9,6 +9,9 @@ import { reloadConfig } from '../core/config.js';
 import { BULK_HALT_REASONS, BulkLedger } from '../core/bulk-ledger.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
 import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN, bulkHaltOwnerOnly } from '../core/bulk-notices.js';
+import { mintBulkContract } from '../core/bulk-external.js';
+import { recordPlannerOrigin } from '../core/planner-origin.js';
+import { BULK_RUN_MANDATE_NEUTRAL, BULK_RUN_MANDATE_SEES } from './bulk-run-reader.js';
 import type { EngineDb } from '../core/engine-db.js';
 import { loginSession as webUiLoginSession } from '../../packages/web-ui/src/lib/server/auth.js';
 
@@ -85,10 +88,10 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
 
   type Shown = { id: string; haltReason: string | null; haltKey: string | null };
   /** A run of its own, halted while writing on `reason`, as the halt leaves it in the ledger. */
-  async function haltedOn(reason: string): Promise<string> {
+  async function haltedOn(reason: string, createdBy?: string): Promise<string> {
     const ledger = new BulkLedger(db(), null);
     const id = ledger.recordDryRun({
-      createdBy: await newChat(), principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      createdBy: createdBy ?? await newChat(), principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
       targets: [{ key: 'k1', before: { absent: false, value: 'a' }, after: 'b' }],
     }).id;
     db().getDb().prepare("UPDATE bulk_runs SET phase = 'writing', halt_reason = ? WHERE id = ?").run(reason, id);
@@ -138,11 +141,60 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
     });
   }
 
-  it('gives a mandate every other halt as it gives the owner', async () => {
+  it('gives a mandate a halt that is not owner-only as it gives the owner', async () => {
     const id = await haltedOn(BULK_HALT_REASONS.consentOutdated);
     for (const shown of [await detail(id, mandateCookie()), await listed(id, mandateCookie()), await detail(id), await listed(id)]) {
       expect(shown.haltKey).toBe('consentOutdated');
       expect(shown.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
     }
+  });
+  it('gives a mandate the neutral key and sentence in the list of the chat a run was planned from, and the owner the cause', async () => {
+    const origin = await newChat();
+    const planner = await newChat();
+    expect(recordPlannerOrigin(db(), planner, origin)).toBe(true);
+    const id = await haltedOn(BULK_HALT_REASONS.targetCollectionChanged, planner);
+    const inChat = async (cookie?: string): Promise<Shown> => {
+      const res = await call(`/api/threads/${origin}/bulk-runs`, cookie !== undefined ? { cookie } : {});
+      expect(res.status).toBe(200);
+      const run = ((await res.json()) as { runs: Shown[] }).runs.find((r) => r.id === id);
+      if (run === undefined) throw new Error(`run ${id} not listed in the chat`);
+      return run;
+    };
+    const mandate = await inChat(mandateCookie());
+    expect([mandate.haltKey, mandate.haltReason]).toEqual([BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN]);
+    const owner = await inChat();
+    expect([owner.haltKey, owner.haltReason]).toEqual(['targetCollectionChanged', BULK_HALT_REASONS.targetCollectionChanged]);
+  });
+
+  // The guard for the next field: every field the owner reads of a run, in the run and in the list,
+  // of a data-store run and of an external one, is named for any other reader, and reads for a mandate
+  // as it is named: as the owner reads it, or its neutral value.
+  it('names every field of the owner\'s answer for a mandate, and gives a mandate each as it is named', async () => {
+    const ledger = new BulkLedger(db(), null);
+    const key = 'https://shop-a.example/products/1';
+    const ext = ledger.recordExternalPlan({
+      createdBy: await newChat(), principal: OWNER_PRINCIPAL, ownerWatching: true,
+      host: 'shop-a.example', targets: [{ key, after: { title: 'x' } }], contract: mintBulkContract('shop-a.example', [key]),
+    });
+    if (!ext.ok) throw new Error(ext.reason);
+    const runs = [await haltedOn(BULK_HALT_REASONS.consentOutdated), ext.status.id];
+    let named = 0;
+    for (const id of runs) {
+      for (const [owner, mandate] of [[await detail(id), await detail(id, mandateCookie())], [await listed(id), await listed(id, mandateCookie())]] as const) {
+        const ownerFields = owner as unknown as Record<string, unknown>;
+        const mandateFields = mandate as unknown as Record<string, unknown>;
+        for (const field of Object.keys(ownerFields)) {
+          named++;
+          if (Object.hasOwn(BULK_RUN_MANDATE_NEUTRAL, field)) expect(mandateFields[field], field).toBe(BULK_RUN_MANDATE_NEUTRAL[field]);
+          else {
+            expect(BULK_RUN_MANDATE_SEES.has(field), `${field} is named for a mandate`).toBe(true);
+            expect(mandateFields[field], field).toEqual(ownerFields[field]);
+          }
+        }
+        expect(Object.keys(mandateFields).sort()).toEqual(Object.keys(ownerFields).sort());
+      }
+    }
+    // The detail alone has more than 70 fields: a walk over far fewer read the wrong answer.
+    expect(named).toBeGreaterThan(200);
   });
 });

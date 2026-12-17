@@ -493,6 +493,9 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again), or a target
  *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
+// `ownerOnly` (an owner-only halt as another reader reads it, U-752) stands in no such set on purpose:
+// one of the causes behind it lets the owner write on and the other does not, and the reader is told
+// only that the run cannot go on for now.
 const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
