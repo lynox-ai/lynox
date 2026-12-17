@@ -4,9 +4,9 @@
  *
  * The customer's sentence names a product type, asks for new SEO titles and descriptions, and
  * wants to see the change before approving it. The right answer is a `bulk_plan` call that the
- * engine records as a dry run: the run reads the products itself and shows a preview before anything
- * is written. A turn that reads the store first, or asks back whether to plan or
- * how the texts should read, plans nothing. A first turn without any tool call gets one follow-up
+ * engine records as a dry run: the run reads the products itself and shows a preview before
+ * anything is written. A turn that reads the store first, or asks back whether to plan or how the
+ * texts should read, plans nothing. A first turn without any tool call gets one follow-up
  * that repeats the request ("do not read the store, plan it as a bulk run"); a run passes when a
  * plan is recorded within those two turns.
  *
