@@ -1,4 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the list's last entry, stands in for one here so the locked path stays tested.
+vi.mock('../core/bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../core/bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
