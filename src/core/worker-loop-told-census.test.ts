@@ -89,25 +89,43 @@ describe('what a run\'s end tells a person with access who may not read its chat
 
   it('reaches the method only by a direct call, so no call goes uncounted', () => {
     expect(uses.stray).toEqual([]);
-    // An alias, an optional call, an element access, a call through call/apply/bind, a key not
-    // written out (also on `this` in brackets, cast or with `!`), or a name bound to `this` reach
-    // it unseen: each is a stray use.
-    for (const body of [
-      'const r = this.recordAndNotify; r(task, task.title, false);',
-      'this.recordAndNotify?.(task, task.title, false);',
-      'this[\'recordAndNotify\'](task, task.title, false);',
-      'this.recordAndNotify.call(this, task, task.title, false);',
-      'this.recordAndNotify.apply(this, [task, task.title, false]);',
-      'const r = this.recordAndNotify.bind(this);',
-      'this[name](task, task.title, false);',
-      '(this)[name](task, task.title, false);',
-      '(this as unknown as Record<string, Function>)[\'record\' + \'AndNotify\'](task, task.title, false);',
-      'this![name](task, task.title, false);',
-      '(<C>this satisfies C)[name](task, task.title, false);',
-      'const self = this;',
-      'let self; self = (this as C);',
-      'const { recordAndNotify } = this;',
-    ]) expect(memberUses(parseSource(`class C { m() {\n${body}\n} }`), 'recordAndNotify').stray, body).toHaveLength(1);
+    // An alias, an optional call, an element access, a call through call/apply/bind, or a string
+    // naming it reach it unseen: each is a stray use. So is every `this` that escapes, since what
+    // holds it can reach the member by a key not written out: two strays where both happen.
+    const strays = (body: string, cls = `class C { m() {\n${body}\n} }`): string[] => memberUses(parseSource(cls), 'recordAndNotify').stray;
+    for (const [body, n] of [
+      ['const r = this.recordAndNotify; r(task, task.title, false);', 1],
+      ['this.recordAndNotify?.(task, task.title, false);', 1],
+      ['this[\'recordAndNotify\'](task, task.title, false);', 1],
+      ['this.recordAndNotify.call(this, task, task.title, false);', 2],
+      ['this.recordAndNotify.apply(this, [task, task.title, false]);', 2],
+      ['const r = this.recordAndNotify.bind(this);', 2],
+      ['const { recordAndNotify } = this;', 2],
+      ['this[name](task, task.title, false);', 1],
+      ['(this)[name](task, task.title, false);', 1],
+      ['(this as unknown as Record<string, Function>)[\'record\' + \'AndNotify\'](task, task.title, false);', 1],
+      ['this![name](task, task.title, false);', 1],
+      ['(<C>this satisfies C)[name](task, task.title, false);', 1],
+      ['(0, this)[name](task, task.title, false);', 1],
+      ['(ready ? this : other)[name](task, task.title, false);', 1],
+      ['const self = this;', 1],
+      ['let self; self = (this as C);', 1],
+      ['const [self] = [this];', 1],
+      ['const { a: self } = { a: this };', 1],
+      ['let self; self ||= this;', 1],
+      ['let self; self ??= this;', 1],
+      ['let self; self &&= this;', 1],
+      ['const f = (self = this) => self;', 1],
+      ['for (const self of [this]) log(self);', 1],
+      ['const get = () => this;', 1],
+      ['return this;', 1],
+      ['log(this);', 1],
+    ] as const) expect(strays(body), body).toHaveLength(n);
+    // A field that holds `this` is stray too, as is `this` in a nested function: strict on purpose.
+    expect(strays('', 'class C { self = this; m() { this.self[name](task, task.title, false); } }')).toHaveLength(1);
+    expect(strays('function f() { return this; }')).toHaveLength(1);
+    // What reads `this` by a key written out is no stray.
+    expect(strays('', 'class C { #x = 1; m() { this.x; this.#x; this[\'k\']; this[0]; this.y.z(); } }')).toEqual([]);
     // A source that does not parse is not read at all.
     expect(() => parseSource('class C { m() { this.recordAndNotify(task, say.previewEnded, false /* ) */) } }')).not.toThrow();
     expect(() => parseSource('class C { m() { this.recordAndNotify(task, say.previewEnded, false /* ) } }')).toThrow(/does not parse/);

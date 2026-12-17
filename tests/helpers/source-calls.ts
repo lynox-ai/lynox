@@ -79,19 +79,14 @@ export interface Call {
   readonly line: number;
 }
 
-/** Whether `e` is `this`, also in brackets, cast with `as`, `satisfies` or `<T>`, or with `!`. */
-function isThis(e: ts.Expression | undefined): boolean {
-  while (e !== undefined && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)
-    || ts.isTypeAssertionExpression(e) || ts.isNonNullExpression(e))) e = e.expression;
-  return e !== undefined && e.kind === ts.SyntaxKind.ThisKeyword;
-}
-
 /** How the source uses the member `name` of `this`: each direct call `this.<name>(…)`, and every
  *  other mention as `stray` with its line — an optional call, an element access, an alias, a call
- *  through call, apply or bind, a string naming it — and every element access on `this` (also in
- *  brackets, cast or with `!`) by a key that is not written out, and every name bound to `this`,
- *  since either can reach it unseen. The member's own declaration is neither. Not seen: `this`
- *  handed to a function, which then reaches the member by a computed key; only a type check can. */
+ *  through call, apply or bind, a string naming it. Besides, every `this` that escapes is stray:
+ *  each `this` that is not the object of `this.x`, `this.#x` or `this['k']` with the key written
+ *  out — in brackets, cast, bound to a name, handed on or returned — since what holds it can reach
+ *  the member by a key not written out. This is strict on purpose: a `this` in a nested function or
+ *  a class field counts too, even where it is not the class's own. The member's declaration is
+ *  neither call nor stray. */
 export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; stray: string[] } {
   const calls: Call[] = [];
   const stray: string[] = [];
@@ -108,12 +103,12 @@ export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; st
     stray.push(`${lineOf(node)}: ${printed(parent, sf)}`);
   }
   const visit = (node: ts.Node): void => {
-    if (ts.isElementAccessExpression(node) && isThis(node.expression) && !ts.isStringLiteralLike(node.argumentExpression) && !ts.isNumericLiteral(node.argumentExpression)) {
-      stray.push(`${lineOf(node)}: ${printed(node, sf)}`);
-    }
-    if ((ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isThis(node.initializer))
-      || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isThis(node.right))) {
-      stray.push(`${lineOf(node)}: ${printed(node, sf)}`);
+    if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      const holder = node.parent;
+      const read = (ts.isPropertyAccessExpression(holder) && holder.expression === node)
+        || (ts.isElementAccessExpression(holder) && holder.expression === node
+          && (ts.isStringLiteralLike(holder.argumentExpression) || ts.isNumericLiteral(holder.argumentExpression)));
+      if (!read) stray.push(`${lineOf(node)}: ${printed(holder, sf)}`);
     }
     ts.forEachChild(node, visit);
   };
