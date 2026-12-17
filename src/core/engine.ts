@@ -2933,13 +2933,13 @@ export class Engine {
 
     // Initialize backup manager (always available — backup is essential)
     try {
-      const { BackupManager, PROVISIONED_BACKUP_MAX_AGE_DAYS } = await import('./backup.js');
+      const { BackupManager, PROVISIONED_BACKUP_MAX_AGE_DAYS, sameBackupFolder } = await import('./backup.js');
       const defaultBackupDir = join(getLynoxDir(), 'backups');
       const backupDir = this.userConfig.backup_dir ?? defaultBackupDir;
       this._backupManager = new BackupManager(getLynoxDir(), {
         backupDir,
         // Backups taken before the folder was changed are under the bound too.
-        formerBackupDirs: backupDir === defaultBackupDir ? undefined : [defaultBackupDir],
+        formerBackupDirs: sameBackupFolder(backupDir, defaultBackupDir) ? undefined : [defaultBackupDir],
         retentionDays: this.userConfig.backup_retention_days ?? 30,
         // On an instance the hosting provisioned no copy outlives the bound, whatever the retention
         // setting says. The environment decides, which no setting and no tool call reaches.

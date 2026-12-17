@@ -1,10 +1,9 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chmodSync } from 'node:fs';
-import { BackupManager, backupOnVersionChange, PROVISIONED_BACKUP_MAX_AGE_DAYS } from './backup.js';
-import { RESTORE_LOCK_FILE, releaseRestoreLock, takeRestoreLock } from './restore-lock.js';
+import { BackupManager, backupOnVersionChange, PROVISIONED_BACKUP_MAX_AGE_DAYS, sameBackupFolder } from './backup.js';
 
 /**
  * Under a bound (`maxAgeDays`, set on an instance the hosting provisioned) no backup outlives it
@@ -287,56 +286,40 @@ describe('pruneBackups under a bound', () => {
       expect(left(backupDir), 'the real newest keeps its place, the forged copy goes').toEqual([real]);
     });
 
-    it('nothing is pruned while a restore holds the data dir', () => {
-      const { manager, backupDir, lynoxDir } = setup(30, 7);
-      const old = backup(backupDir, 60, OLD);
-      backup(backupDir, 1, NEW);
-      expect(takeRestoreLock('restore', lynoxDir)).toBeNull();
-      try {
-        expect(manager.pruneBackups()).toBe(0);
-        expect(left(backupDir)).toContain(old);
-      } finally {
-        releaseRestoreLock('restore');
-      }
-      manager.pruneBackups();
-      expect(left(backupDir)).not.toContain(old);
-    });
-
-    it('a restore lock whose holder cannot be checked does not stop the prune, and says so', () => {
-      const cases: ReadonlyArray<readonly [string, (lockPath: string) => void]> = [
-        ['a folder under the lock\'s name', (p) => { mkdirSync(p); }],
-        ['a lock of another identity', (p) => { writeFileSync(p, JSON.stringify({ who: 'restore', identity: 'some-other-host', bootId: null, pid: 1, startTicks: null, token: 'not-ours', at: Date.now() })); }],
-      ];
-      for (const [label, plant] of cases) {
-        const { manager, backupDir, lynoxDir } = setup(30, 7);
-        const old = backup(backupDir, 60, OLD);
-        backup(backupDir, 1, NEW);
-        plant(join(lynoxDir, RESTORE_LOCK_FILE));
-        const said = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-        try {
-          manager.pruneBackups();
-          expect(left(backupDir), label).not.toContain(old);
-          const lines = said.mock.calls.map((c) => String(c[0]));
-          expect(lines.some((l) => l.includes('cannot be checked') && l.includes(RESTORE_LOCK_FILE)), label).toBe(true);
-          expect(lines.join(''), 'no content of the lock').not.toContain('some-other-host');
-        } finally {
-          said.mockRestore();
-        }
-      }
-    });
-
     it('two backups of the same moment: the later name is the newest, whatever the folder order', () => {
-      // Several pairs, each written base first: a listing in any fixed order, or in hash order,
-      // gets at least one pair wrong without the name deciding.
       for (const days of [40, 41, 42, 43, 44, 45, 46, 47]) {
         const { manager, backupDir } = setup(30, 7);
-        const first = backup(backupDir, days, OLD);
+        // Half the pairs written base first, half the other way round: a listing in creation
+        // order, in reverse or by hash gets one of them wrong without the name deciding.
+        const first = name(days);
         const second = `${first}-1`;
-        mkdirSync(join(backupDir, second));
-        writeFileSync(join(backupDir, second, 'manifest.json'), readFileSync(join(backupDir, first, 'manifest.json')));
+        const manifest = JSON.stringify({ version: OLD, created_at: new Date(Date.now() - days * DAY).toISOString(), lynox_dir: '/x', encrypted: false, files: [], checksum: '' });
+        for (const n of days % 2 === 0 ? [first, second] : [second, first]) {
+          mkdirSync(join(backupDir, n));
+          writeFileSync(join(backupDir, n, 'manifest.json'), manifest);
+        }
         manager.pruneBackups();
         expect(left(backupDir), String(days)).toEqual([second]);
       }
+    });
+
+    it('the newest readable backup across all folders survives, however the folders are named', () => {
+      const cases: ReadonlyArray<readonly [string, (backupDir: string, root: string) => { inUse: string; former: string }]> = [
+        ['former with a trailing slash', (d) => ({ inUse: d, former: `${d}/` })],
+        ['in use with a trailing slash', (d) => ({ inUse: `${d}/`, former: d })],
+        ['former through a link', (d, root) => { symlinkSync(d, join(root, 'link')); return { inUse: d, former: join(root, 'link') }; }],
+        ['former as a relative path', (d) => ({ inUse: d, former: relative(process.cwd(), d) })],
+        ['former missing', (d, root) => ({ inUse: d, former: join(root, 'gone') })],
+      ];
+      for (const [label, paths] of cases) {
+        const { backupDir, lynoxDir } = setup(30, 7);
+        const root = join(lynoxDir, '..');
+        const only = backup(backupDir, 45, OLD);
+        const { inUse, former } = paths(backupDir, root);
+        new BackupManager(lynoxDir, { backupDir: inUse, retentionDays: 30, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [former] }, null).pruneBackups();
+        expect(left(backupDir), label).toEqual([only]);
+      }
+      expect(sameBackupFolder('/a/b/', '/a/b')).toBe(true);
     });
 
     it('a former folder\'s newest goes past the bound once the folder in use holds a backup', () => {

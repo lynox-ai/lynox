@@ -8,7 +8,7 @@
  */
 
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
 import { backupCheckDir, computeFileChecksum, sweepStaleChecks, computeManifestChecksum, verifyBackup } from './backup-verify.js';
@@ -58,7 +58,7 @@ export async function backupOnVersionChange(
 }
 
 export { OMITTED_SIDECAR };
-import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockCode, restoreLockRefusal, restoreLockState, takeRestoreLock } from './restore-lock.js';
+import { releaseRestoreLock, restoreLockCode, restoreLockRefusal, takeRestoreLock } from './restore-lock.js';
 export { IMPORT_REFUSED_FOR_RESTORE, IMPORT_RUNNING, RESTORE_REFUSED_FOR_IMPORT, RESTORE_RUNNING } from './restore-lock.js';
 import { closeAnchor, copyOut, FOLD_PROBE_NAME, isRestoreStageName, isStageName, listDir, namesFoldAt, openAnchor, removeStaleStages, stageIn, statEntry, unlinkAt, WorkspaceAccessError, type StageEntry, type StagedWrite, type WorkspaceAnchor } from './workspace-fd.js';
 
@@ -407,6 +407,18 @@ export interface BackupConfig {
 
 /** The name `createBackup` gives a backup's folder, and its temp while it is written. */
 const BACKUP_FOLDER_NAME = /^\d{4}-\d{2}-\d{2}T\d{8}Z(?:-\d+)?(?:\.tmp)?$/;
+
+/**
+ * Whether two paths name the same backup folder: compared where they lead, so a trailing slash, a
+ * link or a relative path is the same folder. A folder that does not exist is compared by its
+ * resolved path.
+ */
+export function sameBackupFolder(a: string, b: string): boolean {
+  const where = (p: string): string => {
+    try { return realpathSync(p); } catch { return resolve(p); }
+  };
+  return where(a) === where(b);
+}
 
 /** The bound of {@link BackupConfig.maxAgeDays} on an instance the hosting provisioned. */
 export const PROVISIONED_BACKUP_MAX_AGE_DAYS = 30;
@@ -1683,9 +1695,8 @@ export class BackupManager {
    * their age too. A version is the package version the manifest names: two builds that carry the
    * same one count as one run, and so does every backup whose version is not known. Under the
    * bound a backup dated in the future goes by its folder's age, and the folders in
-   * {@link BackupConfig.formerBackupDirs} are pruned too, each on its own. While a restore or a
-   * migration import that is proven alive holds the data dir, nothing is pruned; a lock whose
-   * holder cannot be checked does not stop it.
+   * {@link BackupConfig.formerBackupDirs} are pruned too, each on its own. It does not wait for a
+   * restore that runs in another process.
    */
   pruneBackups(retentionDays?: number | undefined, keepVersions?: readonly string[] | undefined): number {
     // A database copy a check left when its process died goes with the backups, whatever their
@@ -1700,13 +1711,6 @@ export class BackupManager {
     // Under a bound, a longer retention counts as the bound, and so does a switched-off one.
     const days = max === undefined ? asked : asked > 0 ? Math.min(asked, max) : max;
     if (days <= 0) return 0;
-    // Never beside a restore or a migration import whose holder is alive: the folder a restore reads
-    // from must stay. A lock whose holder cannot be checked (a folder under the name, another
-    // identity, a file that cannot be read) does not stop the prune: anything that can write the
-    // data dir could leave one, and no backup would ever go again.
-    const lock = restoreLockState(this.lynoxDir);
-    if (lock === 'held') return 0;
-    if (lock === 'unchecked') process.stderr.write(`[lynox:backup] the restore lock (${RESTORE_LOCK_FILE}) cannot be checked; pruning anyway\n`);
 
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - days);
@@ -1717,7 +1721,9 @@ export class BackupManager {
     let pruned = inUse.pruned;
     if (max !== undefined) {
       for (const dir of this.formerBackupDirs) {
-        if (dir === this.backupDir) continue;
+        // The folder in use under another name (a trailing slash, a link, a relative path) is not a
+        // former one: pruned as such, its newest would lose its place.
+        if (sameBackupFolder(dir, this.backupDir)) continue;
         try {
           // Nothing is written to a former folder again, so its newest would never age out: it is
           // kept past the bound only while the folder in use holds no backup it can read.
