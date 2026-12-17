@@ -90,7 +90,7 @@ describe('with the contained-tools switch unset or off, every text is the one be
       // The Shopify suffix's hash moves on purpose with the bullet for changing many products
       // (plan first, ask back and read only by exception, a notice of its own with bulk runs
       // off); prompts.test.ts says what the bullet reads.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('e3a4e5a8d8d83fd83db3acebc30dc569722062d1f451e12d3c4813788cdb5edb');
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a621189a5dc647b7c0a2267aa42b116bf8525f4d924c33067d45c71a4182fa43');
       expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
       expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
