@@ -2221,9 +2221,10 @@ export class Engine {
       this.registry.register(calendarReadTool);
     }
 
-    // A keyword list from a store's catalog: the cards live in engine.db, so the tool is there
-    // when engine.db is, with no switch of its own.
-    const keywordCards = this.getKeywordCardStore();
+    // A keyword list from a store's catalog, behind `keyword_cards_enabled` (default off) and
+    // registered conditionally for the same byte-identical-when-OFF reason as the calendar. The
+    // cards live in engine.db, so the tool also needs engine.db. Off, no chat can call it.
+    const keywordCards = this.userConfig.keyword_cards_enabled === true ? this.getKeywordCardStore() : null;
     if (keywordCards !== null) {
       this._toolContext.keywordCards = keywordCards;
       this.registry.register(keywordCardProposeTool);

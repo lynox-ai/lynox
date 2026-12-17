@@ -263,6 +263,10 @@ export const LynoxUserConfigSchema = z.object({
   // warning about this exact trap; the calendar row was added to config.ts and the env bridge
   // and missed here.
   calendar_enabled: z.boolean().optional(),
+  // Keyword lists (keyword_card_propose), operator-only, ships OFF. Here for the same reason as
+  // the calendar row above: the schema is `.strict()`, and a key the type knows but this
+  // schema does not makes readConfigFile drop the WHOLE config.
+  keyword_cards_enabled: z.boolean().optional(),
   // Bulk runs (bulk_plan/bulk_status), operator-only, ships OFF. Here for the same reason as
   // the calendar row above: the schema is `.strict()`, and a key the type knows but this
   // schema does not makes readConfigFile drop the WHOLE config.
