@@ -207,7 +207,7 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
     const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
     // The Shopify suffix's hash moved once on purpose since: the bullet for changing many products
     // now plans first instead of reading first (prompts.test.ts says what it reads).
-    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('62fd50339298c6f9c5a6d5c2ea23d7f71e347f4b9978c1fb83c6bc4203dea084');
+    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('d87648eadeea5c8cc4614152250514ec3ba3e688d7e82574e65e49c6f0122165');
     expect(sha(CONTAINED_ORIGIN_CONTEXT)).toBe('7b4801a0a4f175fe09b735673f67a570566fc68bd4dd716603b581d6dcf35964');
     expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
     expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');

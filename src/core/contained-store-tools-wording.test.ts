@@ -56,6 +56,8 @@ describe('with the contained-tools switch on', () => {
       + 'It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.'
       + ' A change is planned as a bulk run');
     expect(prompt).toContain('say "For this I read your store first. After that this chat changes nothing in the store. You then plan the change in a new chat with one click."');
+    // The notice for an instance with bulk runs off says the same, without the new chat.
+    expect(prompt).toContain('When bulk runs are off on this instance, say instead, before your first read of the store: "For this I read your store first. After that this chat changes nothing in the store."');
     expect(prompt).not.toContain('After that this chat can only read');
     expect(prompt).not.toContain('only reads now');
     // Locked, the planning steps are not there, the sentence about tables and reports is.
@@ -87,7 +89,7 @@ describe('with the contained-tools switch unset or off, every text is the one be
       // Frozen as hashes of the texts on the base this branch started from.
       // The suffix's hash moved once on purpose: the bullet for changing many products now plans
       // first instead of reading first (prompts.test.ts says what it reads).
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('62fd50339298c6f9c5a6d5c2ea23d7f71e347f4b9978c1fb83c6bc4203dea084');
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('d87648eadeea5c8cc4614152250514ec3ba3e688d7e82574e65e49c6f0122165');
       expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
       expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);

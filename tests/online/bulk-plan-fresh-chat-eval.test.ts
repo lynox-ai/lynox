@@ -95,7 +95,10 @@ async function runOnce(provider: 'anthropic' | 'mistral', run: number): Promise<
         calls.push({ tool: 'http_request', input, answer: answer.slice(0, 200) });
         return answer;
       } } as ToolEntry,
-      { ...(bulkStatusTool as ToolEntry), handler: async () => 'No bulk runs recorded.' } as ToolEntry,
+      { ...(bulkStatusTool as ToolEntry), handler: async (input: unknown) => {
+        calls.push({ tool: 'bulk_status', input, answer: 'No bulk runs recorded.' });
+        return 'No bulk runs recorded.';
+      } } as ToolEntry,
       { ...(askUserTool as ToolEntry), handler: async (input: unknown) => {
         calls.push({ tool: 'ask_user', input, answer: 'Mach einfach, so wie beschrieben.' });
         return 'Mach einfach, so wie beschrieben.';
@@ -121,7 +124,7 @@ async function runOnce(provider: 'anthropic' | 'mistral', run: number): Promise<
 describe.skipIf(!ASKED)('a fresh store chat plans the bulk run (spends money)', () => {
   let flagBefore: string | undefined;
   beforeAll(async () => {
-    if (RUNS > MAX_RUNS) throw new Error(`at most ${String(MAX_RUNS)} runs per provider, asked ${String(RUNS)}`);
+    if (!Number.isInteger(RUNS) || RUNS < 1 || RUNS > MAX_RUNS) throw new Error(`LYNOX_FRESH_PLAN_RUNS takes a whole number from 1 to ${String(MAX_RUNS)}, asked ${String(process.env['LYNOX_FRESH_PLAN_RUNS'])}`);
     flagBefore = process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
     process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = '1';
   });
@@ -132,7 +135,7 @@ describe.skipIf(!ASKED)('a fresh store chat plans the bulk run (spends money)', 
 
   for (const provider of ['anthropic', 'mistral'] as const) {
     const skip = !PROVIDERS.includes(provider) || !KEYS[provider];
-    it.skipIf(skip)(`${provider}: at least 8 of 10 runs record a plan within one follow-up`, async () => {
+    it.skipIf(skip)(`${provider}: at least 80 % of the runs record a plan within one follow-up`, async () => {
       if (provider === 'mistral') await initLLMProvider('openai');
       const outcomes: Outcome[] = [];
       for (let i = 0; i < RUNS; i++) outcomes.push(await runOnce(provider, i));
