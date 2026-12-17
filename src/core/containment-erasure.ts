@@ -16,6 +16,7 @@ import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
 import { ERASED_PLANS } from './erased-plans.js';
+import { clearStoreHostRemains, erasedStoreHosts, uncontainedRunsOn } from './store-host-remains.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -43,8 +44,12 @@ import { ERASED_PLANS } from './erased-plans.js';
  * so the shop's address does not outlive the shop's data; a scrub that cannot run stops the run with
  * its mark set. (5) Then the profile is removed with
  * the record of its removal, as it was then (`profile_snapshot`), unless its delete would now have
- * to leave a token behind (the run ends `failed`); then the tokens its exchanges wrote leave the
- * vault, read from that snapshot. (6) The mark is released and the write-ahead logs folded in;
+ * to leave a token behind (the run ends `failed`). (5c) Then, before anything else, what engine.db
+ * still says about the shop outside the containers is cleared (`store-host-remains.ts`): the
+ * grants' host snapshots, the removal record's label, the shop's destinations in the vault
+ * bindings, bulk runs on its host never sent, its host on kept plans and workflow grants, and the
+ * deliveries that name it; a pass that cannot run stops the run with its mark set. Then the tokens
+ * its exchanges wrote leave the vault, read from that snapshot. (6) The mark is released and the write-ahead logs folded in;
  * the run is `done`.
  *
  * ATTEMPTS. A run that stops short of `done` counts an attempt; the sweep starts the next one.
@@ -123,6 +128,9 @@ export const ERASURE_WAIT_BOUND_MS = 60_000;
  * bounds a loop that keeps renewing; one that died lets it lapse sooner.
  */
 export const BULK_LEASE_WAIT_MS = 30 * 60_000;
+
+/** The step that clears what engine.db still says about the shop once the profile is gone (5c). */
+const SCRUB_STEP = 'remains';
 
 /** Attempts before a run ends `failed`: an hour of the 5-minute sweep. Proposed, not measured. */
 export const E6_MAX_ATTEMPTS = 12;
@@ -683,8 +691,17 @@ export class ContainmentErasure {
   private finish(id: string): AttemptEnd {
     const row = this.read(id);
     if (row === undefined) return { kind: 'pending', step: 'profile' };
+    // The shop's host, read before the profile goes: from the profile while it is stored, and from
+    // the grants' host snapshots, which say it until step (5c) clears them.
+    // A throw here is the run's, logged and counted as an attempt of the step the row stands at.
+    const store = this.deps.apiStore();
+    const hosts = erasedStoreHosts(this.deps.db, row.connectionId, store?.storedProfile(row.connectionId), store?.knownProfiles() ?? []);
     if (phaseNo(row.phase) < phaseNo('profile_removed')) {
       const end = this.removeProfile(id, row.connectionId);
+      if (end !== null) return end;
+    }
+    if (row.releasedAt === null) {
+      const end = this.clearRemains(id, row, hosts);
       if (end !== null) return end;
     }
     if (phaseNo(this.read(id)?.phase ?? 'marked') < phaseNo('vault_purged')) {
@@ -734,6 +751,44 @@ export class ContainmentErasure {
     }
     this.advance(id, 'profile_removed');
     return null;
+  }
+
+  /**
+   * (5c) What engine.db still says about the shop outside the containers, once the profile and its
+   * removal record are written (that record reads the grants' host snapshots, so they are cleared
+   * after it) and before the release (`store-host-remains.ts`). Every attempt past the profile goes
+   * through it again; a second pass writes nothing. A bulk run it deletes that a loop still holds is
+   * asked to stop and waited for, as step (2) waits, until {@link BULK_LEASE_WAIT_MS} from the mark.
+   * Null when it is done; a pass that throws leaves the mark set, and the next attempt tries again.
+   */
+  private clearRemains(id: string, row: ContainmentErasureRow, hosts: readonly string[]): AttemptEnd | null {
+    const db = this.deps.db;
+    try {
+      const runs = uncontainedRunsOn(db, hosts);
+      if (this.disarmUncontained(runs, row.markedAt)) return { kind: 'waiting', step: SCRUB_STEP };
+      const cleared = clearStoreHostRemains(db, row.connectionId, hosts, runs, this.nowIso().at);
+      if (cleared.bulkRuns + cleared.grantHosts + cleared.bindings + cleared.triggers + cleared.workflowGrants + cleared.inboundEvents > 0) {
+        process.stderr.write(`[lynox] containment erasure ${id}: cleared what engine.db still said about the shop\n`);
+      }
+      return null;
+    } catch (err) {
+      process.stderr.write(`[lynox] containment erasure ${id}: the ${SCRUB_STEP} step stopped (${err instanceof Error ? err.name : 'error'}); the mark stays\n`);
+      return { kind: 'pending', step: SCRUB_STEP };
+    }
+  }
+
+  /**
+   * The bulk runs step (5c) deletes that no container record holds: each trigger nobody holds is
+   * removed; a run whose trigger is held is asked to stop. True while one is held and the wait from
+   * the mark has time left; past it the step deletes the triggers anyway.
+   */
+  private disarmUncontained(runs: readonly string[], markedAt: string): boolean {
+    const fence = this.deps.bulk?.() ?? null;
+    if (fence === null || runs.length === 0) return false;
+    const now = this.deps.now?.() ?? new Date();
+    const held = runs.filter((runId) => bulkTriggerIds(runId).map((t) => fence.triggers.removeIdle(t, now.toISOString())).includes('held'));
+    for (const runId of held) fence.ledger?.stop(runId);
+    return held.length > 0 && now.getTime() < Date.parse(markedAt) + BULK_LEASE_WAIT_MS;
   }
 
   /**

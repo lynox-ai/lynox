@@ -14,8 +14,10 @@
  * - after that, only the owner's interactive save of a profile adds to it, after a question that
  *   names the vault name and the new destinations ({@link VaultNameBindings.extend}).
  *
- * Nothing shrinks a binding, and writing a new value under a name (`PUT /api/secrets/:name`,
- * `ask_secret`) leaves it as it is: a new value is not a new destination.
+ * Writing a new value under a name (`PUT /api/secrets/:name`, `ask_secret`) leaves a binding as it
+ * is: a new value is not a new destination. Only one thing shrinks a binding: the erasure of a store
+ * connection removes the erased shop's destinations, so its address does not outlive the shop's
+ * data (`store-host-remains.ts`); a name left with no destination is unbound, and goes nowhere.
  */
 import type Database from 'better-sqlite3';
 import type { ApiProfile, ApiStore } from './api-store.js';

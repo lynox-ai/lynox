@@ -1,0 +1,255 @@
+/**
+ * What engine.db still says about a store connection's shop once its erasure removed the profile
+ * (`containment-erasure.ts`, the step between the profile and the vault): the places outside the
+ * containers that name the shop's host, or that the connection's name rode in on. Each is cleared
+ * so the shop's address does not outlive the shop's data:
+ *
+ *  - `connection_grant_hosts`: every host snapshot of the connection's grants. Read by the record
+ *    the profile's removal writes (`coveredGrantSet`), so cleared only after it.
+ *  - `connection_records.label`: the connection's name on its removal records. The rows stay:
+ *    their ended grants keep a connection brought back with one of them from being covered.
+ *  - `vault_name_bindings.endpoints`: the destinations on the shop's host. A name keeps every
+ *    other destination; a name left with none has no row, which is how the bindings say "bound
+ *    to none" (an unbound name goes nowhere).
+ *  - bulk runs aimed at exactly the shop's host that no container record holds (planned, never
+ *    sent, so the bulk sinks never saw them): deleted with their targets, host probes, triggers
+ *    and audit rows, as the bulk sinks delete a contained run. A run on any other host stays.
+ *  - triggers: the shop's host leaves the hosts a stamp confirmed (a run then asks again before
+ *    it reads there), and a last run's text that names it is cleared.
+ *  - `workflow_grants`: a host pattern that is exactly the shop's host leaves the record of the
+ *    acceptance; a record left with no host goes, so a run that names it is refused its grant.
+ *  - `inbound_events`: a delivery that names the shop keeps its row and its dedup key (the replay
+ *    protection) and loses its headers and values; one still waiting is dropped, not run.
+ *
+ * Only exact hosts count: a host is compared as DNS reads it ({@link normalizeHostForMatch}), never
+ * by prefix, suffix or substring, so a neighbouring shop keeps everything. A host another stored
+ * profile still reaches is not the erased shop's alone and is left out ({@link erasedStoreHosts}).
+ * Every write is idempotent; a run resumed after any of them finds nothing more to do.
+ */
+import type Database from 'better-sqlite3';
+import type { ApiProfile } from './api-store.js';
+import { dropContentChats } from './content-chats.js';
+import { presetStoreHost } from './oauth-presets.js';
+import { credentialHosts } from './profile-secret-view.js';
+import { isShopifyStoreHostName } from './shopify-graphql.js';
+import { normalizeHostForMatch } from './shopify-host.js';
+import { bulkTriggerIds } from './store-erasure-sinks.js';
+
+/** The connection's grants as the ledger keeps them, after the profile is gone. */
+const GRANTS_OF = "SELECT grant_id FROM connection_grants WHERE connection_id = ? AND kind = 'api'";
+
+function parsed(json: string): unknown {
+  try { return JSON.parse(json); } catch { return undefined; }
+}
+
+/** The hosts a profile reaches, as DNS reads them; none for a profile that cannot be read. */
+function reachedBy(profile: ApiProfile): string[] {
+  try {
+    const store = presetStoreHost(profile);
+    return [...credentialHosts(profile), ...(store !== null ? [store] : [])].map(normalizeHostForMatch);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The shop hosts the erasure of `connectionId` clears: the profile's store host while it is still
+ * stored, and every store host the connection's grant snapshots name (the only place that still
+ * says it once the profile is gone, until the step clears them). Only exact store hosts
+ * (`<shop>.myshopify.com`), and none another stored profile still reaches.
+ */
+export function erasedStoreHosts(
+  db: Database.Database,
+  connectionId: string,
+  profile: ApiProfile | undefined,
+  others: readonly ApiProfile[],
+): string[] {
+  const found = new Set<string>();
+  const own = profile !== undefined ? presetStoreHost(profile) : null;
+  if (own !== null) found.add(normalizeHostForMatch(own));
+  const snapshots = db.prepare(`SELECT hosts_json FROM connection_grant_hosts WHERE grant_id IN (${GRANTS_OF})`)
+    .all(connectionId) as Array<{ hosts_json: string }>;
+  for (const { hosts_json } of snapshots) {
+    const hosts = parsed(hosts_json);
+    if (!Array.isArray(hosts)) continue;
+    for (const h of hosts) if (typeof h === 'string') found.add(normalizeHostForMatch(h));
+  }
+  const elsewhere = new Set(others.filter((p) => p.id !== connectionId).flatMap(reachedBy));
+  return [...found].filter((h) => isShopifyStoreHostName(h) && !elsewhere.has(h)).sort();
+}
+
+/** Whether `text` names one of `hosts` as a whole host: not inside a longer host name. */
+function namesHost(text: string, hosts: ReadonlySet<string>): boolean {
+  const lower = text.toLowerCase();
+  for (const host of hosts) {
+    for (let at = lower.indexOf(host); at >= 0; at = lower.indexOf(host, at + 1)) {
+      const before = at === 0 ? '' : lower[at - 1]!;
+      // `x<host>` and `sub.<host>` are other hosts, and so is `<host>.elsewhere`; a full stop that
+      // ends a sentence is not.
+      const after = lower.slice(at + host.length, at + host.length + 2);
+      if (!/[a-z0-9.-]/.test(before) && !/^\.?[a-z0-9-]/.test(after)) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether `url` parses and its host is one of `hosts`. */
+function onHost(url: string, hosts: ReadonlySet<string>): boolean {
+  try {
+    return hosts.has(normalizeHostForMatch(new URL(url).hostname));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The bulk runs aimed at exactly one of `hosts` (`http:<host>`) that no container record holds,
+ * for any connection: planned, never sent. A run a record holds is the bulk sinks' to delete.
+ */
+export function uncontainedRunsOn(db: Database.Database, hosts: readonly string[]): string[] {
+  if (hosts.length === 0) return [];
+  const wanted = new Set(hosts);
+  const rows = db.prepare(`SELECT id, target_system FROM bulk_runs r WHERE substr(target_system, 1, 5) = 'http:'
+      AND NOT EXISTS (SELECT 1 FROM contained c WHERE c.container_kind = 'bulk_run' AND c.container_id = r.id)
+    ORDER BY id`).all() as Array<{ id: string; target_system: string }>;
+  return rows.filter((r) => wanted.has(normalizeHostForMatch(r.target_system.slice('http:'.length)))).map((r) => r.id);
+}
+
+/** What one pass cleared, per place. */
+export interface StoreHostRemainsCleared {
+  readonly grantHosts: number;
+  readonly recordLabels: number;
+  readonly bindings: number;
+  readonly bulkRuns: number;
+  readonly triggers: number;
+  readonly workflowGrants: number;
+  readonly inboundEvents: number;
+}
+
+/**
+ * Clears what engine.db holds of the erased connection `connectionId` and its shop `hosts`, in one
+ * transaction: all of it lands, or none. Call it once the profile and its removal record are
+ * written. `runs` are the bulk runs to delete ({@link uncontainedRunsOn}), read by the caller,
+ * which first lets go of the ones a loop still holds.
+ */
+export function clearStoreHostRemains(
+  db: Database.Database,
+  connectionId: string,
+  hosts: readonly string[],
+  runs: readonly string[],
+  now: string,
+): StoreHostRemainsCleared {
+  const wanted = new Set(hosts);
+  return db.transaction((): StoreHostRemainsCleared => {
+    const grantHosts = db.prepare(`DELETE FROM connection_grant_hosts WHERE grant_id IN (${GRANTS_OF})`).run(connectionId).changes;
+    const recordLabels = db.prepare("UPDATE connection_records SET label = NULL WHERE connection_id = ? AND connection_kind = 'api' AND label IS NOT NULL")
+      .run(connectionId).changes;
+    if (wanted.size === 0) return { grantHosts, recordLabels, bindings: 0, bulkRuns: 0, triggers: 0, workflowGrants: 0, inboundEvents: 0 };
+    return {
+      grantHosts,
+      recordLabels,
+      bindings: clearBindings(db, wanted),
+      bulkRuns: clearRuns(db, runs, wanted),
+      triggers: clearTriggers(db, wanted),
+      workflowGrants: clearWorkflowGrants(db, wanted),
+      inboundEvents: clearInboundEvents(db, wanted, now),
+    };
+  })();
+}
+
+function clearBindings(db: Database.Database, hosts: ReadonlySet<string>): number {
+  let n = 0;
+  const rows = db.prepare('SELECT name, endpoints FROM vault_name_bindings ORDER BY name').all() as Array<{ name: string; endpoints: string }>;
+  for (const r of rows) {
+    const endpoints = parsed(r.endpoints);
+    if (!Array.isArray(endpoints)) continue;
+    const kept = endpoints.filter((e) => typeof e !== 'string' || !onHost(e, hosts));
+    if (kept.length === endpoints.length) continue;
+    if (kept.length === 0) db.prepare('DELETE FROM vault_name_bindings WHERE name = ?').run(r.name);
+    else db.prepare('UPDATE vault_name_bindings SET endpoints = ? WHERE name = ?').run(JSON.stringify(kept), r.name);
+    n++;
+  }
+  return n;
+}
+
+function clearRuns(db: Database.Database, runs: readonly string[], hosts: ReadonlySet<string>): number {
+  let n = 0;
+  for (const runId of runs) {
+    for (const t of bulkTriggerIds(runId)) {
+      dropContentChats(db, 'trigger', t);
+      db.prepare('DELETE FROM triggers WHERE id = ?').run(t);
+    }
+    db.prepare('DELETE FROM bulk_host_probes WHERE run_id = ?').run(runId);
+    db.prepare('DELETE FROM audit_log WHERE run_id = ?').run(runId);
+    n += db.prepare('DELETE FROM bulk_runs WHERE id = ?').run(runId).changes;
+  }
+  // A probe on the shop's host confirmed for a run that is gone: a later run there probes again.
+  const probed = db.prepare('SELECT DISTINCT host FROM bulk_host_probes').all() as Array<{ host: string }>;
+  for (const { host } of probed) if (hosts.has(normalizeHostForMatch(host))) db.prepare('DELETE FROM bulk_host_probes WHERE host = ?').run(host);
+  return n;
+}
+
+function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): number {
+  let n = 0;
+  const rows = db.prepare(`SELECT id, confirmed_hosts, last_run_result, last_run_member_notes FROM triggers
+    WHERE confirmed_hosts IS NOT NULL OR last_run_result IS NOT NULL OR last_run_member_notes IS NOT NULL ORDER BY id`)
+    .all() as Array<{ id: string; confirmed_hosts: string | null; last_run_result: string | null; last_run_member_notes: string | null }>;
+  for (const r of rows) {
+    let changed = false;
+    if (r.confirmed_hosts !== null) {
+      const confirmed = parsed(r.confirmed_hosts);
+      if (Array.isArray(confirmed)) {
+        const kept = confirmed.filter((h) => typeof h !== 'string' || !hosts.has(normalizeHostForMatch(h)));
+        if (kept.length !== confirmed.length) {
+          // None left is no list, as the stamp's own write stores it: its runs ask before they read.
+          db.prepare('UPDATE triggers SET confirmed_hosts = ? WHERE id = ?').run(kept.length === 0 ? null : JSON.stringify(kept), r.id);
+          changed = true;
+        }
+      }
+    }
+    if (r.last_run_result !== null && namesHost(r.last_run_result, hosts)) {
+      db.prepare('UPDATE triggers SET last_run_result = NULL WHERE id = ?').run(r.id);
+      changed = true;
+    }
+    if (r.last_run_member_notes !== null && namesHost(r.last_run_member_notes, hosts)) {
+      db.prepare('UPDATE triggers SET last_run_member_notes = NULL WHERE id = ?').run(r.id);
+      changed = true;
+    }
+    if (changed) n++;
+  }
+  return n;
+}
+
+function clearWorkflowGrants(db: Database.Database, hosts: ReadonlySet<string>): number {
+  let n = 0;
+  const rows = db.prepare('SELECT id, contract_json FROM workflow_grants ORDER BY id').all() as Array<{ id: string; contract_json: string }>;
+  for (const r of rows) {
+    const contract = parsed(r.contract_json);
+    if (typeof contract !== 'object' || contract === null || Array.isArray(contract)) continue;
+    const patterns: unknown = (contract as Record<string, unknown>)['hostPatterns'];
+    if (!Array.isArray(patterns)) continue;
+    const kept = patterns.filter((p) => typeof p !== 'string' || !hosts.has(normalizeHostForMatch(p)));
+    if (kept.length === patterns.length) continue;
+    // The run's grant is matched to this record (`decideRunGrant`): without it the run is refused
+    // its grant, never given a wider one.
+    if (kept.length === 0) db.prepare('DELETE FROM workflow_grants WHERE id = ?').run(r.id);
+    else db.prepare('UPDATE workflow_grants SET contract_json = ? WHERE id = ?').run(JSON.stringify({ ...contract, hostPatterns: kept }), r.id);
+    n++;
+  }
+  return n;
+}
+
+function clearInboundEvents(db: Database.Database, hosts: ReadonlySet<string>, now: string): number {
+  let n = 0;
+  const rows = db.prepare(`SELECT id, json_extract(headers_json, '$."x-shopify-shop-domain"') AS shop FROM inbound_events
+    WHERE json_valid(headers_json) AND json_type(headers_json, '$."x-shopify-shop-domain"') = 'text' ORDER BY id`)
+    .all() as Array<{ id: string; shop: string }>;
+  for (const r of rows) {
+    if (!hosts.has(normalizeHostForMatch(r.shop))) continue;
+    // A delivery still waiting would run on the shop's data: dropped, with nothing left to report.
+    db.prepare(`UPDATE inbound_events SET reason = NULL, reported_at = ?, state = 'dropped' WHERE id = ? AND state = 'received'`).run(now, r.id);
+    db.prepare(`UPDATE inbound_events SET headers_json = '{}', values_json = NULL, updated_at = ? WHERE id = ?`).run(now, r.id);
+    n++;
+  }
+  return n;
+}

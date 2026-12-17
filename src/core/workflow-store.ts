@@ -470,7 +470,8 @@ export class WorkflowStore {
    * confirm onto the workflow, in ONE transaction. Neither half commits without the other — no
    * stamp naming a row that was never written, no row written for a workflow the stamp could
    * not reach. Later the row outlives the stamp on purpose (a new acceptance, an edit that drops
-   * the grant, deleting the workflow): it is the record, and is never changed.
+   * the grant, deleting the workflow): it is the record, and is never changed, except by the erasure
+   * of a store connection, which takes the erased shop's host out of it (`store-host-remains.ts`).
    * `setReviewedGrant` reports a missing workflow by returning `false`, not by throwing, and a
    * transaction commits whatever did not throw, so the `false` is turned into a throw inside
    * it: otherwise the row would commit for a workflow deleted between the caller's read and
