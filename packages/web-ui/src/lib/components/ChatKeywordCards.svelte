@@ -254,7 +254,7 @@
 						<!-- No terms proposed: nothing goes out, so only the heading and why stay. -->
 						{#if !empty}<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-sub>{t(reader() ? 'keyword_card.sub_reader' : 'keyword_card.sub')}</p>{/if}
 					{:else}
-						<p class="text-[13px] md:text-xs text-text-muted outline-none" tabindex="-1" data-keyword-card-sent-count>{tf(card.state === 'decided' ? (reader() ? 'keyword_card.decided_sub_reader' : 'keyword_card.decided_sub') : (reader() ? 'keyword_card.consumed_sub_reader' : 'keyword_card.consumed_sub'), { n: String(card.decided?.length ?? 0), total: String(card.accepted.length) })}</p>
+						<p class="-mx-2 mt-1 px-2 py-1.5 text-[13px] md:text-xs text-text-muted focus-visible:[outline-offset:-2px]" tabindex="-1" data-keyword-card-sent-count>{tf(card.state === 'decided' ? (reader() ? 'keyword_card.decided_sub_reader' : 'keyword_card.decided_sub') : (reader() ? 'keyword_card.consumed_sub_reader' : 'keyword_card.consumed_sub'), { n: String(card.decided?.length ?? 0), total: String(card.accepted.length) })}</p>
 					{/if}
 				</div>
 
