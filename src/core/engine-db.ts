@@ -2022,8 +2022,9 @@ const MIGRATIONS: string[] = [
   // v99: the erasure closes the connection in every container that held it with the erased store
   // host `!` (`Containment.scrubStoreHost`), once its sinks are done and while the connection's mark
   // is open; it releases the mark only after that write. The trigger of v98 refused that row too; it
-  // now refuses every host but `!` while the mark stands, the unknown host `?` included. A second trigger refuses `!` whenever no mark is open and the
-  // connection holds no `!` yet, so only the erasure writes it first; after that a copy (a run planned
+  // now refuses every host but `!` while the mark stands, the unknown host `?` included. A second
+  // trigger refuses `!` whenever no mark is open and the connection holds no `!` yet, so only the
+  // erasure writes it first; after that a copy (a run planned
   // from a closed chat, a chat that reads one) carries it on. `contained` keeps its own trigger (v93):
   // nothing new is contained for the connection meanwhile.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (99);

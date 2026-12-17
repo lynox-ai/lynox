@@ -609,7 +609,10 @@ export class ContainmentErasure {
       if (waited !== null) end = waited;
       else {
         const erased = await this.erase(id);
-        end = erased.kind === 'done' ? (await this.scrubHost(id, row)) ?? this.finish(id) : erased;
+        // A run that stopped between the release and its `done` (a crash in between) has nothing
+        // left to scrub: the mark is gone, and the scrub, which runs only under it, would refuse.
+        const released = (this.read(id)?.releasedAt ?? null) !== null;
+        end = erased.kind === 'done' ? (released ? null : await this.scrubHost(id, row)) ?? this.finish(id) : erased;
       }
     } catch (err) {
       // A throw no step answered counts as an attempt of the step the row stands at, so a run
@@ -664,7 +667,7 @@ export class ContainmentErasure {
       const wait = this.deps.waitBoundMs;
       const scrub = await containment.scrubStoreHost(
         { kind: row.kind, connectionId: row.connectionId },
-        { force: true, ...(wait !== undefined ? { waitBoundMs: wait } : {}) },
+        { force: true, closeUnwatched: true, ...(wait !== undefined ? { waitBoundMs: wait } : {}) },
       );
       if (scrub.scrubbed) return null;
     } catch (err) {

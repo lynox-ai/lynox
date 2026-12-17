@@ -251,3 +251,28 @@ describe('a run resumed past the sinks still scrubs before it releases', () => {
     expect(hostsOf(Y)).toEqual(Y_HOSTS);
   });
 });
+
+describe('the host step without a run stopper, and after a release that did not reach done', () => {
+  it('without a run stopper, closes the chat and the run at the erased host alone all the same, and releases the mark', async () => {
+    const unwatched = new Containment(engine.getDb(), mirror, () => null);
+    const id = await begin(erasureWith(() => unwatched));
+    expect(hostsOf(X)).toEqual(ERASED_ONLY);
+    expect(row(id).state).toBe('done');
+    expect(row(id).released_at).not.toBeNull();
+    expect(hostsOf(Y)).toEqual(Y_HOSTS);
+  });
+
+  it('a run that stopped between its release and its done ends done on the next attempt without asking the scrub again', async () => {
+    const id = await begin(erasureWith());
+    expect(row(id).state).toBe('done');
+    // A crash after the release's transaction and before `done`: released, still running.
+    engine.getDb().prepare("UPDATE containment_erasures SET state = 'running', done_at = NULL, phase = 'released' WHERE id = ?").run(id);
+    let asked = 0;
+    const resumed = erasureWith(() => scrubbingWith(async () => { asked++; throw new Error('the scrub runs only under an open mark'); }));
+    await resumed.resumeOpen();
+    expect(asked).toBe(0);
+    expect(row(id).state).toBe('done');
+    expect(row(id).failed_step).toBeNull();
+    expect(hostsOf(X)).toEqual(ERASED_ONLY);
+  });
+});
