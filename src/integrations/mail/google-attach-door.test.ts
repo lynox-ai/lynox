@@ -109,12 +109,79 @@ function ownerOfLines(source: string): string[] {
 
 /**
  * `source` with its comments blanked out, line breaks kept, so a comment that names a member is
- * not read as code and every line keeps its owner. A `//` after a `:` (a URL in a string) stays.
+ * not read as code and every line keeps its owner. It reads strings ('...', "...", template
+ * literals with their `${...}` code) and regex literals, so a `//` or `/*` inside one is no comment
+ * and the code after it stays.
  */
 function withoutComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+  const blank = (text: string): string => text.replace(/[^\n]/g, ' ');
+  let out = '';
+  let i = 0;
+  let braces = 0;
+  // The brace depth at which each open template's `${` began, innermost last.
+  const templates: number[] = [];
+  /** Copy template text from `from` up to its closing backtick, or up to and with a `${`. */
+  const templateText = (from: number): number => {
+    let j = from;
+    while (j < source.length) {
+      const ch = source.charAt(j);
+      if (ch === '\\') { j += 2; continue; }
+      if (ch === '\x60') { j += 1; break; }
+      if (ch === '$' && source.charAt(j + 1) === '{') { templates.push(braces); braces += 1; j += 2; break; }
+      j += 1;
+    }
+    out += source.slice(from, j);
+    return j;
+  };
+  while (i < source.length) {
+    const c = source.charAt(i);
+    const next = source.charAt(i + 1);
+    if (c === '/' && next === '/') {
+      const end = source.indexOf('\n', i);
+      const stop = end === -1 ? source.length : end;
+      out += blank(source.slice(i, stop));
+      i = stop;
+    } else if (c === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += blank(source.slice(i, stop));
+      i = stop;
+    } else if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < source.length && source.charAt(j) !== c && source.charAt(j) !== '\n') j += source.charAt(j) === '\\' ? 2 : 1;
+      out += source.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === '\x60') {
+      out += c;
+      i = templateText(i + 1);
+    } else if (c === '}' && templates.length > 0 && templates[templates.length - 1] === braces - 1) {
+      templates.pop();
+      braces -= 1;
+      out += c;
+      i = templateText(i + 1);
+    } else if (c === '/' && /(?:^|[(,=:[!&|?{};+\-*%<>~^]|(?<![\w$])(?:return|typeof|case|void|yield|await|of|in))\s*$/.test(out.slice(-40))) {
+      // A regex literal: up to its closing `/` outside a character class, on the same line.
+      let j = i + 1;
+      let inClass = false;
+      while (j < source.length && source.charAt(j) !== '\n') {
+        const ch = source.charAt(j);
+        if (ch === '\\') { j += 2; continue; }
+        if (ch === '[') inClass = true;
+        else if (ch === ']') inClass = false;
+        else if (ch === '/' && !inClass) break;
+        j += 1;
+      }
+      const stop = source.charAt(j) === '/' ? j + 1 : i + 1;
+      out += source.slice(i, stop);
+      i = stop;
+    } else {
+      if (c === '{') braces += 1;
+      else if (c === '}') braces -= 1;
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
 }
 
 /** `text` without any whitespace, so a call or an assignment split across lines reads as one. */
@@ -147,6 +214,22 @@ function ownersMatching(source: string, pattern: RegExp): string[] {
   return [...found].sort();
 }
 
+/**
+ * The owners of the lines of `source` that name the member `name` as a token (`this.name`,
+ * `this['name']`, a bare `name`, a string holding it), each once, sorted; its own declaration
+ * (method header or field) does not count.
+ */
+function ownersNaming(source: string, name: string): string[] {
+  const owners = ownerOfLines(source);
+  const declaration = new RegExp(`^ {2}(?:(?:private|public|protected|static|async|readonly)\\s+)*${name}\\s*[(<:=?!]`);
+  const found = new Set<string>();
+  source.split('\n').forEach((line, i) => {
+    const count = (line.match(token(name, 'g')) ?? []).length - (declaration.test(line) ? 1 : 0);
+    if (count > 0) found.add(owners[i]!);
+  });
+  return [...found].sort();
+}
+
 /** The body of the member `name` in `source` (header line to its closing brace at two spaces). */
 function memberBody(source: string, name: string): string {
   const owners = ownerOfLines(source);
@@ -169,8 +252,14 @@ interface LivenessScan {
   timerClearers: string[];
   /** Members that name the timer field at all (also in a string). */
   timerTouchers: string[];
-  /** Members that touch the chain promise itself. */
+  /** Members that name the chain promise at all (also in a string), its declaration aside. */
   chainUsers: string[];
+  /** Members that write to `this` through `Reflect.set`, `Reflect.defineProperty` or `Object.defineProperty(ies)`. */
+  reflectiveWriters: string[];
+  /** Members that hold `this` under another name (`const self = this`, also cast or destructured). */
+  thisAliases: string[];
+  /** Members that index `this` by anything but one string literal (`this[key]`, `this['a' + 'b']`). */
+  computedThisKeys: string[];
   /** The `*OnChain` steps: every such token, also one only named in a string. */
   steps: string[];
   /**
@@ -179,7 +268,10 @@ interface LivenessScan {
    * string index, a reference handed on.
    */
   bypasses: string[];
-  /** Members that call the reconcile, and whether the runner calls it in a `finally`. */
+  /**
+   * Members that name the reconcile at all (a call, by string index, handed on), its declaration
+   * aside, and whether the runner names it once, as a call in a `finally`.
+   */
   reconcileCallers: string[];
   reconcileInFinally: boolean;
   /** Whether the reconcile's timer callback only queues a sync. */
@@ -209,12 +301,15 @@ function scanLiveness(raw: string): LivenessScan {
     ])].sort(),
     timerClearers: ownersWhoseTextMatches(source, new RegExp(`${TIMER_FIELD}=null(?![\\w$])`)),
     timerTouchers: ownersMatching(source, token('_googleRetryTimer')),
-    chainUsers: ownersMatching(source, /this\._googleChain\b/),
+    chainUsers: ownersNaming(source, '_googleChain'),
+    reflectiveWriters: ownersWhoseTextMatches(source, /(?:Reflect\.(?:set|defineProperty)|Object\.definePropert(?:y|ies))\(\(?this(?:(?![\w$])|as)/),
+    thisAliases: ownersWhoseTextMatches(source, /(?:const|let|var)[^=;]*=\(?this(?:(?![\w$.[])|as)/),
+    computedThisKeys: ownersWhoseTextMatches(source, /this(?:as[^;]*?\))?\[(?!(['"\x60])[\w$]*\1\])/),
     steps,
     bypasses,
-    reconcileCallers: ownersMatching(source, /this\._reconcileGoogleLiveness\(/),
+    reconcileCallers: ownersNaming(source, '_reconcileGoogleLiveness'),
     reconcileInFinally: /\}\s*finally\s*\{\s*this\._reconcileGoogleLiveness\(\);\s*\}/.test(runner)
-      && (runner.match(/this\._reconcileGoogleLiveness\(/g) ?? []).length === 1,
+      && (runner.match(token('_reconcileGoogleLiveness', 'g')) ?? []).length === 1,
     callbackOnlyQueues: /setTimeout\(\(\) => this\._detached\(\(\) => \{ void this\._queueGoogleSync\(timer\); \}\), wait\)/.test(reconcile),
   };
 }
@@ -229,6 +324,9 @@ describe('the Google mailbox has one liveness rule, run after every chain step',
     expect(scan.timerClearers).toEqual(['_cancelGoogleRetry']);
     expect(scan.timerTouchers, 'the field, the runner releasing a fired timer, the reconcile and the cancel').toEqual(['<class body>', '_cancelGoogleRetry', '_reconcileGoogleLiveness', '_runGoogleStep']);
     expect(scan.chainUsers).toEqual(['_runGoogleStep']);
+    expect(scan.reflectiveWriters).toEqual([]);
+    expect(scan.thisAliases).toEqual([]);
+    expect(scan.computedThisKeys).toEqual([]);
     expect(scan.steps, 'the scan reads the steps').toEqual(['_initOnChain', '_syncGoogleOnChain']);
     expect(scan.bypasses).toEqual([]);
     expect(scan.reconcileCallers).toEqual(['_runGoogleStep']);
@@ -333,5 +431,87 @@ describe('the Google mailbox has one liveness rule, run after every chain step',
     expect(elsewhere.reconcileCallers).toEqual(['_runGoogleStep', 'detachGoogle']);
     const busy = scanLiveness(source.replace('{ void this._queueGoogleSync(timer); }', '{ this._googleRetriesUsed = 0; void this._queueGoogleSync(timer); }'));
     expect(busy.callbackOnlyQueues).toBe(false);
+  });
+
+  it('positive control: the chain or the reconcile named by string index, across lines, handed on or in a field is found', () => {
+    const chainForms: Record<string, string> = {
+      singleQuoted: "this['_googleChain'] = this['_googleChain'].then(() => undefined);",
+      doubleQuoted: 'this["_googleChain"] = Promise.resolve();',
+      splitLines: 'this\n      ._googleChain = Promise.resolve();',
+      destructured: 'const { _googleChain: chain } = this;\n    void chain;',
+    };
+    for (const [form, statement] of Object.entries(chainForms)) {
+      expect(scanLiveness(withMember(`  private _sideChain(): void {\n    ${statement}\n  }`)).chainUsers, form).toContain('_sideChain');
+    }
+    const reconcileForms: Record<string, string> = {
+      singleQuoted: "this['_reconcileGoogleLiveness']();",
+      doubleQuoted: 'this["_reconcileGoogleLiveness"]();',
+      splitLines: 'this\n      ._reconcileGoogleLiveness();',
+      handedOn: 'const again = this._reconcileGoogleLiveness;\n    again.call(this);',
+    };
+    for (const [form, statement] of Object.entries(reconcileForms)) {
+      expect(scanLiveness(withMember(`  private _sideCall(): void {\n    ${statement}\n  }`)).reconcileCallers, form).toContain('_sideCall');
+    }
+    const field = scanLiveness(withMember('  private readonly _sideField = (): void => { this._reconcileGoogleLiveness(); };'));
+    expect(field.reconcileCallers).toContain('<class body>');
+    const twice = memberBody(source, '_runGoogleStep').replace('const run =', "void this['_reconcileGoogleLiveness'];\n    const run =");
+    expect(scanLiveness(source.replace(memberBody(source, '_runGoogleStep'), twice)).reconcileInFinally, 'the runner names it once').toBe(false);
+  });
+
+  it('positive control: Reflect, defineProperty, a computed key or an alias of this is found, also inside the reconcile', () => {
+    const header = '  private _reconcileGoogleLiveness(): void {\n';
+    expect(source).toContain(header);
+    const inReconcile = (statement: string): LivenessScan => scanLiveness(source.replace(header, `${header}    ${statement}\n`));
+    const reflective: Record<string, string> = {
+      reflectSet: "Reflect.set(this, '_google' + 'RetryTimer', setTimeout(() => undefined, 1));",
+      reflectDefine: "Reflect.defineProperty(this, '_googleChain', { value: Promise.resolve() });",
+      objectDefine: "Object.defineProperty(this, '_googleChain', { value: Promise.resolve() });",
+      objectDefineMany: 'Object.defineProperties(this, {});',
+      cast: "Reflect.set((this as object), 'x', 1);",
+    };
+    for (const [form, statement] of Object.entries(reflective)) {
+      expect(inReconcile(statement).reflectiveWriters, form).toEqual(['_reconcileGoogleLiveness']);
+    }
+    const computed: Record<string, string> = {
+      concatenated: "(this as unknown as Record<string, unknown>)['_google' + 'RetryTimer'] = null;",
+      variable: "const key = '_googleChain';\n    void (this as unknown as Record<string, unknown>)[key];",
+      template: 'void (this as unknown as Record<string, unknown>)[\x60_google${"Chain"}\x60];',
+      bare: "this['_google' + 'Chain'];",
+    };
+    for (const [form, statement] of Object.entries(computed)) {
+      expect(inReconcile(statement).computedThisKeys, form).toEqual(['_reconcileGoogleLiveness']);
+    }
+    expect(inReconcile("void this['_googleRetryTimer'];").computedThisKeys, 'one string literal is no computed key').toEqual([]);
+    const aliases: Record<string, string> = {
+      plain: 'const self = this;\n    self._googleRetryTimer = setTimeout(() => undefined, 1);',
+      typed: 'const self: { _googleRetryTimer: unknown } = this;\n    void self;',
+      cast: 'let self = (this as unknown as Record<string, unknown>);\n    void self;',
+      destructured: 'const { _googleRetryTimer } = this;\n    void _googleRetryTimer;',
+    };
+    for (const [form, statement] of Object.entries(aliases)) {
+      expect(inReconcile(statement).thisAliases, form).toEqual(['_reconcileGoogleLiveness']);
+    }
+    expect(inReconcile('const outOfStepNow = this.googleOutOfStep();').thisAliases, 'a member read is no alias').toEqual([]);
+  });
+
+  it('positive control: a // or /* inside a string or a regex is no comment, so the code after it is read', () => {
+    const anchor = 'return this._queueGoogleSync(null);';
+    const before = (statement: string): string => {
+      const out = source.replace(anchor, `${statement}\n    ${anchor}`);
+      expect(out).not.toBe(source);
+      return out;
+    };
+    const forms: Record<string, string> = {
+      singleQuoted: "const label = 'a // b'; void this._syncGoogleOnChain();",
+      doubleQuoted: 'const label = "a // b"; void this._syncGoogleOnChain();',
+      template: 'const label = \x60a // ${"b"} //\x60; void this._syncGoogleOnChain();',
+      blockInString: "const open = '/*'; void this._syncGoogleOnChain(); const close = '*/';",
+      regex: "const r = /['\"]\\/\\//; void this._syncGoogleOnChain();",
+    };
+    for (const [form, statement] of Object.entries(forms)) {
+      expect(scanLiveness(before(statement)).bypasses, form).toEqual(['_syncGoogleOnChain']);
+    }
+    const stillComment = scanLiveness(before("const label = 'a // b'; // this._syncGoogleOnChain()\n    const r = /'/; /* this._syncGoogleOnChain() */"));
+    expect(stillComment.bypasses, 'a comment after a string or a regex is still a comment').toEqual([]);
   });
 });
