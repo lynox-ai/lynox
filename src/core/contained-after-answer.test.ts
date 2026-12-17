@@ -37,7 +37,7 @@ import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
 import { chatContainedBeyond, Containment, CONTAINED_AFTER_ANSWER, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
 import { createToolContext, type ToolContext } from './tool-context.js';
-import { currentCallSignal, heldIfContainedSince, runInCallSlot, type CallSlot } from './call-connection.js';
+import { currentCallContainedBeyondOwn, currentCallSignal, heldIfContainedSince, runInCallSlot, type CallSlot } from './call-connection.js';
 import { setPinnedTransportForTests } from './network-guard.js';
 import { setDataDir } from './config.js';
 import { SubjectStore } from './subject-store.js';
@@ -60,6 +60,9 @@ import { createSheetsTool } from '../integrations/google/google-sheets.js';
 import { FULL_SCOPES, type GoogleAuth } from '../integrations/google/google-auth.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
+import { KeywordCardStore } from './keyword-cards.js';
+import { KeywordSettingsStore } from './keyword-settings.js';
+import { createKeywordLookupTool, KEYWORD_LOOKUP_TOOL } from '../tools/builtin/keyword-lookup.js';
 
 const CHAT = 'chat-late';
 const STORE_HOST = 'acme.myshopify.com';
@@ -631,5 +634,77 @@ describe('http_request in a contained chat, at the handler alone', () => {
     expect(containedCallRefusal('http_request', { url: SHOP_READ, method: 'GET' })).toBeNull();
     expect(sent.map((s) => [s.url, s.method]), out).toEqual([[SHOP_READ, 'GET']]);
     expect(out).toContain('Acme');
+  });
+});
+
+// ── keyword_lookup ───────────────────────────────────────────────────────────
+
+describe('keyword_lookup: the chat is contained while its key is attached', () => {
+  /** A real agent in `CHAT`, watched by the owner, with one approved keyword list of that chat. */
+  function keywordSetup(attachContains: boolean): { agent: Agent; events: Array<Record<string, unknown>>; cards: KeywordCardStore; cardId: string } {
+    const cards = new KeywordCardStore(engineDb.getDb());
+    const settings = new KeywordSettingsStore(engineDb.getDb());
+    settings.set({ endpoint: 'search_volume', locationCode: 2756, languageCode: 'de', ownDomain: null });
+    const proposed = cards.propose(CHAT, [{ kind: 'api', connectionId: 'shop-a', host: STORE_HOST }], { accepted: [{ input: 'lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!proposed.ok) throw new Error('propose');
+    const decided = cards.decide(proposed.card.id, proposed.card.version, ['lampe'], settings);
+    if (!decided.ok) throw new Error('decide');
+    const entry = createKeywordLookupTool({
+      cards: () => cards,
+      settings: () => settings,
+      fetch: (async () => new Response('{}', { status: 200 })) as never,
+      attach: (async (_url: string, headers: Record<string, string>) => {
+        headers['Authorization'] = 'Basic eDp5';
+        if (attachContains) containChat();
+        return { ok: true as const, slot: 'authorization' };
+      }) as never,
+    }) as unknown as ToolEntry;
+    const ctx = createToolContext({});
+    (ctx as { apiStore: unknown }).apiStore = { getByHostname: () => ({ id: 'dfs', auth: { type: 'basic', basic_format: 'user_pass_split' } }) };
+    const { agent, events } = agentWith(entry, 'yes', false, ctx);
+    agent.currentRunId = 'run-k';
+    agent.ownerWatching = true;
+    return { agent, events, cards, cardId: decided.card.id };
+  }
+
+  it('answers with the refusal the dispatch gives a contained chat, byte for byte, streamed with its reason, and the list stays approved', async () => {
+    const { agent, events, cards, cardId } = keywordSetup(true);
+    const held = await dispatch(agent, KEYWORD_LOOKUP_TOOL, { card_id: cardId });
+    const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, { card_id: cardId })!;
+    expect(String(held.content)).not.toContain(CONTAINED_AFTER_ANSWER);
+    expect(held.is_error).toBe(true);
+    const settled = resultEvents(events);
+    expect(settled).toHaveLength(1);
+    expect(settled[0]!['result']).toBe(refusal.text);
+    expect(settled[0]!['contained']).toBe(refusal.reason);
+    expect(cards.get(cardId)!.state).toBe('decided');
+    // The same call, now refused by the dispatch before the handler runs: the same answer.
+    const atDispatch = await dispatch(agent, KEYWORD_LOOKUP_TOOL, { card_id: cardId });
+    expect(String(held.content)).toBe(String(atDispatch.content));
+    expect(cards.get(cardId)!.state).toBe('decided');
+  });
+
+  it('uses the list when the chat stays open (control)', async () => {
+    const { agent, cards, cardId } = keywordSetup(false);
+    const r = await dispatch(agent, KEYWORD_LOOKUP_TOOL, { card_id: cardId });
+    expect(r.is_error).not.toBe(true);
+    expect(cards.get(cardId)!.state).toBe('consumed');
+  });
+});
+
+describe('the question whether a call\'s chat is contained, with connections the handler counts as its own', () => {
+  it('leaves out a containment on a connection the handler names, and counts it without', async () => {
+    const seen: Array<boolean | undefined> = [];
+    const entry = {
+      definition: { name: 'probe_contained', description: 'probe', input_schema: { type: 'object' as const, properties: {} } },
+      handler: async () => {
+        containChat();
+        seen.push(currentCallContainedBeyondOwn(), currentCallContainedBeyondOwn([{ kind: 'api', connectionId: 'shop-a' }]), currentCallContainedBeyondOwn([{ kind: 'api', connectionId: 'shop-b' }]));
+        return 'ok';
+      },
+    } as unknown as ToolEntry;
+    const { agent } = agentWith(entry, 'yes', false);
+    await dispatch(agent, 'probe_contained', {});
+    expect(seen).toEqual([true, false, true]);
   });
 });

@@ -6518,10 +6518,11 @@ export class Agent implements IAgent {
       // The chat became contained while the handler waited for an answer, and the answer was
       // turned into a no (`heldIfContainedSince`), or the handler refused for it itself: the call
       // is answered with the refusal and its reason, so the user sees why nothing was done and
-      // not what the handler made of the no.
+      // not what the handler made of the no. A handler that asked nothing gets the refusal alone,
+      // as the dispatch gives it.
       const held = callSlot.heldByContainment;
       if (held !== undefined) {
-        result = annotateNonRetryable(`${CONTAINED_AFTER_ANSWER} ${held.text}`);
+        result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
         softFailureReason = held.text;
         thrownSoftFailure = true;
       }

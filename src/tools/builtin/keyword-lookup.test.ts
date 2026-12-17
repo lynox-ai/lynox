@@ -243,21 +243,32 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     const entry = createKeywordLookupTool({ cards: () => cards, settings: () => settings, fetch: fetch as never, attach: attach as never, callSignal: () => undefined });
     await expect(runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()))).rejects.toMatchObject({ agentVisibleResult: refusal.text, reason: refusal.text });
     expect(slot.heldByContainment).toEqual(refusal);
+    expect(slot.heldWithoutQuestion).toBe(true);
     expect(asked).toEqual([[]]);
     expect(fetch).not.toHaveBeenCalled();
     expect(cards.get(card.id)!.state).toBe('decided');
   });
 
-  it('sends nothing more once the chat became contained during a send', async () => {
-    const card = decidedCard(['kerze', 'lampe'], 'serp_organic');
-    const { slot, contained } = containedSlot();
+  it('sends nothing more once the chat became contained during a send, and gives the numbers already back', async () => {
+    const card = decidedCard(['kerze', 'lampe', 'vase'], 'serp_organic');
+    settings.set({ endpoint: 'serp_organic', locationCode: 2756, languageCode: 'de', ownDomain: 'acme.ch' });
+    const { slot, contained, asked } = containedSlot();
     const { entry, fetch } = tool(async () => {
       contained.now = true;
-      return json({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [] }] }] });
+      return json({ status_code: 20000, status_message: CANARY, tasks: [{ status_code: 20000, result: [{ items: [{ type: 'organic', rank_group: 4, domain: 'acme.ch', title: CANARY }] }] }] });
     });
-    await expect(runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()))).rejects.toMatchObject({ agentVisibleResult: refusal.text });
-    expect(slot.heldByContainment).toEqual(refusal);
+    const out = await runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()));
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(out).toContain('"serpPosition":4');
+    expect(out).toContain('"unanswered":[{"terms":1,"reason":"contained","status":null},{"terms":1,"reason":"contained","status":null}]');
+    expect(out).toContain('The list is now used.');
+    expect(out).toContain('The chat became contained while the list was sent, so the rest of it was not sent');
+    expect(out).not.toContain(CANARY);
+    // Asked after the attach, before the first send and before the second; once contained, the
+    // third is not sent and not asked about.
+    expect(asked).toHaveLength(3);
+    expect(slot.heldByContainment).toBeUndefined();
+    expect(cards.get(card.id)!.state).toBe('consumed');
   });
 
   it('sends every request while the chat stays open', async () => {
@@ -266,6 +277,7 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     const { entry, fetch } = tool(async () => json({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [] }] }] }));
     const out = await runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()));
     expect(out).toContain('"unanswered":[]');
+    expect(out).not.toContain('became contained');
     expect(fetch).toHaveBeenCalledTimes(2);
     // Once after the attach and once before each send.
     expect(asked).toHaveLength(3);

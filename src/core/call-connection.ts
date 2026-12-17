@@ -144,6 +144,9 @@ export interface CallSlot {
   /** Set when an answer was turned into a no because the chat became contained while the
    *  question was open; the agent then answers the call with this refusal. */
   heldByContainment?: ContainedRefusal | undefined;
+  /** Set with {@link heldByContainment} when the call raised no question before it was held: the
+   *  agent then answers it with the refusal alone, as the dispatch does. */
+  heldWithoutQuestion?: true | undefined;
   /** The store connections this call contained its own chat for ({@link noteOwnContainment}):
    *  a containment the call caused itself does not hold it. */
   ownContainment?: ContainedConnection[] | undefined;
@@ -345,10 +348,13 @@ export function heldIfContainedSince<T>(answer: Promise<T>, no: T): Promise<T> {
 }
 
 /** Mark the current call as held because its chat became contained while it ran: the agent then
- *  answers it with `refusal` and its reason. Outside a slot a no-op. */
-export function noteHeldByContainment(refusal: ContainedRefusal): void {
+ *  answers it with `refusal` and its reason. `asked: false` says the call raised no question, so
+ *  the answer does not speak of one. Outside a slot a no-op; the first mark wins. */
+export function noteHeldByContainment(refusal: ContainedRefusal, opts: { readonly asked?: boolean } = {}): void {
   const slot = slotStorage.getStore();
-  if (slot) slot.heldByContainment ??= refusal;
+  if (slot === undefined || slot.heldByContainment !== undefined) return;
+  slot.heldByContainment = refusal;
+  if (opts.asked === false) slot.heldWithoutQuestion = true;
 }
 
 /** Record that the current call contained its own chat for `connection`. Outside a slot a no-op. */
