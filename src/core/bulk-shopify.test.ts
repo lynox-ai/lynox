@@ -1283,7 +1283,13 @@ describe('bulk_plan with a Shopify source', () => {
 // the boundary: that is what `withShopifyRead` checks in what it is handed.
 describe('who mints a Shopify read grant', () => {
   const NAME = 'withShopifyRead';
-  interface Found { mint: number; phase: number }
+  /** `access`: every way into the grant's module other than a named import or export, and every
+   *  dynamic import or require whose path is not written out. Through those, a call needs no name
+   *  (a namespace's computed property, a loaded module's), so the name count above cannot see it. */
+  interface Found { mint: number; phase: number; access: string[] }
+  const GUARD_MODULE = /(?:^|\/)permission-guard(?:\.[cm]?[jt]s)?$/;
+  const written = (n: ts.Node | undefined): string | null =>
+    n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
   function sources(d: string): string[] {
     return readdirSync(d).flatMap((name) => {
       const p = join(d, name);
@@ -1299,9 +1305,24 @@ describe('who mints a Shopify read grant', () => {
    *  order or quoting, shorthand included. */
   function scan(file: string, text: string): Found {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    const found: Found = { mint: 0, phase: 0 };
+    const found: Found = { mint: 0, phase: 0, access: [] };
     const visit = (node: ts.Node): void => {
       if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text.includes(NAME)) found.mint++;
+      if (ts.isImportDeclaration(node) && node.importClause !== undefined && !node.importClause.isTypeOnly && GUARD_MODULE.test(written(node.moduleSpecifier) ?? '')) {
+        if (node.importClause.name !== undefined) found.access.push('default import');
+        if (node.importClause.namedBindings !== undefined && ts.isNamespaceImport(node.importClause.namedBindings)) found.access.push('namespace import');
+      }
+      if (ts.isExportDeclaration(node) && !node.isTypeOnly && GUARD_MODULE.test(written(node.moduleSpecifier) ?? '')) {
+        if (node.exportClause === undefined) found.access.push('export *');
+        else if (ts.isNamespaceExport(node.exportClause)) found.access.push('export * as');
+      }
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && GUARD_MODULE.test(written(node.moduleReference.expression) ?? '')) found.access.push('import = require');
+      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+        const kind = node.expression.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require';
+        const path = written(node.arguments[0]);
+        if (path === null) found.access.push(`${kind} of a path not written out`);
+        else if (GUARD_MODULE.test(path)) found.access.push(`${kind} of the module`);
+      }
       if (ts.isObjectLiteralExpression(node) || ts.isTypeLiteralNode(node)) {
         const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node) ? node.properties : node.members;
         const names = new Set(members.map((m) => nameOf((m as { name?: ts.PropertyName }).name)));
@@ -1315,11 +1336,14 @@ describe('who mints a Shopify read grant', () => {
   /** The whole source tree, parsed once for both counts. Parsing every file is the slow part
    *  (seconds on a quiet machine), so the two tests that count over the tree share one pass. */
   let tree: Record<string, Found> | null = null;
-  function count(key: keyof Found): Record<string, number> {
+  function parsed(): Record<string, Found> {
     const root = join(__dirname, '..');
     tree ??= Object.fromEntries(sources(root).map((f) => [f.slice(root.length + 1), scan(f, readFileSync(f, 'utf8'))]));
+    return tree;
+  }
+  function count(key: 'mint' | 'phase'): Record<string, number> {
     const out: Record<string, number> = {};
-    for (const [f, found] of Object.entries(tree)) if (found[key] > 0) out[f] = found[key];
+    for (const [f, found] of Object.entries(parsed())) if (found[key] > 0) out[f] = found[key];
     return out;
   }
   /** A pass over the whole tree takes about twice as long on a busy shared runner as on a quiet
@@ -1342,6 +1366,32 @@ describe('who mints a Shopify read grant', () => {
     expect(scan('x.ts', "log.record({ phase: 'read', runId })").phase).toBe(0);
   });
 
+  it('sees a way into the module that needs no name, and a dynamic path not written out', () => {
+    // Each of these reaches the grant with no `withShopifyRead` written anywhere: `pg[k](a)`.
+    for (const [text, access] of [
+      ["import * as pg from '../tools/permission-guard.js'; pg[k](a)", 'namespace import'],
+      ["import pg from '../tools/permission-guard.js'", 'default import'],
+      ["import g, { x } from './permission-guard.js'", 'default import'],
+      ["export * from '../tools/permission-guard.js'", 'export *'],
+      ["export * as pg from '../tools/permission-guard.js'", 'export * as'],
+      ["import pg = require('../tools/permission-guard.js')", 'import = require'],
+      ["const pg = await import('../tools/permission-guard.js'); pg[k](a)", 'import of the module'],
+      ['const pg = await import(`../tools/permission-guard`)', 'import of the module'],
+      ["const pg = require('./permission-guard.ts')", 'require of the module'],
+      ['const m = await import(p); m[k](a)', 'import of a path not written out'],
+      ['await import(`../tools/${n}.js`)', 'import of a path not written out'],
+      ['require(p)', 'require of a path not written out'],
+    ] as const) {
+      expect(scan('x.ts', text).access, text).toEqual([access]);
+    }
+    // A named import or export is what the name count sees; a type has no call; another module is not this one.
+    for (const text of ["import { withShopifyRead as g } from '../tools/permission-guard.js'", "export { withShopifyRead } from './permission-guard.js'",
+      "import type * as T from '../tools/permission-guard.js'", "export type * from '../tools/permission-guard.js'", "import '../tools/permission-guard.js'",
+      "type G = typeof import('../tools/permission-guard.js')", "await import('./bulk-ledger.js')", "import * as p from './permission-guard-notes.js'"]) {
+      expect(scan('x.ts', text).access, text).toEqual([]);
+    }
+  });
+
   it('is named by its definition, the worker\'s bulk client contract and the catalog page read, and nothing else', () => {
     // permission-guard: the definition. bulk-external-writer: the import from it and the one call
     // in `bulkRunContract`, which only the worker's bulk client factory calls. shop-catalog-terms:
@@ -1349,6 +1399,16 @@ describe('who mints a Shopify read grant', () => {
     expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2, 'core/shop-catalog-terms.ts': 2 });
     const callers = sources(join(__dirname, '..')).filter((f) => /\bbulkRunContract\b/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(join(__dirname, '..').length + 1));
     expect(callers.sort()).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
+  }, TREE_SCAN_MS);
+
+  it('is reached only through a named import, and a dynamic path not written out only where it already is', () => {
+    // No file takes the module whole. The dynamic imports whose path is computed load a plugin, an
+    // agent definition and the Web UI handler, each from a path the file builds itself; a new one
+    // could load the grant's module, so it is counted here and read before it is added.
+    const access: Record<string, string[]> = {};
+    for (const [f, found] of Object.entries(parsed())) if (found.access.length > 0) access[f] = found.access;
+    const computed = ['import of a path not written out'];
+    expect(access).toEqual({ 'core/plugins.ts': computed, 'orchestrator/agent-registry.ts': computed, 'server/http-api.ts': computed });
   }, TREE_SCAN_MS);
 
   it('is handed a phase written out only by the preview and the catalog page read', () => {
