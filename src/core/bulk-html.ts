@@ -18,10 +18,10 @@
  * It never throws on an input: a refusal after the paid model call is a fixed reason (M8).
  */
 
-import { parseFragment, serialize, defaultTreeAdapter, html as p5 } from 'parse5';
+import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
-import { readWithinBounds, withinReadingBounds } from './html-tree.js';
+import { parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
 import { htmlEqual } from './html-tree.js';
 
@@ -29,13 +29,9 @@ export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
 
-// --- Stand-ins for `html-tree.ts`, replaced by that module on rebase. Same contract: a
-// fragment in a `div` context with scripting on, and its serialisation unnormalised.
+// A fragment in a `div` context with scripting on, from `html-tree`: it takes the parser's tree over
+// in one pass, where `parse5`'s own fragment parse moves each top-level node one at a time.
 
-function parseHtmlFragment(value: string): HtmlFragment {
-  const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
-  return parseFragment(div, value, { scriptingEnabled: true });
-}
 
 function canonicalHtml(value: string): string {
   return serialize(parseHtmlFragment(value));
@@ -61,8 +57,7 @@ function canonicalHtml(value: string): string {
 const RAW_TEXT_PARENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
 
 export function droppedTagsOf(value: string): string[] {
-  const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
-  const tree = parseFragment(div, value, { scriptingEnabled: true, sourceCodeLocationInfo: true });
+  const tree = parseHtmlFragmentWithLocations(value);
   const kept = new Uint8Array(value.length);
   // A formatting element the parser rebuilds in a later block carries the span of the tag it was
   // copied from: each span is filled once, not once per copy.
@@ -1494,11 +1489,29 @@ function translationRefused(reason: TranslatedMarkupRefusal, detail: string): Tr
   return { ok: false, reason, detail: detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail };
 }
 
-/** A fragment with its comments taken out: they are never written, whatever the source holds. */
+/** A fragment with its comments taken out: they are never written, whatever the source holds.
+ *  Each list of children, a `template`'s content included, is rebuilt once without them: taking
+ *  one comment out at a time searches and shifts its parent's list for each, quadratic in a value
+ *  of many comments, and the reading bounds do not count work done on a tree after the parse. */
 function withoutComments(tree: HtmlFragment): HtmlFragment {
-  const comments: DefaultTreeAdapterTypes.CommentNode[] = [];
-  for (const [c] of descendants(tree, false)) if (c.nodeName === '#comment') comments.push(c as DefaultTreeAdapterTypes.CommentNode);
-  for (const c of comments) defaultTreeAdapter.detachNode(c);
+  const lists: Node[] = [tree];
+  while (lists.length > 0) {
+    const owner = lists.pop()!;
+    if (!('childNodes' in owner)) continue;
+    const kept: Node[] = [];
+    for (const c of owner.childNodes as Node[]) {
+      if (c.nodeName === '#comment') {
+        (c as DefaultTreeAdapterTypes.CommentNode).parentNode = null;
+        continue;
+      }
+      kept.push(c);
+      if (isElement(c) && c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) {
+        lists.push(defaultTreeAdapter.getTemplateContent(c as DefaultTreeAdapterTypes.Template));
+      }
+      lists.push(c);
+    }
+    (owner as { childNodes: Node[] }).childNodes = kept;
+  }
   return tree;
 }
 

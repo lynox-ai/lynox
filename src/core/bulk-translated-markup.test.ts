@@ -4,8 +4,9 @@
  * of the tree that was checked. The store keeps a translation byte for byte and filters nothing,
  * so this rule is the only bound on what a translation run writes into the shop.
  */
-import { describe, it, expect } from 'vitest';
-import { checkTranslatedMarkup } from './bulk-html.js';
+import { describe, it, expect, vi } from 'vitest';
+import { defaultTreeAdapter } from 'parse5';
+import { checkTranslatedMarkup, droppedTagsOf } from './bulk-html.js';
 import { MARKUP_MAX_BYTES } from './html-tree.js';
 
 const SOURCE = '<p>Kaltgepresstes <strong>Olivenöl</strong> &amp; Kräuter\u00a0aus Kreta.</p>\n'
@@ -219,7 +220,7 @@ describe('a translation this check cannot place', () => {
       // A style read past its first function, as long as the bound lets it.
       ['<p>Text</p>', `<p style="${fill('rgb(0,0,0) ')}">Texte</p>`],
       // One long tag without attribute text, copied onto an element in every later block.
-      ['<p>Text</p>', `<p><b${' '.repeat(bytes)}>a${'<p>a'.repeat(4_900)}</b></p>`],
+      ['<p>Text</p>', `<p><b${' '.repeat(bytes - 4 * 4_900 - 32)}>a${'<p>a'.repeat(4_900)}</b></p>`],
       // One attribute the parser copies onto an element in every later block, on either side.
       ...['title', 'class'].flatMap((name): Array<[string, string]> => {
         const copied = `<p><b ${name}="${'x'.repeat(Math.floor(bytes / 2))}">a${'<p>a'.repeat(4_900)}</b></p>`;
@@ -255,6 +256,43 @@ describe('a translation this check cannot place', () => {
       const r = checkTranslatedMarkup(source, target);
       expect(r.ok ? null : r.detail).toBe(detail);
     }
+  });
+
+  // Work a tree costs after the parse, counted rather than timed: the reading bounds do not see it.
+  it('takes the comments out of a tree of many in work that grows with their number, on either side', () => {
+    const flood = `<p>a</p>${'<!---->'.repeat(49_990)}`;
+    let work = 0;
+    const detach = vi.spyOn(defaultTreeAdapter, 'detachNode');
+    detach.mockImplementation(function (this: typeof defaultTreeAdapter, node) {
+      work += (node.parentNode?.childNodes.length ?? 0) + 1;
+      node.parentNode?.childNodes.splice(node.parentNode.childNodes.indexOf(node), 1);
+      node.parentNode = null;
+    });
+    try {
+      const r = checkTranslatedMarkup(flood, '<p>b</p>');
+      const s = checkTranslatedMarkup('<p>a</p>', flood);
+      expect(r.ok && r.serialized).toBe('<p>b</p>');
+      expect(s.ok && s.serialized).toBe('<p>a</p>');
+    } finally {
+      detach.mockRestore();
+    }
+    expect(work).toBeLessThanOrEqual(4 * 49_990);
+  });
+
+  it('fills the span of a tag the parser copies into every later block once, not once per copy', () => {
+    const value = `<p><b${' '.repeat(100_000)}>a${'<p>a'.repeat(4_900)}</b></p>`;
+    let filled = 0;
+    const fill = Uint8Array.prototype.fill;
+    const spy = vi.spyOn(Uint8Array.prototype, 'fill').mockImplementation(function (this: Uint8Array, v: number, start?: number, end?: number) {
+      filled += (end ?? this.length) - (start ?? 0);
+      return fill.call(this, v, start, end);
+    });
+    try {
+      expect(droppedTagsOf(value)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(filled).toBeLessThanOrEqual(2 * value.length);
   });
 
   it('passes a style of several colour functions', () => {

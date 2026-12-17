@@ -40,7 +40,7 @@ const TARGET = '<p>Huile d\'<strong>olive</strong> pressée à froid de\u00a0Cr�
 describe('the parses of one translation check', () => {
   beforeEach(() => { parsed.length = 0; });
 
-  it('parses the source once and the target a fixed number of times, never one string twice', () => {
+  it('parses the source once and the target a fixed number of times', () => {
     const r = checkTranslatedMarkup(SOURCE, TARGET);
     expect(r.ok).toBe(true);
     // The source; the target bounded and with source positions; the target with each end mark; the
