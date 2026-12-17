@@ -206,8 +206,8 @@ describe('the exchange pass is minted in one place, for the connect callback alo
     const session = readFileSync(join(SRC, 'core/session.ts'), 'utf-8');
     // The second argument is the plan lock, true when the turn's model may not plan a bulk run: the run
     // mirror's and the agent's, by name.
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked\)/g) ?? []).toHaveLength(1);
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked, mirrorBulkOn\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked, bulkRunsOn\)/g) ?? []).toHaveLength(1);
     expect(session.match(/shopifyPresetSuffix\(/g) ?? []).toHaveLength(2);
   });
 

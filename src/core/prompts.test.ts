@@ -1014,6 +1014,25 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
     expect(shopifyPresetSuffix(true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
   });
 
+  // Measured with bulk runs off: the notice was a clause after the planning steps, and models read
+  // the store without saying it. Off, it is the step's own instruction, and no planning step is left.
+  it('with bulk runs off, says before the first read that the chat then only reads, and plans nothing', () => {
+    const off = shopifyPresetSuffix(true, false, false);
+    expect(off).toContain('\n- The user wants to change products (titles, descriptions, SEO fields, or the products\' own metafields), also when they want to see the current texts first: before your first read of the store, as the first sentence of your reply, say "For this I read your store first. After that this chat can only read." Then read the store in the same reply, without waiting for an answer. Not when the user only wants to read or understand something, without a change in view.');
+    expect(off).not.toContain('bulk_plan');
+    expect(off).not.toContain('Plan the bulk run');
+    expect(off).not.toContain('A change is planned as a bulk run');
+    expect(off).not.toContain('in a new chat');
+    expect(off).toContain('A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run. Say these sentences');
+    expect(shopifyPresetSuffix(false, false, false)).toBe('');
+  });
+
+  it('with bulk runs on, the default, is the suffix as before, locked or not', () => {
+    expect(shopifyPresetSuffix(true, false, true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
+    expect(shopifyPresetSuffix(true, true, true)).toBe(shopifyPresetSuffix(true, true));
+    expect(SHOPIFY_PRESET_PROMPT_SUFFIX).not.toContain('Then read the store in the same reply');
+  });
+
   it('offers a run over products the user names by title, planned without reading the store, and keeps the read chat read-only', () => {
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('- The user names one product, or a few (up to 5), to change by its title, for example to try lynox on one product first: do not read the store. Plan the bulk run with source_list.filters.title set to each product\'s whole title as the user wrote it, and say "I plan a run for just this product. Its preview shows the current and the new text before anything is written; if the store has no product with this title, the preview says so."');
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).toContain('A chat that has read a store only reads from then on: it changes nothing in the store and plans no bulk run.');

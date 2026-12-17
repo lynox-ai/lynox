@@ -92,3 +92,18 @@ function withStoreTools(source: PlanWaySource, text: string): string {
   for (const [from, to] of STORE_TOOLS_WORDING[source] ?? []) out = out.split(from).join(to);
   return out;
 }
+
+/**
+ * The Shopify prompt's step for a change to products while bulk runs are off on the instance, in
+ * place of its planning steps (`shopify-plan-steps`): no run can be planned, so the chat reads the
+ * store, and the user hears before the first read that the chat then only reads. The planning
+ * steps carry the same sentence as a clause after the steps for planning, where models measured
+ * with bulk runs off read without saying it; here it is the step's own instruction.
+ */
+const STORE_READ_STEP_BULK_OFF = `
+- The user wants to change products (titles, descriptions, SEO fields, or the products' own metafields), also when they want to see the current texts first: before your first read of the store, as the first sentence of your reply, say "For this I read your store first. After that this chat can only read." Then read the store in the same reply, without waiting for an answer. Not when the user only wants to read or understand something, without a change in view.`;
+
+/** {@link STORE_READ_STEP_BULK_OFF}, in the contained-tools wording when that switch is on. */
+export function storeReadStepBulkOff(): string {
+  return isFeatureEnabled('contained-tools') ? withStoreTools('shopify-plan-steps', STORE_READ_STEP_BULK_OFF) : STORE_READ_STEP_BULK_OFF;
+}
