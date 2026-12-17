@@ -1060,15 +1060,15 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
     expect(SHOPIFY_PRESET_PROMPT_SUFFIX).not.toContain('- The user asks to change other products');
   });
 
-  // With bulk runs off the bullet's plan step is overruled, and the notice before a read is what
-  // is left. It has its own sentence there, so it does not hang on the exception, and that
-  // sentence names no new chat to plan in.
+  // With bulk runs off the planning steps give way to the notice before a read, as the step's own
+  // instruction, and that sentence names no new chat to plan in.
   it('with bulk runs off, has the notice before the first read said, without the new chat', () => {
-    const prompt = `${SHOPIFY_PRESET_PROMPT_SUFFIX}${bulkRunsPromptSuffix(false)}`;
-    const offNotice = 'When bulk runs are off on this instance, say instead, before your first read of the store: "For this I read your store first. After that this chat can only read."';
+    const prompt = `${shopifyPresetSuffix(true, false, false)}${bulkRunsPromptSuffix(false)}`;
+    const offNotice = 'before your first read of the store, as the first sentence of your reply, say "For this I read your store first. After that this chat can only read."';
     expect(prompt).toContain(offNotice);
     const quoted = offNotice.slice(offNotice.indexOf('"'));
     expect(quoted).not.toMatch(/new chat|plan/i);
+    expect(prompt).not.toContain('When bulk runs are off on this instance, say instead');
     expect(prompt).toContain('Bulk runs are off on this instance.');
     expect(prompt).toContain('leave out only the part about planning the change in a new chat, and still say what that instruction says about a chat that then only reads.');
   });
