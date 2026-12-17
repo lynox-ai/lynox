@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import { principalTag, type RequestPrincipal } from './request-principal.js';
 
 /**
@@ -15,6 +16,7 @@ import { principalTag, type RequestPrincipal } from './request-principal.js';
  * not have to import the worker loop.
  */
 const planRunStorage = new AsyncLocalStorage<{ readonly planOf: RequestPrincipal; readonly stamp: readonly StampEntry[] | null; readonly planRun: string | undefined; readonly ownerStarted: boolean }>();
+registerRunScope(planRunStorage);
 
 /**
  * One connection the owner's stamp of a plan lists: the profile, the grant it was connected
@@ -88,6 +90,7 @@ interface RunOfPlan {
 }
 
 const runOfPlanStorage = new AsyncLocalStorage<RunOfPlan>();
+registerRunScope(runOfPlanStorage);
 
 /** Run `fn` as part of the run of the plan `triggerId`. */
 export function runAsRunOfPlan<T>(triggerId: string, fn: () => T): T {
@@ -161,6 +164,7 @@ export function runReadMadeFromChat(): boolean {
  * session, not a plan.
  */
 const workflowRunStorage = new AsyncLocalStorage<{ readonly principal: string; readonly key: string }>();
+registerRunScope(workflowRunStorage);
 
 /** Run `fn` as the workflow run of `principal` whose rows carry `key` (the correlation id of its `workflow:run` pair). */
 export function runAsWorkflowRun<T>(principal: RequestPrincipal, key: string, fn: () => T): T {

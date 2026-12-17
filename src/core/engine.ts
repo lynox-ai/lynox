@@ -2657,11 +2657,20 @@ export class Engine {
         const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, () => this._googleAuth, {
           googleTokenHeld: () => this.googleTokenStored() || (this._googleAuth?.holdsGrant ?? false),
         });
-        await mailCtx.init();
+        // Set before init: a token change while init looks up the Google profile then reaches the
+        // context (it detaches, and queues a sync that runs after init on the same chain), instead
+        // of finding no context and leaving init to attach the old account's mailbox.
+        this._mailContext = mailCtx;
+        try {
+          await mailCtx.init();
+        } catch (err: unknown) {
+          this._mailContext = null;
+          await mailCtx.close().catch(() => { /* nothing attached is left to close */ });
+          throw err;
+        }
         for (const tool of mailCtx.tools()) {
           this.registry.register(tool);
         }
-        this._mailContext = mailCtx;
         // v14 Send Later — start the scheduled-send poller so queued
         // mails fire at their scheduled time. Wired here (after MailContext
         // init so the registry is populated) and stopped on engine shutdown

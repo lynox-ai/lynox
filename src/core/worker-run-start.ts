@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 
 /**
  * How the worker run this code runs in was started, decided once where the worker frames the run
@@ -22,6 +23,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 export type WorkerRunStart = 'schedule' | 'hand' | 'event' | 'answered';
 
 const workerRunStartStorage = new AsyncLocalStorage<WorkerRunStart>();
+registerRunScope(workerRunStartStorage);
 
 export function runAsWorkerRun<T>(start: WorkerRunStart, fn: () => T): T {
   return workerRunStartStorage.run(start, fn);

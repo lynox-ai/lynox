@@ -622,8 +622,12 @@ export class MigrationExporter {
 
   // ── Private collectors ──
 
-  /** The owner's removal of the Google mailbox on this source, read without changing the mail state. */
-  private googleMailboxRemoved(): boolean {
+  /**
+   * The owner's removal of the Google mailbox on this source, read without changing the mail state.
+   * Undefined when the mail state cannot be read: the bundle then carries no mark, and the import
+   * treats it as a bundle from before the mark (it leaves the target's own mark alone).
+   */
+  private googleMailboxRemoved(): boolean | undefined {
     const path = join(this.lynoxDir, 'mail-state.db');
     if (!existsSync(path)) return false;
     let db: Database.Database | undefined;
@@ -631,7 +635,7 @@ export class MigrationExporter {
       db = new Database(path, { readonly: true, fileMustExist: true });
       return readGoogleMailboxRemoved(db);
     } catch {
-      return false;
+      return undefined;
     } finally {
       db?.close();
     }
@@ -658,7 +662,7 @@ export class MigrationExporter {
           ttlMs: entry.ttlMs,
           createdAt: meta?.createdAt,
           updatedAt: meta?.updatedAt,
-          ...(name === GOOGLE_OAUTH_TOKENS_KEY ? { googleMailboxRemoved: this.googleMailboxRemoved() } : {}),
+          ...(name === GOOGLE_OAUTH_TOKENS_KEY ? googleMailboxRemovedField(this.googleMailboxRemoved()) : {}),
         });
       }
 
@@ -965,4 +969,9 @@ export class MigrationExporter {
       return null;
     }
   }
+}
+
+/** The bundle field of the removal mark: left out when the mark could not be read. */
+function googleMailboxRemovedField(removed: boolean | undefined): { googleMailboxRemoved?: boolean } {
+  return removed === undefined ? {} : { googleMailboxRemoved: removed };
 }

@@ -32,6 +32,8 @@ describe('Engine — the Google mailbox follows the credential', () => {
   const realFetch = globalThis.fetch;
   /** Profile address per access token. */
   let addresses: Record<string, string>;
+  /** Run when a profile lookup arrives, before it is answered. */
+  let onProfile: (() => Promise<void> | void) | undefined;
 
   let restoreBridge: (() => void) | undefined;
   beforeAll(() => { restoreBridge = installPinnedFetchBridge(); });
@@ -39,9 +41,11 @@ describe('Engine — the Google mailbox follows the credential', () => {
 
   beforeEach(() => {
     addresses = { 'ya29.access-a': 'a@example.com', 'ya29.access-b': 'b@example.com' };
+    onProfile = undefined;
     globalThis.fetch = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
       const token = (new Headers(init.headers).get('Authorization') ?? '').replace(/^Bearer /, '');
       if (String(url).endsWith('/gmail/v1/users/me/profile')) {
+        await onProfile?.();
         const address = addresses[token];
         return address
           ? new Response(JSON.stringify({ emailAddress: address }), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -130,6 +134,22 @@ describe('Engine — the Google mailbox follows the credential', () => {
   const fireTokenChange = (engine: Engine, event: GoogleTokenChange) => {
     (engine as unknown as { _onGoogleTokenChange(e: GoogleTokenChange): void })._onGoogleTokenChange(event);
   };
+
+  it('a grant to another account while the boot\'s mail init awaits the profile lookup: no provider for the old row, the new account attached', async () => {
+    let once = true;
+    onProfile = async () => {
+      if (!once) return;
+      once = false;
+      // The engine under boot is the last one built; its mail context is already set.
+      const engine = engines[engines.length - 1]!;
+      expect(engine.getMailContext(), 'the context is reachable during its init').not.toBeNull();
+      await engine.getGoogleAuth()!.setTokens(token('b'));
+    };
+    const engine = await boot({ managed: true, token: token('a') });
+    expect(mail(engine).registry.get('gmail-a-example.com'), 'init attached nothing for the old account').toBeNull();
+    await vi.waitFor(() => { expect(googleProviders(engine)).toEqual(['gmail-b-example.com']); });
+    expect(googleRows(engine)).toEqual(['gmail-b-example.com']);
+  });
 
   it('a brokered claim attaches the mailbox without a restart', async () => {
     const engine = await boot({ managed: true });

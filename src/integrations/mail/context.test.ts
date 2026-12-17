@@ -5,6 +5,18 @@ import { MailError, type MailAccountConfig, type MailEnvelope, type MailProvider
 import { InboundMailDeferred } from './inbound-deferred.js';
 import type { MailCredentialBackend } from './auth/app-password.js';
 import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/pinned-fetch-bridge.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { OAuthGmailProvider } from './providers/oauth-gmail.js';
+import { currentCallSignal, inCallSlot, runInCallSlot, type CallSlot } from '../../core/call-connection.js';
+import { currentRunGroup, openRunGroup } from '../../core/run-group.js';
+import { currentPlanOf, currentRunOfPlan, currentWorkflowRun, runAsPlanOf, runAsRunOfPlan, runAsWorkflowRun } from '../../core/plan-run-context.js';
+import { workerTaskStorage } from '../../core/worker-loop.js';
+import { currentWorkerRunStart, runAsWorkerRun } from '../../core/worker-run-start.js';
+import { inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun } from '../../core/hand-run-door.js';
+import { collectingMemberNotes, runCollectingMemberNotes } from '../../core/member-connection-notes.js';
+import { activeRunScopes } from '../../core/detached-context.js';
+import { collectOwnBlocks } from '../../core/data-boundary.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 
 vi.mock('node:dns/promises', () => ({
   default: { lookup: vi.fn(async () => dnsLookupStub()) },
@@ -1039,6 +1051,16 @@ describe('MailContext — a Google connection is not a Gmail mailbox', () => {
   ];
   const READONLY = ['https://www.googleapis.com/auth/gmail.readonly'];
 
+  // The profile answers with the row's address: a Google row is attached only for the address the
+  // credential resolves, so an unanswered lookup would attach nothing whatever the scope.
+  const realFetch = globalThis.fetch;
+  beforeEach(() => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ emailAddress: GOOGLE_ROW.address }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    })) as unknown as typeof fetch;
+  });
+  afterEach(() => { globalThis.fetch = realFetch; });
+
   let lastTokenCalls: () => number = () => 0;
   function ctxWith(scopes: readonly string[]): MailContext {
     const g = googleAuth(scopes);
@@ -1695,7 +1717,7 @@ describe('MailContext — the Google mailbox follows the credential', () => {
     } finally { await c.close(); }
   });
 
-  it('a running sync is reported, so the erasure can wait for it', async () => {
+  it('a sync is reported as running from the moment it is queued until it ends', async () => {
     addresses['tok-a'] = 'a@example.com';
     let release!: () => void;
     onProfile = () => new Promise<void>((r) => { release = r; });
@@ -1708,5 +1730,267 @@ describe('MailContext — the Google mailbox follows the credential', () => {
       await sync;
       expect(c.googleSyncRunning).toBe(false);
     } finally { await c.close(); }
+  });
+  // ── Every Google attach goes through one door; it asks the mark, the generation and the address ──
+
+  it('boot: a removal mark set while init looks up the profile attaches nothing and drops the row init inserted', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    onProfile = () => { stateDb.setGoogleMailboxRemoved(true); };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.init();
+      expect(googleProviders(c)).toEqual([]);
+      expect(googleRows(), 'the row init inserted for this attach is deleted').toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it('boot: an existing Google row is not attached while the removal mark is set', async () => {
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    stateDb.setGoogleMailboxRemoved(true);
+    addresses['tok-a'] = 'a@example.com';
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.init();
+      expect(googleProviders(c)).toEqual([]);
+      expect(c.watcher.size).toBe(0);
+    } finally { await c.close(); }
+  });
+
+  it('boot: a grant to another account while init awaits the profile lookup attaches no provider for the old row; the sync it queued attaches the new account', async () => {
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    addresses['tok-a'] = 'a@example.com';
+    addresses['tok-b'] = 'b@example.com';
+    let current = fakeGoogle('tok-a');
+    const c = ctxOver(() => current);
+    let queued: Promise<void> | undefined;
+    let once = true;
+    onProfile = () => {
+      if (!once) return;
+      once = false;
+      // What the engine's token-change hook does on a grant.
+      current = fakeGoogle('tok-b');
+      c.detachGoogle();
+      queued = c.syncGoogle();
+    };
+    try {
+      await c.init();
+      expect(c.registry.get('gmail-a-example.com'), 'init attached nothing for the old row').toBeNull();
+      await queued;
+      expect(googleProviders(c)).toEqual(['gmail-b-example.com']);
+      expect(googleRows().map(r => r.id)).toEqual(['gmail-b-example.com']);
+    } finally { await c.close(); }
+  });
+
+  it('boot: a profile lookup that fails attaches no unverified row, and the retry attaches it once the address resolves', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.init();
+      expect(googleProviders(c), 'whose mailbox the row is cannot be told').toEqual([]);
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+    } finally { await c.close(); }
+  });
+
+  it('grant/sync: a removal mark set while a sync looks up the profile attaches nothing', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    onProfile = () => { stateDb.setGoogleMailboxRemoved(true); };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual([]);
+      expect(googleRows()).toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it('rollback: a removal mark set while attaching takes the provider back and deletes the row the sync inserted', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      const attach = c.watcher.attach.bind(c.watcher);
+      const spy = vi.spyOn(c.watcher, 'attach').mockImplementation(async (provider, options) => {
+        const stop = await attach(provider, options);
+        // No detach and no generation move: only the mark changes (as an import writing it would).
+        stateDb.setGoogleMailboxRemoved(true);
+        return stop;
+      });
+      await c.syncGoogle();
+      spy.mockRestore();
+      expect(googleProviders(c)).toEqual([]);
+      expect(c.watcher.size).toBe(0);
+      expect(googleRows(), 'the row this sync inserted is gone').toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it('rollback: a detach while attaching deletes the row the sync inserted, and keeps a row it found', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      const attach = c.watcher.attach.bind(c.watcher);
+      const spy = vi.spyOn(c.watcher, 'attach').mockImplementation(async (provider, options) => {
+        const stop = await attach(provider, options);
+        c.detachGoogle();
+        return stop;
+      });
+      await c.syncGoogle();
+      expect(googleProviders(c)).toEqual([]);
+      expect(googleRows(), 'inserted by this sync: deleted').toEqual([]);
+      // A row that was there before the sync is the user's and stays.
+      stateDb.upsertAccount({ ...GMAIL_ACCOUNT, id: 'gmail-a-example.com', address: 'a@example.com', authType: 'oauth_google' });
+      await c.syncGoogle();
+      spy.mockRestore();
+      expect(googleProviders(c)).toEqual([]);
+      expect(googleRows().map(r => r.id)).toEqual(['gmail-a-example.com']);
+    } finally { await c.close(); }
+  });
+
+  it('retry: a removal mark set while a retry waits attaches nothing when it fires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      stateDb.setGoogleMailboxRemoved(true);
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(googleProviders(c)).toEqual([]);
+      expect(googleRows()).toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  it('retry: a detach while a retry waits leaves it nothing to attach', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let lookups = 0;
+    onProfile = () => { lookups++; };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      c.detachGoogle();
+      addresses['tok-a'] = 'a@example.com';
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(lookups, 'the retry of the older generation did not run').toBe(1);
+      expect(googleProviders(c)).toEqual([]);
+    } finally { await c.close(); }
+  });
+
+  // ── The chain runs outside the call that queued it ──
+
+  /** Every run scope the code reads, as seen at one point. */
+  function scopesSeen(principal: RequestPrincipal, foreign: AsyncLocalStorage<string>): Record<string, unknown> {
+    return {
+      runGroup: currentRunGroup() ?? undefined,
+      inCallSlot: inCallSlot() ? true : undefined,
+      callSignal: currentCallSignal(),
+      planOf: currentPlanOf(),
+      runOfPlan: currentRunOfPlan(),
+      workflowRun: currentWorkflowRun(principal),
+      workerTask: workerTaskStorage.getStore(),
+      workerRunStart: currentWorkerRunStart(),
+      handRun: isHandRunOf('zz-trigger') ? true : undefined,
+      testRun: inAnyTestRun() ? true : undefined,
+      startedByHand: isStartedByHand('zz-trigger') ? true : undefined,
+      memberNotes: collectingMemberNotes() ? true : undefined,
+      registeredScopes: activeRunScopes() || undefined,
+      foreign: foreign.getStore(),
+    };
+  }
+  const NONE = {
+    runGroup: undefined, inCallSlot: undefined, callSignal: undefined, planOf: undefined, runOfPlan: undefined,
+    workflowRun: undefined, workerTask: undefined, workerRunStart: undefined, handRun: undefined, testRun: undefined,
+    startedByHand: undefined, memberNotes: undefined, registeredScopes: undefined, foreign: undefined,
+  };
+
+  /** `fn` inside a call slot with an aborted signal, a plan run, a workflow run, a worker task, hand scopes and a group. */
+  function insideEveryScope<T>(principal: RequestPrincipal, foreign: AsyncLocalStorage<string>, fn: () => Promise<T>): Promise<T> {
+    const abort = new AbortController();
+    abort.abort();
+    const slot: CallSlot = { abort };
+    return openRunGroup('zz-group', () => runInCallSlot(slot, () => runAsPlanOf(principal, () => runAsRunOfPlan('zz-trigger', () =>
+      runAsWorkflowRun(principal, 'zz-key', () => workerTaskStorage.run({ taskId: 't', taskTitle: 't', taskType: 'x', startedAt: 0 }, () =>
+        runAsWorkerRun('hand', () => runAsHandRun('zz-trigger', () => runAsTestRun('zz-trigger', () => runAsStartedByHand('zz-trigger', () =>
+          runCollectingMemberNotes(() => collectOwnBlocks([], () => foreign.run('foreign', () => {
+            expect(activeRunScopes(), 'fixture: every registered scope is entered').toBe(12);
+            return fn();
+          }))).done))))))))));
+  }
+
+  it('chain step runs inside the boot snapshot: a sync queued inside a call slot (aborted), a plan run and a worker task sees none of their scopes', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    const principal = OWNER_PRINCIPAL;
+    const foreign = new AsyncLocalStorage<string>();
+    const seen: Array<Record<string, unknown>> = [];
+    onProfile = () => { seen.push(scopesSeen(principal, foreign)); };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await insideEveryScope(principal, foreign, () => c.syncGoogle());
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toEqual(NONE);
+      expect(googleProviders(c)).toEqual(['gmail-a-example.com']);
+    } finally { await c.close(); }
+  });
+
+  it('chain step of a context built inside a run still sees no registered run scope', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    const principal = OWNER_PRINCIPAL;
+    const foreign = new AsyncLocalStorage<string>();
+    const seen: Array<Record<string, unknown>> = [];
+    onProfile = () => { seen.push(scopesSeen(principal, foreign)); };
+    const c = await insideEveryScope(principal, foreign, async () => ctxOver(() => fakeGoogle('tok-a')));
+    try {
+      await insideEveryScope(principal, foreign, () => c.syncGoogle());
+      // A storage nobody registered is kept by the snapshot taken inside the run; every registered one is left.
+      expect(seen[0]).toEqual({ ...NONE, foreign: 'foreign' });
+    } finally { await c.close(); }
+  });
+
+  it('the retry timer runs its sync outside the call it fires in', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const principal = OWNER_PRINCIPAL;
+    const foreign = new AsyncLocalStorage<string>();
+    const seen: Array<Record<string, unknown>> = [];
+    onProfile = () => { seen.push(scopesSeen(principal, foreign)); };
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await c.syncGoogle();
+      addresses['tok-a'] = 'a@example.com';
+      // A fake timer fires in the context of whoever advances the clock: here, inside every scope.
+      await insideEveryScope(principal, foreign, () => vi.advanceTimersByTimeAsync(5_000));
+      await vi.waitFor(() => { expect(googleProviders(c)).toEqual(['gmail-a-example.com']); });
+      expect(seen).toHaveLength(2);
+      expect(seen[1]).toEqual(NONE);
+    } finally { await c.close(); }
+  });
+
+  it('a sync queued inside a call slot with an already-aborted signal attaches a provider whose polls and reads are not aborted by it', async () => {
+    addresses['tok-a'] = 'a@example.com';
+    const principal = OWNER_PRINCIPAL;
+    const foreign = new AsyncLocalStorage<string>();
+    // The poll timer is created inside `watch`, so it runs in the context `watch` was called in.
+    let pollContext: (<R>(fn: () => R) => R) | undefined;
+    const watch = OAuthGmailProvider.prototype.watch;
+    const spy = vi.spyOn(OAuthGmailProvider.prototype, 'watch').mockImplementation(function (this: OAuthGmailProvider, opts, handler) {
+      pollContext = AsyncLocalStorage.snapshot();
+      return watch.call(this, opts, handler);
+    });
+    const signals: AbortSignal[] = [];
+    const base = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
+      if (!String(url).endsWith('/profile') && init.signal) signals.push(init.signal);
+      return base(url, init);
+    }) as unknown as typeof fetch;
+    const c = ctxOver(() => fakeGoogle('tok-a'));
+    try {
+      await insideEveryScope(principal, foreign, () => c.syncGoogle());
+      spy.mockRestore();
+      const provider = c.registry.get('gmail-a-example.com');
+      expect(provider).toBeDefined();
+      expect(pollContext, 'the watcher started a poll').toBeDefined();
+      // A poll tick: a list, in the poll timer's context.
+      await expect(pollContext!(() => provider!.list({ limit: 1 }))).resolves.toEqual([]);
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals.every(s => !s.aborted), 'no read joined the finished call\'s aborted signal').toBe(true);
+      expect(pollContext!(() => inCallSlot())).toBe(false);
+    } finally { spy.mockRestore(); await c.close(); }
   });
 });

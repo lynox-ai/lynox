@@ -28,17 +28,21 @@ export const GOOGLE_MAILBOX_REMOVED_KEY = 'google.mailbox_removed';
 
 /**
  * Read the removal mark from a mail-state connection. Also used on a read-only connection by the
- * migration export, so it tolerates a database that has no `inbox_settings` table yet.
+ * migration export, so a database that has no `inbox_settings` table yet reads as not removed.
+ * Any other failure (a busy or unreadable database) throws: the caller decides what an unknown
+ * mark means.
  */
 export function readGoogleMailboxRemoved(db: Database.Database): boolean {
+  let row: { value: string } | undefined;
   try {
-    const row = db
+    row = db
       .prepare<[string], { value: string }>('SELECT value FROM inbox_settings WHERE key = ?')
       .get(GOOGLE_MAILBOX_REMOVED_KEY);
-    return row?.value === 'true';
-  } catch {
-    return false;
+  } catch (err: unknown) {
+    if (err instanceof Error && /^no such table: inbox_settings$/.test(err.message)) return false;
+    throw err;
   }
+  return row?.value === 'true';
 }
 
 /** Set or clear the removal mark. Cleared means the key is absent, not stored as false. */
@@ -1836,7 +1840,13 @@ export class MailStateDb {
    * disconnect clears it. One key of `inbox_settings`, so it is erased with the mail state.
    */
   googleMailboxRemoved(): boolean {
-    return readGoogleMailboxRemoved(this.db);
+    try {
+      return readGoogleMailboxRemoved(this.db);
+    } catch {
+      // Unknown reads as removed: nothing attaches the mailbox on a mark that could not be read.
+      // The next sync, retry or boot reads it again.
+      return true;
+    }
   }
 
   setGoogleMailboxRemoved(removed: boolean): void {

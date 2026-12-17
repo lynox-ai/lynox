@@ -549,6 +549,26 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     }, 60_000);
   });
 
+  it('refuses with mail_google_sync_running while a sync of the Google mailbox is queued, and nothing is erased', async () => {
+    const ctx = mail();
+    const chain = ctx as unknown as { _googleChain: Promise<void> };
+    // A step ahead of it on the chain holds the sync queued, as a running sync's profile lookup does.
+    let release!: () => void;
+    const ahead = chain._googleChain.then(() => new Promise<void>((r) => { release = r; }));
+    chain._googleChain = ahead;
+    const sync = ctx.syncGoogle();
+    try {
+      expect(ctx.googleSyncRunning).toBe(true);
+      const error = await expectRefused('mail_google_sync_running');
+      expect(error).toContain('Google mailbox');
+    } finally {
+      await vi.waitFor(() => { expect(release).toBeDefined(); });
+      release();
+      await sync;
+    }
+    expect(ctx.googleSyncRunning).toBe(false);
+  }, 60_000);
+
   it('refuses while the inbox classifies, reads in an account, or backfills', async () => {
     const rt = engineOf().getInboxRuntime();
     if (rt === null) throw new Error('fixture: the inbox runtime did not boot under LYNOX_FEATURE_UNIFIED_INBOX=1');

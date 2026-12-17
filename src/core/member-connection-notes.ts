@@ -9,6 +9,7 @@
  * workflow's report picks the line up by its prefix (`collectWriteNotes`).
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import type { ApiProfile } from './api-store.js';
 import type { MandateEnds } from './mandate-ends.js';
 import type { NoticeLanguage } from './notice-language.js';
@@ -32,6 +33,7 @@ interface Collector {
 }
 
 const collecting = new AsyncLocalStorage<Collector>();
+registerRunScope(collecting);
 
 /**
  * Run `fn` with a collector for the member-connection lines its requests produce. `forward`: each

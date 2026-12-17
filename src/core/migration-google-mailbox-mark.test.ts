@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { describe, it, expect, afterEach, beforeAll, afterAll, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -11,6 +11,11 @@ import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, der
 import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
 import { MailStateDb } from '../integrations/mail/state.js';
 import { MailContext } from '../integrations/mail/context.js';
+import { installPinnedFetchBridge, dnsLookupStub } from '../../tests/helpers/pinned-fetch-bridge.js';
+
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn(async () => dnsLookupStub()) },
+}));
 
 // The mail state is not migrated, so the owner's removal of the Google mailbox travels with the
 // Google token it belongs to: the import sets the target's mark to the source's value. A bundle
@@ -23,6 +28,9 @@ const TOKEN = JSON.stringify({ access_token: 'ya29.access', refresh_token: 'refr
 describe('migration — the removal of the Google mailbox travels with the Google token', { timeout: 30_000 }, () => {
   const dirs: string[] = [];
   afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+  let restoreBridge: (() => void) | undefined;
+  beforeAll(() => { restoreBridge = installPinnedFetchBridge(); });
+  afterAll(() => { restoreBridge?.(); });
 
   function tmp(): string {
     const d = mkdtempSync(join(tmpdir(), 'lynox-mailbox-mark-'));
@@ -131,5 +139,90 @@ describe('migration — the removal of the Google mailbox travels with the Googl
     expect(() => migrate(src, dst, (secrets) => secrets.filter((s) => s['name'] === GOOGLE_OAUTH_TOKENS_KEY).map((s) => ({ ...s, googleMailboxRemoved: 'yes' }))))
       .toThrow(/the secrets in the bundle is malformed/);
     expect(markOf(dst)).toBe(false);
+    // Nothing of the bundle reached the target's vault: no Google token, and its own entry as it was.
+    const vault = new SecretVault({ path: join(dst, 'vault.db'), masterKey: VAULT_KEY });
+    try {
+      expect(vault.get(GOOGLE_OAUTH_TOKENS_KEY)).toBeNull();
+      expect(vault.get('SOME_NOTE')).toBe('kept');
+    } finally { vault.close(); }
+  });
+
+  it('a source whose mail state cannot be read exports no mark, and the import leaves the target\'s mark as it is', () => {
+    const src = tmp(); const dst = tmp();
+    seed(src, { token: true, mark: null });
+    writeFileSync(join(src, 'mail-state.db'), 'not a database, just bytes of the wrong kind');
+    seed(dst, { token: false, mark: true });
+    let seen: Array<Record<string, unknown>> = [];
+    migrate(src, dst, (secrets) => { seen = secrets; return secrets; });
+    expect(seen.find((s) => s['name'] === GOOGLE_OAUTH_TOKENS_KEY)).toBeDefined();
+    expect(seen.find((s) => s['name'] === GOOGLE_OAUTH_TOKENS_KEY)).not.toHaveProperty('googleMailboxRemoved');
+    expect(markOf(dst)).toBe(true);
+  });
+
+  // ── Import, then boot: the target's own Google row goes through the same attach door ──
+
+  const OLD_ROW = {
+    id: 'gmail-old-example.com', displayName: 'old@example.com', address: 'old@example.com', preset: 'gmail' as const,
+    imap: { host: '', port: 0, secure: true }, smtp: { host: '', port: 0, secure: true },
+    authType: 'oauth_google' as const, oauthProviderKey: GOOGLE_OAUTH_TOKENS_KEY, type: 'personal' as const,
+  };
+
+  /** Boot a mail context on `dir` whose Gmail profile answers `address`; `onProfile` runs before the answer. */
+  async function bootOn(dir: string, address: string, onProfile?: (ctx: MailContext) => void): Promise<{ providers: string[]; rows: string[] }> {
+    const realFetch = globalThis.fetch;
+    let ctx: MailContext | undefined;
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/profile')) {
+        if (ctx) onProfile?.(ctx);
+        return new Response(JSON.stringify({ emailAddress: address }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ messages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const google = { isAuthenticated: () => true, hasScope: () => true, hasUserScope: () => true, getAccessToken: async () => 'ya29.access' };
+    const state = new MailStateDb({ path: join(dir, 'mail-state.db') });
+    ctx = new MailContext(state, new SecretVault({ path: join(dir, 'vault.db'), masterKey: VAULT_KEY }), undefined, {}, google as never);
+    try {
+      await ctx.init();
+      const c = ctx;
+      return {
+        providers: c.registry.list().filter((id) => c.registry.get(id)?.authType === 'oauth_google'),
+        rows: state.listAccounts().filter((a) => a.authType === 'oauth_google').map((a) => a.id),
+      };
+    } finally {
+      await ctx.close();
+      state.close();
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  it('import-then-boot: the target\'s own Google row is not attached once the import set the mark', async () => {
+    const src = tmp(); const dst = tmp();
+    seed(src, { token: true, mark: true });
+    seed(dst, { token: false, mark: null });
+    const state = new MailStateDb({ path: join(dst, 'mail-state.db') });
+    try { state.upsertAccount(OLD_ROW); } finally { state.close(); }
+    migrate(src, dst);
+    const booted = await bootOn(dst, 'new@example.com');
+    expect(booted.providers).toEqual([]);
+  });
+
+  it('import-then-boot: the target\'s own row of another address is replaced, and a grant during the lookup attaches nothing', async () => {
+    const src = tmp(); const dst = tmp();
+    seed(src, { token: true, mark: false });
+    seed(dst, { token: false, mark: null });
+    const state = new MailStateDb({ path: join(dst, 'mail-state.db') });
+    try { state.upsertAccount(OLD_ROW); } finally { state.close(); }
+    migrate(src, dst);
+    // The control: without a grant, the row of the imported credential's address is attached, never the old one.
+    const control = tmp();
+    seed(control, { token: false, mark: null });
+    const controlState = new MailStateDb({ path: join(control, 'mail-state.db') });
+    try { controlState.upsertAccount(OLD_ROW); } finally { controlState.close(); }
+    expect(await bootOn(control, 'new@example.com')).toEqual({ providers: ['gmail-new-example.com'], rows: ['gmail-new-example.com'] });
+    // A grant while the boot looks up the profile: the generation moved, so nothing is attached,
+    // and the row this boot inserted is gone again.
+    const booted = await bootOn(dst, 'new@example.com', (ctx) => { ctx.detachGoogle(); });
+    expect(booted.providers).toEqual([]);
+    expect(booted.rows).toEqual([]);
   });
 });

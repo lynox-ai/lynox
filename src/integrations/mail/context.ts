@@ -20,7 +20,7 @@
 import type { ToolEntry } from '../../types/index.js';
 import type { InboxBucket, InboxItem, InboxUserAction } from '../../types/inbox.js';
 import type { GoogleAuth } from '../google/google-auth.js';
-import { runOutsideGroup } from '../../core/run-group.js';
+import { detachedRunner, type DetachedRunner } from '../../core/detached-context.js';
 import { SCOPES } from '../google/scopes.js';
 import type { MailCredentialBackend } from './auth/app-password.js';
 import { MailCredentialStore, vaultKeyForAccount } from './auth/app-password.js';
@@ -58,6 +58,22 @@ export const GOOGLE_SYNC_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 12
 
 /** The Google credential mail reads, resolved per use; an instance is taken as a fixed resolver. */
 export type MailGoogleAuthSource = GoogleAuth | (() => GoogleAuth | null) | null;
+
+/** What a Google mailbox attach is bound to (`_attachGoogleMailbox`). */
+interface GoogleAttachTicket {
+  /** The generation the caller started under, read before its first await. */
+  readonly generation: number;
+  /** The address the current credential's token resolved (the Gmail profile). */
+  readonly resolvedAddress: string;
+  /** The id of a row the caller inserted for this attach, deleted if the attach does not happen. */
+  readonly insertedRowId: string | null;
+}
+
+/** The Google row the boot migration resolved: the profile's address, and whether it inserted the row. */
+interface GoogleRowResolved {
+  readonly address: string;
+  readonly insertedRowId: string | null;
+}
 
 export interface MailContextOptions {
   /**
@@ -413,6 +429,14 @@ export class MailContext {
   /** Retries spent since the last sync a token change asked for. */
   private _googleRetriesUsed = 0;
   private _closed = false;
+  /**
+   * Runs the Google chain's steps and its retry timer in the async context of the boot that built
+   * this context, outside every run scope (`detached-context.ts`). A sync can be queued from inside
+   * a tool call (a send's address mismatch, a refresh during a Google tool call); what it attaches
+   * (the provider, the watcher's poll timer) outlives that call and must not keep its slot, its
+   * abort signal, its plan or its worker task.
+   */
+  private readonly _detached: DetachedRunner = detachedRunner();
 
   constructor(
     stateDb: MailStateDb,
@@ -525,22 +549,34 @@ export class MailContext {
     this.initialized = true;
     // On the Google chain, so a sync that a token change queues meanwhile does not attach the
     // same mailbox beside it.
-    const run = this._googleChain.then(() => this._initOnChain());
+    const run = this._googleChain.then(() => this._detached(() => this._initOnChain()));
     this._googleChain = run.catch(() => { /* init reports nothing; the next step runs anyway */ });
     await run;
   }
 
   private async _initOnChain(): Promise<void> {
+    // Taken before the first await: a token change while the boot migration looks up the profile
+    // moves it, and the Google row is then not attached here (the sync that change queues runs
+    // after init, on the same chain).
+    const generation = this._googleGeneration;
     // Boot migration must run BEFORE the provider loop so the new row is
     // picked up in the same init() pass.
-    await this._migrateOAuthGmailRow();
+    const resolved = await this._migrateOAuthGmailRow();
 
     const accounts = this.stateDb.listAccounts();
+    let googleUnresolved = false;
     for (const account of accounts) {
       // A sync that ran before init may already have attached the Google row.
       if (this.registry.get(account.id)) continue;
       try {
-        const provider = await this._buildProvider(account);
+        if (account.authType === 'oauth_google') {
+          if (!this._googleMailboxBuildable()) continue;
+          if (resolved === 'lookup_failed') { googleUnresolved = true; continue; }
+          if (resolved === null) continue;
+          await this._attachGoogleMailbox(account, { generation, resolvedAddress: resolved.address, insertedRowId: resolved.insertedRowId });
+          continue;
+        }
+        const provider = this._buildProvider(account);
         if (!provider) continue;
         this.registry.add(provider);
         await this.watcher.attach(provider);
@@ -548,6 +584,9 @@ export class MailContext {
         // Non-fatal: one bad account should not block the rest
       }
     }
+    // The profile lookup failed, so whose mailbox the row is cannot be told: nothing is attached
+    // until a sync resolves it, off the chain after the first of the bounded waits.
+    if (googleUnresolved) this._scheduleGoogleRetry(generation);
 
     if (this._skippedGoogleMailboxes > 0) {
       // One line for the whole init, not one per account and not one per poll.
@@ -659,26 +698,33 @@ export class MailContext {
       || google.hasUserScope(SCOPES.MAIL_GOOGLE_COM);
   }
 
-  private async _buildProvider(account: MailAccountConfig): Promise<MailProvider | null> {
-    if (account.authType === 'oauth_google') {
-      const google = this.googleAuth;
-      if (!google || !google.isAuthenticated()) return null;
-      if (!this.hasMailboxScope()) {
-        // The row STAYS — it is the user's mailbox — but no provider is
-        // registered, so nothing polls it into a 403 loop.
-        //
-        // When the scope arrives later, the token change runs `syncGoogle`,
-        // which attaches it without a restart.
-        //
-        // Counted here, reported ONCE by `init()`. Nothing identifying is
-        // logged, and `account.id` would not have been safe either: a migrated
-        // Google row's id is `gmail-` plus the address with its `@` replaced,
-        // so logging the id logs the address in a costume.
-        this._skippedGoogleMailboxes++;
-        return null;
-      }
-      return this._googleProvider(account);
+  /**
+   * Whether a Google row can have a provider at all: a connected credential with a Gmail read
+   * scope. Counts a row skipped for want of the scope, for init's one log line. The provider itself
+   * is built and attached only by `_attachGoogleMailbox`.
+   */
+  private _googleMailboxBuildable(): boolean {
+    const google = this.googleAuth;
+    if (!google || !google.isAuthenticated()) return false;
+    if (!this.hasMailboxScope()) {
+      // The row STAYS — it is the user's mailbox — but no provider is
+      // registered, so nothing polls it into a 403 loop.
+      //
+      // When the scope arrives later, the token change runs `syncGoogle`,
+      // which attaches it without a restart.
+      //
+      // Counted here, reported ONCE by `init()`. Nothing identifying is
+      // logged, and `account.id` would not have been safe either: a migrated
+      // Google row's id is `gmail-` plus the address with its `@` replaced,
+      // so logging the id logs the address in a costume.
+      this._skippedGoogleMailboxes++;
+      return false;
     }
+    return true;
+  }
+
+  /** The provider of a non-Google row; a Google row goes through `_attachGoogleMailbox`. */
+  private _buildProvider(account: MailAccountConfig): MailProvider | null {
     if (account.authType === 'imap') {
       // Credentials may be missing if the DB row survived a vault rotation.
       // Skip silently — the user re-enters the password and we re-init.
@@ -700,15 +746,15 @@ export class MailContext {
    * here are non-fatal — we just skip the migration and let the next init
    * try again.
    */
-  private async _migrateOAuthGmailRow(): Promise<void> {
+  private async _migrateOAuthGmailRow(): Promise<GoogleRowResolved | 'lookup_failed' | null> {
     const google = this.googleAuth;
-    if (!google || !google.isAuthenticated()) return;
+    if (!google || !google.isAuthenticated()) return null;
     // The owner removed this mailbox: it comes back only with a new consent.
-    if (this.stateDb.googleMailboxRemoved()) return;
+    if (this.stateDb.googleMailboxRemoved()) return null;
     // Before the profile fetch, not after: `users.getProfile` is itself
     // authorised by a Gmail read scope, so without one this would spend a 403
     // on every init to learn what the grant already says.
-    if (!this.hasMailboxScope()) return;
+    if (!this.hasMailboxScope()) return null;
 
     // Fetch the *current* Google account email up front. Doing this before
     // the early-return lets us detect a disconnect→reconnect-with-different-
@@ -716,19 +762,20 @@ export class MailContext {
     // longer matches the live Google profile, the user re-linked to a new
     // mailbox and we drop+recreate the row.
     const email = await this._fetchGoogleProfileEmail(google);
-    if (!email) return; // profile fetch failed; next init retries
+    if (!email) return 'lookup_failed'; // a retry resolves it; so does the next init
 
-    this._ensureGoogleRow(email);
+    const { row, inserted } = this._ensureGoogleRow(email);
+    return { address: email, insertedRowId: inserted ? row.id : null };
   }
 
   /**
    * The `oauth_google` row for `email`: the existing one when its address matches, otherwise a new
    * one in place of the old (whose dedup state is forgotten).
    */
-  private _ensureGoogleRow(email: string): MailAccountConfig {
+  private _ensureGoogleRow(email: string): { row: MailAccountConfig; inserted: boolean } {
     const existing = this.stateDb.listAccounts().find(a => a.authType === 'oauth_google');
     if (existing) {
-      if (existing.address.toLowerCase() === email.toLowerCase()) return existing;
+      if (existing.address.toLowerCase() === email.toLowerCase()) return { row: existing, inserted: false };
       // Mailbox identity changed — drop the stale row before creating the new
       // one. Forget dedup state too so the new mailbox doesn't silently
       // suppress messages that look identical to old ones.
@@ -762,7 +809,7 @@ export class MailContext {
       isDefault: claimDefault,
     };
     this.stateDb.upsertAccount(row);
-    return this.stateDb.getAccount(id) ?? row;
+    return { row: this.stateDb.getAccount(id) ?? row, inserted: true };
   }
 
   /** Returns the live Google profile email, or null on transient failure. */
@@ -847,13 +894,14 @@ export class MailContext {
 
   private _queueGoogleSync(): Promise<void> {
     this._googleSyncsPending++;
-    // A sync can be queued from inside a run (a mail tool's address mismatch). What it attaches
-    // (the provider, the watcher's timers) outlives that run, so the chain step runs outside it.
-    // run-group-starter: built under runOutsideGroup, so nothing it starts carries a run's group.
-    const run = runOutsideGroup(() => this._googleChain
-      .then(() => this._syncGoogleOnChain())
+    // A sync can be queued from inside a call (a mail tool's address mismatch). What it attaches
+    // (the provider, the watcher's timers) outlives that call, so the chain step runs detached.
+    // run-group-starter: the step runs under this._detached (boot snapshot, outside every run scope), so nothing it starts carries a run's group.
+    const step = this._googleChain.then(() => this._detached(() => this._syncGoogleOnChain()));
+    // run-group-starter: only counts the pending syncs down once the step ended.
+    const run = step
       .catch(() => { /* a failed sync leaves the mailbox detached; the next event retries */ })
-      .finally(() => { this._googleSyncsPending--; }));
+      .finally(() => { this._googleSyncsPending--; });
     this._googleChain = run;
     return run;
   }
@@ -885,28 +933,68 @@ export class MailContext {
     }
     // 4. The row of this address, in place of one of another address.
     this._removeGoogleProviders();
-    const row = this._ensureGoogleRow(email);
+    const { row, inserted } = this._ensureGoogleRow(email);
     // 5. Attach, unless something moved since step 3.
-    if (!this._googleSyncStillCurrent(generation)) return;
-    const provider = this._googleProvider(row);
-    this.registry.add(provider);
-    try {
-      await this.watcher.attach(provider);
-    } catch {
-      // Nothing polls it; the provider stays usable for tools, as at boot.
-    }
-    if (generation !== this._googleGeneration || this.registry.get(row.id) !== provider) {
-      // Overtaken by a detach while attaching: take back what this sync attached.
-      if (this.registry.get(row.id) === provider) this.registry.remove(row.id);
-      await this.watcher.detach(row.id).catch(() => { /* already gone */ });
-      await provider.close().catch(() => { /* already closed */ });
-      return;
-    }
+    const provider = await this._attachGoogleMailbox(row, { generation, resolvedAddress: email, insertedRowId: inserted ? row.id : null });
+    if (provider === null) return;
     // 6. The default, and the hook (the inbox backfill skips an account it already read).
     this._reconcileDefault();
     if (this.hooks.onAccountAdded) {
       void this.hooks.onAccountAdded(row.id, provider).catch(() => {});
     }
+  }
+
+  /**
+   * The one door through which a Google mailbox provider is built, registered and attached: boot,
+   * a sync (also one a retry queued), and so a row an import left for the next boot. Right before
+   * the attach, and again after it, it asks that the owner has not removed the mailbox, that the
+   * generation is still the one the caller started under (no detach, grant or removal since), that
+   * the credential still reads a mailbox, and that the row is the one of the address the current
+   * credential's token resolved. Otherwise it attaches nothing, takes back what it attached, and
+   * deletes a row the caller inserted for this attach. Returns the attached provider, or null.
+   */
+  private async _attachGoogleMailbox(row: MailAccountConfig, ticket: GoogleAttachTicket): Promise<OAuthGmailProvider | null> {
+    if (!this._googleAttachAllowed(row, ticket)) {
+      this._dropInsertedGoogleRow(row, ticket);
+      return null;
+    }
+    const provider = this._googleProvider(row);
+    this.registry.add(provider);
+    try {
+      await this.watcher.attach(provider);
+    } catch {
+      // Nothing polls it; the provider stays usable for tools.
+    }
+    if (this.registry.get(row.id) !== provider || !this._googleAttachAllowed(row, ticket)) {
+      // Overtaken while attaching: take back what this attach added.
+      if (this.registry.get(row.id) === provider) this.registry.remove(row.id);
+      await this.watcher.detach(row.id).catch(() => { /* already gone */ });
+      await provider.close().catch(() => { /* already closed */ });
+      this._dropInsertedGoogleRow(row, ticket);
+      return null;
+    }
+    return provider;
+  }
+
+  private _googleAttachAllowed(row: MailAccountConfig, ticket: GoogleAttachTicket): boolean {
+    if (row.authType !== 'oauth_google' || this._closed) return false;
+    // (a) The owner removed the mailbox.
+    if (this.stateDb.googleMailboxRemoved()) return false;
+    // (b) A detach, a grant or a removal since the caller started.
+    if (ticket.generation !== this._googleGeneration) return false;
+    if (!this.hasMailboxScope()) return false;
+    // (c) The row must be the mailbox of the account the current credential resolved, and still exist.
+    const address = ticket.resolvedAddress.toLowerCase();
+    const stored = this.stateDb.getAccount(row.id);
+    return row.address.toLowerCase() === address && stored?.address.toLowerCase() === address;
+  }
+
+  /** Delete a Google row the caller inserted for an attach that did not happen. */
+  private _dropInsertedGoogleRow(row: MailAccountConfig, ticket: GoogleAttachTicket): void {
+    if (ticket.insertedRowId !== row.id || this.registry.get(row.id)) return;
+    this.stateDb.forgetAccount(row.id);
+    this.stateDb.deleteAccount(row.id);
+    this._reconcileDefault();
   }
 
   private _googleSyncStillCurrent(generation: number): boolean {
@@ -928,13 +1016,13 @@ export class MailContext {
     if (delay === undefined) return; // the next token change or the next boot tries again
     this._googleRetriesUsed++;
     this._cancelGoogleRetry();
-    // run-group-starter: a bounded retry of one mailbox sync; cancelled by close() and unref'd, holds nothing open.
-    const timer = setTimeout(() => {
+    // run-group-starter: a bounded retry of one mailbox sync, run under this._detached; cancelled by close() and unref'd, holds nothing open.
+    const timer = setTimeout(() => this._detached(() => {
       if (this._googleRetry?.timer !== timer) return;
       this._googleRetry = null;
       if (generation !== this._googleGeneration) return;
       void this._queueGoogleSync();
-    }, delay);
+    }), delay);
     timer.unref?.();
     this._googleRetry = { timer, generation };
   }
