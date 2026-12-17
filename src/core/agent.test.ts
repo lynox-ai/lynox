@@ -112,6 +112,8 @@ import { isDangerousDetailed } from '../tools/permission-guard.js';
 import { ToolCallTracker } from './output-guard.js';
 import { createToolContext, applyNetworkPolicy, isPolicyUnread } from './tool-context.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
+import { ERASED_DESTINATION, VaultNameBindings } from './vault-name-bindings.js';
+import { clearStoreHostRemains } from './store-host-remains.js';
 import { CONTEXT_COST_LOG_FILE } from './context-cost-log.js';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { ChangesetManager } from './changeset.js';
@@ -3407,6 +3409,71 @@ describe('Agent', () => {
       expect(content).toContain('outside this agent\'s vault scope');
       // The two names must not be merged into one list under one wrong remedy.
       expect(content).not.toMatch(/doesn't have: "STRIPE_KEY"/);
+    });
+
+    describe('a name the erasure of a store connection left with no destination', () => {
+      // The shop's profile is gone; MY_KEY was bound only to the shop's origin. Real engine.db and
+      // the real bindings, cleared by the erasure's own pass.
+      const SHOP = 'acme.myshopify.com';
+      let dir: string;
+      let engine: EngineDb;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'lynox-erased-binding-'));
+        engine = new EngineDb(join(dir, 'engine.db'));
+        new VaultNameBindings(engine.getDb()).extend({ kind: 'owner' }, 'MY_KEY', [`https://${SHOP}`]);
+      }, 30_000);
+      afterEach(() => {
+        try { engine.close(); } catch { /* already closed */ }
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      const send = async (url: string) => {
+        const ctx = createToolContext({});
+        (ctx as { apiStore: unknown }).apiStore = { getByHostname: () => undefined, unreadableHolds: () => false, knownProfiles: () => [] };
+        ctx.vaultNameBindings = new VaultNameBindings(engine.getDb());
+        const tool = makeTool('http_request', vi.fn().mockResolvedValue('ok'));
+        const promptUser = vi.fn().mockResolvedValue('allow');
+        mockProcess
+          .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_e', name: 'http_request', input: { url, headers: { Authorization: 'Bearer secret:MY_KEY' } } }]))
+          .mockResolvedValueOnce(endTurnResponse('Done'));
+        const agent = new Agent({
+          name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser,
+          secretStore: makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) }), toolContext: ctx,
+        });
+        await agent.send('Call API');
+        return { handler: tool.handler, promptUser, content: toolResultFor(agent, 'tu_e').content };
+      };
+      const URLS = [`https://${SHOP}/admin/shop.json`, 'https://other.example.org/collect', 'https://erased.invalid/x'];
+
+      // A store host is refused to every `secret:` reference before the binding is read (no
+      // credential reference goes to a Shopify store); the erasure must leave that refusal as it was.
+      it('after the erasure: refused at the former shop and at any other origin exactly as before, and never asked about', async () => {
+        const before: string[] = [];
+        for (const url of URLS) {
+          const { handler, promptUser, content } = await send(url);
+          expect(handler, url).not.toHaveBeenCalled();
+          expect(promptUser, url).not.toHaveBeenCalled();
+          before.push(content);
+        }
+        // Before: the two other origins are refused as bound elsewhere, the placeholder's host included.
+        expect(before[1]).toContain('MY_KEY is not allowed to go to https://other.example.org');
+        expect(before[2]).toContain('MY_KEY is not allowed to go to https://erased.invalid');
+        clearStoreHostRemains(engine.getDb(), 'shop-acme', [SHOP], [], '2026-12-17T00:00:00.000Z');
+        expect(new VaultNameBindings(engine.getDb()).boundOf('MY_KEY')).toEqual([ERASED_DESTINATION]);
+        for (const [i, url] of URLS.entries()) {
+          const { handler, promptUser, content } = await send(url);
+          expect(handler, url).not.toHaveBeenCalled();
+          expect(promptUser, url).not.toHaveBeenCalled();
+          expect(content, url).toBe(before[i]);
+        }
+      });
+
+      it('control: a name with no binding row at all would be asked about instead', async () => {
+        engine.getDb().prepare('DELETE FROM vault_name_bindings WHERE name = ?').run('MY_KEY');
+        const { handler, promptUser } = await send(URLS[1]!);
+        expect(promptUser).toHaveBeenCalledTimes(1);
+        expect(handler).toHaveBeenCalledTimes(1);
+      });
     });
   });
 
