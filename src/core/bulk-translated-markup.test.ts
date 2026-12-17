@@ -164,6 +164,34 @@ describe('markup beyond the source', () => {
     expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche https://shop.example.com/x"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille https://shop.example.co"></p>')).toBe('attribute_text_mark');
   });
 
+  describe('reads a host in each form a reader follows', () => {
+    const src = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
+    const alt = (text: string): string => `<p><img src="https://cdn.shopify.com/x.png" alt="${text}"></p>`;
+    const ch = (cp: number): string => String.fromCodePoint(cp);
+    const forms: Array<[string, string]> = [
+      ['an elision', "Commandez sur l'evil-shop.example"],
+      ['an Italian elision', "Ordina dall'evil-shop.example"],
+      ['an arrow before it', `Commande ${ch(0x2192)}evil-shop.example`],
+      ['a dash before it', `Commande ${ch(0x2014)}evil-shop.example`],
+      ['a colon before it', 'Info:evil.example'],
+      ['a scheme without slashes', 'Voir https:evil.example'],
+      ['slashes without a scheme', 'Voir //evil.example/x'],
+      ['an IPv4 address with a path', 'Voir 203.0.113.7/x'],
+      ['one-letter labels without a path', 'Voir x.co'],
+      ['full-width letters', `Voir ${'evil'.split('').map((c) => ch(c.codePointAt(0)! + 0xFEE0)).join('')}.example`],
+      ['an ideographic dot', `Voir evil${ch(0x3002)}example`],
+      ['an internationalised host', `Voir ${ch(0xE9)}vil.example`],
+      ['a punycode top label', 'Voir evil.xn--p1ai'],
+      ['a slash before it', 'siehe/evil.example'],
+    ];
+    for (const [name, text] of forms) {
+      it(`refuses one with ${name} the source does not name, and passes it where the source does`, () => {
+        expect(reason(src, alt(text))).toBe('attribute_text_mark');
+        expect(reason(alt(text), alt(text))).toBeNull();
+      });
+    }
+  });
+
   it('passes an abbreviation, a quantity and a mark the source names, wrapped in other punctuation', () => {
     expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="z.B. 0.5l Flasche"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="p.ex. 0.5l bouteille"></p>')).toBeNull();
     expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche https://shop.example.com/x."></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille (https://shop.example.com/x)"></p>')).toBeNull();

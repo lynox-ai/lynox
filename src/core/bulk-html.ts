@@ -1381,18 +1381,32 @@ function styleNotRead(style: string): boolean {
 const MARK_SCHEMES: ReadonlySet<string> = new Set(['mailto', 'tel', 'javascript', 'data', 'vbscript']);
 /** What a word may be wrapped in, before and after, and still name a link or an address. */
 const WORD_WRAP = new Set([...'()[]{}<>"\'«»‹›„“”‚‘’.,;:!?']);
-const HOST_LABEL = /^[a-z0-9-]+$/i;
-const TOP_LABEL = /^[a-z]{2,}$/i;
+// A label of letters in any script, digits and `-`: a browser takes an internationalised host
+// (`évil.example`) as it is written.
+const HOST_LABEL = /^[\p{L}\p{N}-]+$/u;
+const TOP_LABEL = /^(?:\p{L}{2,}|xn--[a-z0-9-]+)$/iu;
+const IPV4_LABEL = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+/** Characters a browser reads as the dot between two labels of a host (IDNA). */
+const HOST_DOTS = /[\u3002\uFF0E\uFF61]/g;
+/** What joins a host to the word before it, in the text a reader reads: an elision (`l'`, `dall'`),
+ *  an arrow or a dash, a colon (`Info:`, `https:`) or a slash (`siehe/`, `//`). */
+const MARK_JOINS = /['\u2018\u2019\u2192\u21D2\u2013\u2014:/\\]/;
+/** Top labels a link is commonly made of: with one of these, a host of one-letter labels and no
+ *  path (`x.co`) is a host. Others are read as an abbreviation (`p.ex.`, `z.Zt.`). */
+const LINK_TOP_LABELS: ReadonlySet<string> = new Set(['com', 'net', 'org', 'co', 'io', 'ai', 'app', 'dev', 'me', 'ly', 'to', 'gg', 'cc', 'tv', 'xyz', 'info', 'biz', 'shop', 'store', 'site', 'online', 'link', 'click', 'top', 'de', 'ch', 'at', 'fr', 'it', 'uk', 'eu', 'nl', 'be', 'ru', 'cn', 'us']);
 
 /** Whether a word, its wrapping taken off, names something a reader may follow: it holds `://`,
- *  begins with `www.` or a scheme of {@link MARK_SCHEMES}, is an address, or is a host with or
- *  without a path (`evil-shop.example/fr`). Tests on one word, no pattern that backtracks. */
+ *  begins with `www.` or a scheme of {@link MARK_SCHEMES}, is an address, an IPv4 address with a
+ *  path, or a host with or without a path (`evil-shop.example/fr`); or a part of it joined by
+ *  {@link MARK_JOINS} does (`l'evil-shop.example`, `Info:evil.example`). The word is read in its
+ *  compatibility form, full-width letters and the dots of other scripts as ASCII. Tests on one
+ *  word, no pattern that backtracks. */
 function markOf(raw: string): string | null {
   let from = 0;
   let to = raw.length;
   while (from < to && WORD_WRAP.has(raw[from]!)) from++;
   while (to > from && WORD_WRAP.has(raw[to - 1]!)) to--;
-  const word = raw.slice(from, to);
+  const word = raw.slice(from, to).normalize('NFKC').replace(HOST_DOTS, '.');
   if (word === '') return null;
   const lower = word.toLowerCase();
   const colon = lower.indexOf(':');
@@ -1405,9 +1419,18 @@ function markOf(raw: string): string | null {
     if (i >= 0 && i < end) end = i;
   }
   const labels = word.slice(0, end).split('.');
-  if (labels.length < 2 || !labels.every((l) => HOST_LABEL.test(l)) || !TOP_LABEL.test(labels[labels.length - 1]!)) return null;
-  // Without a path, a label of one letter is an abbreviation (`p.ex.`, `z.B.`), not a host.
-  return end < word.length || labels.slice(0, -1).every((l) => l.length >= 2) ? word : null;
+  if (end < word.length && labels.length === 4 && labels.every((l) => IPV4_LABEL.test(l))) return word;
+  if (labels.length >= 2 && labels.every((l) => HOST_LABEL.test(l)) && TOP_LABEL.test(labels[labels.length - 1]!)) {
+    // Without a path, a label of one letter is an abbreviation (`p.ex.`, `z.B.`), not a host,
+    // unless the top label is one links are made of (`x.co`).
+    if (end < word.length || labels.slice(0, -1).every((l) => l.length >= 2) || LINK_TOP_LABELS.has(labels[labels.length - 1]!.toLowerCase())) return word;
+  }
+  if (!MARK_JOINS.test(word)) return null;
+  for (const part of word.split(MARK_JOINS)) {
+    const mark = part === '' ? null : markOf(part);
+    if (mark !== null) return mark;
+  }
+  return null;
 }
 
 /** Every mark of {@link markOf} in a text, word by word: a split on white space, no pattern over
