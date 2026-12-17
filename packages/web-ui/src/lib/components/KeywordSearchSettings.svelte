@@ -9,7 +9,7 @@
 	import { saveFailedText, throwIfRefused } from '../api/save-refusal.js';
 	import { getLocale, t } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { isMandateSession, viewerNote } from '../stores/settings-viewer.svelte.js';
+	import { isOwnerSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
 	import ReadOnlyRows from './settings-readonly/ReadOnlyRows.svelte';
 	import { KEYWORD_LANGUAGE_CODES, KEYWORD_LOCATION_CODES, keywordChoices, keywordLanguageName, keywordLocationName } from './keyword-cards.js';
@@ -18,6 +18,7 @@
 	let location = $state<number | null>(null);
 	let language = $state<string | null>(null);
 	let loaded = $state(false);
+	let failed = $state(false);
 	let saving = $state(false);
 
 	const countries = $derived(keywordChoices(KEYWORD_LOCATION_CODES, (c) => keywordLocationName(c, getLocale()), getLocale()));
@@ -35,7 +36,7 @@
 			language = typeof set?.language_code === 'string' && KEYWORD_LANGUAGE_CODES.includes(set.language_code) ? set.language_code : null;
 			loaded = true;
 		} catch {
-			addToast(t('search_terms.load_failed'), 'error', 5000);
+			failed = true;
 		}
 	}
 
@@ -72,10 +73,13 @@
 		<p class="text-sm text-text-muted">{t('search_terms.intro')}</p>
 	</header>
 
-	{#if !loaded}
+	{#if failed}
+		<!-- Said where the page would be, not only in a toast that goes: the page stays empty without it. -->
+		<p class="text-sm text-text-muted" role="alert" data-testid="search-terms-load-failed">{t('search_terms.load_failed')}</p>
+	{:else if !loaded}
 		<p class="text-sm text-text-muted">{t('search_terms.loading')}</p>
-	{:else if isMandateSession()}
-		<!-- PUT /api/config is the owner's. -->
+	{:else if !isOwnerSession()}
+		<!-- PUT /api/config is the owner's: a mandate, or any other session, reads the values. -->
 		<OwnerOnlyNotice />
 		<ReadOnlyRows rows={mandateRows} />
 	{:else}

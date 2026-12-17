@@ -22,7 +22,8 @@ const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLI
  */
 let component: Record<string, unknown> | undefined;
 let target: HTMLElement;
-let viewer: 'owner' | 'mandate';
+let viewer: 'owner' | 'mandate' | 'none';
+let configStatus: number;
 let stored: Record<string, unknown> | undefined;
 let putAnswer: { status: number; body: unknown };
 let calls: { url: string; method: string; body: unknown }[];
@@ -34,6 +35,7 @@ beforeEach(() => {
 	resetSettingsViewer();
 	for (const toast of getToasts()) dismissToast(toast.id);
 	viewer = 'owner';
+	configStatus = 200;
 	stored = undefined;
 	putAnswer = { status: 200, body: { ok: true } };
 	calls = [];
@@ -42,7 +44,7 @@ beforeEach(() => {
 		const method = init?.method ?? 'GET';
 		calls.push({ url: u, method, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) });
 		const reply = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-		if (u.endsWith('/config') && method === 'GET') return reply({ viewer, ...(stored === undefined ? {} : { keyword_settings: stored }) });
+		if (u.endsWith('/config') && method === 'GET') return configStatus === 200 ? reply({ viewer, ...(stored === undefined ? {} : { keyword_settings: stored }) }) : reply({ error: 'unavailable' }, configStatus);
 		if (u.endsWith('/config') && method === 'PUT') return reply(putAnswer.body, putAnswer.status);
 		return reply({}, 404);
 	}));
@@ -71,6 +73,7 @@ async function render(): Promise<void> {
 /** The read-only rows as "Label: value", one per row. */
 const rows = (): string[] => [...target.querySelectorAll('[data-testid="read-only-rows"] > div')].map((r) => r.textContent?.replace(/\s+/g, ' ').trim() ?? '');
 const q = <T extends HTMLElement = HTMLElement>(sel: string): T | null => target.querySelector<T>(sel);
+const text = (sel: string): string => q(sel)?.textContent?.trim() ?? '';
 const options = (sel: string): { value: string; label: string; disabled: boolean }[] =>
 	[...q<HTMLSelectElement>(sel)!.options].map((o) => ({ value: o.value, label: o.textContent?.trim() ?? '', disabled: o.disabled }));
 async function choose(sel: string, value: string): Promise<void> {
@@ -165,6 +168,33 @@ describe('the search terms settings page', () => {
 		q('[data-testid="search-terms-save"]')!.click();
 		await settle();
 		expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ keyword_settings: { location_code: 2276, language_code: 'fr' } }]);
+	});
+
+	it('says on the page that the settings could not be loaded, instead of loading forever', async () => {
+		setLocale('de');
+		configStatus = 503;
+		await render();
+		expect(text('[data-testid="search-terms-load-failed"]')).toBe('Die Einstellungen für Suchbegriffe konnten nicht geladen werden.');
+		expect(q('select')).toBeNull();
+		expect(target.textContent).not.toContain('Lädt');
+	});
+
+	it('shows a known session that is neither owner nor mandate the values as text, without a picker', async () => {
+		viewer = 'none';
+		stored = { location_code: 2756, language_code: 'de' };
+		await render();
+		expect(q('[data-testid="owner-only-notice"]')).not.toBeNull();
+		expect(q('select')).toBeNull();
+		expect(q('[data-testid="search-terms-save"]')).toBeNull();
+	});
+
+	it('reads each stored field off the lists as not set, and keeps the other', async () => {
+		stored = { location_code: 2756, language_code: 'pt' };
+		await render();
+		expect(q<HTMLSelectElement>('[data-testid="search-terms-country"]')!.value).toBe('2756');
+		expect(q<HTMLSelectElement>('[data-testid="search-terms-language"]')!.value).toBe('');
+		// Not set means nothing to save until a language is chosen.
+		expect(q<HTMLButtonElement>('[data-testid="search-terms-save"]')!.disabled).toBe(true);
 	});
 
 	it('reads a stored value off the lists as not set', async () => {

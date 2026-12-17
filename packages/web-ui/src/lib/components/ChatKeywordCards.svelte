@@ -30,8 +30,8 @@
 	let cut = $state<Record<string, boolean>>({});
 	/** Said once after an approval made here, when the focus is not moved onto the card's line. */
 	let announced = $state('');
-	/** The settings reads sent up to the last refusal for missing settings: none of them clears it. */
-	let missingRefusedAt = 0;
+	/** Per card, the settings reads sent up to its refusal for missing settings: none of them clears it. */
+	let missingRefusedAt: Record<string, number> = {};
 
 	/** Counts approvals and chat switches, so only the approval still current writes its answer. */
 	let approval = 0;
@@ -70,7 +70,7 @@
 		settingsRead = next;
 		// Set now: a refusal that said they were not is no longer true.
 		// Only a read sent after the refusal may say so; one sent before it answers an older state.
-		if (wrote && next.kind === 'loaded' && mine > missingRefusedAt) refusal = Object.fromEntries(Object.entries(refusal).filter(([, key]) => key !== 'keyword_card.refusal.settings_missing'));
+		if (wrote && next.kind === 'loaded') refusal = Object.fromEntries(Object.entries(refusal).filter(([id, key]) => key !== 'keyword_card.refusal.settings_missing' || mine <= (missingRefusedAt[id] ?? 0)));
 	}
 	async function loadSettings(): Promise<void> {
 		// The settings are the owner's to read; never asked in anyone else's session.
@@ -143,7 +143,7 @@
 				// A list that changed or was decided elsewhere is shown as it is now.
 				if (body?.code === 'stale' || body?.code === 'checksum') void load(threadId);
 				// Set or changed in another tab in the meantime: the line shows what the server holds now.
-				if (body?.code === 'settings_missing') { missingRefusedAt = settingsAsked; void loadSettings(); }
+				if (body?.code === 'settings_missing') { missingRefusedAt = { ...missingRefusedAt, [card.id]: settingsAsked }; void loadSettings(); }
 				if (body?.code === 'settings_changed') void loadSettings();
 				return;
 			}
@@ -175,8 +175,11 @@
 		const node = [...document.querySelectorAll<HTMLElement>('[data-keyword-card]')].find((n) => n.dataset['keywordCard'] === id);
 		const line = node?.querySelector<HTMLElement>('[data-keyword-card-sent-count]') ?? null;
 		if (line === null) return;
-		if (inCard && focusInCard(id)) line.focus();
-		else announced = line.textContent ?? '';
+		if (inCard && focusInCard(id)) { line.focus(); return; }
+		// Emptied first, so words the same as the last approval's are said again.
+		announced = '';
+		await tick();
+		announced = line.textContent ?? '';
 	}
 
 	/** The box of a term, open or not. */
