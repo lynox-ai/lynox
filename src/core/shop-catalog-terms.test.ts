@@ -459,6 +459,22 @@ describe('CatalogTermIndex — the cost of pairs', () => {
     // A second product adds its own pairs, no more.
     index.add({ title: 'Lampe', vendor: 'VELOMAX', productType: null, category: null });
     expect(index.pairsWalked).toBe(3 * titleParts + 3 + 1);
+    // Of all those pairs, only the one a term names had its span joined.
+    expect(index.pairSpansJoined).toBe(1);
+  });
+
+  it('joins no pair span a term does not name, even when a long term lets every pair past the length check', () => {
+    const title = Array.from({ length: 200 }, (_, i) => `w${String(i)}`).join(' ');
+    const product = { title, vendor: 'VELOMAX', productType: 'Fahrradlampe', category: 'Beleuchtung' };
+    const index = new CatalogTermIndex(new Set(['x'.repeat(3600)]));
+    index.add(product);
+    expect(index.pairsWalked).toBe(3 * (4 * 197 + 3 + 2 + 1) + 3);
+    expect(index.pairSpansJoined).toBe(0);
+    // Each order of a named pair joins its own span, once per product that holds it.
+    const both = new CatalogTermIndex(new Set(['x'.repeat(3600), 'velomax w7', 'w7 velomax']));
+    both.add(product);
+    expect(both.pairSpansJoined).toBe(2);
+    expect([both.formOf('velomax w7'), both.formOf('w7 velomax')]).toEqual(['velomax w7', 'w7 velomax']);
   });
 });
 

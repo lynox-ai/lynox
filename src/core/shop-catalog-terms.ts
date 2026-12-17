@@ -376,9 +376,16 @@ export class CatalogTermIndex {
     this.longest = Math.max(0, ...[...wanted].map((w) => w.length));
   }
 
+  private joined = 0;
+
   /** How many pairs of parts {@link add} has looked at so far, for the bound on its cost. */
   get pairsWalked(): number {
     return this.walked;
+  }
+
+  /** How many pair spans {@link add} has joined so far: only for a pair some term names. */
+  get pairSpansJoined(): number {
+    return this.joined;
   }
 
   private offer(norm: string, span: string): void {
@@ -404,10 +411,22 @@ export class CatalogTermIndex {
       for (const b of [...few.slice(i + 1), ...title]) {
         this.walked += 1;
         if (a.rank === b.rank || a.words + b.words > CATALOG_RULE_MAX_WORDS || a.norm.length + 1 + b.norm.length > this.longest) continue;
-        this.offer(`${a.norm} ${b.norm}`, `${a.span} ${b.span}`);
-        this.offer(`${b.norm} ${a.norm}`, `${b.span} ${a.span}`);
+        this.offerPair(a, b);
+        this.offerPair(b, a);
       }
     }
+  }
+
+  /**
+   * Offers the pair in this order. Its span is joined only when a term names the pair: the
+   * length check above depends on the terms, so a long term lets most pairs through it, and an
+   * unwanted pair then costs only the join of its two normal forms and one lookup.
+   */
+  private offerPair(first: Part, second: Part): void {
+    const norm = `${first.norm} ${second.norm}`;
+    if (!this.wanted.has(norm)) return;
+    this.joined += 1;
+    this.offer(norm, `${first.span} ${second.span}`);
   }
 
   formOf(norm: string): string | undefined {
