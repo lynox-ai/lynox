@@ -1377,6 +1377,10 @@ function styleNotRead(style: string): boolean {
 
 /** Schemes a reader may follow where a text names one without `//`. */
 const MARK_SCHEMES = /(?:^|[^\p{L}\p{N}])(?:mailto|tel|data):(?=[^.,;:!?)\]}"'»])/iu;
+/** Where a page that copies a value into its markup may read a tag: a `<` before a letter, `/`, `!`
+ *  or `?`. A `<` before anything else is text. */
+const TAG_START = /<[A-Za-z/!?]/;
+
 /** A script scheme: no source vouches for one in a translated attribute, whatever follows it. */
 const SCRIPT_SCHEME = /(?:^|[^\p{L}\p{N}])(?:javascript|vbscript):/iu;
 /** What a word may be wrapped in, before and after. */
@@ -1621,17 +1625,6 @@ function translationShapeOf(tree: HtmlFragment): TranslationShape {
   return { blocks, inline };
 }
 
-/** Whether the multiset `xs` holds an item more often than `ys`; the first such item, or null. */
-function firstBeyond(xs: Iterable<string>, ys: Iterable<string>): string | null {
-  const left = counts(ys);
-  for (const x of xs) {
-    const n = left.get(x) ?? 0;
-    if (n === 0) return x;
-    left.set(x, n - 1);
-  }
-  return null;
-}
-
 /** The texts of a tree outside a `template`'s content: its text nodes, or its attribute values. */
 function liveTexts(tree: HtmlFragment, kind: 'text' | 'attribute'): string[] {
   const out: string[] = [];
@@ -1694,111 +1687,6 @@ function inertMask(value: string): Uint8Array {
   return mask;
 }
 
-/** Where in a value a page that copies it into its markup builds no tag, a mask: comments, from
- *  `<!--` to their `-->` or the end, and the content of raw-text elements and `template`s, from
- *  past the `>` of the opening to the LAST closing of its name or the end; a `script` whose content
- *  holds `<!--` to the end (an escape there can swallow its closing). The tags of the elements stay
- *  outside it. Read too far, it only takes more for inert, so it vouches for less. */
-function rawTextContent(value: string): Uint8Array {
-  const mask = new Uint8Array(value.length);
-  for (let i = value.indexOf('<!--'); i >= 0; i = value.indexOf('<!--', i + 1)) {
-    const end = value.indexOf('-->', i + 4);
-    const to = end < 0 ? value.length : end + 3;
-    mask.fill(1, i, to);
-    if (end < 0) break;
-    i = to - 1;
-  }
-  const lastClose = new Map<string, number>();
-  INERT_CLOSE.lastIndex = 0;
-  for (let m = INERT_CLOSE.exec(value); m !== null; m = INERT_CLOSE.exec(value)) lastClose.set(m[1]!.toLowerCase(), m.index);
-  INERT_CONTENT.lastIndex = 0;
-  for (let m = INERT_CONTENT.exec(value); m !== null; m = INERT_CONTENT.exec(value)) {
-    const gt = value.indexOf('>', m.index);
-    const from = gt < 0 ? value.length : gt + 1;
-    const last = lastClose.get(m[1]!.toLowerCase());
-    const name = m[1]!.toLowerCase();
-    const escaped = name === 'script' && value.includes('<!--', from);
-    const to = name === 'plaintext' || escaped || last === undefined || last < from ? value.length : last;
-    mask.fill(1, from, to);
-    if (to >= value.length) break;
-    INERT_CONTENT.lastIndex = Math.max(to, from);
-  }
-  return mask;
-}
-
-/** HTML's whitespace inside a tag. */
-const TAG_SPACE = /[\t\n\f\r ]/;
-
-/** The tags of a value as a page that copies it into its markup reads them, each as `[from, to)`:
- *  from a `<` before a letter or `/` through the tag's `>` (or the end), stepping attribute by
- *  attribute as HTML's tokenizer does: a name (its first character may be `=`) runs to whitespace,
- *  `/`, `>` or `=`; a value after `=` is quoted only when a quote comes first, and an unquoted one
- *  runs to whitespace or `>`, its quotes and `=` plain. A `<!` or `<?` runs to the next `>`. A `<`
- *  before anything else is text. */
-function tagsIn(value: string): [number, number][] {
-  const out: [number, number][] = [];
-  const n = value.length;
-  // run-group-starter: a scan of one string in memory; it starts no run, call or timer, and ends at the string's end.
-  for (let i = value.indexOf('<'); i >= 0 && i < n; i = value.indexOf('<', i)) {
-    const next = value[i + 1] ?? '';
-    if (next === '!' || next === '?') {
-      const end = value.indexOf('>', i + 2);
-      const to = end < 0 ? n : end + 1;
-      out.push([i, to]);
-      i = to;
-      continue;
-    }
-    if (!/[A-Za-z/]/.test(next)) { i += 1; continue; }
-    let j = i + 1;
-    if (value[j] === '/') j++;
-    while (j < n && !TAG_SPACE.test(value[j]!) && value[j] !== '/' && value[j] !== '>') j++;
-    while (j < n && value[j] !== '>') {
-      const c = value[j]!;
-      if (TAG_SPACE.test(c) || c === '/') { j++; continue; }
-      // An attribute's name; its first character may be `=`.
-      j++;
-      while (j < n && !TAG_SPACE.test(value[j]!) && value[j] !== '/' && value[j] !== '>' && value[j] !== '=') j++;
-      let k = j;
-      while (k < n && TAG_SPACE.test(value[k]!)) k++;
-      if (value[k] !== '=') { j = k; continue; }
-      k++;
-      while (k < n && TAG_SPACE.test(value[k]!)) k++;
-      const q = value[k];
-      if (q === '"' || q === "'") {
-        const close = value.indexOf(q, k + 1);
-        j = close < 0 ? n : close + 1;
-      } else {
-        while (k < n && !TAG_SPACE.test(value[k]!) && value[k] !== '>') k++;
-        j = k;
-      }
-    }
-    const to = j < n ? j + 1 : n;
-    out.push([i, to]);
-    i = to;
-  }
-  return out;
-}
-
-/** The tags ({@link tagsIn}) in a tree's translated attributes outside a `template`'s content,
- *  each whole with what it carries, after its attribute's name (`title <b>`, `alt </b>`), in lower
- *  case: a source's `<b>` vouches for no `<b onmouseover=…>`. */
-function translatedAttributeOpeners(tree: HtmlFragment, vouching: boolean): string[] {
-  const out: string[] = [];
-  for (const [c, inTemplate] of descendants(tree, false)) {
-    if (inTemplate || !isElement(c)) continue;
-    for (const a of c.attrs) {
-      if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
-      // A source's tag that a page copying the value reads as raw text (inside a `textarea`, a
-      // `title`) runs nothing there, and vouches for none that runs.
-      const inert = vouching ? rawTextContent(a.value) : null;
-      for (const [from, to] of tagsIn(a.value)) {
-        if (inert?.[from] !== 1) out.push(`${a.name} ${a.value.slice(from, to).toLowerCase()}`);
-      }
-    }
-  }
-  return out;
-}
-
 /** Every hidden character of some texts, counted per code point. */
 function hiddenIn(texts: readonly string[]): Map<number, number> {
   const m = new Map<number, number>();
@@ -1827,8 +1715,8 @@ function hiddenIn(texts: readonly string[]): Map<number, number> {
  *   raw text or a `template` vouches for none; one spelled with references in the stored bytes
  *   differs between the readings. No `[` is written: no shortcode, whatever the source holds.
  * - A word in a translated attribute that may name a link ({@link wordsOf}) is a word of the
- *   source, and none holds a script scheme (`javascript:`, `vbscript:`); a tag there is one the
- *   source's attributes of that name hold where it builds one, whole, with what it carries.
+ *   source, and none holds a script scheme (`javascript:`, `vbscript:`) or a tag ({@link
+ *   TAG_START}), whatever the source holds.
  * - A `template`'s content in the source is inert and holds nothing for the target.
  * Comments fall away and are never written. Every check reads the tree of the bytes returned, so
  * what passes is what the store will hold. It never throws.
@@ -1917,18 +1805,17 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
         if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
         const script = scriptSchemeIn(a.value);
         if (script !== null) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${script}`);
+        // Serialising leaves a `<` raw in an attribute value, where a page that copies the value into
+        // its markup (a theme's tooltip, a lightbox caption) reads a tag it opens. An `alt` or a
+        // `title` is plain text: a translated one holds no tag, whatever the source holds.
+        const tag = TAG_START.exec(a.value);
+        if (tag !== null) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${a.value.slice(tag.index, tag.index + 16)}`);
         for (const word of wordsOf(a.value, true)) {
           if (!sourceWords.has(word)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${word}`);
         }
       }
     }
 
-    // Serialising leaves a `<` raw in an attribute value, where a page that copies the value into
-    // its markup (a theme's tooltip, a lightbox caption) reads a tag it opens. A translated attribute
-    // holds no tag the source's attributes of that name do not hold, whole with what it carries; a
-    // `<` before a space or a digit opens none.
-    const opener = firstBeyond(translatedAttributeOpeners(tree, false), translatedAttributeOpeners(sourceTree, true));
-    if (opener !== null) return translationRefused('attribute_text_mark', `${opener}`);
     return { ok: true, serialized };
   } catch {
     return translationRefused('not_canonical', 'The translation could not be read as HTML.');

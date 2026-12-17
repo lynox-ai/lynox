@@ -147,46 +147,40 @@ describe('markup beyond the source', () => {
     expect(reason('<p><a href="https://example.com/x" title="Mehr">Mehr</a></p>', '<p><a href="https://example.com/x" title="Voir www.evil.example">Plus</a></p>')).toBe('attribute_text_mark');
   });
 
-  it('refuses a tag opener in a translated attribute beyond what the source\'s attributes of that name hold', () => {
+  it('refuses any tag in a translated attribute, whatever the source holds', () => {
     const src = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="Mehr">Mehr</a></p>';
     expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=y()>"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
-    for (const opener of ['<b', '</b', '<!x', '<?x']) {
-      expect(reason(src, `<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a ${opener} c">Plus</a></p>`)).toBe('attribute_text_mark');
+    for (const opener of ['<b', '</b', '<!x', '<?x', '</ x', '</1', '<B']) {
+      expect(reason(src, `<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a ${opener} c">Plus</a></p>`), opener).toBe('attribute_text_mark');
     }
     // A `<` before a space or a digit opens no tag, in the source as in the target.
     expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a > b, 1 <2">Plus</a></p>')).toBeNull();
     const young = '<p><img src="https://cdn.shopify.com/x.png" alt="für Kinder < 3 Jahre"></p>';
+    expect(reason(young, '<p><img src="https://cdn.shopify.com/x.png" alt="pour enfants < 3 ans"></p>')).toBeNull();
     expect(reason(young, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1) "></p>')).toBe('attribute_text_mark');
-    // The source's openers in a title vouch for none in an alt.
+    // A source's tag vouches for none, the same one in the same attribute included.
     const titled = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="Tipp: <b>neu</b>">Mehr</a></p>';
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="<b>neu</b>"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b>nouveau</b>">Plus</a></p>')).toBeNull();
-    // The source's tags vouch for the same tags only, with what they carry.
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b onmouseover=alert(1)>nouveau</b>">Plus</a></p>')).toBe('attribute_text_mark');
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b-x>nouveau</b>">Plus</a></p>')).toBe('attribute_text_mark');
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : </ x>nouveau">Plus</a></p>')).toBe('attribute_text_mark');
-    // A tag the source's attribute holds as raw text vouches for none that runs.
-    const raw = '<p><img src="https://cdn.shopify.com/x.png" alt="Code: <textarea><img src=x onerror=alert(1)></textarea>"></p>';
-    expect(reason(raw, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1)>"></p>')).toBe('attribute_text_mark');
-    expect(reason(raw, '<p><img src="https://cdn.shopify.com/x.png" alt="Code : <textarea><img src=x onerror=alert(1)></textarea>"></p>')).toBe('attribute_text_mark');
-    // A comment in the source's attribute, and a script whose escape swallows its closing, build no
-    // tag there.
-    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Tipp: <!-- > <img src=x onerror=alert(1)> --> neu"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1)> neu"></p>')).toBe('attribute_text_mark');
-    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="<script><!--<script></script><img src=x onerror=alert(1)>"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1)>"></p>')).toBe('attribute_text_mark');
-    // An unquoted value keeps its quotes and `=` plain, and an `=` may begin a name.
-    const plainQuotes = (head: string): string => `<p><a href="https://example.com/x" title="Tipp: ${head} c='>' d=&quot;>z&quot; e>neu</b>">Mehr</a></p>`;
-    for (const head of ['<b a=x=&quot;y', '<b =&quot;y']) {
-      expect(reason(plainQuotes(head), `<p><a href="https://example.com/x" title="${head} c='>' d=&quot;>z&quot; onmouseover=alert(1) e>neu</b>">Plus</a></p>`), head).toBe('attribute_text_mark');
+    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b>nouveau</b>">Plus</a></p>')).toBe('attribute_text_mark');
+    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : nouveau">Plus</a></p>')).toBeNull();
+    // Nor does one where a page that copies it builds none, or builds it otherwise: raw text, a
+    // comment, an escaped script, a bogus end tag, CDATA in foreign content, quotes of either kind.
+    const hidden = [
+      'Code: <textarea><img src=x onerror=alert(1)></textarea>',
+      'Tipp: <!-- > <img src=x onerror=alert(1)> --> neu',
+      '<script><!--<script></script><img src=x onerror=alert(1)>',
+      `</ a=&quot;> <i title='&quot;><img src=x onerror=alert(1)>'>`,
+      '<svg><![CDATA[><img src=x onerror=alert(1)>]]>',
+      '<script></script>',
+    ];
+    for (const value of hidden) {
+      const source = `<p><img src="https://cdn.shopify.com/x.png" alt="${value}"></p>`;
+      // A `[` (the CDATA opener) is refused before, as a template's bracket.
+      for (const target of ['<img src=x onerror=alert(1)>', '<script>alert(1)</script>', ...(value.includes('[') ? [] : [value])]) {
+        expect(reason(source, `<p><img src="https://cdn.shopify.com/x.png" alt="${target}"></p>`), `${value} → ${target}`).toBe('attribute_text_mark');
+      }
     }
+    expect(reason('<p><a href="https://example.com/x" title="Tipp: </ a=&quot;><img src=x t=&quot;>neu">Mehr</a></p>', '<p><a href="https://example.com/x" title="</ a=&quot;><img src=x t=&quot;>&quot; onerror=alert(1) x>neu">Plus</a></p>')).toBe('attribute_text_mark');
     expect(reason('<p><a href="https://example.com/x" title="Tipp: <b t=y=&quot; u=&quot;>neu</b>">Mehr</a></p>', '<p><a href="https://example.com/x" title="<b t=y=&quot; u=&quot;>&quot; onmouseover=alert(1) x>neu</b>">Plus</a></p>')).toBe('attribute_text_mark');
-    // A quote opens a value only right after `=`.
-    const unquoted = `<p><a href="https://example.com/x" title="Tipp: <b a='x' b=y'z c=&quot;w>q&quot; d='>neu</b>">Mehr</a></p>`;
-    expect(reason(unquoted, `<p><a href="https://example.com/x" title="<b a='x' b=y'z c=&quot;w>q&quot; d='>' onmouseover=alert(1) x>neu</b>">Plus</a></p>`)).toBe('attribute_text_mark');
-    // A quoted `>` ends no tag.
-    const quoted = '<p><a href="https://example.com/x" title="Tipp: <b title=&quot;x>y&quot;>neu</b>">Mehr</a></p>';
-    expect(reason(quoted, '<p><a href="https://example.com/x" title="Astuce : <b title=&quot;x>y&quot;>nouveau</b>">Plus</a></p>')).toBeNull();
-    expect(reason(quoted, '<p><a href="https://example.com/x" title="<b title=&quot;x>&quot; onmouseover=alert(1) x=&quot;&quot;>neu</b>">Plus</a></p>')).toBe('attribute_text_mark');
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="<img src=x onerror=alert(1)><x">Plus</a></p>')).toBe('attribute_text_mark');
     // A bracket in the text is no attribute's: the text is escaped when serialised.
     expect(reason('<p>a &lt;b&gt; c</p>', '<p>a &lt;b&gt; c</p>')).toBeNull();
   });
