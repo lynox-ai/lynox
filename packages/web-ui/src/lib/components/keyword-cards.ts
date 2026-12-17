@@ -147,6 +147,11 @@ const COUNTRY_BY_NUMERIC: Readonly<Record<number, string>> = {
 	756: 'CH', 826: 'GB', 840: 'US',
 };
 
+/** The accessible name of a term's show-whole/show-less button: its text without the arrow a screen reader would read out, then the term. */
+export function keywordToggleLabel(text: string, term: string): string {
+	return `${text.replace(/\s*[\u2191\u2193]\s*$/u, '')}: ${term}`;
+}
+
 /** The name of a location in `locale`: a country by its name, any other location by its code. */
 export function keywordLocationName(code: number, locale: string): string {
 	const alpha2 = COUNTRY_BY_NUMERIC[code - 2000];

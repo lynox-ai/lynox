@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { type KeywordSettingsRead, keywordCardRefusalKey, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
+import { type KeywordSettingsRead, keywordCardRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
 
 const CARD = {
 	id: 'k1', state: 'proposed', version: 3, accepted: [{ input: 'Lampe — Rot', term: 'lampe rot' }],
@@ -110,5 +110,16 @@ describe('the read state of the country and language', () => {
 
 	it('counts only set and not set as known', () => {
 		expect([unknown, error, absent, loaded].map(keywordSettingsKnown)).toEqual([false, false, true, true]);
+	});
+});
+
+describe('keywordToggleLabel', () => {
+	it('drops the drawn arrow and names the term', () => {
+		expect(keywordToggleLabel('Ganzen Begriff zeigen \u2193', 'regal')).toBe('Ganzen Begriff zeigen: regal');
+		expect(keywordToggleLabel('Show less \u2191', 'regal eiche hell')).toBe('Show less: regal eiche hell');
+	});
+
+	it('keeps a text without an arrow and an arrow inside the term as they are', () => {
+		expect(keywordToggleLabel('Show whole term', 'a \u2193 b')).toBe('Show whole term: a \u2193 b');
 	});
 });

@@ -34,6 +34,8 @@ const TEXTS = {
 		refusedSettings: 'Land und Sprache für Suchbegriffe sind noch nicht gesetzt. Erst dann lässt sich die Liste freigeben.',
 		ownerOnly: 'Freigeben kann diese Liste nur der Inhaber dieser Instanz.',
 		more: 'Ganzen Begriff zeigen ↓',
+		moreLabel: 'Ganzen Begriff zeigen',
+		lessLabel: 'Weniger zeigen',
 		less: 'Weniger zeigen ↑',
 		decided: 'Freigegeben: 1 von 2 vorgeschlagenen Begriffen. Nur sie gehen an dein DataForSEO-Konto.',
 	},
@@ -48,6 +50,8 @@ const TEXTS = {
 		refusedSettings: 'The country and language for search terms are not set yet. Only then can the list be approved.',
 		ownerOnly: 'Only the owner of this instance can approve this list.',
 		more: 'Show whole term ↓',
+		moreLabel: 'Show whole term',
+		lessLabel: 'Show less',
 		less: 'Show less ↑',
 		decided: 'Approved: 1 of 2 suggested terms. Only these go to your DataForSEO account.',
 	},
@@ -204,12 +208,14 @@ describe('a search term list in a store chat', () => {
 				expect(toggles).toHaveLength(1);
 				expect(toggles[0]!.textContent?.trim()).toBe(TEXTS[lang].more);
 				expect(toggles[0]!.getAttribute('aria-expanded')).toBe('false');
-				expect(toggles[0]!.getAttribute('aria-label')).toBe(`${TEXTS[lang].more}: regal`);
+				// The arrow is only drawn; it is not part of what a screen reader reads.
+				expect(toggles[0]!.getAttribute('aria-label')).toBe(`${TEXTS[lang].moreLabel}: regal`);
 				toggles[0]!.click();
 				await settle();
 				const open = q('[data-keyword-term-toggle]')!;
 				expect(open.getAttribute('aria-expanded')).toBe('true');
 				expect(open.textContent?.trim()).toBe(TEXTS[lang].less);
+				expect(open.getAttribute('aria-label')).toBe(`${TEXTS[lang].lessLabel}: regal`);
 				const box = [...target.querySelectorAll('[data-keyword-term-box]')].find((b) => b.textContent === 'regal')!;
 				expect(box.getAttribute('data-keyword-term-open')).toBe('true');
 				// Opening a term ticks nothing.
@@ -263,6 +269,29 @@ describe('a search term list in a store chat', () => {
 		expect(post[0]!.body).toEqual({ version: 1, selected: ['lampe rot'] });
 		const lists = calls.filter((c) => c.method === 'GET' && /\/keyword-cards$/.test(c.url));
 		expect(lists.length).toBeGreaterThanOrEqual(2);
+	});
+
+	it('moves the focus to the approved line after an approval, so it is read out', async () => {
+		await render();
+		await tickTerm('lampe rot');
+		const button = q('[data-keyword-card-approve]') as HTMLButtonElement;
+		button.focus();
+		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] })];
+		button.click();
+		await settle();
+		expect(q('[data-keyword-card-approve]')).toBeNull();
+		expect(document.activeElement).toBe(q('[data-keyword-card="k1"] [data-keyword-card-sent-count]'));
+	});
+
+	it('leaves the focus alone when an approval is refused', async () => {
+		decideAnswer = { status: 409, body: { code: 'stale' } };
+		await render();
+		await tickTerm('lampe rot');
+		const button = q('[data-keyword-card-approve]') as HTMLButtonElement;
+		button.focus();
+		button.click();
+		await settle();
+		expect(document.activeElement).toBe(q('[data-keyword-card-approve]'));
 	});
 
 	it('sends nothing for an untick, and nothing when no term is ticked', async () => {
