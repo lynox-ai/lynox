@@ -197,4 +197,49 @@ describe('the run routes give an owner-only halt cause to the owner alone (real 
     // The detail alone has more than 70 fields: a walk over far fewer read the wrong answer.
     expect(named).toBeGreaterThan(200);
   });
+  // The guard by name for the owner's own reading: a field at any depth whose name says it was seen,
+  // acknowledged, confirmed or read reaches a mandate only neutral, unless it is named below with why
+  // it is the run's state and not the owner's reading.
+  const OWNER_STATE_NAME = /(seen|acks?|acked|confirm(ed)?|read(At|By)?)$/i;
+  const RUN_STATE: Record<string, string> = {
+    'probeConfirmed': 'whether the run went past its probe: a step of the run, shown on every reader\'s page',
+    'unread': 'targets the run has not read from its source yet: the run\'s progress',
+    'unsourced.read': 'whether the run kept what it read: the run\'s own data',
+  };
+  const neutral = (v: unknown): boolean => v === null || v === false || v === 0 || v === undefined;
+  function ownerStateLeaks(owner: unknown, mandate: unknown, path: string, out: string[]): void {
+    if (owner === null || typeof owner !== 'object') return;
+    for (const [k, v] of Object.entries(owner as Record<string, unknown>)) {
+      const at = Array.isArray(owner) ? path : path === '' ? k : `${path}.${k}`;
+      const theirs = mandate !== null && typeof mandate === 'object' ? (mandate as Record<string, unknown>)[k] : undefined;
+      if (!Array.isArray(owner) && OWNER_STATE_NAME.test(k) && RUN_STATE[at] === undefined && !neutral(theirs)) out.push(at);
+      ownerStateLeaks(v, theirs, at, out);
+    }
+  }
+
+  it('gives a mandate no field at any depth named for the owner\'s reading unless it is named as the run\'s state', async () => {
+    const ledger = new BulkLedger(db(), null);
+    const key = 'https://shop-a.example/products/2';
+    const ext = ledger.recordExternalPlan({
+      createdBy: await newChat(), principal: OWNER_PRINCIPAL, ownerWatching: true,
+      host: 'shop-a.example', targets: [{ key, after: { title: 'y' } }], contract: mintBulkContract('shop-a.example', [key]),
+    });
+    if (!ext.ok) throw new Error(ext.reason);
+    const previewed = ledger.recordDryRun({
+      createdBy: await newChat(), principal: OWNER_PRINCIPAL, targetSystem: 'workspace', scope: 'mem',
+      targets: [{ key: 'k1', before: { absent: false, value: 'a' }, after: 'b' }],
+    }).id;
+    const leaks: string[] = [];
+    const walked: string[] = [];
+    for (const id of [await haltedOn(BULK_HALT_REASONS.consentOutdated), ext.status.id, previewed]) {
+      for (const [owner, mandate] of [[await detail(id), await detail(id, mandateCookie())], [await listed(id), await listed(id, mandateCookie())]] as const) {
+        ownerStateLeaks(owner, mandate, '', leaks);
+        JSON.stringify(owner, (k, v: unknown) => { if (k !== '' && OWNER_STATE_NAME.test(k)) walked.push(k); return v; });
+      }
+    }
+    expect(leaks).toEqual([]);
+    // The walk met fields of that name, so a walk that read nothing would not pass.
+    expect(walked.length).toBeGreaterThan(3);
+    for (const id of [ext.status.id, previewed]) ledger.discardRun(id);
+  });
 });

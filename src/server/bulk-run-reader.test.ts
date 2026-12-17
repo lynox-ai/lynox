@@ -27,6 +27,13 @@ describe('a bulk run as a reader other than the owner reads it', () => {
     expect(bulkRunForReader({ listStartChecksum: 'l', judgeSeen: { shown: 3, confirmed: true } }, false)).toEqual({ listStartChecksum: null, judgeSeen: null });
   });
 
+  it('gives any other reader the counts of the targets marked for claims without a source, but not how many of them the owner went through', () => {
+    const unsourced = { targets: 4, of: 10, read: true, products: 2, seen: 3 };
+    expect(bulkRunForReader({ unsourced }, false)).toEqual({ unsourced: { targets: 4, of: 10, read: true, products: 2, seen: 0 } });
+    expect(bulkRunForReader({ unsourced: null }, false)).toEqual({ unsourced: null });
+    expect(bulkRunForReader({ unsourced }, true)).toEqual({ unsourced });
+  });
+
   it('names no field both ways', () => {
     for (const field of Object.keys(BULK_RUN_MANDATE_NEUTRAL)) expect(BULK_RUN_MANDATE_SEES.has(field), field).toBe(false);
   });

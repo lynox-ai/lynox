@@ -3,7 +3,8 @@
  * allowlist of top-level fields, never a denylist, so a top-level field added to the run's status or
  * to the run page's answer reaches such a reader only once it is named here. A field named in
  * `BULK_RUN_MANDATE_NEUTRAL` reads its neutral value; one named in neither is left out. A named
- * field that holds an object passes whole: what it holds is not projected here.
+ * field that holds an object passes whole, except the fields `BULK_RUN_MANDATE_NESTED_NEUTRAL`
+ * names inside it: what else it holds is not projected here.
  */
 
 /** Fields such a reader reads as the owner does. */
@@ -44,13 +45,26 @@ export const BULK_RUN_MANDATE_NEUTRAL: Readonly<Record<string, null | false>> = 
   writeFormNote: null,
 };
 
+/**
+ * Fields inside a named field that hold the owner's own reading, with what any other reader reads in
+ * their place: how many of the targets marked for claims without a source the owner went through.
+ */
+export const BULK_RUN_MANDATE_NESTED_NEUTRAL: Readonly<Record<string, Readonly<Record<string, null | false | 0>>>> = {
+  unsourced: { seen: 0 },
+};
+
 /** A run as a reader other than the owner reads it; the owner's own read is `run` itself. */
 export function bulkRunForReader<T extends object>(run: T, owner: boolean): T {
   if (owner) return run;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(run)) {
     if (Object.hasOwn(BULK_RUN_MANDATE_NEUTRAL, key)) out[key] = BULK_RUN_MANDATE_NEUTRAL[key];
-    else if (BULK_RUN_MANDATE_SEES.has(key)) out[key] = value;
+    else if (BULK_RUN_MANDATE_SEES.has(key)) {
+      const nested = Object.hasOwn(BULK_RUN_MANDATE_NESTED_NEUTRAL, key) ? BULK_RUN_MANDATE_NESTED_NEUTRAL[key] : undefined;
+      out[key] = nested !== undefined && value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, Object.hasOwn(nested, k) ? nested[k] : v]))
+        : value;
+    }
   }
   return out as T;
 }
