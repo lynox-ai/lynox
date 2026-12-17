@@ -1609,6 +1609,23 @@ function liveTexts(tree: HtmlFragment, kind: 'text' | 'attribute'): string[] {
   return out;
 }
 
+/** How often `<` and `>` stand in a tree's translated attributes outside a `template`'s content,
+ *  per attribute name and character (`alt <`). */
+function translatedAttributeAngles(tree: HtmlFragment): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const [c, inTemplate] of descendants(tree, false)) {
+    if (inTemplate || !isElement(c)) continue;
+    for (const a of c.attrs) {
+      if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
+      for (const ch of ['<', '>']) {
+        const n = occurrencesIn(a.value, ch);
+        if (n > 0) m.set(`${a.name} ${ch}`, (m.get(`${a.name} ${ch}`) ?? 0) + n);
+      }
+    }
+  }
+  return m;
+}
+
 /** Every hidden character of some texts, counted per code point. */
 function hiddenIn(texts: readonly string[]): Map<number, number> {
   const m = new Map<number, number>();
@@ -1634,7 +1651,8 @@ function hiddenIn(texts: readonly string[]): Map<number, number> {
  * - `{{`, `{%`, `[` and every Liquid tag or shortcode, as the bytes written spell them (a character
  *   reference resolves before they are counted), no more often than the source's bytes spell them
  *   with its comments in place, so a comment the source splits them with joins nothing.
- * - A URL, a `www.`, a host or an address in a translated attribute is one the source names.
+ * - A URL, a `www.`, a host or an address in a translated attribute is one the source names; `<`
+ *   and `>` in a translated attribute no more often than in the source's attributes of that name.
  * - A `template`'s content in the source is inert and holds nothing for the target.
  * Comments fall away and are never written. Every check reads the tree of the bytes returned, so
  * what passes is what the store will hold. It never throws.
@@ -1716,6 +1734,14 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
           if (!sourceMarks.has(mark)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${mark}`);
         }
       }
+    }
+
+    // Serialising leaves `<` and `>` raw in an attribute value, where a page that copies the value
+    // into its markup (a theme's tooltip, a lightbox caption) reads them as tags. A translated
+    // attribute holds no more of either than the source's attributes of that name.
+    const sourceAngles = translatedAttributeAngles(sourceTree);
+    for (const [key, n] of translatedAttributeAngles(tree)) {
+      if (n > (sourceAngles.get(key) ?? 0)) return translationRefused('attribute_text_mark', key);
     }
     return { ok: true, serialized };
   } catch {

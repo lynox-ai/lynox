@@ -147,6 +147,18 @@ describe('markup beyond the source', () => {
     expect(reason('<p><a href="https://example.com/x" title="Mehr">Mehr</a></p>', '<p><a href="https://example.com/x" title="Voir www.evil.example">Plus</a></p>')).toBe('attribute_text_mark');
   });
 
+  it('refuses an angle bracket in a translated attribute beyond what the source\'s attributes of that name hold', () => {
+    const src = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="Mehr">Mehr</a></p>';
+    expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=y()>"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
+    expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a > b">Plus</a></p>')).toBe('attribute_text_mark');
+    // The source's brackets in a title vouch for none in an alt.
+    const titled = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="1 < 2">Mehr</a></p>';
+    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="1 < 2"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
+    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="1 < 2">Plus</a></p>')).toBeNull();
+    // A bracket in the text is no attribute's: the text is escaped when serialised.
+    expect(reason('<p>a &lt; b</p>', '<p>a &lt; b</p>')).toBeNull();
+  });
+
   it('refuses a host named without a scheme, and one that merely begins a host the source names', () => {
     expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Commandez sur evil-shop.example/fr"></p>')).toBe('attribute_text_mark');
     expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche https://shop.example.com/x"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille https://shop.example.co"></p>')).toBe('attribute_text_mark');
