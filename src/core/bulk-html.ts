@@ -18,10 +18,10 @@
  * It never throws on an input: a refusal after the paid model call is a fixed reason (M8).
  */
 
-import { parseFragment, serialize, defaultTreeAdapter, html as p5 } from 'parse5';
+import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
-import { withinReadingBounds } from './html-tree.js';
+import { parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
 import { htmlEqual } from './html-tree.js';
 
@@ -29,13 +29,9 @@ export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
 
-// --- Stand-ins for `html-tree.ts`, replaced by that module on rebase. Same contract: a
-// fragment in a `div` context with scripting on, and its serialisation unnormalised.
+// A fragment in a `div` context with scripting on, from `html-tree`: it takes the parser's tree over
+// in one pass, where `parse5`'s own fragment parse moves each top-level node one at a time.
 
-function parseHtmlFragment(value: string): HtmlFragment {
-  const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
-  return parseFragment(div, value, { scriptingEnabled: true });
-}
 
 function canonicalHtml(value: string): string {
   return serialize(parseHtmlFragment(value));
@@ -61,11 +57,17 @@ function canonicalHtml(value: string): string {
 const RAW_TEXT_PARENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']);
 
 export function droppedTagsOf(value: string): string[] {
-  const div = defaultTreeAdapter.createElement('div', p5.NS.HTML, []);
-  const tree = parseFragment(div, value, { scriptingEnabled: true, sourceCodeLocationInfo: true });
+  const tree = parseHtmlFragmentWithLocations(value);
   const kept = new Uint8Array(value.length);
+  // A formatting element the parser rebuilds in a later block carries the span of the tag it was
+  // copied from: each span is filled once, not once per copy.
+  const filled = new Set<string>();
   const keep = (at: { startOffset: number; endOffset: number } | null | undefined): void => {
-    if (at) kept.fill(1, at.startOffset, at.endOffset);
+    if (!at) return;
+    const span = `${at.startOffset}:${at.endOffset}`;
+    if (filled.has(span)) return;
+    filled.add(span);
+    kept.fill(1, at.startOffset, at.endOffset);
   };
   const swallowed: string[] = [];
   const visit = (parent: { childNodes?: Node[] }, rawText: boolean): void => {
@@ -704,13 +706,13 @@ export function sameHtmlField(a: string, b: string): boolean {
   return htmlEqual(a, b);
 }
 
-export function endsClosed(value: string): boolean {
+/** `tree` is the value's own tree where the caller has parsed it already, so it is not parsed again. */
+export function endsClosed(value: string, tree: HtmlFragment = parseHtmlFragment(value)): boolean {
   const count = (tree: HtmlFragment, name: string): number => {
     let n = 0;
     for (const [c] of descendants(tree, false)) if (isElement(c) && c.tagName === name && c.attrs.length === 0) n++;
     return n;
   };
-  const tree = parseHtmlFragment(value);
   if (count(parseHtmlFragment(`${value}<form></form>`), 'form') !== count(tree, 'form') + 1) return false;
   // Whatever swallows the appended mark swallows the form before it, so the form's count also
   // stands for the mark's; the value's own bare mark at its end is caught there too.
@@ -1313,4 +1315,418 @@ function multisetMinus(xs: Occurrence[], ys: Occurrence[]): Occurrence[] {
     else out.push(x);
   }
   return out;
+}
+
+// --- The translation rule: a translated description against the text it translates.
+
+/**
+ * Elements a translated description may carry at all, in the HTML namespace only. A translation
+ * keeps the source's markup, so this list does not widen what a source may hold; it narrows it:
+ * the source is the store's own text, which may carry what no translation should copy (a script,
+ * a frame, a form, an inline SVG), and such an element is refused even where the source has it.
+ */
+const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
+  'p', 'br', 'strong', 'em', 'b', 'i', 'u', 's', 'span', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'a', 'img', 'blockquote', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
+  'hr', 'sub', 'sup', 'small',
+]);
+
+/** The elements whose order and nesting a translation keeps: its block skeleton. Every other
+ *  element of {@link TRANSLATION_ELEMENTS} is inline and may move inside its block, as a
+ *  translation reorders words, but not out of it. */
+const TRANSLATION_BLOCKS: ReadonlySet<string> = new Set([
+  'p', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col', 'hr',
+]);
+
+/** Attributes a translated description may carry at all, even where the source has another: no
+ *  `on…` handler, `srcdoc`, `srcset` or `formaction`. Of those that link or load, `href` and
+ *  `src` are held to {@link TRANSLATION_SCHEMES} and `style` to {@link styleNotRead}; the layout
+ *  attributes a store's editor writes into tables and paragraphs pass, as their values must stand
+ *  in the source byte for byte. */
+const TRANSLATION_ATTRIBUTES: ReadonlySet<string> = new Set([
+  'href', 'src', 'title', 'alt', 'width', 'height', 'class', 'style', 'colspan', 'rowspan', 'target', 'rel', 'lang', 'dir',
+  'align', 'valign', 'border', 'cellpadding', 'cellspacing', 'scope', 'headers', 'abbr', 'start',
+]);
+
+/** The one mark a store's rich-text editor leaves on its own markup that it never turns back into
+ *  markup. Its other marks (`data-mce-href`, `-src`, `-style`, `-p-*`) it copies back onto the
+ *  element when it opens a text, so they would carry what the lists here refuse. */
+const EDITOR_ATTRIBUTE = /^data-mce-fragment$/;
+
+/** Attributes that carry text a reader sees, so a translation translates them: only their name
+ *  must stand at the source's element. Every other attribute keeps its value. */
+const TRANSLATED_ATTRIBUTES: ReadonlySet<string> = new Set(['title', 'alt']);
+
+/** Attributes that hold a URL, and the schemes a translated description may link or load with.
+ *  A relative URL resolves to the store's own `https:`. */
+const TRANSLATION_URL_ATTRIBUTES: ReadonlySet<string> = new Set(['href', 'src']);
+const TRANSLATION_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+
+/** The CSS functions a translated style may call: colours and arithmetic, none of which loads. */
+const STYLE_FUNCTIONS: ReadonlySet<string> = new Set(['rgb', 'rgba', 'hsl', 'hsla', 'calc']);
+
+/** Whether a style may load something or this check cannot read it: any function other than
+ *  {@link STYLE_FUNCTIONS} (`url(`, `image-set(` with a bare string, `cross-fade(`, `src(`), an
+ *  at-rule, a backslash (a CSS escape that may spell any of them) or a comment. */
+function styleNotRead(style: string): boolean {
+  if (/[\\@]|\/\*/.test(style)) return true;
+  // Each `(` with the name read backwards from it: no pattern that starts at every position and
+  // runs to the end of a style without one, quadratic in its length.
+  for (let open = style.indexOf('('); open >= 0; open = style.indexOf('(', open + 1)) {
+    let end = open;
+    while (end > 0 && /\s/.test(style[end - 1]!)) end--;
+    let start = end;
+    while (start > 0 && /[a-z0-9_-]/i.test(style[start - 1]!)) start--;
+    if (!STYLE_FUNCTIONS.has(style.slice(start, end).toLowerCase())) return true;
+  }
+  return false;
+}
+
+/** Schemes a reader may follow where a text names one without `//`. */
+const MARK_SCHEMES: ReadonlySet<string> = new Set(['mailto', 'tel', 'javascript', 'data', 'vbscript']);
+/** What a word may be wrapped in, before and after, and still name a link or an address. */
+const WORD_WRAP = new Set([...'()[]{}<>"\'«»‹›„“”‚‘’.,;:!?']);
+const HOST_LABEL = /^[a-z0-9-]+$/i;
+const TOP_LABEL = /^[a-z]{2,}$/i;
+
+/** Whether a word, its wrapping taken off, names something a reader may follow: it holds `://`,
+ *  begins with `www.` or a scheme of {@link MARK_SCHEMES}, is an address, or is a host with or
+ *  without a path (`evil-shop.example/fr`). Tests on one word, no pattern that backtracks. */
+function markOf(raw: string): string | null {
+  let from = 0;
+  let to = raw.length;
+  while (from < to && WORD_WRAP.has(raw[from]!)) from++;
+  while (to > from && WORD_WRAP.has(raw[to - 1]!)) to--;
+  const word = raw.slice(from, to);
+  if (word === '') return null;
+  const lower = word.toLowerCase();
+  const colon = lower.indexOf(':');
+  if (word.includes('://') || lower.startsWith('www.') || (colon > 0 && MARK_SCHEMES.has(lower.slice(0, colon)))) return word;
+  const at = word.indexOf('@');
+  if (at > 0 && word.indexOf('.', at) > at + 1) return word;
+  let end = word.length;
+  for (const stop of ['/', ':', '?', '#']) {
+    const i = word.indexOf(stop);
+    if (i >= 0 && i < end) end = i;
+  }
+  const labels = word.slice(0, end).split('.');
+  if (labels.length < 2 || !labels.every((l) => HOST_LABEL.test(l)) || !TOP_LABEL.test(labels[labels.length - 1]!)) return null;
+  // Without a path, a label of one letter is an abbreviation (`p.ex.`, `z.B.`), not a host.
+  return end < word.length || labels.slice(0, -1).every((l) => l.length >= 2) ? word : null;
+}
+
+/** Every mark of {@link markOf} in a text, word by word: a split on white space, no pattern over
+ *  the whole text, so a text of any length costs time in its length. */
+function marksIn(text: string): string[] {
+  const out: string[] = [];
+  for (const word of text.split(/\s/)) {
+    const mark = markOf(word);
+    if (mark !== null) out.push(mark);
+  }
+  return out;
+}
+
+/** Liquid output and tags: what a store's server may run when it renders a value. */
+const LIQUID_PAIRS = [['{{', '}}'], ['{%', '%}']] as const;
+const LIQUID_OPENERS = ['{{', '{%'] as const;
+
+/** Every Liquid output or tag of a value, from an opener to the first closer after it, read left
+ *  to right. A scan, not a pattern: a pattern read from every opener to the end of a value without
+ *  a closer, quadratic in a value of many braces. Here every character is read a bounded number of
+ *  times. */
+function liquidTagsOf(value: string): string[] {
+  // Left to right: the earliest opener of either kind wins and runs to its own closer, so a `{{`
+  // inside a `{% … %}` is part of that tag and opens nothing. Liquid's own reading of a broken
+  // tag (an opener without its closer) may differ; this one reads only well-formed tags alike.
+  const out: string[] = [];
+  const next = LIQUID_PAIRS.map(([open]) => value.indexOf(open));
+  let at = 0;
+  // run-group-starter: a synchronous scan over one string; it ends with the string and reports no spend.
+  for (;;) {
+    for (let k = 0; k < LIQUID_PAIRS.length; k++) {
+      if (next[k]! >= 0 && next[k]! < at) next[k] = value.indexOf(LIQUID_PAIRS[k]![0], at);
+    }
+    let k = -1;
+    for (let m = 0; m < LIQUID_PAIRS.length; m++) {
+      if (next[m]! >= 0 && (k < 0 || next[m]! < next[k]!)) k = m;
+    }
+    if (k < 0) return out;
+    const [open, close] = LIQUID_PAIRS[k]!;
+    const j = value.indexOf(close, next[k]! + open.length);
+    // No closer after this opener: Liquid reads nothing after it as a tag of this kind; one of the
+    // other kind may still open later.
+    if (j < 0) {
+      next[k] = -1;
+      continue;
+    }
+    out.push(value.slice(next[k]!, j + close.length));
+    at = j + close.length;
+  }
+}
+
+export type TranslatedMarkupRefusal =
+  | 'not_canonical'
+  | 'markup_dropped'
+  | 'element_not_allowed'
+  | 'attribute_not_allowed'
+  | 'url_scheme'
+  | 'markup_beyond_source'
+  | 'block_structure'
+  | 'inline_moved'
+  | 'hidden_char'
+  | 'template_syntax'
+  | 'attribute_text_mark';
+
+/** A translation that passes carries the bytes to write: the serialisation of the tree that was
+ *  checked, never the value as given, so the store holds what this check read (the store keeps a
+ *  translation byte for byte and filters nothing). */
+export type TranslatedMarkupResult =
+  | { ok: true; serialized: string }
+  | { ok: false; reason: TranslatedMarkupRefusal; detail: string };
+
+function translationRefused(reason: TranslatedMarkupRefusal, detail: string): TranslatedMarkupResult {
+  return { ok: false, reason, detail: detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail };
+}
+
+/** A fragment with its comments taken out: they are never written, whatever the source holds.
+ *  Each list of children, a `template`'s content included, is rebuilt once without them: taking
+ *  one comment out at a time searches and shifts its parent's list for each, quadratic in a value
+ *  of many comments, and the reading bounds do not count work done on a tree after the parse. */
+function withoutComments(tree: HtmlFragment): HtmlFragment {
+  const lists: Node[] = [tree];
+  while (lists.length > 0) {
+    const owner = lists.pop()!;
+    if (!('childNodes' in owner)) continue;
+    const kept: Node[] = [];
+    for (const c of owner.childNodes as Node[]) {
+      if (c.nodeName === '#comment') {
+        (c as DefaultTreeAdapterTypes.CommentNode).parentNode = null;
+        continue;
+      }
+      kept.push(c);
+      if (isElement(c) && c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) {
+        lists.push(defaultTreeAdapter.getTemplateContent(c as DefaultTreeAdapterTypes.Template));
+      }
+      lists.push(c);
+    }
+    (owner as { childNodes: Node[] }).childNodes = kept;
+  }
+  return tree;
+}
+
+/** An element as a translation must keep it: its name and every attribute with its value, sorted,
+ *  where a translated attribute keeps its name only. */
+function translationKey(el: Element): string {
+  const attrs = attributesOf(el).map(([n, v]) => (TRANSLATED_ATTRIBUTES.has(n) ? [n] : [n, v]));
+  return JSON.stringify([el.tagName, attrs]);
+}
+
+/** What in a tree a translation may not add: the first element or attribute outside the lists
+ *  above, a URL outside the schemes, or a style this check does not read. */
+function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | null {
+  for (const [c] of descendants(tree, false)) {
+    if (!isElement(c)) continue;
+    if (c.namespaceURI !== p5.NS.HTML || !TRANSLATION_ELEMENTS.has(c.tagName)) {
+      return translationRefused('element_not_allowed', `<${c.tagName}>`);
+    }
+    for (const a of c.attrs) {
+      const name = a.prefix ? `${a.prefix}:${a.name}` : a.name;
+      if (a.prefix || a.namespace || !(TRANSLATION_ATTRIBUTES.has(name) || EDITOR_ATTRIBUTE.test(name))) {
+        return translationRefused('attribute_not_allowed', `${c.tagName} ${name}`);
+      }
+      if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
+      if (TRANSLATION_URL_ATTRIBUTES.has(name)) {
+        if (URL_CONTROL.test(a.value)) return translationRefused('url_scheme', a.value);
+        let url: URL;
+        try {
+          url = new URL(a.value, 'https://store.invalid/');
+        } catch {
+          return translationRefused('url_scheme', a.value);
+        }
+        if (!TRANSLATION_SCHEMES.has(url.protocol)) return translationRefused('url_scheme', a.value);
+      }
+    }
+  }
+  return null;
+}
+
+interface TranslationShape {
+  /** Every block element in document order, with how many blocks stand above it. */
+  blocks: string[];
+  /** Per block (by its index in `blocks`, -1 for none), the multiset of inline elements in it. */
+  inline: Map<number, Map<string, number>>;
+}
+
+function translationShapeOf(tree: HtmlFragment): TranslationShape {
+  const blocks: string[] = [];
+  const inline = new Map<number, Map<string, number>>();
+  // A loop over a stack of (node, index of the nearest block above, blocks above): no recursion,
+  // as a value nests as deep as its bytes allow.
+  const stack: [Node, number, number][] = [];
+  const push = (p: Node, block: number, depth: number): void => {
+    const kids = childrenOf(p);
+    for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i]!, block, depth]);
+  };
+  push(tree, -1, 0);
+  while (stack.length > 0) {
+    const [c, block, depth] = stack.pop()!;
+    if (!isElement(c)) continue;
+    // A `template`'s content is inert in the source, so it holds nothing a translation may show;
+    // a target with a `template` is refused before this is asked.
+    if (c.tagName === 'template' && c.namespaceURI === p5.NS.HTML) continue;
+    const key = translationKey(c);
+    if (TRANSLATION_BLOCKS.has(c.tagName)) {
+      blocks.push(`${depth} ${key}`);
+      push(c, blocks.length - 1, depth + 1);
+    } else {
+      const m = inline.get(block) ?? new Map<string, number>();
+      m.set(key, (m.get(key) ?? 0) + 1);
+      inline.set(block, m);
+      push(c, block, depth);
+    }
+  }
+  return { blocks, inline };
+}
+
+function occurrencesIn(text: string, needle: string): number {
+  let n = 0;
+  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) n++;
+  return n;
+}
+
+/** Whether the multiset `xs` holds an item more often than `ys`; the first such item, or null. */
+function firstBeyond(xs: Iterable<string>, ys: Iterable<string>): string | null {
+  const left = counts(ys);
+  for (const x of xs) {
+    const n = left.get(x) ?? 0;
+    if (n === 0) return x;
+    left.set(x, n - 1);
+  }
+  return null;
+}
+
+/** The texts of a tree outside a `template`'s content: its text nodes, or its attribute values. */
+function liveTexts(tree: HtmlFragment, kind: 'text' | 'attribute'): string[] {
+  const out: string[] = [];
+  for (const [c, inTemplate] of descendants(tree, false)) {
+    if (inTemplate) continue;
+    if (kind === 'text' && c.nodeName === '#text') out.push((c as DefaultTreeAdapterTypes.TextNode).value);
+    else if (kind === 'attribute' && isElement(c)) for (const a of c.attrs) out.push(a.value);
+  }
+  return out;
+}
+
+/** Every hidden character of some texts, counted per code point. */
+function hiddenIn(texts: readonly string[]): Map<number, number> {
+  const m = new Map<number, number>();
+  for (const text of texts) {
+    const chars = Array.from(text);
+    for (const i of hiddenCharIndexes(text, { inPlace: false })) {
+      const cp = chars[i]!.codePointAt(0)!;
+      m.set(cp, (m.get(cp) ?? 0) + 1);
+    }
+  }
+  return m;
+}
+
+/**
+ * Whether a translated description keeps to the markup of the text it translates: the target may
+ * hold no markup the source does not, and none outside the lists above even where the source does.
+ * - Elements with their attributes (values decoded) are a multiset; the target's is within the
+ *   source's. `title` and `alt` may be translated, but must stand where the source has them.
+ * - The block skeleton (order and nesting of {@link TRANSLATION_BLOCKS}) is the source's; an inline
+ *   element stays inside the block the source has it in.
+ * - Hidden characters, per code point, no more often than in the source, in its text and in its
+ *   attribute values apart.
+ * - `{{`, `{%`, `[` and every Liquid tag or shortcode, as the bytes written spell them (a character
+ *   reference resolves before they are counted), no more often than the source's bytes spell them
+ *   with its comments in place, so a comment the source splits them with joins nothing.
+ * - A URL, a `www.`, a host or an address in a translated attribute is one the source names.
+ * - A `template`'s content in the source is inert and holds nothing for the target.
+ * Comments fall away and are never written. Every check reads the tree of the bytes returned, so
+ * what passes is what the store will hold. It never throws.
+ */
+export function checkTranslatedMarkup(source: string, target: string): TranslatedMarkupResult {
+  try {
+    const sourceRead = readWithinBounds(source);
+    const targetRead = readWithinBounds(target);
+    // The bounds count the attribute text of every element the parser builds, the copies it makes
+    // of a formatting element included, so every check below reads a bounded tree.
+    if (sourceRead === null || targetRead === null) {
+      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads.');
+    }
+    if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
+    const dropped = droppedTagsOf(target);
+    if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
+    // The bounded trees are the ones every check below reads: neither side is parsed again as such.
+    const serialized = serialize(withoutComments(targetRead));
+    // Serialising spells a character as a reference (`&nbsp;`, `&amp;`), so the bytes returned may
+    // grow past what the checks below read.
+    const tree = readWithinBounds(serialized);
+    if (tree === null) {
+      return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads.');
+    }
+    if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
+    const safety = translationSafetyRefusal(tree);
+    if (safety !== null) return safety;
+    // The source with its comments in place: taken out, a comment would join what it splits.
+    const sourceSerialized = serialize(sourceRead);
+    const sourceTree = withoutComments(sourceRead);
+
+    const t = translationShapeOf(tree);
+    const s = translationShapeOf(sourceTree);
+    for (let i = 0; i < Math.max(t.blocks.length, s.blocks.length); i++) {
+      if (t.blocks[i] !== s.blocks[i]) {
+        return translationRefused('block_structure', `block ${i + 1}: ${t.blocks[i] ?? 'none'} where the source has ${s.blocks[i] ?? 'none'}`);
+      }
+    }
+    const sourceInline = new Map<string, number>();
+    for (const m of s.inline.values()) for (const [k, n] of m) sourceInline.set(k, (sourceInline.get(k) ?? 0) + n);
+    for (const [block, m] of t.inline) {
+      const held = s.inline.get(block) ?? new Map<string, number>();
+      for (const [k, n] of m) {
+        if (n <= (held.get(k) ?? 0)) continue;
+        return n <= (sourceInline.get(k) ?? 0)
+          ? translationRefused('inline_moved', `${k} in block ${block + 1}`)
+          : translationRefused('markup_beyond_source', k);
+      }
+    }
+
+    // Hidden characters per code point, the texts a reader reads and the attribute values apart, so
+    // one the source holds in its text does not move into an `alt`.
+    for (const kind of ['text', 'attribute'] as const) {
+      const sourceHidden = hiddenIn(liveTexts(sourceTree, kind));
+      for (const [cp, n] of hiddenIn(liveTexts(tree, kind))) {
+        if (n > (sourceHidden.get(cp) ?? 0)) return translationRefused('hidden_char', `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`);
+      }
+    }
+
+    // Every `[`: a shortcode's opening, also where the shortcode scan reads none (after `<!` in an
+    // attribute, where serialising leaves a `<` as it is).
+    if (occurrencesIn(serialized, '[') > occurrencesIn(sourceSerialized, '[')) return translationRefused('template_syntax', '[');
+    for (const opener of LIQUID_OPENERS) {
+      if (occurrencesIn(serialized, opener) > occurrencesIn(sourceSerialized, opener)) return translationRefused('template_syntax', opener);
+    }
+    const liquid = firstBeyond(liquidTagsOf(serialized), liquidTagsOf(sourceSerialized));
+    if (liquid !== null) return translationRefused('template_syntax', liquid);
+    const shortcode = firstBeyond(shortcodeTagsOf(serialized), shortcodeTagsOf(sourceSerialized));
+    if (shortcode !== null) return translationRefused('template_syntax', shortcode);
+
+    // A mark is held when the source names the same one, word for word: a host that merely begins
+    // the source's (`shop.example.co` in `shop.example.com`) is another.
+    const sourceMarks = new Set([...liveTexts(sourceTree, 'text'), ...liveTexts(sourceTree, 'attribute')].flatMap(marksIn));
+    for (const [c] of descendants(tree, false)) {
+      if (!isElement(c)) continue;
+      for (const a of c.attrs) {
+        if (!TRANSLATED_ATTRIBUTES.has(a.name)) continue;
+        for (const mark of marksIn(a.value)) {
+          if (!sourceMarks.has(mark)) return translationRefused('attribute_text_mark', `${c.tagName} ${a.name}: ${mark}`);
+        }
+      }
+    }
+    return { ok: true, serialized };
+  } catch {
+    return translationRefused('not_canonical', 'The translation could not be read as HTML.');
+  }
 }
