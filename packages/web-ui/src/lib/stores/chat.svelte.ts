@@ -2321,15 +2321,16 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// history despite the UI showing all prior messages (2026-05-18 staging
 	// QA: F-404-Recovery from our own prod instance). Distinct from 401 which is a
 	// cookie-level auth failure handled below.
-	// The session is opened again for the turn's own thread, and made the chat's only while that
-	// thread is still the open one, before and after the request: a new chat or another thread
-	// opened meanwhile keeps its own session, and the turn ends there as one not run. A stop the
-	// user gave meanwhile ends it too: nothing is sent again.
+	// The session is opened again for the turn's own thread, also when the user has left it: the
+	// request is how a deleted thread is learned of (410), and its saved copy then goes. What it
+	// opens becomes the chat's only while that thread is still the open one: a new chat or another
+	// thread opened meanwhile keeps its own session, and the turn ends there as one not run. A
+	// stop the user gave meanwhile ends it too: nothing is sent again.
 	if (res.status === 404) {
 		const previousThreadId = sid;
 		const threadLeft = (): boolean => sessionId !== previousThreadId || _resumeGeneration !== turnGen;
 		// Both end the turn through failTurnStart, which keeps a stop the user gave meanwhile.
-		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
+		if (stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
 		let opened: OpenedSession;
 		try {
 			opened = await requestSession(previousThreadId);

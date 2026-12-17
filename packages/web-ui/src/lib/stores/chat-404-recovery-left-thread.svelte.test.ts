@@ -91,7 +91,8 @@ describe('a run request that finds its session gone (404)', () => {
 		await settle();
 	});
 
-	it('answered after a new chat was opened: no session is opened for the old thread, the new chat keeps none', async () => {
+	it('answered after a new chat was opened: the old thread is asked for, its session is not taken, the new chat keeps none', async () => {
+		// Asking is how a deleted thread is learned of (410); what the server opens is not taken.
 		const answer = held<Response>();
 		serve((url) => (url.endsWith('/run') ? answer.promise : undefined));
 		void store.sendMessage('go');
@@ -100,7 +101,7 @@ describe('a run request that finds its session gone (404)', () => {
 		answer.release(json({ error: 'no session' }, 404));
 		await settle();
 		expect(store.getSessionId(), 'the new chat is not bound to the old thread').toBeNull();
-		expect(resumes(), 'no session request for the old thread').toEqual([undefined]);
+		expect(resumes(), 'the old thread is asked for').toEqual([undefined, 't1']);
 		expect(runPosts(), 'nothing sent again').toHaveLength(1);
 		expect(store.getMessages(), 'the new chat shows nothing of the old turn').toEqual([]);
 		expect(store.getChatError(), 'no error in the new chat').toBeNull();
