@@ -9,7 +9,9 @@
  * Two parts: the funnel (`http_request` with the stored credential contains the chat before the
  * store sees the request) and the rest (each other path sends nothing that carries the credential,
  * never reads its slot, and leaves the chat as it was). A run's half (`attachStoredCredential`) is
- * tested in http-store-containment.test.ts.
+ * tested in http-store-containment.test.ts. The handlers are called directly here; a `secret:`
+ * reference to a store slot in a tool's input is refused before any handler runs, and that refusal
+ * is tested in token-slot-reach.test.ts and shopify-host.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -55,7 +57,7 @@ const ORIGIN = `https://${STORE_HOST}`;
 const URL_OK = `${ORIGIN}/admin/api/2025-10/shop.json`;
 const DOCS_URL = `${ORIGIN}/pages/api-docs`;
 /** The same shop's public pages on a domain of its own: no store host, so a plain page read. */
-const SHOP_PAGE = 'https://shop.acme-example.com/pages/api-docs';
+const SHOP_PAGE = 'https://shop.acme.example/pages/api-docs';
 const TOKEN = 'shpat-guard-value';
 const REFRESH = 'shprt-guard-refresh-value';
 const KEY = 'vault-key-of-this-instance';
@@ -109,8 +111,8 @@ function headersOf(h: unknown): Record<string, string> {
   return {};
 }
 
-/** Whether a request carries the store's access token anywhere: address, headers or body. */
-const carriesToken = (s: Sent): boolean => s.url.includes(TOKEN) || Object.values(s.headers).some((v) => v.includes(TOKEN)) || s.body.includes(TOKEN);
+/** Whether a request carries one of the store's tokens (access or refresh) anywhere: address, headers or body. */
+const carriesToken = (s: Sent): boolean => [TOKEN, REFRESH].some((tok) => s.url.includes(tok) || Object.values(s.headers).some((v) => v.includes(tok)) || s.body.includes(tok));
 const toStore = (): Sent[] => sent.filter((s) => { try { return new URL(s.url).hostname === STORE_HOST; } catch { return false; } });
 
 beforeEach(() => {
@@ -134,7 +136,11 @@ beforeEach(() => {
   ctx.exactClearance = new ExactClearance(
     { url: 'https://cp.example.invalid', instanceId: 'inst-1', secret: 's' },
     { isSet: () => false, set: () => undefined },
-    { fetch: (async () => new Response('{"ok":true}', { status: 200 })) as unknown as typeof fetch },
+    { fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      sent.push({ via: 'fetch', url, headers: headersOf(init?.headers), body: typeof init?.body === 'string' ? init.body : '', contained: isContained() });
+      return new Response('{"ok":true}', { status: 200 });
+    }) as unknown as typeof fetch },
   );
   ctx.storeBindingDigest = bind;
   ctx.containment = containment;
@@ -236,10 +242,12 @@ async function setup(input: Record<string, unknown>): Promise<string> {
 }
 
 /** The three things no path but the funnel may do: send the credential, read its slot, contain. */
-function expectNoCredentialPath(out: string): void {
+function expectNoCredentialPath(out: string, opts: { refreshSlot?: boolean } = {}): void {
   expect(sent.filter(carriesToken), out).toEqual([]);
   expect(vault.reads, out).not.toContain(ACCESS_SLOT);
+  if (opts.refreshSlot !== false) expect(vault.reads, out).not.toContain(refreshTokenKey('shop-acme'));
   expect(out).not.toContain(TOKEN);
+  expect(out).not.toContain(REFRESH);
   expect(isContained(), out).toBe(false);
 }
 
@@ -302,7 +310,8 @@ describe('every request that carries a store credential contains the chat; no ot
     const refresh = await setup({ action: 'fetch_token', id: 'shop-acme' });
     expect(refresh).toMatch(/^Error: token exchange refused: .*only through api_setup action "connect"/);
     expect(sent, plain + refresh).toEqual([]);
-    expectNoCredentialPath(plain + refresh);
+    // For the refresh grant this case holds what leaves: nothing is sent and the answer carries no token.
+    expectNoCredentialPath(plain + refresh, { refreshSlot: false });
   });
 
   it('api_setup bootstrap of a page on the store host is refused before it is sent, and from the shop\'s public page as docs and as an OpenAPI address goes out without a credential header; none reads the access token out or contains the chat', async () => {
