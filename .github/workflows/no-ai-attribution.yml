@@ -17,6 +17,11 @@ on:
 
 # No paths-ignore: a docs-only PR carries commit messages too.
 
+# The token gets only what a job names. Jobs without their own block read the
+# repository and nothing else; tests/workflow-token-permissions.test.ts holds it.
+permissions:
+  contents: read
+
 jobs:
   no-ai-attribution:
     runs-on: ubuntu-latest
