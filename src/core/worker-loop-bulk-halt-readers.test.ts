@@ -297,11 +297,13 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     const halts = [...text.matchAll(/ledger\.halt\(runId, ([^,]+), lease\) === 'lease'\) return displaced\(\);/g)];
     expect(halts.length).toBeGreaterThan(15);
     for (const h of halts) {
+      // The halt's own return, the statement right after it (only comments and constants it
+      // says the end with may come between), not a later one.
       const after = text.slice(h.index! + h[0].length);
-      const start = after.indexOf('return {');
-      const end = after.indexOf('};', start);
-      expect(start, h[0]).toBeGreaterThanOrEqual(0);
-      expect(after.slice(start, end), h[0]).toContain(`haltReason: ${h[1]},`);
+      const own = /^(?:\s*(?:\/\/[^\n]*|const \w+ = [^\n]+;))*\s*return \{/.exec(after);
+      expect(own, h[0]).not.toBeNull();
+      const end = after.indexOf('};', own![0].length);
+      expect(after.slice(0, end), h[0]).toContain(`haltReason: ${h[1]},`);
     }
     // No halt in the pass bypasses that form.
     expect([...text.matchAll(/ledger\.halt\(/g)].length).toBe(halts.length);

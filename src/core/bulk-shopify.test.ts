@@ -1808,8 +1808,8 @@ describe('applying a Shopify run', () => {
       const out = await applyUnder(id, grant);
       expect(out.status).toBe('refused');
       expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
-      // The outcome carries the reason it halted on, so its end is told by it even after a resume
-      // cleared the row's reason or a purge removed the row.
+      // The outcome carries the reason it halted on, which the worker tells its end by
+      // (worker-loop-bulk-halt-readers.test.ts).
       expect(out.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
       // No write step: nothing was sent to the store, and the product is as it was.
       expect(s.requests).toEqual([]);
@@ -1945,7 +1945,7 @@ describe('applying a Shopify run', () => {
         const out = await applyRaw(id, grant);
         expect(out.status).toBe('refused');
         expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
-        // Carried by the outcome, so its end is told by it once the row no longer holds it.
+        // Carried by the outcome, which the worker tells its end by (worker-loop-bulk-halt-readers.test.ts).
         expect(out.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
         expect(s.requests).toEqual([]);
         expect(JSON.stringify(s.products.get(10))).toBe(product);
@@ -3103,7 +3103,7 @@ describe('a judged Shopify run', () => {
     }
   });
 
-  it('passes on the reason its read halted on, so the end is told by that reason and not by the row', async () => {
+  it('passes on the reason its read halted on with the read\'s sentence, and none for a read that halted on none', async () => {
     fill(2);
     vi.stubEnv(FLAG, '1');
     try {
