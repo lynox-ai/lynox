@@ -70,7 +70,7 @@ const NO_ACCESS = 'Error: no DataForSEO access is set up in the form this search
 type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'no_task' | 'failed' | 'time' | 'contained';
 
 /** What the note adds when the chat became contained after the list was used. */
-const CONTAINED_NOTE = ' The chat became contained while the list was sent, so the rest of it was not sent; the numbers that had come back are given.';
+const CONTAINED_NOTE = ' The chat became contained while the list was sent, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
 
 export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<KeywordLookupInput> {
   const send = deps.fetch ?? fetchPinned;

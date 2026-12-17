@@ -262,7 +262,9 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     expect(out).toContain('"serpPosition":4');
     expect(out).toContain('"unanswered":[{"terms":1,"reason":"contained","status":null},{"terms":1,"reason":"contained","status":null}]');
     expect(out).toContain('The list is now used.');
-    expect(out).toContain('The chat became contained while the list was sent, so the rest of it was not sent');
+    const note = JSON.parse(`"${/"note":"((?:[^"\\]|\\.)*)"/.exec(out)?.[1] ?? ''}"`) as string;
+    expect(note).toContain(' The chat became contained while the list was sent, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(note).not.toContain(';');
     expect(out).not.toContain(CANARY);
     // Asked after the attach, before the first send and before the second; once contained, the
     // third is not sent and not asked about.
