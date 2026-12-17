@@ -786,6 +786,11 @@ let _offlineProbeInFlight = false;
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
 let _userStopEpoch = -1;
+/** Whether the user stopped this turn: a stop stamps the stream it saw, and the turn claimed
+ *  that stream. Read at every end of a turn, so a stop is kept whichever way the turn ends. */
+function stoppedByUserStamp(epoch: number): boolean {
+	return epoch !== -1 && _userStopEpoch === epoch;
+}
 /** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
  *  of the waiting turn (`_userStopEpoch`), marks the waiting message `stoppedByUser`: the same
  *  controller is also cut by a review, or by a new send that finds a question open, which marks
@@ -1773,6 +1778,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
 	// answer: no run started, so the message is not sent.
 	const unconfirmed = !threadDeleted && refusedStatus === null;
+	// A turn the user stopped stays stopped however it ended: nothing sends it again by itself,
+	// and it is not told as an error.
+	const stopped = stoppedByUserStamp(turn.epoch);
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;
 		if (!userMsg && queueId !== undefined) userMsg = messages.find((m) => m.role === 'user' && m.queueId === queueId);
@@ -1789,6 +1797,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			userMsg.sendUnconfirmed = unconfirmed;
 			// A send cut at its bound got no answer, and is shown as such.
 			userMsg.noResponse = noAnswer;
+			if (stopped) userMsg.stoppedByUser = true;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		// In a reloaded copy the empty reply is a new object too: the one right after the turn.
@@ -1814,11 +1823,16 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		// so going back shows it, can send it again, and is not replaced by the server's shorter
 		// transcript (which never got it). Not when the turn's thread is the one on screen: what
 		// is shown there is what gets saved.
-		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed);
+		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed, stopped);
 		return;
 	}
 	// Another turn is streaming in this thread by now: the screen and the queue are its.
 	if (isStreaming) {
+		persistChat();
+		return;
+	}
+	// Stopped: no error to tell, and the queue waits for the user, as after any stop.
+	if (stopped && !threadDeleted) {
 		persistChat();
 		return;
 	}
@@ -1858,7 +1872,7 @@ function isSameTurn(a: ChatMessage, b: ChatMessage): boolean {
 }
 
 /** Mark a turn failed in a thread's saved copy, adding it when the copy predates it. */
-function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true): void {
+function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true, stopped = false): void {
 	// A thread archived or deleted meanwhile stays gone.
 	if (_droppedThreads.has(threadId)) return;
 	const root = readPersistedRoot();
@@ -1874,6 +1888,7 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = 
 	saved.sendUnconfirmed = unconfirmed;
 	// As on screen: a send cut at its bound got no answer, and is shown as such.
 	saved.noResponse = noAnswer;
+	if (stopped) saved.stoppedByUser = true;
 	const next = list[i + 1];
 	if (next && next.role === 'assistant' && !next.content && !next.blocks?.length && !next.toolCalls?.length) {
 		list.splice(i + 1, 1);
@@ -2308,30 +2323,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// The session is opened again for the turn's own thread, and made the chat's only while that
 	// thread is still the open one, before and after the request: a new chat or another thread
 	// opened meanwhile keeps its own session, and the turn ends there as one not run. A stop the
-	// user gave meanwhile ends it too, as stopped: nothing is sent again.
+	// user gave meanwhile ends it too: nothing is sent again.
 	if (res.status === 404) {
 		const previousThreadId = sid;
 		const threadLeft = (): boolean => sessionId !== previousThreadId || _resumeGeneration !== turnGen;
-		const stoppedMeanwhile = (): boolean => _userStopEpoch === epoch;
-		const endStopped = (): void => {
-			if (turn.userMsg) {
-				turn.userMsg.queued = false;
-				turn.userMsg.failed = true;
-				turn.userMsg.stoppedByUser = true;
-			}
-			const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
-			if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
-			if (epoch === streamEpoch) {
-				endStreaming(turn.assistantMsg);
-				streamingActivity = 'idle';
-				streamingToolName = null;
-				streamingToolPhase = null;
-				retryStatus = null;
-			}
-			persistChat();
-		};
-		if (threadLeft()) throw new SessionStartRefusedError(404);
-		if (stoppedMeanwhile()) { endStopped(); return; }
+		// Both end the turn through failTurnStart, which keeps a stop the user gave meanwhile.
+		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
 		let opened: OpenedSession;
 		try {
 			opened = await requestSession(previousThreadId);
@@ -2344,8 +2341,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			throw err;
 		}
-		if (threadLeft()) throw new SessionStartRefusedError(404);
-		if (stoppedMeanwhile()) { endStopped(); return; }
+		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
 		sid = takeSession(opened);
 		res = await sendRun();
 	}
