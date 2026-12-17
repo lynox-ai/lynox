@@ -271,27 +271,24 @@ describe('a search term list in a store chat', () => {
 		expect(lists.length).toBeGreaterThanOrEqual(2);
 	});
 
-	it('moves the focus to the approved line after an approval, so it is read out', async () => {
+	it('announces an approval through the approved line and leaves the focus where it is', async () => {
 		await render();
 		await tickTerm('lampe rot');
-		const button = q('[data-keyword-card-approve]') as HTMLButtonElement;
-		button.focus();
-		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] })];
-		button.click();
-		await settle();
-		expect(q('[data-keyword-card-approve]')).toBeNull();
-		expect(document.activeElement).toBe(q('[data-keyword-card="k1"] [data-keyword-card-sent-count]'));
-	});
-
-	it('leaves the focus alone when an approval is refused', async () => {
-		decideAnswer = { status: 409, body: { code: 'stale' } };
-		await render();
-		await tickTerm('lampe rot');
-		const button = q('[data-keyword-card-approve]') as HTMLButtonElement;
-		button.focus();
-		button.click();
-		await settle();
-		expect(document.activeElement).toBe(q('[data-keyword-card-approve]'));
+		// The owner already types elsewhere while the approval is out.
+		const elsewhere = document.createElement('textarea');
+		document.body.appendChild(elsewhere);
+		try {
+			cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] })];
+			q('[data-keyword-card-approve]')!.click();
+			elsewhere.focus();
+			await settle();
+			const line = q('[data-keyword-card="k1"] [data-keyword-card-sent-count]')!;
+			expect(line.getAttribute('role')).toBe('status');
+			expect(line.textContent?.trim()).not.toBe('');
+			expect(document.activeElement).toBe(elsewhere);
+		} finally {
+			elsewhere.remove();
+		}
 	});
 
 	it('sends nothing for an untick, and nothing when no term is ticked', async () => {

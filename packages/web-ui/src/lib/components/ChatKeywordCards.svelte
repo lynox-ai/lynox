@@ -7,7 +7,6 @@
 	itself. A mandate sees the lists, not the approval. No lists: no block at all.
 -->
 <script lang="ts">
-	import { tick } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { isMandateSession, isOwnerSession, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
@@ -138,12 +137,6 @@
 				return;
 			}
 			await load(threadId);
-			// The approve button is gone now; the line that says what was approved takes the focus, so it is read out.
-			if (mine === approval && threadId === thread) {
-				await tick();
-				const shown = [...document.querySelectorAll<HTMLElement>('[data-keyword-card]')].find((el) => el.dataset['keywordCard'] === card.id);
-				shown?.querySelector<HTMLElement>('[data-keyword-card-sent-count]')?.focus();
-			}
 		} catch {
 			if (mine === approval) refusal = { ...refusal, [card.id]: 'keyword_card.refusal.other' };
 			// No answer, so it may have been decided: back in its chat, the list is read again.
@@ -222,7 +215,7 @@
 						<!-- No terms proposed: nothing goes out, so only the heading and why stay. -->
 						{#if !empty}<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-sub>{t(reader() ? 'keyword_card.sub_reader' : 'keyword_card.sub')}</p>{/if}
 					{:else}
-						<p class="text-[13px] md:text-xs text-text-muted outline-none" tabindex="-1" data-keyword-card-sent-count>{tf(card.state === 'decided' ? (reader() ? 'keyword_card.decided_sub_reader' : 'keyword_card.decided_sub') : (reader() ? 'keyword_card.consumed_sub_reader' : 'keyword_card.consumed_sub'), { n: String(card.decided?.length ?? 0), total: String(card.accepted.length) })}</p>
+						<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-sent-count>{tf(card.state === 'decided' ? (reader() ? 'keyword_card.decided_sub_reader' : 'keyword_card.decided_sub') : (reader() ? 'keyword_card.consumed_sub_reader' : 'keyword_card.consumed_sub'), { n: String(card.decided?.length ?? 0), total: String(card.accepted.length) })}</p>
 					{/if}
 				</div>
 
