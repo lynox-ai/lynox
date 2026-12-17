@@ -1,12 +1,13 @@
 /**
  * Every workflow names what its token may do, and none may report a check or a commit status.
  *
- * A required check is trusted by its name and by the app that posted it. A job whose token can
- * write checks or statuses could post a result under that name itself, so no workflow may hold
+ * A required check is trusted by its name and by the app that posted it. A job whose GITHUB_TOKEN
+ * can write checks or statuses could post a result under that name itself, so no workflow may grant
  * that right. A workflow without a top-level `permissions:` block falls back to the repository
  * default, which can be read-write, so every workflow carries one, and that top-level block grants
  * read access only (the few workflows listed in TOP_WRITE excepted): a job without its own block
- * inherits it. The permissions are the control. On top, a text scan looks for calls to the checks
+ * inherits it. For GITHUB_TOKEN the permissions are the control. Tokens a step takes from secrets
+ * are outside these blocks and outside this test. On top, a text scan looks for calls to the checks
  * and status APIs in step scripts; it is a backstop that catches the plain forms, not a proof.
  *
  * Read from the files as GitHub reads them (YAML), plus the run: and github-script text of every
@@ -74,6 +75,16 @@ function writeScopes(perms: Permissions): string[] {
   return Object.keys(perms).filter((k) => perms[k] === 'write');
 }
 
+/** A workflow without a usable top-level block: none at all, or an empty `permissions:`. */
+function lacksTopBlock(wf: Workflow): boolean {
+  return wf.permissions === undefined || wf.permissions === null;
+}
+
+/** The top-level writes of a workflow that TOP_WRITE does not allow, as `file: scope`. */
+function unlistedTopWrites(file: string, wf: Workflow): string[] {
+  return writeScopes(wf.permissions).filter((s) => !(TOP_WRITE[file] ?? []).includes(s)).map((s) => `${file}: ${s}`);
+}
+
 /** The script text of a step: its run:, and the script of an actions/github-script step. */
 function scriptOf(step: Step): string {
   const script = step.with?.['script'];
@@ -81,7 +92,7 @@ function scriptOf(step: Step): string {
 }
 
 /** A script that calls the checks or commit-status API, REST or GraphQL. */
-const REPORTING_CALL = /check-runs|check-suites|\/statuses\b|\bstatuses\/|checks\.create|createCheckRun|createCheckSuite|createCommitStatus|repos\.createStatus/i;
+const REPORTING_CALL = /check-runs|check-suites|\/statuses\b|\bstatuses\/|checks\.(?:create|update|rerequest)|(?:create|update)CheckRun|(?:create|rerequest)CheckSuite|createCommitStatus|repos\.createStatus/i;
 
 describe('workflow token permissions', () => {
   it('reads every workflow', () => {
@@ -89,13 +100,12 @@ describe('workflow token permissions', () => {
   });
 
   it('gives every workflow a top-level permissions block', () => {
-    const missing = workflows.filter(({ wf }) => wf.permissions === undefined || wf.permissions === null).map(({ file }) => file);
+    const missing = workflows.filter(({ wf }) => lacksTopBlock(wf)).map(({ file }) => file);
     expect(missing).toEqual([]);
   });
 
   it('grants write at the top level only where TOP_WRITE says so', () => {
-    const found = workflows.flatMap(({ file, wf }) =>
-      writeScopes(wf.permissions).filter((s) => !(TOP_WRITE[file] ?? []).includes(s)).map((s) => `${file}: ${s}`));
+    const found = workflows.flatMap(({ file, wf }) => unlistedTopWrites(file, wf));
     expect(found).toEqual([]);
   });
 
@@ -135,6 +145,20 @@ describe('the rules themselves', () => {
     expect(writeScopes(null)).toEqual([]);
   });
 
+  it('counts an empty permissions key as no block', () => {
+    expect(lacksTopBlock({})).toBe(true);
+    expect(lacksTopBlock({ permissions: null })).toBe(true);
+    expect(lacksTopBlock({ permissions: {} })).toBe(false);
+    expect(lacksTopBlock({ permissions: { contents: 'read' } })).toBe(false);
+  });
+
+  it('allows a top-level write only for the workflow and scope TOP_WRITE names', () => {
+    expect(unlistedTopWrites('ci.yml', { permissions: { contents: 'read', packages: 'write' } })).toEqual(['ci.yml: packages']);
+    expect(unlistedTopWrites('ci.yml', { permissions: 'write-all' })).toEqual(['ci.yml: write-all']);
+    expect(unlistedTopWrites('run-alert.yml', { permissions: { issues: 'write' } })).toEqual([]);
+    expect(unlistedTopWrites('run-alert.yml', { permissions: { issues: 'write', checks: 'write' } })).toEqual(['run-alert.yml: checks']);
+  });
+
   it('reads job-level blocks as well as the top-level one', () => {
     const wf: Workflow = { permissions: {}, jobs: { a: { permissions: { checks: 'write' } }, b: {} } };
     expect(blocks('x.yml', wf).flatMap(({ where, perms }) => reportingRights(perms).map((r) => `${where}: ${r}`)))
@@ -154,6 +178,9 @@ describe('the rules themselves', () => {
       'await github.rest.checks.create({ name: "test" })',
       'github.rest.repos.createCommitStatus({})',
       "gh api graphql -f query='mutation { createCheckRun(input: {}) { checkRun { id } } }'",
+      'await github.rest.checks.update({ check_run_id: 1, conclusion: "success" })',
+      "gh api graphql -f query='mutation { updateCheckRun(input: {}) { checkRun { id } } }'",
+      "gh api graphql -f query='mutation { rerequestCheckSuite(input: {}) { checkSuite { id } } }'",
     ]) expect(REPORTING_CALL.test(call), call).toBe(true);
     for (const plain of ['gh pr view 1 --json statusCheckRollup', 'echo checks passed', 'npm run check']) {
       expect(REPORTING_CALL.test(plain), plain).toBe(false);
