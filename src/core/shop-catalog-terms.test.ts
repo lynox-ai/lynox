@@ -157,13 +157,19 @@ describe('buildCatalogForm', () => {
       ['Lampe\u034fRot', 'lampe rot'],
       ['ΟΔΟΣ ΟΔΟΣ', 'οδοσ οδοσ'],
       ['Fahrrad\u00adhelm', 'fahrradhelm'],
+      ['Cafe\u00ad\u0301', 'caf\u00e9'],
+      ['Cafe\u200d\u0301 Rot', 'caf\u00e9 rot'],
       ['\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u0645\u06cc\u062e\u0648\u0627\u0647\u0645'],
       ['a\u200db', 'ab'],
       ['Ａkku', 'akku'],
       ['!!!', ''],
       ['', ''],
     ];
-    for (const [span, form] of table) expect(buildCatalogForm(span), span).toBe(form);
+    for (const [span, form] of table) {
+      expect(buildCatalogForm(span), span).toBe(form);
+      // A hint between a letter and its mark is gone before the normalization, so every form is composed.
+      expect(buildCatalogForm(span), span).toBe(buildCatalogForm(span).normalize('NFC'));
+    }
   });
 
   it('sends the same words it matched, marks and all, in any script', () => {
@@ -241,7 +247,10 @@ describe('sendableCatalogForm', () => {
     expect(sendableCatalogForm(words(CATALOG_FORM_MAX_WORDS))).toBe(true);
     // Marks that could draw over the neighbouring rows of the card: an enclosing one, or a stack.
     expect(sendableCatalogForm('a\u0301\u0301\u0301')).toBe(true);
-    for (const form of ['a\u0301\u0301\u0301\u0301', 'a\u20dd', 'licht \u20e3']) expect(sendableCatalogForm(form), form).toBe(false);
+    for (const form of ['a\u0301\u0301\u0301\u0301', 'a\u20dd', 'licht\u20e3', 'x\u0903\u0301\u0301\u0301\u0301', 'x\u0301\u0903\u0301\u0301\u0301']) expect(sendableCatalogForm(form), form).toBe(false);
+    // Spacing marks take their own width and are not counted: a Burmese word with four marks on one
+    // letter, three of them non-spacing, may go out.
+    expect(sendableCatalogForm('\u1019\u103c\u102d\u102f\u1037')).toBe(true);
     expect(sendableCatalogForm(words(CATALOG_FORM_MAX_WORDS + 1))).toBe(false);
     expect(sendableCatalogForm(Array.from({ length: CATALOG_FORM_MAX_WORDS + 1 }, () => 'w').join('-'))).toBe(false);
   });
@@ -343,7 +352,9 @@ describe('createCatalogMatcher — the rule', () => {
     expect(normalizeCatalogText(stacked, 'term')).toBe('x\u0301\u0301\u0301\u0301');
     const r = await run(deps([page([node({ title: 'Fahrrad\u00adhelm Rot', vendor: stacked, productType: enclosed, category: null })])]), ['fahrradhelm', 'fahrrad helm', stacked, enclosed, 'x\u0301\u0301\u0301']);
     if (!r.ok) throw new Error('refused');
-    // The terms with the marks match the parts (both sides keep marks); the forms built from them may not go out.
+    // The four-mark and the enclosed term match their parts (both sides keep marks), and the forms built
+    // from them may not go out. The three-mark term matches no part: its normal form differs from the
+    // four-mark vendor's.
     expect(accepted(r)).toEqual({ fahrradhelm: 'fahrradhelm' });
     expect(r.match.notInCatalog).toEqual(['fahrrad helm', stacked, enclosed, 'x\u0301\u0301\u0301']);
   });

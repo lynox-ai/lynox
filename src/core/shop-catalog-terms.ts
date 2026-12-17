@@ -159,12 +159,18 @@ const FINAL_SIGMA = /\u03c2/gu;
 /**
  * Characters that only hint where a word may break or how its letters join (soft hyphen, zero
  * width non-joiner and joiner): dropped, so the word stays one ("Fahrrad"+soft hyphen+"helm").
+ * Dropped before the normalization, so letters and marks they stood between compose: a form left
+ * decomposed would look like the composed one on the card while its bytes differ.
  */
 const JOIN_HINT = /[\u00ad\u200c\u200d]/gu;
-/** Marks a sent form may not carry: enclosing ones, or more than {@link MAX_MARKS} on one letter or digit. */
+/**
+ * Marks a sent form may not carry: enclosing ones, or more than {@link MAX_MARKS} non-spacing or
+ * enclosing marks on one letter or digit. Spacing marks are not counted: they take their own width
+ * and cannot draw over a neighbour, and ordinary words of some scripts carry several (Burmese).
+ */
 const MAX_MARKS = 3;
 const ENCLOSING_MARK = /\p{Me}/u;
-const MARK_STACK = new RegExp(`\\p{M}{${String(MAX_MARKS + 1)}}`, 'u');
+const MARK_STACK = new RegExp(`(?:\\p{Mc}*[\\p{Mn}\\p{Me}]){${String(MAX_MARKS + 1)}}`, 'u');
 
 /** What stood between two words: one dash alone, or anything else. */
 type Join = ' ' | '-';
@@ -182,7 +188,7 @@ function catalogWords(text: string): { readonly words: readonly string[]; readon
   const joins: Join[] = [];
   let word = '';
   let gap: string[] = [];
-  for (const ch of text.normalize('NFKC').replace(JOIN_HINT, '').toLowerCase().replace(FINAL_SIGMA, '\u03c3')) {
+  for (const ch of text.replace(JOIN_HINT, '').normalize('NFKC').toLowerCase().replace(FINAL_SIGMA, '\u03c3')) {
     if (!INVISIBLE.test(ch) && MARK.test(ch)) {
       if (word !== '' && gap.length === 0) word += ch;
       continue;
@@ -229,7 +235,8 @@ export function buildCatalogForm(span: string): string {
 /**
  * Whether a form may be sent: not empty (an empty build means no form), within the limits, of the
  * grammar every built form has ({@link buildCatalogForm}), and without marks that could draw over
- * its neighbours on the card (an enclosing mark, or more than {@link MAX_MARKS} on one letter).
+ * its neighbours on the card (an enclosing mark, or more than {@link MAX_MARKS} non-spacing marks on
+ * one letter).
  */
 export function sendableCatalogForm(form: string): boolean {
   return form.length > 0 && form.length <= CATALOG_FORM_MAX && form.split(/[ -]/u).length <= CATALOG_FORM_MAX_WORDS
