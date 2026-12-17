@@ -153,11 +153,12 @@ Store erasure, workflow plans and mail confirmations are tightened further.
 - The Mistral line in the 2.23.0 notes no longer applies: `bulk_plan` is
   offered on Mistral again, and the lock stays in the code with an empty list.
   (#3374)
-- New routes: `GET /api/threads/:id/bulk-runs`, `GET
-  /api/threads/:id/keyword-cards`, `POST` on
-  `/api/threads/:id/keyword-cards/:cardId/decide` (owner only) and `GET
-  /api/keyword-settings`. The config route takes `keyword_settings` and
-  answers 400 for an unsupported country or language. (#3353, #3356, #3380)
+- New routes: `GET /api/threads/:id/bulk-runs`,
+  `GET /api/threads/:id/keyword-cards`, `POST` on
+  `/api/threads/:id/keyword-cards/:cardId/decide` (owner only) and
+  `GET /api/keyword-settings`. The config route takes `keyword_settings`
+  and answers 400 for an unsupported country or language. (#3353, #3356,
+  #3380)
 
 ## 2.23.0 — 2026-12-16
 
