@@ -4197,6 +4197,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'tool.inbox_rule_proposed': { de: 'Posteingangsregel vorgeschlagen', en: 'Inbox rule proposed' },
 	'tool.bulk_planned': { de: 'Massenlauf geplant', en: 'Bulk run planned' },
 	'tool.bulk_status': { de: 'Stand des Massenlaufs', en: 'Bulk run status' },
+	'tool.keyword_card_propose': { de: 'Suchbegriff-Liste vorschlagen', en: 'Propose search term list' },
 	'tool.archive_searched': { de: 'Archiv durchsucht', en: 'Archive searched' },
 	'tool.knowledge_edit': { de: 'Wissens-Änderung', en: 'Knowledge edit' },
 	'tool.knowledge_deletion': { de: 'Wissens-Löschung', en: 'Knowledge deletion' },

@@ -123,6 +123,7 @@ const FUNNEL_CALLERS: Record<string, string> = {
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(agent)': 'http_request: the calling chat',
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(deps.agent)': 'a write question\'s context read: the calling chat',
   'tools/builtin/http.ts|attachEngineManagedAuth|{ bulkRunId: container.bulkRunId }': 'attachStoredCredential: the bulk run it is given',
+  'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(chat)': 'attachChatReadCredential: the chat a catalog read is made for',
   'core/worker-loop.ts|attachStoredCredential|{ bulkRunId: run.id }': 'the bulk worker: the run it reads or writes for',
   'server/http-api.ts|attachStoredCredential|{ bulkRunId: runId }': 'the bulk reach check: the run it checks',
 };

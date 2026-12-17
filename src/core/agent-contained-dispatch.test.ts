@@ -49,7 +49,7 @@ vi.mock('./observability.js', () => ({
 
 import { Agent } from './agent.js';
 import { EngineDb } from './engine-db.js';
-import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedCallRefusal } from './containment.js';
+import { Containment, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal } from './containment.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { createToolContext } from './tool-context.js';
 import * as builtins from '../tools/builtin/index.js';
@@ -109,6 +109,18 @@ describe('dispatch in a contained chat', () => {
     expect(String(r.content)).toContain(REFUSAL);
     expect(prompt).not.toHaveBeenCalled();
     expect(send.handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses keyword_card_propose before the prompt and the handler, with the text that says to start a new chat', async () => {
+    const propose = tool('keyword_card_propose');
+    const { agent, prompt } = agentWith([propose], { current: 'chat-shop' });
+    const r = await dispatch(agent, 'keyword_card_propose', { profile_id: 'shop-a', terms: ['kerze'] });
+    expect(r.is_error).toBe(true);
+    expect(String(r.content)).toContain(KEYWORD_LIST_CONTAINED_REFUSAL);
+    expect(String(r.content)).toContain('for a search term list they start a new chat');
+    expect(String(r.content)).not.toContain(REFUSAL);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(propose.handler).not.toHaveBeenCalled();
   });
 
   it('refuses tables and reports with the contained-tools switch off, and runs them (through their prompt) with it on', async () => {

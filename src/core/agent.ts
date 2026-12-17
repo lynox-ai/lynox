@@ -1482,6 +1482,10 @@ export class Agent implements IAgent {
     // that sets no wrap marker, so without it here a clean-classified `import_workflow →
     // remember(pin)` launders attacker text active+pinned into the always-loaded focus block.
     'import_workflow',
+    // `keyword_card_propose` reads the connected store's catalog THIS turn to check the terms it
+    // was given. Its result holds counts only, but what it read was chosen by whoever wrote the
+    // store's products, so the call counts as taking content in from outside.
+    'keyword_card_propose',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add

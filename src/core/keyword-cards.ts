@@ -223,6 +223,11 @@ export class KeywordCardStore {
     return (this.db.prepare('SELECT * FROM keyword_cards WHERE thread_id = ? ORDER BY created_at, id').all(threadId) as CardRow[]).map(cardOf).filter((c): c is KeywordCard => c !== null);
   }
 
+  /** How many cards one chat holds, in any state. */
+  countForThread(threadId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM keyword_cards WHERE thread_id = ?').get(threadId) as { n: number }).n;
+  }
+
   /**
    * Stores a proposal: the match the catalog read produced for the model's terms, stamped with the
    * chat's connections. Always a new card. Refused with `too_many` when the match accepted more
