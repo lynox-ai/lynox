@@ -11,7 +11,7 @@
  * never reads its slot, and leaves the chat as it was). A run's half (`attachStoredCredential`) is
  * tested in http-store-containment.test.ts. The handlers are called directly here; a `secret:`
  * reference to a store slot in a tool's input is refused before any handler runs, and that refusal
- * is tested in token-slot-reach.test.ts and shopify-host.test.ts.
+ * is tested in token-slot-reach.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -262,7 +262,7 @@ describe('every request that carries a store credential contains the chat; no ot
     expect(toStore(), out).toHaveLength(1);
     const [req] = toStore();
     expect(req!.url).toBe(URL_OK);
-    expect(carriesToken(req!), out).toBe(true);
+    expect(Object.values(req!.headers).some((v) => v.includes(TOKEN)), out).toBe(true);
     expect(req!.contained, out).toBe(true);
     expect(isContained()).toBe(true);
   });
@@ -301,6 +301,7 @@ describe('every request that carries a store credential contains the chat; no ot
   it('api_setup fetch_token for the store sends nothing and never reads the access token out, with or without a refresh grant, and leaves the chat uncontained', async () => {
     const plain = await setup({ action: 'fetch_token', id: 'shop-acme' });
     expect(plain).toMatch(/^Error: .*Nothing was sent/);
+    expect(vault.reads, plain).not.toContain(refreshTokenKey('shop-acme'));
     // With a refresh grant declared, the exchange for a store host is refused at the exchange
     // itself: only the connect callback's exchange pass may post there.
     const p = shopProfile();
