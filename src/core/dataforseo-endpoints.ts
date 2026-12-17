@@ -162,6 +162,16 @@ export const SERP_OPERATOR_FACTOR = 5;
 const LANGUAGE_CODE = /^[a-z]{2}$/;
 const MAX_LOCATION_CODE = 9_999_999;
 
+/**
+ * The countries an owner may set for keyword searches, as DataForSEO location codes (2000 plus the
+ * ISO 3166 numeric code). A closed list: the card names each of them, so nothing it cannot name is set.
+ */
+export const KEYWORD_LOCATION_CODES = [2040, 2056, 2250, 2276, 2380, 2438, 2442, 2528, 2724, 2756, 2826, 2840] as const;
+/** The languages an owner may set for keyword searches. */
+export const KEYWORD_LANGUAGE_CODES = ['de', 'en', 'es', 'fr', 'it', 'nl'] as const;
+export type KeywordLocationCode = (typeof KEYWORD_LOCATION_CODES)[number];
+export type KeywordLanguageCode = (typeof KEYWORD_LANGUAGE_CODES)[number];
+
 /** The form every check reads: compatibility forms folded (fullwidth colon and digits, some dots). */
 function normalizedTerm(term: string): string {
   return term.normalize('NFKC');

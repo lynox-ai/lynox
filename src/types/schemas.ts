@@ -4,6 +4,7 @@
  */
 import { z } from 'zod';
 import { LEGACY_TIER_ALIASES } from './models.js';
+import { KEYWORD_LANGUAGE_CODES, KEYWORD_LOCATION_CODES } from '../core/dataforseo-endpoints.js';
 
 // === Shared enums ===
 
@@ -325,6 +326,12 @@ export const LynoxUserConfigSchema = z.object({
   // deletes the key in the merge) and background runs return to `worker_profile`.
   // On a managed pool tier the config gate refuses any change to it, the clear included.
   background_model:        TierSlotSchema.nullable().optional(),
+  // The owner's country and language for keyword searches: closed lists, so a code outside them is
+  // refused here (400), never stored. Only this owner-only route writes it.
+  keyword_settings:        z.object({
+    location_code: z.number().int().refine((n) => (KEYWORD_LOCATION_CODES as readonly number[]).includes(n), 'keyword_settings.location_code is not a country keyword searches support'),
+    language_code: z.enum(KEYWORD_LANGUAGE_CODES),
+  }).strict().optional(),
 }).strict(); // reject unknown keys — prevents stale-tab ghost-writes from
               // landing GET-response-only fields (capabilities, locks,
               // managed, bugsink_dsn_configured) in ~/.lynox/config.json.

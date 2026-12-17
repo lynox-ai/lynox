@@ -78,7 +78,7 @@ import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
-import type { KeywordCard, KeywordCardRefusal } from '../core/keyword-cards.js';
+import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -287,6 +287,7 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   stale: [409, 'This keyword list has changed or was decided already. Reload it and decide again.'],
   not_accepted: [400, 'Choose at least one term, and only terms the list shows as found in your catalog.'],
   settings_missing: [409, 'Set the location and language for keyword searches first.'],
+  settings_changed: [409, 'The location or language for keyword searches changed. Reload and decide again.'],
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
@@ -8302,10 +8303,23 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Send the card\'s "version" and the "selected" terms.', 'bad_request');
         return;
       }
+      // The location and language the owner saw; the decision binds only these. Absent: none shown.
+      const shownRaw = b['shown'];
+      let shown: KeywordSettingsShown | null = null;
+      if (shownRaw !== undefined) {
+        const s = (typeof shownRaw === 'object' && shownRaw !== null ? shownRaw : {}) as Record<string, unknown>;
+        const locationCode = s['locationCode'];
+        const languageCode = s['languageCode'];
+        if (typeof locationCode !== 'number' || !Number.isInteger(locationCode) || typeof languageCode !== 'string') {
+          errorResponse(res, 400, 'Send "shown" as the location and language you saw.', 'bad_request');
+          return;
+        }
+        shown = { locationCode, languageCode };
+      }
       const card = cards.get(params['cardId']!);
       // A card of another chat answers as one that is not there.
       if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
-      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings());
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown);
       if (!out.ok) {
         const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
         errorResponse(res, status, message, out.refusal);
@@ -8313,6 +8327,13 @@ export class LynoxHTTPApi {
       }
       jsonResponse(res, 200, { card: keywordCardView(out.card) });
     }, ownerOnly('approve a keyword list')));
+
+    // The owner's location and language for keyword searches, as the keyword card shows them and a
+    // decision binds them. Owner only like the decision; a mandate reads them in the config.
+    this.addStatic('user', 'GET /api/keyword-settings', async (_req, res) => {
+      const params = engine.getKeywordCardSettings()?.params() ?? null;
+      jsonResponse(res, 200, { settings: params === null ? null : { locationCode: params.locationCode, languageCode: params.languageCode } });
+    }, ownerOnly('read the keyword search settings'));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell
     // exportThreadJson) carries only the thread record + rendered messages;
