@@ -62,7 +62,8 @@ export const STORE_HOST_UNKNOWN = '?';
  * No real host is spelled so, as with {@link STORE_HOST_UNKNOWN}. Unlike that host it never reads as
  * held, for a chat or a run, whatever other host rows the container gets later: a chat that held it
  * cannot be attached for the connection again (`other_host`), writes nothing stamped and feeds no run.
- * Written only while the connection's erasure mark is open (engine.db's trigger, v99).
+ * Written only while the connection's erasure mark is open (engine.db's trigger, v99): the erasure
+ * writes it before it releases the mark, and does not release it until the write is done.
  */
 export const STORE_HOST_ERASED = '!';
 
@@ -507,7 +508,9 @@ export class Containment {
   }
 
   /**
-   * The erasure's last step for a store connection: every container that holds it — in engine.db,
+   * The erasure's step for a store connection once its sinks are done, before the profile goes and
+   * the mark is released (`ContainmentErasure`, which calls it on every attempt that reaches it,
+   * with `force`): every container that holds it — in engine.db,
    * at any host or none, and every chat history.db's copy holds it for — keeps it at
    * {@link STORE_HOST_ERASED} alone, so the shop's address does not outlive the shop's data and the
    * connection can never be attached for those containers again. In one engine.db transaction per
