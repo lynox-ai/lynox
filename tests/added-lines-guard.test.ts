@@ -16,7 +16,12 @@ const GUARD = fileURLToPath(new URL('../scripts/added-lines-guard.mjs', import.m
 const ENTRY = fileURLToPath(new URL('../scripts/public-repo-guard.sh', import.meta.url));
 const HOOK = fileURLToPath(new URL('../.lefthook/pre-push/public-repo-guard-commits.sh', import.meta.url));
 const RANGES = fileURLToPath(new URL('../.lefthook/pre-push/pushed-ranges.sh', import.meta.url));
-const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+// Replace refs as git's default sees them: a runner that turned them off or moved them would
+// make the graft tests below pass without exercising the pins they name.
+const { GIT_NO_REPLACE_OBJECTS: _noReplace, GIT_REPLACE_REF_BASE: _replaceBase, ...INHERITED } = process.env;
+const GIT_ENV = { ...INHERITED, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+/** The parents git reports for a commit with replace refs honoured: proves a graft took effect. */
+const graftedParents = (c: string) => git('rev-list', '--parents', '-n', '1', c).split(' ').slice(1);
 
 /** An invented id, assembled so this file carries none. */
 const ID = ['DE', 'F-', 'example-invented-row'].join('');
@@ -178,6 +183,7 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     git('checkout', '-q', '-');
     // With replace refs honoured, the commit would read as a merge whose parent has the line.
     git('replace', '--graft', adding, base, hidden);
+    expect(graftedParents(adding)).toEqual([base, hidden]);
     const r = guard(base, 'HEAD');
     expect(r.out).toContain(`commit ${adding.slice(0, 9)} note.md:1: internal register id`);
     expect(r.code).toBe(1);
@@ -193,6 +199,7 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     const other = commit('o.md', 'o\n', 'other');
     git('checkout', '-q', '-');
     git('replace', '--graft', again, base, other);
+    expect(graftedParents(again)).toEqual([base, other]);
     const r = guard(base, 'HEAD');
     expect(r.out).toContain(`commit ${again.slice(0, 9)} note.md:2: internal register id`);
     expect(r.code).toBe(1);
@@ -214,6 +221,7 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     const merge = git('rev-parse', 'HEAD');
     // With replace refs honoured, the merge's parents would include hidden, which has the line.
     git('replace', '--graft', merge, `${merge}^1`, hidden);
+    expect(graftedParents(merge)).toContain(hidden);
     const r = guard(base, 'HEAD');
     expect(r.out).toContain(`commit ${merge.slice(0, 9)} typed.md:1: internal register id`);
     expect(r.code).toBe(1);
