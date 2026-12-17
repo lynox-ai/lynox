@@ -185,6 +185,41 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason('<p>Olivenöl</p>', '<p>Huile &#91;gallery&#93;</p>')).toBe('template_syntax');
   });
 
+  it('takes from the source only a tag it runs: none spelled with character references, none where nothing runs it', () => {
+    const tag = '{{ shop.secret }}';
+    const target = `<p>Huile ${tag}</p>`;
+    // Spelled with references in the stored bytes, so inert there; written raw by the target.
+    expect(reason('<p>Olivenöl &#123;&#123; shop.secret &#125;&#125;</p>', target)).toBe('template_syntax');
+    expect(reason('<p>Olivenöl &lbrace;&lbrace; shop.secret &rbrace;&rbrace;</p>', target)).toBe('template_syntax');
+    // Inside a Liquid raw or comment block, also one left open to the end.
+    expect(reason(`<p>Olivenöl {% raw %}${tag}{% endraw %}</p>`, target)).toBe('template_syntax');
+    expect(reason(`<p>Olivenöl {%- comment -%}${tag}{%- endcomment -%}</p>`, target)).toBe('template_syntax');
+    expect(reason(`<p>Olivenöl {% raw %}${tag}</p>`, target)).toBe('template_syntax');
+    // Inside an HTML comment, a template's content, or raw text.
+    expect(reason(`<p>Olivenöl <!-- ${tag} --></p>`, target)).toBe('template_syntax');
+    expect(reason(`<p>Olivenöl</p><template><p>${tag}</p></template>`, target)).toBe('template_syntax');
+    expect(reason(`<p>Olivenöl</p><script>var t = "${tag}";</script>`, target)).toBe('template_syntax');
+    expect(reason(`<p>Olivenöl</p><textarea>${tag}</textarea>`, target)).toBe('template_syntax');
+    // A closing inside an attribute ends no template: what follows stays inert.
+    expect(reason(`<p>Olivenöl</p><template><p title="</template>">${tag}</p></template>`, target)).toBe('template_syntax');
+    // A shortcode in the same places.
+    expect(reason('<p>Olivenöl <!-- [gallery] --></p>', '<p>Huile [gallery]</p>')).toBe('template_syntax');
+    expect(reason('<p>Olivenöl &#91;gallery&#93;</p>', '<p>Huile [gallery]</p>')).toBe('template_syntax');
+    // Where the source runs it, the target may keep it.
+    expect(reason(`<p>Olivenöl ${tag}</p>`, target)).toBeNull();
+    expect(reason(`<p>Olivenöl <!-- intern --> ${tag}</p>`, target)).toBeNull();
+    expect(reason(`<p>Olivenöl {% raw %}x{% endraw %}</p><p>${tag}</p>`, `<p>Huile</p><p>${tag}</p>`)).toBeNull();
+  });
+
+  it('reads a shortcode after a markup declaration in a translated attribute, where it declares nothing', () => {
+    const src = '<p>(Neu) [Bio] Olivenöl <img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
+    // The target drops the source's brackets and spends them on a shortcode in an alt.
+    expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="<![CDATA[[gallery]]"></p>')).toBe('template_syntax');
+    expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="<![gallery]"></p>')).toBe('template_syntax');
+    // Dropping them alone passes.
+    expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="Bouteille"></p>')).toBeNull();
+  });
+
   it('refuses a Liquid tag other than the one the source holds, and passes the one it holds', () => {
     expect(reason('<p>{{ product.title }}</p>', '<p>{{ shop.secret }}</p>')).toBe('template_syntax');
     expect(reason('<p>{{ product.title }} aus Kreta</p>', '<p>{{ product.title }} de Crète</p>')).toBeNull();

@@ -337,8 +337,10 @@ function isCdataBracket(value: string, i: number): boolean {
   return (i >= 2 && value.slice(i - 2, i) === '<!') || (i >= 8 && value.slice(i - 8, i) === '<![CDATA');
 }
 
-/** Every shortcode tag, as `/(?<!<!|<!\[CDATA)\[[^\]]*\]/g` reads them: from a `[` to the first `]`. */
-function shortcodeTagsOf(value: string): string[] {
+/** Every shortcode tag, as `/(?<!<!|<!\[CDATA)\[[^\]]*\]/g` reads them: from a `[` to the first `]`.
+ *  With `declarations: 'read'` a `[` after `<!` or `<![CDATA` opens one too: in bytes where no
+ *  markup declaration can stand (an attribute value) it is plain text the shop's server reads. */
+function shortcodeTagsOf(value: string, declarations: 'skip' | 'read' = 'skip'): string[] {
   const out: string[] = [];
   let from = 0;
   let close = -1;
@@ -349,7 +351,7 @@ function shortcodeTagsOf(value: string): string[] {
     if (close <= i) close = value.indexOf(']', i + 1);
     // No `]` after this `[`, so none after a later one either.
     if (close < 0) break;
-    if (isCdataBracket(value, i)) { from = i + 1; continue; }
+    if (declarations === 'skip' && isCdataBracket(value, i)) { from = i + 1; continue; }
     out.push(value.slice(i, close + 1));
     from = close + 1;
   }
@@ -1609,6 +1611,70 @@ function liveTexts(tree: HtmlFragment, kind: 'text' | 'attribute'): string[] {
   return out;
 }
 
+/** Elements whose content nothing reads as markup or runs as a template where the value is shown:
+ *  raw text, escapable raw text, and `template`'s inert content. `plaintext` runs to the end. */
+const INERT_CONTENT = /<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext|template)(?=[\t\n\f\r />])/gi;
+const INERT_CLOSE = /<\/(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|template)(?=[\t\n\f\r />])/gi;
+const LIQUID_INERT_OPEN = /\{%-?\s*(raw|comment)\s*-?%\}/g;
+const LIQUID_INERT_CLOSE = /\{%-?\s*end(raw|comment)\s*-?%\}/g;
+
+/**
+ * A value's stored bytes with every stretch where a template tag or a shortcode runs nowhere put
+ * out of reach: comments and other markup declarations, the content of raw-text elements and of a
+ * `template`, and Liquid's `raw` and `comment` blocks. Each stretch becomes one NUL, a character no
+ * serialised tree holds, so neither side of it joins the other into an opener or a tag.
+ *
+ * Each stretch reaches as far as it may: a comment to its `-->`, a declaration to its `>`, an
+ * element or a Liquid block to the LAST closing of its name (or the end), so a closing the parser
+ * does not take (one inside an attribute, a script's escaped `</script>`) cuts none short. A stretch
+ * read too far only takes tags away from the source, so it refuses more, never less. The bytes are
+ * read as stored: a tag spelled with character references spells no tag here.
+ */
+function activeTemplateBytes(value: string): string {
+  const cut: [number, number][] = [];
+  // Markup declarations, comments and processing instructions: the tokenizer makes each a comment.
+  for (let i = value.indexOf('<'); i >= 0 && i < value.length; i = value.indexOf('<', i + 1)) {
+    const next = value[i + 1];
+    if (next !== '!' && next !== '?') continue;
+    const end = value.startsWith('<!--', i) ? value.indexOf('-->', i + 4) : value.indexOf('>', i + 2);
+    const to = end < 0 ? value.length : end + (value.startsWith('<!--', i) ? 3 : 1);
+    cut.push([i, to]);
+    i = to - 1;
+  }
+  const lastClose = (close: RegExp): Map<string, number> => {
+    const at = new Map<string, number>();
+    close.lastIndex = 0;
+    for (let m = close.exec(value); m !== null; m = close.exec(value)) {
+      const gt = value.indexOf('>', m.index);
+      at.set(m[1]!.toLowerCase(), gt < 0 ? value.length : gt + 1);
+    }
+    return at;
+  };
+  const stretches = (open: RegExp, closes: Map<string, number>, toEnd: (name: string) => boolean): void => {
+    open.lastIndex = 0;
+    for (let m = open.exec(value); m !== null; m = open.exec(value)) {
+      const name = m[1]!.toLowerCase();
+      const last = closes.get(name);
+      const to = toEnd(name) || last === undefined || last <= m.index ? value.length : last;
+      cut.push([m.index, to]);
+      if (to >= value.length) break;
+      open.lastIndex = to;
+    }
+  };
+  stretches(INERT_CONTENT, lastClose(INERT_CLOSE), (name) => name === 'plaintext');
+  stretches(LIQUID_INERT_OPEN, lastClose(LIQUID_INERT_CLOSE), () => false);
+  cut.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let from = 0;
+  for (const [start, end] of cut) {
+    if (end <= from) continue;
+    if (start > from) out += value.slice(from, start);
+    out += '\u0000';
+    from = Math.max(from, end);
+  }
+  return out + value.slice(from);
+}
+
 /** How often `<` and `>` stand in a tree's translated attributes outside a `template`'s content,
  *  per attribute name and character (`alt <`). */
 function translatedAttributeAngles(tree: HtmlFragment): Map<string, number> {
@@ -1680,8 +1746,9 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
     const safety = translationSafetyRefusal(tree);
     if (safety !== null) return safety;
-    // The source with its comments in place: taken out, a comment would join what it splits.
-    const sourceSerialized = serialize(sourceRead);
+    // What the source runs, in the bytes it is stored as: a tag spelled with character references
+    // or standing where nothing runs it vouches for none the target writes raw.
+    const sourceActive = activeTemplateBytes(source);
     const sourceTree = withoutComments(sourceRead);
 
     const t = translationShapeOf(tree);
@@ -1712,15 +1779,16 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
       }
     }
 
-    // Every `[`: a shortcode's opening, also where the shortcode scan reads none (after `<!` in an
-    // attribute, where serialising leaves a `<` as it is).
-    if (occurrencesIn(serialized, '[') > occurrencesIn(sourceSerialized, '[')) return translationRefused('template_syntax', '[');
+    // Every `[`: a shortcode's opening. In the bytes written a `<!` before a `[` can only stand in
+    // an attribute value (a text escapes its `<`, and no foreign element passes), where it declares
+    // nothing: the shortcode scan reads past it there.
+    if (occurrencesIn(serialized, '[') > occurrencesIn(sourceActive, '[')) return translationRefused('template_syntax', '[');
     for (const opener of LIQUID_OPENERS) {
-      if (occurrencesIn(serialized, opener) > occurrencesIn(sourceSerialized, opener)) return translationRefused('template_syntax', opener);
+      if (occurrencesIn(serialized, opener) > occurrencesIn(sourceActive, opener)) return translationRefused('template_syntax', opener);
     }
-    const liquid = firstBeyond(liquidTagsOf(serialized), liquidTagsOf(sourceSerialized));
+    const liquid = firstBeyond(liquidTagsOf(serialized), liquidTagsOf(sourceActive));
     if (liquid !== null) return translationRefused('template_syntax', liquid);
-    const shortcode = firstBeyond(shortcodeTagsOf(serialized), shortcodeTagsOf(sourceSerialized));
+    const shortcode = firstBeyond(shortcodeTagsOf(serialized, 'read'), shortcodeTagsOf(sourceActive));
     if (shortcode !== null) return translationRefused('template_syntax', shortcode);
 
     // A mark is held when the source names the same one, word for word: a host that merely begins
