@@ -2696,6 +2696,13 @@ export class LynoxHTTPApi {
         error: 'Mail accounts are connected. Remove each one first (DELETE /api/mail/accounts/<id>), then erase.',
       };
     }
+    // A sync of the Google mailbox could still write its row; like a pending grant, it is waited for.
+    if (mail !== null && mail.googleSyncRunning) {
+      return {
+        code: 'mail_google_sync_running',
+        error: 'The Google mailbox is being updated to match the Google connection. Wait a moment, then erase.' + restart,
+      };
+    }
     if (google.some(g => g.grantPending)) {
       return {
         code: 'google_grant_pending',
@@ -2707,8 +2714,7 @@ export class LynoxHTTPApi {
     if (google.some(g => g.holdsGrant || g.tokenStored) || engine.googleTokenStored()) {
       return {
         code: 'google_connected',
-        error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.'
-          + ' If it still answers this after the revoke, an older connection is held in memory: restarting the instance clears it.',
+        error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.',
       };
     }
     if (this.profileGrantsPending > 0) {
@@ -14334,6 +14340,9 @@ export class LynoxHTTPApi {
         ? await this._probeBrokerAvailable(engine)
         : false;
 
+      // The owner removed the Google mailbox; it comes back only with a new consent. A mark that
+      // could not be read is not reported as a removal: the owner did not remove anything.
+      const mailboxRemoved = engine.getMailStateDb()?.googleMailboxMark() === 'removed';
       if (!google) {
         jsonResponse(res, 200, {
           available: false,
@@ -14342,6 +14351,7 @@ export class LynoxHTTPApi {
           managed_broker: isBrokerMode(clientSource),
           broker_available: brokerAvailable,
           mode: null,
+          mailbox_removed: mailboxRemoved,
         });
         return;
       }
@@ -14363,6 +14373,7 @@ export class LynoxHTTPApi {
         // The token belongs to another Google client than the one configured: the connection is
         // intact, and the remedy is to connect again under the current client.
         foreign_grant: google.foreignGrant,
+        mailbox_removed: mailboxRemoved,
       });
     }, READS);
 

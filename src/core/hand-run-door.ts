@@ -21,6 +21,7 @@
  *   (`handRunCovers` in worker-loop.ts).
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import type { RequestPrincipal } from './request-principal.js';
 
 declare const handRunMarkerBrand: unique symbol;
@@ -57,6 +58,7 @@ export type HandRunMinter = (triggerId: string, principal: RequestPrincipal) => 
  * so a caller that enters it gains nothing it could use to run anything.
  */
 const handRunScope = new AsyncLocalStorage<string>();
+registerRunScope(handRunScope);
 
 export function runAsHandRun<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
   return handRunScope.run(triggerId, fn);
@@ -76,6 +78,7 @@ export function isHandRunOf(triggerId: string): boolean {
  * a STAMPED plan included), whose notices still reach the owner.
  */
 const testRunScope = new AsyncLocalStorage<string>();
+registerRunScope(testRunScope);
 
 export function runAsTestRun<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
   return testRunScope.run(triggerId, fn);
@@ -100,6 +103,7 @@ export function inAnyTestRun(): boolean {
  * withholds nothing.
  */
 const startedByHandScope = new AsyncLocalStorage<string>();
+registerRunScope(startedByHandScope);
 
 export function runAsStartedByHand<T>(triggerId: string, fn: () => Promise<T>): Promise<T> {
   return startedByHandScope.run(triggerId, fn);

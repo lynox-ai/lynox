@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 
 /**
  * The run group: one opaque id shared by every metered report a single customer run causes —
@@ -40,6 +41,7 @@ function newScope(group: string | null): RunGroupScope {
 }
 
 const scope = new AsyncLocalStorage<RunGroupScope>();
+registerRunScope(scope);
 
 /** The form a group id must have. Managed hosting does not take any other form as a group. */
 export const RUN_GROUP_ID_FORMAT = /^[A-Za-z0-9_.:-]{1,128}$/;

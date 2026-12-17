@@ -2616,7 +2616,7 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    // Before the mail context below, which takes the credential as a value.
+    // Before the mail context below, whose boot migration reads the credential.
     if (googlePair) await this._googleAuthSlot(googlePair, 'any');
     else await this._brokeredGoogleAuthFromVault();
     // The Google epochs, after the credential is built and before the mail context's init, which
@@ -2629,16 +2629,16 @@ export class Engine {
     // and supports zero accounts. Tools are registered when the context has
     // a vault to bind credentials to.
     //
-    // ⚠ There is NO `reloadMail()`. This comment named one until 2026-09-06,
-    // and it is why a reviewer and an author both assumed a runtime path
-    // existed: account add/remove goes through `MailContext.addAccount`, and
-    // NOTHING re-runs the provider registration after startup — so a grant
-    // that gains a Gmail scope re-attaches its provider on the next engine
-    // start, not on the token change.
+    // There is no `reloadMail()`: IMAP accounts are added and removed through
+    // `MailContext.addAccount` / `removeAccount`, and the Google mailbox
+    // follows the credential at runtime — the token-change hook and
+    // `reloadGoogle()` call `MailContext.detachGoogle()` / `syncGoogle()`.
     //
-    // googleAuth is passed through so OAuth-Gmail accounts coexist with IMAP
-    // in the same registry. MailContext.init() runs a boot migration that
-    // creates a Gmail row when the user has an existing OAuth connection.
+    // The credential is passed as a resolver, never as a value, so OAuth-Gmail
+    // accounts coexist with IMAP in the same registry and always use the
+    // credential the engine holds now (it can be created after mail, on a
+    // brokered claim). MailContext.init() runs a boot migration that creates a
+    // Gmail row when the user has an existing OAuth connection.
     let mailStateDb: import('../integrations/mail/state.js').MailStateDb | null = null;
     try {
       const { MailContext } = await import('../integrations/mail/context.js');
@@ -2648,17 +2648,30 @@ export class Engine {
       // share the connection even when no vault is configured (e.g. CI,
       // test fixtures, browse-only mode).
       mailStateDb = new MailStateDb();
+      // The owner's removal of the Google mailbox ends with the token it was made under.
+      if (!this.googleTokenStored()) mailStateDb.setGoogleMailboxRemoved(false);
       // Retain on the engine so `_propagateProviderSwitch` can re-bootstrap
       // the inbox classifier without re-opening the SQLite file (and racing
       // the live MailContext that still holds the original connection).
       this._mailStateDb = mailStateDb;
       if (this.secretVault) {
-        const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, this._googleAuth);
-        await mailCtx.init();
+        const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, () => this._googleAuth, {
+          googleTokenHeld: () => this.googleTokenStored() || (this._googleAuth?.holdsGrant ?? false),
+        });
+        // Set before init: a token change while init looks up the Google profile then reaches the
+        // context (it detaches, and queues a sync that runs after init on the same chain), instead
+        // of finding no context and leaving init to attach the old account's mailbox.
+        this._mailContext = mailCtx;
+        try {
+          await mailCtx.init();
+        } catch (err: unknown) {
+          this._mailContext = null;
+          await mailCtx.close().catch(() => { /* nothing attached is left to close */ });
+          throw err;
+        }
         for (const tool of mailCtx.tools()) {
           this.registry.register(tool);
         }
-        this._mailContext = mailCtx;
         // v14 Send Later — start the scheduled-send poller so queued
         // mails fire at their scheduled time. Wired here (after MailContext
         // init so the registry is populated) and stopped on engine shutdown
@@ -3618,6 +3631,8 @@ export class Engine {
   private _onGoogleTokenChange(
     event: import('../integrations/google/google-auth.js').GoogleTokenChange,
   ): void {
+    // Mail first: it does not depend on the connection store.
+    this._mailFollowsGoogleToken(event);
     const store = this._connectionStore;
     if (!store) return;
     if (event.reason === 'disconnect' || event.tokenData === null) {
@@ -3678,6 +3693,37 @@ export class Engine {
       vaultKeys: [GOOGLE_OAUTH_TOKENS_KEY],
       status: 'active',
     });
+  }
+
+  /**
+   * The Google mailbox follows the credential. A grant or a disconnect first detaches the old
+   * account's mailbox, synchronously, so nothing sends or reads through it any more, then queues a
+   * sync that attaches the mailbox of the account connected now. Both end the owner's removal of
+   * the mailbox: a new consent brings it back. A refresh queues a sync only when the mailbox is out
+   * of step (a scope gained or lost), so an ordinary refresh costs nothing.
+   */
+  private _mailFollowsGoogleToken(event: import('../integrations/google/google-auth.js').GoogleTokenChange): void {
+    const mail = this._mailContext;
+    try {
+      if (event.reason === 'grant' || event.reason === 'disconnect' || event.tokenData === null) {
+        this._mailStateDb?.setGoogleMailboxRemoved(false);
+        if (mail === null) return;
+        mail.detachGoogle();
+        void mail.syncGoogle().catch(() => { /* the next event retries */ });
+        return;
+      }
+      if (mail !== null && mail.googleOutOfStep()) void mail.syncGoogle().catch(() => { /* the next event retries */ });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:mail] The Google mailbox could not follow a token change: ${processErrorText(err)}\n`);
+    }
+  }
+
+  /** After a reload reconfigured or created the credential: the mailbox follows it. */
+  private _mailFollowsGoogleReload(): void {
+    const mail = this._mailContext;
+    if (mail === null) return;
+    mail.detachGoogle();
+    void mail.syncGoogle().catch(() => { /* the next event retries */ });
   }
 
   /**
@@ -3853,10 +3899,11 @@ export class Engine {
   /**
    * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * It touches neither the tool registry nor the instance: the credential that exists takes the new
    * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
    * route mid-request all see it. Only when none exists yet is one created, through the one
-   * creation slot.
+   * creation slot. Either way the Google mailbox is detached and a sync queued, so mail follows
+   * the reloaded credential without a restart.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
@@ -3869,6 +3916,7 @@ export class Engine {
     this._googleAuthHeld = false;
     if (existing) {
       existing.reconfigure(this._googleAuthConfig(pair));
+      this._mailFollowsGoogleReload();
       return existing.isAuthenticated();
     }
     // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
@@ -3877,6 +3925,7 @@ export class Engine {
     if (created === null) return false;
     // A creation that another caller started may have been built under another configuration.
     created.reconfigure(this._googleAuthConfig(pair));
+    this._mailFollowsGoogleReload();
     return created.isAuthenticated();
   }
 

@@ -206,7 +206,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       inbox_item_bodies: { about: 'the text of those mails' },
       inbox_thread_messages: { about: 'the mails of each mail thread' },
       inbox_rules: { about: 'your rules for sorting mail' },
-      inbox_settings: { about: 'your inbox settings' },
+      inbox_settings: { about: 'your inbox settings, and whether you removed the Google mailbox' },
       mail_followups: { about: 'mails you wanted a reminder about' },
       mail_scheduled: { about: 'mails scheduled to be sent later' },
       mail_sent_log: { about: 'mails that were sent' },
