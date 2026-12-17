@@ -147,16 +147,22 @@ describe('markup beyond the source', () => {
     expect(reason('<p><a href="https://example.com/x" title="Mehr">Mehr</a></p>', '<p><a href="https://example.com/x" title="Voir www.evil.example">Plus</a></p>')).toBe('attribute_text_mark');
   });
 
-  it('refuses an angle bracket in a translated attribute beyond what the source\'s attributes of that name hold', () => {
+  it('refuses a tag opener in a translated attribute beyond what the source\'s attributes of that name hold', () => {
     const src = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="Mehr">Mehr</a></p>';
     expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=y()>"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
-    expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a > b">Plus</a></p>')).toBe('attribute_text_mark');
-    // The source's brackets in a title vouch for none in an alt.
-    const titled = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="1 < 2">Mehr</a></p>';
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="1 < 2"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
-    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="1 < 2">Plus</a></p>')).toBeNull();
+    for (const opener of ['<b', '</b', '<!x', '<?x']) {
+      expect(reason(src, `<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a ${opener} c">Plus</a></p>`)).toBe('attribute_text_mark');
+    }
+    // A `<` before a space or a digit opens no tag, in the source as in the target.
+    expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="a > b, 1 <2">Plus</a></p>')).toBeNull();
+    const young = '<p><img src="https://cdn.shopify.com/x.png" alt="für Kinder < 3 Jahre"></p>';
+    expect(reason(young, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1) "></p>')).toBe('attribute_text_mark');
+    // The source's openers in a title vouch for none in an alt.
+    const titled = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"><a href="https://example.com/x" title="Tipp: <b>neu</b>">Mehr</a></p>';
+    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="<b>neu</b>"><a href="https://example.com/x" title="Plus">Plus</a></p>')).toBe('attribute_text_mark');
+    expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b>nouveau</b>">Plus</a></p>')).toBeNull();
     // A bracket in the text is no attribute's: the text is escaped when serialised.
-    expect(reason('<p>a &lt; b</p>', '<p>a &lt; b</p>')).toBeNull();
+    expect(reason('<p>a &lt;b&gt; c</p>', '<p>a &lt;b&gt; c</p>')).toBeNull();
   });
 
   it('refuses a host named without a scheme, and one that merely begins a host the source names', () => {
@@ -190,6 +196,30 @@ describe('markup beyond the source', () => {
         expect(reason(alt(text), alt(text))).toBeNull();
       });
     }
+  });
+
+  it('refuses a foreign host joined after one the source names, for every character that may join them', () => {
+    const src = '<p><img src="https://cdn.shopify.com/x.png" alt="Flasche shop.example.com"></p>';
+    const alt = (text: string): string => `<p><img src="https://cdn.shopify.com/x.png" alt="${text}"></p>`;
+    const joins = [0x2192, 0x21D2, 0x2013, 0x2014, 0x2019, 0x2018, 0x2022].map((cp) => String.fromCodePoint(cp))
+      .concat(["'", '\\', '|', ',', '(', ')', '?', '&', '=', ';', '+', '*', '~', '!', '_', '%', '$']);
+    for (const join of joins) {
+      expect(reason(src, alt(`Bouteille shop.example.com${join}evil.example`)), `join ${join}`).toBe('attribute_text_mark');
+    }
+    expect(reason(src, alt('Bouteille shop.example.com'))).toBeNull();
+  });
+
+  it('reads two sentences of Chinese or Japanese as text, a host of their dots with an ASCII or punycode top label as a host', () => {
+    const src = '<p><img src="https://cdn.shopify.com/x.png" alt="Olivenöl-Flasche. Aus Kreta"></p>';
+    const alt = (text: string): string => `<p><img src="https://cdn.shopify.com/x.png" alt="${text}"></p>`;
+    const dot = String.fromCodePoint(0x3002);
+    for (const text of [`オリーブオイルのボトル${dot}クレタ島産`, `橄榄油瓶${dot}产自克里特岛`, `产地${String.fromCodePoint(0xFF1A)}克里特岛${dot}特级初榨`]) {
+      expect(reason(src, alt(text)), text).toBeNull();
+    }
+    expect(reason(src, alt(`购买 evil${dot}xn--p1ai`))).toBe('attribute_text_mark');
+    expect(reason(src, alt(`购买 evil${dot}example`))).toBe('attribute_text_mark');
+    // A host of ASCII dots keeps its labels in any script, marks included.
+    expect(reason(src, alt(`खरीदें ${String.fromCodePoint(0x915, 0x902, 0x92A, 0x928, 0x940)}.${String.fromCodePoint(0x92D, 0x93E, 0x930, 0x924)}`))).toBe('attribute_text_mark');
   });
 
   it('passes an abbreviation, a quantity and a mark the source names, wrapped in other punctuation', () => {
@@ -239,10 +269,40 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason(`<p>Olivenöl {% raw %}x{% endraw %}</p><p>${tag}</p>`, `<p>Huile</p><p>${tag}</p>`)).toBeNull();
   });
 
+  it('drops a source tag whose opener stands where nothing runs, with everything the tag holds', () => {
+    // Liquid reads `{% # … %}` as one comment; its opener is in an HTML comment, so cutting the
+    // comment out first would leave `{{ evil }}` standing as a tag of the source.
+    expect(reason('<p><!-- {% # -->{{ evil }} %}</p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
+    expect(reason('<p><img alt="<!--">{% # x -->{{ evil }} %}</p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
+    // A shortcode opened in raw text runs to the first `]`, the one of the tag after it.
+    expect(reason('<p><script>[x </script>[evil]</p>', '<p>[evil]</p>')).toBe('template_syntax');
+    // An opener inside such a tag counts for nothing either.
+    expect(reason('<p><!-- {% # -->{{ shop %}</p>', '<p>Huile {{ shop</p>')).toBe('template_syntax');
+    // What an end tag carries is dropped by the browser.
+    expect(reason('<p>a</p [evil]>', '<p>[evil]</p>')).toBe('template_syntax');
+  });
+
+  it('ends a Liquid raw or comment block at its own closing, and keeps the block\'s own tags', () => {
+    const tag = '{{ product.title }}';
+    expect(reason(`<p>Olivenöl {% comment %}intern{% endcomment %} ${tag}</p>`, `<p>Huile ${tag}</p>`)).toBeNull();
+    expect(reason(`Olivenöl {%- raw -%}x{%- endraw -%} ${tag}`, `Huile ${tag}`)).toBeNull();
+    expect(reason('<p>Olivenöl {% comment %}intern{% endcomment %}</p>', '<p>Huile {% comment %}interne{% endcomment %}</p>')).toBeNull();
+  });
+
+  it('reads the inert stretches of a source in time that grows with its length', () => {
+    const fill = (unit: string, prefix: string): string => prefix + unit.repeat(Math.floor((MARKUP_MAX_BYTES - prefix.length - 64) / unit.length));
+    for (const source of [fill('</script ', '<p>a</p><textarea>'), fill('{%endraw%}', '<p>a</p><p>{% raw %}'), fill('</p ', '<p>a</p>')]) {
+      const started = performance.now();
+      checkTranslatedMarkup(source, '<p>b</p>');
+      expect(performance.now() - started, source.slice(0, 30)).toBeLessThan(5_000);
+    }
+  }, 120_000);
+
   it('reads a shortcode after a markup declaration in a translated attribute, where it declares nothing', () => {
-    const src = '<p>(Neu) [Bio] Olivenöl <img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
-    // The target drops the source's brackets and spends them on a shortcode in an alt.
-    expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="<![CDATA[[gallery]]"></p>')).toBe('template_syntax');
+    const src = '<p>(Neu) [Bio] [Öl] Olivenöl <img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
+    // The target drops the source's two brackets and spends them on a shortcode in an alt, where a
+    // scan that skips declarations reads none.
+    expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="<![CDATA[gallery]"></p>')).toBe('template_syntax');
     expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="<![gallery]"></p>')).toBe('template_syntax');
     // Dropping them alone passes.
     expect(reason(src, '<p>(Nouveau) Bio huile <img src="https://cdn.shopify.com/x.png" alt="Bouteille"></p>')).toBeNull();
