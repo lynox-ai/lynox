@@ -266,6 +266,19 @@ describe('Run now', () => {
     expect(await p.loop.runTriggerNow('p')).toEqual({ ok: true });
     await vi.waitFor(() => expect(p.agentRuns()).toBe(1));
   });
+
+  it('reads the record at every start: a plan that ran before it was recorded answers not_found afterwards and starts no second run', async () => {
+    const p = boot();
+    plan(p);
+    expect(await p.loop.runTriggerNow('p')).toEqual({ ok: true });
+    await vi.waitFor(() => expect(p.agentRuns()).toBe(1));
+    await vi.waitFor(() => expect(row(p)!.lease_holder).toBeNull());
+    recordErased(p, 'p');
+    expect(await p.loop.runTriggerNow('p')).toEqual({ ok: false, reason: 'not_found' });
+    await settle();
+    expect(p.sessionsBuilt()).toBe(1);
+    expect(p.agentRuns()).toBe(1);
+  });
 });
 
 describe('an event', () => {
