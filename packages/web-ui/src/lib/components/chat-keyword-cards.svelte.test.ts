@@ -828,6 +828,7 @@ describe('the country and language of a search term list', () => {
 			await render();
 			expect(href('[data-keyword-card-settings-change]')).toBe(PAGE);
 			expect(text('[data-keyword-card-settings-change]')).toBe(W.change);
+			expect(q('[data-keyword-card-settings-change]')!.parentElement!.textContent).toMatch(new RegExp(`\\S ${W.change}$`));
 			expect(q('[data-keyword-card-settings-link]')).toBeNull();
 		});
 
@@ -838,6 +839,7 @@ describe('the country and language of a search term list', () => {
 			await render();
 			expect(href('[data-keyword-card-settings-link]')).toBe(PAGE);
 			expect(text('[data-keyword-card-settings-link]')).toBe(W.set);
+			expect(q('[data-keyword-card-settings-link]')!.parentElement!.textContent).toContain(`. ${W.set}`);
 			await tickTerm('lampe rot');
 			q('[data-keyword-card-approve]')!.click();
 			await settle();
@@ -846,6 +848,8 @@ describe('the country and language of a search term list', () => {
 			expect(links).toHaveLength(1);
 			expect(links[0]!.closest('[role="alert"]')).not.toBeNull();
 			expect(links[0]!.getAttribute('href')).toBe(PAGE);
+			// The link stands apart from the sentence before it, in the note as in the refusal.
+			expect(links[0]!.closest('[role="alert"]')!.textContent).toContain(`. ${W.set}`);
 		});
 
 		it(`words a refusal for changed settings and reads them again, in ${lang}`, async () => {

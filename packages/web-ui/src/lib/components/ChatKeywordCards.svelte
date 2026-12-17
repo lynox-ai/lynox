@@ -321,7 +321,7 @@
 							<span class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-count>{chosen.length === 0 ? t('keyword_card.count_none') : tf('keyword_card.count', { n: String(chosen.length) })}</span>
 						</div>
 						{#if refusal[card.id] !== undefined}
-							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-refusal>{t(refusal[card.id]!)}</span>{#if refusal[card.id] === 'keyword_card.refusal.settings_missing'} <a href={SETTINGS_PAGE} class="underline text-accent hover:opacity-80" data-keyword-card-settings-link>{t('keyword_card.settings_link')}</a>{/if}</p>
+							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-refusal>{t(refusal[card.id]!)}</span> {#if refusal[card.id] === 'keyword_card.refusal.settings_missing'}<a href={SETTINGS_PAGE} class="underline text-accent hover:opacity-80" data-keyword-card-settings-link>{t('keyword_card.settings_link')}</a>{/if}</p>
 						{/if}
 					{:else if isViewerUnavailable()}
 						<!-- Whose session this is could not be read: the boxes stay off, and this says why. -->
