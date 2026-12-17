@@ -4926,15 +4926,23 @@ export class WorkerLoop {
    * nothing: every push names the plan by its title, and the title is what the erasure deletes.
    * Recorded as a stop, so a one-shot does not come due again and a schedule waits for its next
    * time, not the next tick; the erasure deletes the row soon after. A record that could not be
-   * read is a failure instead, since the read can succeed on a retry. Lynox's own sentence either
-   * way; a webhook run's event takes it as its failed reason, and the drain does not tell it
-   * (`UNTOLD_ERASED`). Started by someone other than the owner, recorded in the hand-run scope, as
-   * `#refuseBeforeDispatch` does, so the schedule stays as it was.
+   * read is a failure instead: a schedule runs again at its next time and a one-shot with retries
+   * left at its retry, while a one-shot without retries and a webhook run's event end there. Not
+   * telling the owner of those is the price of not naming a plan that may be one the erasure
+   * deletes. Lynox's own sentence either way; a webhook run's event takes it as its failed reason,
+   * and the drain does not tell it (`UNTOLD_ERASED`). Started by someone other than the owner,
+   * recorded in the hand-run scope, as `#refuseBeforeDispatch` does, so the schedule stays as it
+   * was. A record that throws stays here too: out of here it would reach the frame's catch, whose
+   * push names the plan.
    */
   async #refuseErased(task: TriggerRecord, entry: ActiveTask, erased: true | 'unreadable'): Promise<void> {
     const record = (): void => {
-      if (erased === true) this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLAN_RESULT, 'stopped');
-      else this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLANS_UNREADABLE_RESULT, 'failed');
+      try {
+        if (erased === true) this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLAN_RESULT, 'stopped');
+        else this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLANS_UNREADABLE_RESULT, 'failed');
+      } catch (err: unknown) {
+        process.stderr.write(`[lynox:worker] could not record the refused start of plan ${task.id}: ${processErrorText(err)}\n`);
+      }
     };
     if (!startedByOther(entry)) {
       record();

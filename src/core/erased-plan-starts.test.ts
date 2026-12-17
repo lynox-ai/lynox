@@ -217,6 +217,19 @@ describe('a due time', () => {
     expect(p.sent).toEqual([]);
     expect(pushedPlanWords(p)).toBe(false);
   });
+
+  it('pushes nothing with the plan words when recording the refusal throws, and builds no session', async () => {
+    const p = boot();
+    plan(p);
+    recordErased(p, 'p');
+    // The first write fails; a second one, from any catch that tried again, would go through.
+    vi.spyOn(p.manager, 'recordTaskRun').mockImplementationOnce(() => { throw new Error('SQLITE_BUSY: database is locked'); });
+    await tick(p);
+    expect(p.sessionsBuilt()).toBe(0);
+    expect(p.agentRuns()).toBe(0);
+    expect(pushedPlanWords(p)).toBe(false);
+    expect(p.sent).toEqual([]);
+  });
 });
 
 describe('Run now', () => {
@@ -267,7 +280,7 @@ describe('an event', () => {
     await vi.waitFor(() => expect(row(p, t)!.lease_holder).toBeNull(), { timeout: 5_000 });
   };
 
-  it('does not call the workflow runner for a recorded plan; the event fails with the fixed sentence, and no later tick pushes it', async () => {
+  it('does not call the workflow runner for a recorded plan; the event and a later one fail with the fixed sentence, and no later tick pushes either', async () => {
     const p = boot();
     const t = webhookPlan(p);
     const id = deliver(p, t);
@@ -281,8 +294,15 @@ describe('an event', () => {
     await tick(p);
     await tick(p);
     expect(p.sent).toEqual([]);
-    // A webhook trigger keeps accepting events until the erasure deletes it.
+    // A webhook trigger keeps accepting events until the erasure deletes it, and refuses each.
     expect(row(p, t)!.last_run_result).toBe(ERASED_PLAN_RESULT);
+    const next = deliver(p, t);
+    await p.loop.tick();
+    await settled(p, t, next, 'failed');
+    expect(eventOf(p, t, next).reason).toBe(ERASED_PLAN_RESULT);
+    expect(runner.run).not.toHaveBeenCalled();
+    await tick(p);
+    expect(p.sent).toEqual([]);
   });
 
   it('control: the same event of a plan without the record calls the workflow runner and ends done', async () => {
