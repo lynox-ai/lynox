@@ -1322,9 +1322,6 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   // that chat's words, and its results would carry them back. Before anything runs, is echoed or
   // marks it executed; a retry too. Fail-closed.
   if (workflowHiddenFrom(deps, planned)) return `Error: ${WORKFLOW_NOT_SHARED_REFUSAL}`;
-  // Its steps and results come back to the run, so within the run of a plan its chats go with what
-  // the run writes after this (`noteWorkflowWordsRead`).
-  try { noteWorkflowWordsRead(deps.parentAgent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
   // Whom the run is for (1100): the workflow decides, as the library's Run does, and the caller
   // only where it is narrower (`callerWorkflowRunAs`). The owner's chat or worker session running a
@@ -1406,6 +1403,13 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   if (deps.autonomy === 'autonomous' && stamp === 'unconfirmed') {
     return `Error: Workflow "${planned.id}" needs first-run confirmation before it can run unattended. Schedule it (the consent step confirms it) or run it from an interactive chat.`;
   }
+  // Its steps and results come back to the run, so within the run of a plan its chats go with what
+  // the run writes after this (`noteWorkflowWordsRead`). Noted after the refusals above (whom it
+  // runs for, interactive, stamp, consent). They quote its id and say a state of it (whether it asks
+  // and how, whether it waits for a stamp or a confirmation), never its words (name, goal, steps,
+  // parameters, results): a refused call leaves what the run writes after it as readable as before.
+  // Before anything of it runs or comes back.
+  try { noteWorkflowWordsRead(deps.parentAgent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
   const resultLimit = deps.config.pipeline_step_result_limit ?? DEFAULT_RESULT_BYTES;
 
