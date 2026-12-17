@@ -9427,7 +9427,7 @@ describe('LynoxHTTPApi', () => {
             'api_base_url', 'balanced_model', 'bugsink_enabled', 'bulk_runs_enabled', 'changeset_review',
             'context_cost_log', 'custom_endpoints', 'debug_wire_capture', 'default_tier', 'disabled_tools',
             'display_name', 'effort_level', 'escalation_mail', 'experience', 'greeting',
-            'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
+            'keyword_settings', 'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
             'max_monthly_cost_usd', 'max_session_cost_usd', 'memory_auto_scope', 'memory_extraction',
             'openai_model_id', 'provider', 'routing_mode', 'thinking_mode', 'tier_preset', 'tier_set', 'tts_voice',
           ]);

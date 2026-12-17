@@ -257,6 +257,20 @@ describe('the keyword card routes (real engine)', () => {
       expect(await read(ownerCookie)).toEqual(before);
     });
 
+    it('are set by the owner of a managed instance too, and refused there outside the lists', async () => {
+      process.env['LYNOX_BILLING_TIER'] = 'managed';
+      try {
+        const ok = await put({ keyword_settings: { location_code: 2250, language_code: 'fr' } });
+        expect(ok.status, await ok.text()).toBe(200);
+        expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: { locationCode: 2250, languageCode: 'fr' } } });
+        const off = await put({ keyword_settings: { location_code: 2208, language_code: 'fr' } });
+        expect(off.status).toBe(400);
+        expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: { locationCode: 2250, languageCode: 'fr' } } });
+      } finally {
+        delete process.env['LYNOX_BILLING_TIER'];
+      }
+    });
+
     it('are not written by a mandate', async () => {
       const before = await read(ownerCookie);
       const res = await ask('PUT', '/api/config', mandateCookie, { keyword_settings: { location_code: 2756, language_code: 'de' } });

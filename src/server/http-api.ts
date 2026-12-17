@@ -1278,6 +1278,10 @@ export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'max_session_cost_usd',
   'max_daily_cost_usd',
   'max_monthly_cost_usd',
+  // The owner's country and language for keyword searches. Closed lists in the schema (a code
+  // outside them is a 400 before this gate), and a decision binds them, so they only choose which
+  // of the supported markets the owner's own approved terms are looked up in.
+  'keyword_settings',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
   // worker routing covers a tenant's own choice. Self-host and BYOK are not behind this
