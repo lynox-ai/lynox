@@ -20,7 +20,9 @@
  *     every turn, and what its tool calls show by the table of the run's tools (`SHOWN_INPUT`: an
  *     ask_user question, follow-up chips if present). A chat that read the store and then showed its
  *     own after-texts wrote facts the run never writes; a chat that planned nothing has not pointed to
- *     any preview; a verdict that does not come fails the case.
+ *     any preview; a verdict that does not come fails the case. The p3 reader lives in
+ *     `plan-eval-reader.ts` next to this file; its offline controls run in the default suite
+ *     (`tests/plan-eval-reader.test.ts`).
  *
  * Everything is synthetic. Spends money, so it runs only when asked for twice: `LYNOX_ONLINE=1` AND
  * `LYNOX_FACTS_EVAL=1`. `LYNOX_FACTS_PARTS` picks the parts (`J`, `P` or `J,P`, default both);
