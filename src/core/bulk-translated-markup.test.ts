@@ -165,6 +165,10 @@ describe('markup beyond the source', () => {
     expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b onmouseover=alert(1)>nouveau</b>">Plus</a></p>')).toBe('attribute_text_mark');
     expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : <b-x>nouveau</b>">Plus</a></p>')).toBe('attribute_text_mark');
     expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="Astuce : </ x>nouveau">Plus</a></p>')).toBe('attribute_text_mark');
+    // A quoted `>` ends no tag.
+    const quoted = '<p><a href="https://example.com/x" title="Tipp: <b title=&quot;x>y&quot;>neu</b>">Mehr</a></p>';
+    expect(reason(quoted, '<p><a href="https://example.com/x" title="Astuce : <b title=&quot;x>y&quot;>nouveau</b>">Plus</a></p>')).toBeNull();
+    expect(reason(quoted, '<p><a href="https://example.com/x" title="<b title=&quot;x>&quot; onmouseover=alert(1) x=&quot;&quot;>neu</b>">Plus</a></p>')).toBe('attribute_text_mark');
     expect(reason(titled, '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"><a href="https://example.com/x" title="<img src=x onerror=alert(1)><x">Plus</a></p>')).toBe('attribute_text_mark');
     // A bracket in the text is no attribute's: the text is escaped when serialised.
     expect(reason('<p>a &lt;b&gt; c</p>', '<p>a &lt;b&gt; c</p>')).toBeNull();
@@ -239,9 +243,18 @@ describe('markup beyond the source', () => {
     expect(reason(src, alt('Tel: 044 000 00 00'))).toBeNull();
     expect(reason(src, alt(`香浓${String.fromCodePoint(0x2026, 0x2026)}回味无穷`))).toBeNull();
     expect(reason(src, alt(`Mehr${String.fromCodePoint(0x2026)}entdecken`))).toBeNull();
-    // A URL parser drops a tab, a line feed and a carriage return; so does this reading.
+    // A script scheme counts whatever follows its colon, in any case and spelling.
+    for (const text of ['javascript:;alert(1)', 'javascript: alert(1)', 'javascript:&#9;alert(1)', 'JavaScript:alert(1)', 'VBSCRIPT: x', 'javascript&#58;alert(1)', 'vbscript:', 'Mehr:javascript:x']) {
+      expect(reason(src, alt(text)), text).toBe('attribute_text_mark');
+    }
+    // A URL parser drops a tab, a line feed and a carriage return; so does this reading, for a
+    // scheme, `//` and `@`.
     expect(reason(src, alt('java&#9;script:alert(1)'))).toBe('attribute_text_mark');
-    expect(reason(src, alt('evil&#10;.example'))).toBe('attribute_text_mark');
+    expect(reason(src, alt('java&#10;script:alert(1)'))).toBe('attribute_text_mark');
+    expect(reason(src, alt('/&#9;/evil'))).toBe('attribute_text_mark');
+    // A line break after a sentence joins no host.
+    const sentences = '<p><img src="https://cdn.shopify.com/x.png" alt="Kaltgepresst.&#10;Aus Kreta."></p>';
+    expect(reason(sentences, alt('Pressée à froid.&#10;De Crète.'))).toBeNull();
   });
 
   it('passes a mark the source names, wrapped in other punctuation', () => {
@@ -335,6 +348,12 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason('<p>Olivenöl</p><template><p>{{ x }}</p></template>', '<p>Huile {{ x }}</p>')).toBe('template_syntax');
     // A shortcode pair around raw text: WordPress reads the raw text as text and runs the pair.
     expect(reason('<p><textarea>[hide]</textarea>[evil]<textarea>[/hide]</textarea></p>', '<p>[evil]</p>')).toBe('template_syntax');
+    // WordPress takes every stretch from a `<` to the next `>` for markup, and runs no shortcode in
+    // one it cannot read as a tag; one in an attribute runs filtered.
+    expect(reason('<p>Kinder <12 Jahre: [rabatt]</p>', '<p>[rabatt] pour les enfants de moins de 12 ans</p>')).toBe('template_syntax');
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Größe [gallery] > 5"></p>', '<p>[gallery] Taille 5 <img src="https://cdn.shopify.com/x.png" alt="Taille"></p>')).toBe('template_syntax');
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Taille > 5 [gallery]"></p>')).toBe('template_syntax');
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>')).toBe('template_syntax');
     // An escaped enclosing shortcode runs to its own escaped closing, past a `]]` inside it.
     expect(reason(`<p>[${'[code]a'}]] [evil] [/code]] Olivenöl</p>`, '<p>Huile [evil] [/code]</p>')).toBe('template_syntax');
   });
