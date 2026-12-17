@@ -9,7 +9,7 @@
 	import { saveFailedText, throwIfRefused } from '../api/save-refusal.js';
 	import { getLocale, t } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
-	import { isOwnerSession, viewerNote } from '../stores/settings-viewer.svelte.js';
+	import { isMandateSession, isOwnerSession, viewerNote } from '../stores/settings-viewer.svelte.js';
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
 	import ReadOnlyRows from './settings-readonly/ReadOnlyRows.svelte';
 	import { KEYWORD_LANGUAGE_CODES, KEYWORD_LOCATION_CODES, keywordChoices, keywordLanguageName, keywordLocationName } from './keyword-cards.js';
@@ -79,8 +79,9 @@
 		<p class="text-sm text-text-muted" role="alert" data-testid="search-terms-load-failed">{t('search_terms.load_failed')}</p>
 	{:else if !loaded}
 		<p class="text-sm text-text-muted">{t('search_terms.loading')}</p>
-	{:else if !isOwnerSession()}
-		<!-- PUT /api/config is the owner's: a mandate, or any other session, reads the values. -->
+	{:else if isMandateSession() || !isOwnerSession()}
+		<!-- PUT /api/config is the owner's: a mandate, or any other session, reads the values. A mandate
+			is never the owner, so the first test only names the mandate; the second decides. -->
 		<OwnerOnlyNotice />
 		<ReadOnlyRows rows={mandateRows} />
 	{:else}
