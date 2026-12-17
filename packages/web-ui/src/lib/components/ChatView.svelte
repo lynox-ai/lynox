@@ -127,6 +127,7 @@
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
 	import ChatBulkRuns from './ChatBulkRuns.svelte';
+	import ChatKeywordCards from './ChatKeywordCards.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
@@ -4194,6 +4195,8 @@
 		{#if threadContained && currentSessionId}
 			<!-- The bulk runs planned from this chat, in a new chat opened from it: above the composer. -->
 			<ChatBulkRuns threadId={currentSessionId} />
+			<!-- The search term lists of this chat, for the owner to approve term by term. -->
+			<ChatKeywordCards threadId={currentSessionId} />
 		{/if}
 		{#if threadContained}
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at
