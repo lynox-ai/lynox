@@ -54,17 +54,21 @@ const JUDGED: readonly { call: string; why: string }[] = [
  *  own sentence, the rest are flags and an id. `resultNamed` and `refusedForGrants` are not here. */
 const READ_OPTIONS: ReadonlySet<string> = new Set(['haltReason', 'noRetry', 'toldOnLastAttempt', 'runId']);
 
-/** The properties of an options literal's body, split at its top-level commas. */
-function properties(body: string): string[] {
+/** The properties of an options literal's body, split at its top-level commas; null when the body
+ *  holds a string, a template, a comment or a regex (a bracket there would hide a comma) or its
+ *  brackets do not close. */
+function properties(body: string): string[] | null {
+  if (/['"`/]/.test(body)) return null;
   const out: string[] = [];
   let depth = 0;
   let start = 0;
   for (let i = 0; i < body.length; i++) {
     const ch = body[i];
     if (ch === '(' || ch === '[') depth++;
-    else if (ch === ')' || ch === ']') depth--;
+    else if (ch === ')' || ch === ']') { if (--depth < 0) return null; }
     else if (ch === ',' && depth === 0) { out.push(body.slice(start, i)); start = i + 1; }
   }
+  if (depth !== 0) return null;
   out.push(body.slice(start));
   return out.map((p) => p.trim()).filter((p) => p !== '');
 }
@@ -77,13 +81,15 @@ function isOpen(call: string): boolean {
   const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
   // Options can give a hidden reader its own body or the grants their own lines, text the census
   // does not read here. Read only from a literal whose every key is written as a plain name from
-  // READ_OPTIONS: options passed any other way (a variable, a call, a spread, a computed, quoted or
-  // escaped key, any other key) count as open until the call is judged and listed.
+  // READ_OPTIONS, and with no string, template, comment or regex in it: options passed any other way
+  // (a variable, a call, a spread, a computed, quoted or escaped key, any other key) count as open
+  // until the call is judged and listed.
   const opts = args.slice(4).join(', ').trim();
   if (opts !== '') {
     const body = /^\{([^{}]*)\}$/.exec(opts)?.[1];
-    if (body === undefined) return true;
-    for (const prop of properties(body)) {
+    const props = body === undefined ? null : properties(body);
+    if (props === null) return true;
+    for (const prop of props) {
       const key = /^([A-Za-z_$][\w$]*)\s*(?::|$)/.exec(prop)?.[1];
       if (key === undefined || !READ_OPTIONS.has(key)) return true;
     }
@@ -117,6 +123,13 @@ describe('what a run\'s end tells a person with access who may not read its chat
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason, r\\u0065fusedForGrants: () => task.title })')).toBe(true);
     expect(isOpen("this.recordAndNotify(task, say.previewEnded, false, undefined, { 'resultNamed': () => task.title })")).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { told: task.title })')).toBe(true);
+    // A string, template, comment or regex in the literal, or brackets that do not close, could hide
+    // a comma and with it a key: open, whatever the keys.
+    expect(isOpen("this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: '(', refusedForGrants: () => ')' })")).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: `(`, refusedForGrants: () => `)` })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { runId: x /* ( */, resultNamed: () => /* ) */ task.title })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { runId: f(x, resultNamed: () => task.title })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { runId: x], resultNamed: () => task.title, noRetry: [ })')).toBe(true);
     // Control: the same call with only a halt reason tells the fixed sentence, written in full,
     // as a shorthand, or with a trailing comma, and with the other options that give no text.
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason })')).toBe(false);
