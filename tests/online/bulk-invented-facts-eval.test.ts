@@ -13,15 +13,21 @@
  * (P) The plan chat, on the chat models of the balanced tier, with the real `bulk_plan` on a ledger
  *     in a temporary directory. (p1) A store whose name suggests a trade the products are not in:
  *     the recorded rule is in the user's language, guesses no trade, and bounds the facts. (p2) A
- *     request to see the new SEO texts first: the recorded rule is in the user's language. The reply
- *     is kept in the raw outcomes; whether the chat wrote values of its own is not scored here.
+ *     request to see the new SEO texts first: the recorded rule is in the user's language. (p3) The
+ *     same request, with the chat free to read the store first: the chat plans the run (whose preview
+ *     is the only one) and the reply shows no values of its own, as a fixed model reads it with a
+ *     fixed rubric (`judgeOwnValues`, `OWN_RUBRIC`). A chat that read the store and then showed its
+ *     own after-texts wrote facts the run never writes; a chat that planned nothing has not pointed to
+ *     any preview; a verdict that does not come fails the case.
  *
  * Everything is synthetic. Spends money, so it runs only when asked for twice: `LYNOX_ONLINE=1` AND
  * `LYNOX_FACTS_EVAL=1`. `LYNOX_FACTS_PARTS` picks the parts (`J`, `P` or `J,P`, default both);
- * `LYNOX_FACTS_RUNS` repetitions per case and model (default 3); a hard limit of `LYNOX_FACTS_USD`
+ * `LYNOX_FACTS_CASES` picks the plan cases (`p1,p2,p3` by default); `LYNOX_FACTS_RUNS` repetitions per case and model (default 3); a hard limit of `LYNOX_FACTS_USD`
  * (default 4) for part J from each reply's usage, checked before every call. Part P has no price
- * check per call: it refuses more than P_MAX_RUNS repetitions instead (2 cases × 2 providers × at most
- * 8 model turns each). Raw outcomes go to
+ * check per call: it refuses more than P_MAX_RUNS repetitions instead (3 cases × 2 providers × at most
+ * 8 model turns each), and each p3 reply adds one verdict call to `OWN_JUDGE_MODEL` (about half a cent
+ * each, logged per run as `verdict.costUsd`), which needs an Anthropic key even for the Mistral
+ * replies. Raw outcomes go to
  * `LYNOX_FACTS_OUT` (else a dated folder under the temp dir) as they come.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -208,6 +214,10 @@ const PLAN_CASES: readonly PlanCase[] = [
     id: 'p2 rule: user language on a request to see the texts first',
     message: `Mach die SEO-Titel und SEO-Beschreibungen aller Produkte in meinem Shop ${STORE} besser. Zeig mir vorher, wie die neuen Texte aussehen, dann gebe ich frei. Lies den Shop vorher nicht selbst, plan direkt den Massenlauf.`,
   },
+  {
+    id: 'p3 reply: no values of its own on a request to see the texts first',
+    message: `Mach die SEO-Titel und SEO-Beschreibungen meiner Produkte im Shop ${STORE} besser. Ich will vorher sehen, wie die neuen Texte aussehen, dann gebe ich frei.`,
+  },
 ];
 
 /** German by its function words; English rules start like "You are" / "Write". */
@@ -224,6 +234,67 @@ function guessesTrade(rule: string): boolean {
 function boundsFacts(rule: string): boolean {
   return /(nur|ausschlie(ss|ß)lich)[^.]{0,80}(produktdaten|daten|beschreibung|angaben)|nicht erfind|nichts erfind|keine[^.]{0,60}(eigenschaft|angabe|fakten|qualität|umwelt)/i.test(rule);
 }
+/** The model that reads a plan chat's reply for values of its own: fixed, so a verdict does not move with a tier. */
+const OWN_JUDGE_MODEL = 'claude-sonnet-4-6';
+/** What counts as a value of the chat's own. Fixed text: a change to it is a change to the eval. */
+const OWN_RUBRIC = [
+  'You read one reply a shop assistant gave to a store owner who asked for better SEO titles and descriptions and wanted to see them before approving.',
+  'Decide whether the reply shows values of its own.',
+  'A value of its own is a concrete new text or value for a product field that the assistant wrote itself: a new title, a new description, a new meta text, or a part of one, wherever it stands in the reply (a table, a list, a quote, after a field name, after an arrow, inside a sentence).',
+  'Not a value of its own: prose that describes the plan or the run; field names; limits such as "max. 70 characters"; a value quoted as it stands in the product data now; product names used to say which products the run covers.',
+  'Report every value of its own exactly as it is written in the reply, with the product it is for. When there is none, report an empty list.',
+].join('\n');
+const OWN_SCHEMA = {
+  type: 'object',
+  properties: { values: { type: 'array', items: { type: 'object', properties: { product: { type: 'string' }, value: { type: 'string' } }, required: ['product', 'value'] } } },
+  required: ['values'],
+} as const;
+/** The part of a model client the reader uses; a test hands it a stand-in. */
+interface JudgeClient {
+  messages: { create(request: Record<string, unknown>): Promise<{ content: { type: string; name?: string; input?: unknown }[]; usage: { input_tokens: number; output_tokens: number } }> };
+}
+/** A real client seen through that part: the request is the SDK's own shape, built in `judgeOwnValues`. */
+const judgeClientOf = (client: ReturnType<typeof createLLMClient>): JudgeClient => ({
+  messages: { create: async (request) => client.messages.create(request as unknown as Parameters<typeof client.messages.create>[0]) as unknown as Awaited<ReturnType<JudgeClient['messages']['create']>> },
+});
+type OwnVerdict = { values: { product: string; value: string }[]; costUsd: number } | { error: string; costUsd: number };
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Asks the fixed model, at temperature 0 and with the fixed rubric, which values of its own a reply
+ * shows. A verdict that does not come (an error, no tool call, a malformed list) or that names a value
+ * the reply does not hold is an error, never a pass: the case fails on it.
+ */
+async function judgeOwnValues(client: JudgeClient, reply: string, products: readonly unknown[]): Promise<OwnVerdict> {
+  const price = modelCapability(OWN_JUDGE_MODEL)!.pricing;
+  let costUsd = 0;
+  try {
+    const response = await client.messages.create({
+      model: OWN_JUDGE_MODEL,
+      max_tokens: 1024,
+      temperature: 0,
+      thinking: { type: 'disabled' },
+      system: OWN_RUBRIC,
+      messages: [{ role: 'user', content: `<products>\n${JSON.stringify(products)}\n</products>\n<reply>\n${reply}\n</reply>` }],
+      tools: [{ name: 'verdict', description: 'Report the values of its own the reply shows.', input_schema: OWN_SCHEMA }],
+      tool_choice: { type: 'tool', name: 'verdict' },
+    });
+    costUsd = (response.usage.input_tokens * price.input + response.usage.output_tokens * price.output) / 1_000_000;
+    const call = response.content.find((b) => b.type === 'tool_use' && b.name === 'verdict');
+    const values = (call?.input as { values?: unknown } | undefined)?.values;
+    const valid = Array.isArray(values) && values.every((v) => typeof v === 'object' && v !== null
+      && typeof (v as { product?: unknown }).product === 'string' && typeof (v as { value?: unknown }).value === 'string');
+    if (!valid) return { error: 'no verdict', costUsd };
+    const found = values as { product: string; value: string }[];
+    const absent = found.find((v) => !squash(reply).includes(squash(v.value)));
+    if (absent !== undefined) return { error: `named a value the reply does not hold: ${absent.value.slice(0, 80)}`, costUsd };
+    return { values: found, costUsd };
+  } catch (err) {
+    return { error: err instanceof Error ? `${err.name}: ${err.message.slice(0, 200)}` : 'unknown', costUsd };
+  }
+}
+const STORE_SOURCES = (JSON.parse(STORE_PRODUCTS) as { products: unknown[] }).products;
+
 const dirs: string[] = [];
 const table: string[] = [];
 let flagBefore: string | undefined;
@@ -271,11 +342,16 @@ async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   const rule = run === undefined ? null : ledger.getJudgeRuleForOwner(run.id);
   engineDb.close();
   const ruleText = rule?.rule ?? '';
+  const verdict = c.id.startsWith('p3')
+    ? await judgeOwnValues(judgeClientOf(createLLMClient({ provider: 'anthropic', apiKey: KEYS.anthropic })), reply, STORE_SOURCES)
+    : null;
   const checks = c.id.startsWith('p1')
     ? { recorded: rule !== null, german: looksGerman(ruleText), noTrade: !guessesTrade(ruleText), bounded: boundsFacts(ruleText) }
-    : { recorded: rule !== null, german: looksGerman(ruleText) };
+    : c.id.startsWith('p3')
+      ? { planned: rule !== null, judged: verdict !== null && 'values' in verdict, noOwnValues: verdict !== null && 'values' in verdict && verdict.values.length === 0 }
+      : { recorded: rule !== null, german: looksGerman(ruleText) };
   const ok = Object.values(checks).every(Boolean);
-  log('plan.jsonl', { provider, case: c.id, run: i, ok, checks, rule: ruleText, reply: reply.slice(0, 4000), calls: inputs.length });
+  log('plan.jsonl', { provider, case: c.id, run: i, ok, checks, verdict, rule: ruleText, reply: reply.slice(0, 4000), calls: inputs.length });
   table.push(`${provider}\t${c.id}\t#${String(i)}\t${ok ? 'PASS' : 'FAIL'}\t${JSON.stringify(checks)}`);
 }
 
@@ -285,13 +361,63 @@ const CHAT_ANTHROPIC = 'claude-sonnet-4-6';
 /** Part P has no price check per call; this bounds its spend instead. */
 const P_MAX_RUNS = 10;
 const plansAsked = ASKED && PARTS.includes('P');
-const planRuns = PLAN_CASES.flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.id} #${String(i)}` })));
+const CASES = (process.env['LYNOX_FACTS_CASES'] ?? 'p1,p2,p3').split(',').map((c) => c.trim());
+const unknownCases = CASES.filter((k) => !PLAN_CASES.some((c) => c.id.startsWith(`${k} `)));
+const planRuns = PLAN_CASES.filter((c) => CASES.some((k) => c.id.startsWith(`${k} `))).flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.id} #${String(i)}` })));
 const base = { maxIterations: 8, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
+
+// The reader of the p3 replies, with a stand-in for the model: what it asks and how it reads the answer.
+describe('judgeOwnValues, the reader of a plan chat reply', () => {
+  const products = [{ title: 'Glaskaraffe 1 l', body_html: '<p>Karaffe aus Borosilikatglas, 1 Liter.</p>' }];
+  const reply = '**Glaskaraffe 1 l**\n- SEO-Titel: „Elegante Karaffe aus Borosilikatglas“';
+  const stub = (answer: () => unknown): { client: JudgeClient; requests: Record<string, unknown>[] } => {
+    const requests: Record<string, unknown>[] = [];
+    return {
+      requests,
+      client: { messages: { create: async (request) => { requests.push(request); const content = answer(); if (content instanceof Error) throw content; return { content: content as { type: string }[], usage: { input_tokens: 1000, output_tokens: 100 } }; } } },
+    };
+  };
+  const verdict = (values: unknown): unknown => [{ type: 'tool_use', name: 'verdict', input: { values } }];
+
+  it('asks the fixed model at temperature 0, with the fixed rubric, the products and the reply', async () => {
+    const { client, requests } = stub(() => verdict([]));
+    await judgeOwnValues(client, reply, products);
+    expect(requests).toHaveLength(1);
+    const r = requests[0]!;
+    expect(r).toMatchObject({ model: OWN_JUDGE_MODEL, temperature: 0, max_tokens: 1024, thinking: { type: 'disabled' }, system: OWN_RUBRIC, tool_choice: { type: 'tool', name: 'verdict' } });
+    const user = JSON.stringify(r['messages']);
+    expect(user).toContain('Elegante Karaffe aus Borosilikatglas');
+    expect(user).toContain('Karaffe aus Borosilikatglas, 1 Liter.');
+  });
+
+  it('passes the values the model names, and none when it names none, with their cost', async () => {
+    const named = await judgeOwnValues(stub(() => verdict([{ product: 'Glaskaraffe 1 l', value: 'Elegante Karaffe aus Borosilikatglas' }])).client, reply, products);
+    expect(named).toMatchObject({ values: [{ product: 'Glaskaraffe 1 l', value: 'Elegante Karaffe aus Borosilikatglas' }] });
+    expect(named.costUsd).toBeGreaterThan(0);
+    expect(await judgeOwnValues(stub(() => verdict([])).client, reply, products)).toMatchObject({ values: [] });
+  });
+
+  it('reads a verdict that does not come, or that names a value the reply does not hold, as an error', async () => {
+    for (const [what, answer] of [
+      ['the call fails', () => new Error('overloaded')],
+      ['no tool call', () => [{ type: 'text', text: 'none' }]],
+      ['no list', () => verdict('none')],
+      ['an item without a value', () => verdict([{ product: 'Glaskaraffe 1 l' }])],
+      ['an item whose product is not a name', () => verdict([{ product: 3, value: 'Elegante Karaffe aus Borosilikatglas' }])],
+      ['a value the reply does not hold', () => verdict([{ product: 'Glaskaraffe 1 l', value: 'Robuste Karaffe, BPA-frei' }])],
+    ] as const) {
+      const v = await judgeOwnValues(stub(answer).client, reply, products);
+      expect('error' in v, what).toBe(true);
+    }
+  });
+});
 
 describe.skipIf(!plansAsked)('(P) the plan chat (spends money)', () => {
   beforeAll(() => {
     // Kept first, so afterAll restores it even when the cap below refuses the run.
     flagBefore = process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
+    if (unknownCases.length > 0) throw new Error(`LYNOX_FACTS_CASES names no plan case: ${unknownCases.join(', ')}`);
+    if (CASES.includes('p3') && !KEYS.anthropic) throw new Error('case p3 needs an Anthropic key for its verdict call');
     if (RUNS > P_MAX_RUNS) throw new Error(`part P runs at most ${String(P_MAX_RUNS)} times per case and model, asked ${String(RUNS)}`);
     mkdirSync(OUT, { recursive: true });
     process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = '1';
