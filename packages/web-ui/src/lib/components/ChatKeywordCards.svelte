@@ -9,7 +9,8 @@
 <script lang="ts">
 	import { getApiBase } from '../config.svelte.js';
 	import { getLocale, t, tf } from '../i18n.svelte.js';
-	import { isMandateSession, isOwnerSession, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
+	import { tick } from 'svelte';
+	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards } from './keyword-cards.js';
 
 	let { threadId }: { threadId: string } = $props();
@@ -27,6 +28,10 @@
 	let opened = $state<Record<string, boolean>>({});
 	/** The boxes whose term does not fit three lines, measured in the browser. */
 	let cut = $state<Record<string, boolean>>({});
+	/** Said once after an approval made here, when the focus is not moved onto the card's line. */
+	let announced = $state('');
+	/** The settings reads sent up to the last refusal for missing settings: none of them clears it. */
+	let missingRefusedAt = 0;
 
 	/** Counts approvals and chat switches, so only the approval still current writes its answer. */
 	let approval = 0;
@@ -64,7 +69,8 @@
 		if (wrote) settingsApplied = mine;
 		settingsRead = next;
 		// Set now: a refusal that said they were not is no longer true.
-		if (wrote && next.kind === 'loaded') refusal = Object.fromEntries(Object.entries(refusal).filter(([, key]) => key !== 'keyword_card.refusal.settings_missing'));
+		// Only a read sent after the refusal may say so; one sent before it answers an older state.
+		if (wrote && next.kind === 'loaded' && mine > missingRefusedAt) refusal = Object.fromEntries(Object.entries(refusal).filter(([, key]) => key !== 'keyword_card.refusal.settings_missing'));
 	}
 	async function loadSettings(): Promise<void> {
 		// The settings are the owner's to read; never asked in anyone else's session.
@@ -87,6 +93,7 @@
 		ticked = {};
 		refusal = {};
 		opened = {};
+		announced = '';
 		// An approval still out belongs to the chat before: its answer touches nothing here.
 		approval++;
 		sending = null;
@@ -115,11 +122,14 @@
 		const mine = ++approval;
 		const thread = threadId;
 		sending = card.id;
+		// The country and language this card shows: the server binds the approval to exactly these
+		// and refuses it when they changed since. None shown, none sent.
+		const shown = settingsRead.kind === 'loaded' ? { locationCode: settingsRead.settings.locationCode, languageCode: settingsRead.settings.languageCode } : undefined;
 		try {
 			const res = await fetch(`${getApiBase()}/threads/${encodeURIComponent(thread)}/keyword-cards/${encodeURIComponent(card.id)}/decide`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ version: card.version, selected }),
+				body: JSON.stringify({ version: card.version, selected, ...(shown === undefined ? {} : { shown }) }),
 			});
 			const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
 			if (mine !== approval) {
@@ -132,11 +142,14 @@
 				refusal = { ...refusal, [card.id]: keywordCardRefusalKey(res.status, body?.code) };
 				// A list that changed or was decided elsewhere is shown as it is now.
 				if (body?.code === 'stale' || body?.code === 'checksum') void load(threadId);
-				// Set in another tab in the meantime: the line shows what the server holds now.
-				if (body?.code === 'settings_missing') void loadSettings();
+				// Set or changed in another tab in the meantime: the line shows what the server holds now.
+				if (body?.code === 'settings_missing') { missingRefusedAt = settingsAsked; void loadSettings(); }
+				if (body?.code === 'settings_changed') void loadSettings();
 				return;
 			}
+			const inCard = focusInCard(card.id);
 			await load(threadId);
+			if (mine === approval) await settle(card.id, inCard);
 		} catch {
 			if (mine === approval) refusal = { ...refusal, [card.id]: 'keyword_card.refusal.other' };
 			// No answer, so it may have been decided: back in its chat, the list is read again.
@@ -144,6 +157,26 @@
 		} finally {
 			if (mine === approval) sending = null;
 		}
+	}
+
+	/** Whether the focus is on this card, or nowhere (it fell to the page with a button that went). */
+	function focusInCard(id: string): boolean {
+		const at = document.activeElement;
+		if (at === null || at === document.body) return true;
+		return at.closest<HTMLElement>('[data-keyword-card]')?.dataset['keywordCard'] === id;
+	}
+
+	/**
+	 * After an approval made here: the focus that was on the card moves onto its approved line, which
+	 * a screen reader then reads; a focus elsewhere (the chat input) stays, and the line is said once.
+	 */
+	async function settle(id: string, inCard: boolean): Promise<void> {
+		await tick();
+		const node = [...document.querySelectorAll<HTMLElement>('[data-keyword-card]')].find((n) => n.dataset['keywordCard'] === id);
+		const line = node?.querySelector<HTMLElement>('[data-keyword-card-sent-count]') ?? null;
+		if (line === null) return;
+		if (inCard && focusInCard(id)) line.focus();
+		else announced = line.textContent ?? '';
 	}
 
 	/** The box of a term, open or not. */
@@ -170,6 +203,9 @@
 			destroy() { observer?.disconnect(); },
 		};
 	}
+
+	/** Where the owner sets the country and language. */
+	const SETTINGS_PAGE = '/app/settings/search-terms';
 
 	/** Anyone not known to be the owner (a mandate, a session not yet or never read): told about the owner, not addressed as one. */
 	const reader = (): boolean => !isOwnerSession();
@@ -200,6 +236,9 @@
 	{/if}
 {/snippet}
 
+<!-- Says an approval made here when the focus stays elsewhere; nothing else is ever put in it, so
+     opening a chat or switching language reads nothing out. -->
+<p class="sr-only" role="status" data-keyword-card-announce>{announced}</p>
 {#if failed}
 	<p class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-keyword-cards-error>{t('keyword_card.load_error')}</p>
 {/if}
@@ -215,7 +254,7 @@
 						<!-- No terms proposed: nothing goes out, so only the heading and why stay. -->
 						{#if !empty}<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-sub>{t(reader() ? 'keyword_card.sub_reader' : 'keyword_card.sub')}</p>{/if}
 					{:else}
-						<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-sent-count>{tf(card.state === 'decided' ? (reader() ? 'keyword_card.decided_sub_reader' : 'keyword_card.decided_sub') : (reader() ? 'keyword_card.consumed_sub_reader' : 'keyword_card.consumed_sub'), { n: String(card.decided?.length ?? 0), total: String(card.accepted.length) })}</p>
+						<p class="text-[13px] md:text-xs text-text-muted outline-none" tabindex="-1" data-keyword-card-sent-count>{tf(card.state === 'decided' ? (reader() ? 'keyword_card.decided_sub_reader' : 'keyword_card.decided_sub') : (reader() ? 'keyword_card.consumed_sub_reader' : 'keyword_card.consumed_sub'), { n: String(card.decided?.length ?? 0), total: String(card.accepted.length) })}</p>
 					{/if}
 				</div>
 
@@ -269,10 +308,10 @@
 					<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-account-note>{t(reader() ? 'keyword_card.account_note_reader' : 'keyword_card.account_note')}</p>
 					{#if isOwnerSession()}
 						{#if settingsRead.kind === 'loaded'}
-							<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-settings>{tf('keyword_card.settings', { location: keywordLocationName(settingsRead.settings.locationCode, getLocale()), language: keywordLanguageName(settingsRead.settings.languageCode, getLocale()) })}</p>
+							<p class="text-[13px] md:text-xs text-text-muted"><span data-keyword-card-settings>{tf('keyword_card.settings', { location: keywordLocationName(settingsRead.settings.locationCode, getLocale()), language: keywordLanguageName(settingsRead.settings.languageCode, getLocale()) })}</span> <a href={SETTINGS_PAGE} class="underline text-accent hover:opacity-80" data-keyword-card-settings-change>{t('keyword_card.settings_change')}</a></p>
 						{:else if settingsRead.kind === 'absent' && refusal[card.id] !== 'keyword_card.refusal.settings_missing'}
 							<!-- Once the approval was refused for it, the refusal says the same: not twice. -->
-							<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-settings-missing>{t('keyword_card.settings_missing_note')}</p>
+							<p class="text-[13px] md:text-xs text-text-muted"><span data-keyword-card-settings-missing>{t('keyword_card.settings_missing_note')}</span> <a href={SETTINGS_PAGE} class="underline text-accent hover:opacity-80" data-keyword-card-settings-link>{t('keyword_card.settings_link')}</a></p>
 						{/if}
 						<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 							<button type="button" class="rounded-[var(--radius-sm)] bg-accent px-3 py-1.5 text-sm text-white disabled:opacity-50"
@@ -282,13 +321,14 @@
 							<span class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-count>{chosen.length === 0 ? t('keyword_card.count_none') : tf('keyword_card.count', { n: String(chosen.length) })}</span>
 						</div>
 						{#if refusal[card.id] !== undefined}
-							<p class="text-[13px] md:text-xs text-danger" role="alert" data-keyword-card-refusal>{t(refusal[card.id]!)}</p>
+							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-refusal>{t(refusal[card.id]!)}</span>{#if refusal[card.id] === 'keyword_card.refusal.settings_missing'} <a href={SETTINGS_PAGE} class="underline text-accent hover:opacity-80" data-keyword-card-settings-link>{t('keyword_card.settings_link')}</a>{/if}</p>
 						{/if}
-					{:else if isMandateSession()}
-						<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-owner-only>{t('keyword_card.owner_only')}</p>
 					{:else if isViewerUnavailable()}
 						<!-- Whose session this is could not be read: the boxes stay off, and this says why. -->
 						<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-viewer-unknown>{t('keyword_card.viewer_unknown')}</p>
+					{:else if isViewerKnown()}
+						<!-- Known and not the owner (a mandate, or a login without the owner's rights): told who approves. -->
+						<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-owner-only>{t('keyword_card.owner_only')}</p>
 					{/if}
 				{/if}
 			</div>

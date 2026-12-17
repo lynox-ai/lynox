@@ -11,6 +11,7 @@ import {
 } from './dataforseo-endpoints.js';
 import { SHOP_CATALOG_QUERY, SHOP_CATALOG_QUERY_FIELDS } from './shop-catalog-query.js';
 import { isKeywordSettingsValue, KEYWORD_LANGUAGE_CODES, KEYWORD_LOCATION_CODES } from './dataforseo-endpoints.js';
+import * as cardView from '../../packages/web-ui/src/lib/components/keyword-cards.js';
 
 const IDS = Object.keys(DATAFORSEO_ENDPOINTS) as DataForSeoEndpointId[];
 const CH_DE = { locationCode: 2756, languageCode: 'de' } as const;
@@ -193,5 +194,12 @@ describe('keyword settings an owner may set', () => {
       { location_code: 2756, language_code: 'de ' }, { location_code: 2756 }, { language_code: 'de' },
       { location_code: 2756, language_code: 'de', endpoint: 'serp_organic' },
     ]) expect(isKeywordSettingsValue(v), JSON.stringify(v)).toBe(false);
+  });
+});
+
+describe('the lists the settings page offers', () => {
+  it('are exactly the lists the config route accepts', () => {
+    expect([...cardView.KEYWORD_LOCATION_CODES].sort()).toEqual([...KEYWORD_LOCATION_CODES].sort());
+    expect([...cardView.KEYWORD_LANGUAGE_CODES].sort()).toEqual([...KEYWORD_LANGUAGE_CODES].sort());
   });
 });

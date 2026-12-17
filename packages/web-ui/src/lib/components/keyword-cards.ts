@@ -126,6 +126,7 @@ const REFUSAL_KEYS: Readonly<Record<string, string>> = {
 	checksum: 'keyword_card.refusal.stale',
 	not_accepted: 'keyword_card.refusal.not_accepted',
 	settings_missing: 'keyword_card.refusal.settings_missing',
+	settings_changed: 'keyword_card.refusal.settings_changed',
 	owner_absent: 'keyword_card.refusal.other',
 	too_many: 'keyword_card.refusal.too_many',
 	bad_request: 'keyword_card.refusal.other',
@@ -146,6 +147,16 @@ const COUNTRY_BY_NUMERIC: Readonly<Record<number, string>> = {
 	40: 'AT', 56: 'BE', 250: 'FR', 276: 'DE', 380: 'IT', 438: 'LI', 442: 'LU', 528: 'NL', 724: 'ES',
 	756: 'CH', 826: 'GB', 840: 'US',
 };
+
+/** The location codes an owner may choose for keyword searches: the server's closed list. */
+export const KEYWORD_LOCATION_CODES: readonly number[] = Object.keys(COUNTRY_BY_NUMERIC).map((n) => 2000 + Number(n));
+/** The languages an owner may choose for keyword searches: the server's closed list. */
+export const KEYWORD_LANGUAGE_CODES: readonly string[] = ['de', 'en', 'es', 'fr', 'it', 'nl'];
+
+/** The choices of one picker, named in `locale` and sorted by that name. */
+export function keywordChoices<T extends number | string>(codes: readonly T[], name: (code: T) => string, locale: string): { value: T; label: string }[] {
+	return codes.map((value) => ({ value, label: name(value) })).sort((a, b) => a.label.localeCompare(b.label, locale));
+}
 
 /** The accessible name of a term's show-whole/show-less button: its text without the arrow a screen reader would read out, then the term. */
 export function keywordToggleLabel(text: string, term: string): string {
