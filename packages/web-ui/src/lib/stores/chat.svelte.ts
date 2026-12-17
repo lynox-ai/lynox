@@ -786,11 +786,18 @@ let _offlineProbeInFlight = false;
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
 let _userStopEpoch = -1;
+/** Every stream the user stopped, not only the last: a turn still waiting to be sent again keeps
+ *  its stop when the user then sends and stops another. One number per stop, never pruned, so no
+ *  waiting turn loses its stop. */
+const _userStoppedEpochs = new Set<number>();
 /** Whether the user stopped this turn: a stop stamps the stream it saw, and the turn claimed
  *  that stream. Read at every end of a turn, so a stop is kept whichever way the turn ends. */
 function stoppedByUserStamp(epoch: number): boolean {
-	return epoch !== -1 && _userStopEpoch === epoch;
+	return epoch !== -1 && _userStoppedEpochs.has(epoch);
 }
+/** The wait of a turn before its one retry (a rate limit, a provider error), by the stream it
+ *  claimed: a stop of that turn ends the wait at once. */
+const _retryWaits = new Map<number, () => void>();
 /** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
  *  of the waiting turn (`_userStopEpoch`), marks the waiting message `stoppedByUser`: the same
  *  controller is also cut by a review, or by a new send that finds a question open, which marks
@@ -2303,11 +2310,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	let lastStatus: number | null = null;
 	const sendRun = async (): Promise<Response> => {
 		// A stop the user gave since the turn began ends it here: nothing is sent again. After a
-		// lost session or a rate limit the server said that no run started, so the turn ends as
-		// refused; after any other answer it may have run, so it ends unconfirmed. Either way it is
-		// marked stopped, and nothing sends it again by itself.
+		// rate limit the server said that no run started, so the turn ends as refused; after a
+		// provider error it may have run, so it ends unconfirmed. Either way it is marked stopped,
+		// and nothing sends it again by itself.
 		if (stoppedByUserStamp(epoch)) {
-			throw lastStatus === 404 || lastStatus === 429 ? new SessionStartRefusedError(lastStatus) : new TurnStoppedBeforeSendError();
+			throw lastStatus === 429 ? new SessionStartRefusedError(429) : new TurnStoppedBeforeSendError();
 		}
 		const own = new AbortController();
 		// run-group-starter: the bound on one send's wait for the headers of its answer.
@@ -2328,6 +2335,20 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			clearTimeout(timer);
 		}
 	};
+
+	/** The wait before the turn's one retry. A stop of this turn ends it at once; the send after
+	 *  it then ends the turn as stopped. */
+	const retryWait = (ms: number): Promise<void> => new Promise<void>((resolve) => {
+		if (stoppedByUserStamp(epoch)) { resolve(); return; }
+		const done = (): void => {
+			clearTimeout(timer);
+			if (_retryWaits.get(epoch) === done) _retryWaits.delete(epoch);
+			resolve();
+		};
+		// run-group-starter: the wait before a turn's one retry; a stop of the turn ends it early.
+		const timer = setTimeout(done, ms);
+		_retryWaits.set(epoch, done);
+	});
 
 	let res = await sendRun();
 
@@ -2367,7 +2388,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
 		retryStatus = { attempt: 1, maxAttempts: 1 };
-		await new Promise(r => setTimeout(r, retryAfterWaitMs(res.headers.get('Retry-After'))));
+		await retryWait(retryAfterWaitMs(res.headers.get('Retry-After')));
 		retryStatus = null;
 		retried = true;
 		res = await sendRun();
@@ -2382,7 +2403,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
 	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
 		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
-		await new Promise(r => setTimeout(r, 2000));
+		await retryWait(2000);
 		retryStatus = null;
 		retried = true;
 		res = await sendRun();
@@ -4405,6 +4426,8 @@ export async function abortRun(): Promise<boolean> {
 	// may end the stream (terminal-less) before this fetch resolves, and the
 	// run's own cleanup then reads this flag.
 	_userStopEpoch = streamEpoch;
+	_userStoppedEpochs.add(streamEpoch);
+	_retryWaits.get(streamEpoch)?.();
 	try {
 		await fetch(`${getApiBase()}/sessions/${sessionId}/abort`, { method: 'POST' });
 	} catch {
