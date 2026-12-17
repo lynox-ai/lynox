@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -249,7 +249,10 @@ describe('the keyword card routes (real engine)', () => {
     });
 
     it('refuse a country or language outside the lists, and keep what was set', async () => {
+      const set = await put({ keyword_settings: { location_code: 2528, language_code: 'nl' } });
+      expect(set.status, await set.text()).toBe(200);
       const before = await read(ownerCookie);
+      expect(before).toEqual({ status: 200, body: { settings: { locationCode: 2528, languageCode: 'nl' } } });
       for (const ks of [{ location_code: 2208, language_code: 'de' }, { location_code: 2756, language_code: 'pt' }, { location_code: 2756, language_code: 'DE' }, { location_code: 2756.0001, language_code: 'de' }, { location_code: 2756, language_code: 'de', endpoint: 'serp_organic' }, { location_code: 2756 }]) {
         const res = await put({ keyword_settings: ks });
         expect(res.status, JSON.stringify(ks)).toBe(400);
@@ -269,6 +272,18 @@ describe('the keyword card routes (real engine)', () => {
       } finally {
         delete process.env['LYNOX_BILLING_TIER'];
       }
+    });
+
+    it('count as not set when the stored value is off the lists, and the rest of the config still loads', async () => {
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ display_name: 'Probe', keyword_settings: { location_code: 2208, language_code: 'pt' } }));
+      reloadConfig();
+      await engine().reloadUserConfig();
+      expect(engine().getUserConfig().display_name).toBe('Probe');
+      expect(engine().getKeywordCardSettings()).toBeNull();
+      expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: null } });
+      const c = propose('shop-owner', ['lampe']);
+      const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: { locationCode: 2208, languageCode: 'pt' } });
+      expect(((await res.json()) as { code?: string }).code).toBe('settings_missing');
     });
 
     it('are not written by a mandate', async () => {

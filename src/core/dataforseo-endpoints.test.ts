@@ -10,6 +10,7 @@ import {
   type DataForSeoEndpointId,
 } from './dataforseo-endpoints.js';
 import { SHOP_CATALOG_QUERY, SHOP_CATALOG_QUERY_FIELDS } from './shop-catalog-query.js';
+import { isKeywordSettingsValue, KEYWORD_LANGUAGE_CODES, KEYWORD_LOCATION_CODES } from './dataforseo-endpoints.js';
 
 const IDS = Object.keys(DATAFORSEO_ENDPOINTS) as DataForSeoEndpointId[];
 const CH_DE = { locationCode: 2756, languageCode: 'de' } as const;
@@ -172,5 +173,25 @@ describe('SHOP_CATALOG_QUERY', () => {
     expect(SHOP_CATALOG_QUERY).toBe('status:active published_status:published -gift_card:true');
     for (const f of SHOP_CATALOG_QUERY_FIELDS) expect(SHOP_CATALOG_QUERY).toContain(`${f}:`);
     expect(SHOP_CATALOG_QUERY).not.toMatch(/\bOR\b/);
+  });
+});
+
+describe('keyword settings an owner may set', () => {
+  it('are exactly a listed country and a listed language', () => {
+    for (const location_code of KEYWORD_LOCATION_CODES) {
+      for (const language_code of KEYWORD_LANGUAGE_CODES) expect(isKeywordSettingsValue({ location_code, language_code })).toBe(true);
+    }
+    expect(KEYWORD_LOCATION_CODES).toHaveLength(12);
+    expect([...KEYWORD_LANGUAGE_CODES].sort()).toEqual(['de', 'en', 'es', 'fr', 'it', 'nl']);
+  });
+
+  it('are nothing else: another code, another type, a missing or an extra key', () => {
+    for (const v of [
+      null, undefined, 'x', [], [2756, 'de'], {},
+      { location_code: 2208, language_code: 'de' }, { location_code: 2756, language_code: 'pt' },
+      { location_code: '2756', language_code: 'de' }, { location_code: 2756, language_code: 'DE' },
+      { location_code: 2756, language_code: 'de ' }, { location_code: 2756 }, { language_code: 'de' },
+      { location_code: 2756, language_code: 'de', endpoint: 'serp_organic' },
+    ]) expect(isKeywordSettingsValue(v), JSON.stringify(v)).toBe(false);
   });
 });

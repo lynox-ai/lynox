@@ -79,6 +79,7 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
+import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -9950,6 +9951,12 @@ export class LynoxHTTPApi {
       for (const cap of COST_CAP_NAMES) {
         const field = COST_CAP_FIELDS[cap];
         if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
+      }
+      // Keyword settings: exactly a country and a language from the closed lists, checked on the raw
+      // value because the schema takes only their shape (so the loader never fails on a dropped code).
+      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(bodyObj['keyword_settings'])) {
+        errorResponse(res, 400, 'Invalid config: keyword_settings must name a supported country and language.');
+        return;
       }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {

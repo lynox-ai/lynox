@@ -161,6 +161,7 @@ import {
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
+import { isKeywordSettingsValue } from './dataforseo-endpoints.js';
 import { KeywordCardStore, keywordCardsSink, type KeywordCardParams, type KeywordCardSettings } from './keyword-cards.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
@@ -3408,7 +3409,7 @@ export class Engine {
    */
   getKeywordCardSettings(): KeywordCardSettings | null {
     const set = this.userConfig.keyword_settings;
-    if (set === undefined) return null;
+    if (!isKeywordSettingsValue(set)) return null;
     const params: KeywordCardParams = { endpoint: 'search_volume', locationCode: set.location_code, languageCode: set.language_code };
     return { params: () => params };
   }
