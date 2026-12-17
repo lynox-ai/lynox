@@ -370,10 +370,19 @@ export function catalogProductOf(node: unknown): CatalogProduct | null {
 export class CatalogTermIndex {
   private readonly best = new Map<string, string>();
   private walked = 0;
-  /** The longest wanted normal form: a pair whose two forms are longer together is no term's. */
+  private readonly wanted: ReadonlySet<string>;
+  /** The longest wanted normal form: a part or pair whose form is longer is no term's. */
   private readonly longest: number;
-  constructor(private readonly wanted: ReadonlySet<string>) {
-    this.longest = Math.max(0, ...[...wanted].map((w) => w.length));
+  private longestLooked = 0;
+
+  constructor(wanted: ReadonlySet<string>) {
+    // A normal form longer than CATALOG_FORM_MAX can never be sent, so it is not looked for, and no
+    // term can make a lookup longer than that. Proof: a built form has the same words as its normal
+    // form (both from catalogWords), with one character between two words wherever the normal form
+    // has one space or none (a dropped dash); so the built form is never shorter than the normal
+    // form, and sendableCatalogForm refuses a form longer than CATALOG_FORM_MAX.
+    this.wanted = new Set([...wanted].filter((w) => w.length <= CATALOG_FORM_MAX));
+    this.longest = Math.max(0, ...[...this.wanted].map((w) => w.length));
   }
 
   private joined = 0;
@@ -388,8 +397,20 @@ export class CatalogTermIndex {
     return this.joined;
   }
 
+  /** The longest normal form looked up so far: never longer than the longest wanted one. */
+  get longestLookup(): number {
+    return this.longestLooked;
+  }
+
+  /** Whether a term names `norm`; a form longer than every wanted one is not looked up at all. */
+  private wants(norm: string): boolean {
+    if (norm.length > this.longest) return false;
+    if (norm.length > this.longestLooked) this.longestLooked = norm.length;
+    return this.wanted.has(norm);
+  }
+
   private offer(norm: string, span: string): void {
-    if (!this.wanted.has(norm)) return;
+    if (!this.wants(norm)) return;
     const form = buildCatalogForm(span);
     if (!sendableCatalogForm(form)) return;
     const had = this.best.get(norm);
@@ -424,7 +445,7 @@ export class CatalogTermIndex {
    */
   private offerPair(first: Part, second: Part): void {
     const norm = `${first.norm} ${second.norm}`;
-    if (!this.wanted.has(norm)) return;
+    if (!this.wants(norm)) return;
     this.joined += 1;
     this.offer(norm, `${first.span} ${second.span}`);
   }

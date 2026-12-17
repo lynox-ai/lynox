@@ -470,11 +470,41 @@ describe('CatalogTermIndex — the cost of pairs', () => {
     index.add(product);
     expect(index.pairsWalked).toBe(3 * (4 * 197 + 3 + 2 + 1) + 3);
     expect(index.pairSpansJoined).toBe(0);
-    // Each order of a named pair joins its own span, once per product that holds it.
+    // Each order of a named pair joins its own span, once for this product.
     const both = new CatalogTermIndex(new Set(['x'.repeat(3600), 'velomax w7', 'w7 velomax']));
     both.add(product);
     expect(both.pairSpansJoined).toBe(2);
     expect([both.formOf('velomax w7'), both.formOf('w7 velomax')]).toEqual(['velomax w7', 'w7 velomax']);
+  });
+});
+
+describe('CatalogTermIndex — the cost of one lookup', () => {
+  it('looks up no form longer than the longest a term could be sent as, however long the terms and fields grow under NFKC', () => {
+    // A 200-character term of a ligature that NFKC spreads to 18 characters, and fields of 255
+    // characters that grow to three times that: no lookup of a part or pair is longer than CATALOG_FORM_MAX.
+    const longTerm = normalizeCatalogText('\ufdfa'.repeat(200), 'term');
+    expect(longTerm.length).toBeGreaterThan(3000);
+    const wide = '\ufb03'.repeat(85);
+    const title = Array.from({ length: 120 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join(' ');
+    const index = new CatalogTermIndex(new Set([longTerm, 'velomax w0', `${normalizeCatalogText(wide, 'term')} x`]));
+    index.add({ title, vendor: wide, productType: wide, category: wide });
+    index.add({ title: 'W0', vendor: 'VELOMAX', productType: null, category: null });
+    expect(index.pairsWalked).toBeGreaterThan(1000);
+    expect(index.longestLookup).toBeGreaterThan(0);
+    expect(index.longestLookup).toBeLessThanOrEqual(CATALOG_FORM_MAX);
+    // The bound takes nothing that could be sent: the short term is still found.
+    expect(index.formOf('velomax w0')).toBe('velomax w0');
+    expect(index.formOf(longTerm)).toBeUndefined();
+  });
+
+  it('keeps a wanted form exactly as long as the longest that may be sent', () => {
+    const word = 'a'.repeat(CATALOG_FORM_MAX);
+    const index = new CatalogTermIndex(new Set([word, `${word}b`]));
+    index.add({ title: word, vendor: null, productType: null, category: null });
+    index.add({ title: `${word}b`, vendor: null, productType: null, category: null });
+    expect(index.formOf(word)).toBe(word);
+    expect(index.formOf(`${word}b`)).toBeUndefined();
+    expect(index.longestLookup).toBe(CATALOG_FORM_MAX);
   });
 });
 
