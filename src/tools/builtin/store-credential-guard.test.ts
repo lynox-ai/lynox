@@ -1,14 +1,15 @@
 /**
- * The store credential's one way out. Every request that carries a store connection's credential
- * contains the chat (or the run); no other path attaches one: not `api_setup` (view, list, create,
- * update, connect, fetch_token, a bootstrap that reads a public page of the store), and not
- * `bulk_plan`, which plans a list on the store without reading it. A public, credential-free read of
- * a shop's pages is out of scope; such a read is driven here only to show it goes out without the
- * credential.
+ * The store credential's one way out of a chat. Every chat request that carries a store
+ * connection's credential contains the chat; no other path attaches one: not `api_setup` (view,
+ * list, create, update, connect, fetch_token, delete of the store connection, a bootstrap from a
+ * docs page or an OpenAPI address), and not `bulk_plan`, which plans a list on the store without
+ * reading it. A public, credential-free read of a shop's pages is out of scope; such a read is
+ * driven here only to show it goes out without the credential.
  *
- * Both halves in one place: the funnel (`http_request` with the stored credential contains the chat
- * before the store sees the request) and the rest (each other path sends nothing that carries the
- * credential, never reads its slot, and leaves the chat as it was).
+ * Two parts: the funnel (`http_request` with the stored credential contains the chat before the
+ * store sees the request) and the rest (each other path sends nothing that carries the credential,
+ * never reads its slot, and leaves the chat as it was). A run's half (`attachStoredCredential`) is
+ * tested in http-store-containment.test.ts.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -39,6 +40,7 @@ import { BulkLedger } from '../../core/bulk-ledger.js';
 import { Containment } from '../../core/containment.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
+import { setContainmentErasureForTests, type ErasureBegin } from '../../core/containment-erasure.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import * as llmHelper from '../../core/llm-helper.js';
 import { OAUTH_PRESETS } from '../../core/oauth-presets.js';
@@ -83,8 +85,8 @@ function shopProfile(): ApiProfile {
 /** One request as it left: through the pinned transport or through `fetch`. */
 interface Sent { via: 'transport' | 'fetch'; url: string; headers: Record<string, string>; body: string; contained: boolean }
 
-/** What the vault was asked: a value read out (`reads`), or only whether a slot is filled (`holds`). */
-interface VaultLog { reads: string[]; holds: string[] }
+/** Every name whose value the vault handed out. Presence checks (`holds`) are allowed and not logged. */
+interface VaultLog { reads: string[] }
 
 let dir: string;
 let engineDb: EngineDb;
@@ -93,6 +95,8 @@ let ledger: BulkLedger;
 let ctx: ToolContext;
 let sent: Sent[];
 let vault: VaultLog;
+/** Every question put to the user, as text. */
+let asked: string[];
 let restoreTransport: () => void;
 let fetchSpy: { mockRestore(): void };
 
@@ -118,7 +122,8 @@ beforeEach(() => {
   containment = new Containment(engineDb.getDb(), null);
   ledger = new BulkLedger(engineDb, null);
   sent = [];
-  vault = { reads: [], holds: [] };
+  vault = { reads: [] };
+  asked = [];
   const store = new ApiStore();
   store.register(shopProfile());
   ctx = createToolContext({});
@@ -147,8 +152,14 @@ beforeEach(() => {
     return page(input.url);
   });
   fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    // Recorded before anything awaits: a request counts as contained as it leaves.
+    const contained = isContained();
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    sent.push({ via: 'fetch', url, headers: headersOf(init?.headers), body: typeof init?.body === 'string' ? init.body : '', contained: isContained() });
+    const fromRequest = input instanceof Request ? headersOf(input.headers) : {};
+    const headers = { ...fromRequest, ...headersOf(init?.headers) };
+    const raw = init?.body ?? (input instanceof Request ? input.body : null);
+    const body = raw === null || raw === undefined ? '' : await new Response(raw).text();
+    sent.push({ via: 'fetch', url, headers, body, contained });
     return page(url);
   });
   vi.mocked(llmHelper.callForStructuredJson).mockReset();
@@ -163,7 +174,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-/** The vault, recording every name read out of it and every presence check. */
+/** The vault, recording every name whose value it hands out; a presence check is answered, not logged. */
 function recordingVault(): Record<string, unknown> {
   const values: Record<string, string> = {
     [ACCESS_SLOT]: TOKEN,
@@ -176,7 +187,7 @@ function recordingVault(): Record<string, unknown> {
   return {
     resolve: read,
     getMasked: (n: string) => (read(n) === null ? null : '****'),
-    holds: (n: string) => { vault.holds.push(n); return n in values; },
+    holds: (n: string) => n in values,
     listNames: () => Object.keys(values),
     listAgentVisibleNames: () => Object.keys(values),
     containsSecret: () => false,
@@ -204,7 +215,8 @@ function agent(): never {
     sessionCounters: { httpRequests: 0, writeBytes: 0, costUSD: 0 },
     principal: OWNER_PRINCIPAL,
     currentThreadId: THREAD,
-    promptUser: async () => 'allow',
+    // A question is a string or a prompt text of segments: kept as text, to be searched.
+    promptUser: async (q: unknown) => { asked.push(typeof q === 'string' ? q : JSON.stringify(q)); return 'allow'; },
     governingContract: () => ({ contract: undefined, withheld: 'none' }),
     secretStore: recordingVault(),
   } as never;
@@ -285,12 +297,11 @@ describe('every request that carries a store credential contains the chat; no ot
     ctx.vaultNameBindings = bindingsAsMigrated(ctx.apiStore!);
     const refresh = await setup({ action: 'fetch_token', id: 'shop-acme' });
     expect(refresh).toMatch(/^Error: token exchange refused: .*only through api_setup action "connect"/);
-    expect(toStore()).toEqual([]);
-    expect(sent.filter((s) => s.body.includes(REFRESH))).toEqual([]);
+    expect(sent, plain + refresh).toEqual([]);
     expectNoCredentialPath(plain + refresh);
   });
 
-  it('api_setup bootstrap of a page on the store host is refused before it is sent, and of the shop\'s public page goes out without a credential header; neither reads the access token out or contains the chat', async () => {
+  it('api_setup bootstrap of a page on the store host is refused before it is sent, and from the shop\'s public page as docs and as an OpenAPI address goes out without a credential header; none reads the access token out or contains the chat', async () => {
     // The store's own host: a page read without a store pass never leaves (`fetchPinned`).
     const atStore = await setup({ action: 'bootstrap', docs_url: DOCS_URL });
     expect(atStore).toMatch(/^Error: docs fetch failed .*refused before it was sent/);
@@ -301,7 +312,30 @@ describe('every request that carries a store credential contains the chat; no ot
     const names = Object.keys(sent[0]!.headers).map((k) => k.toLowerCase());
     expect(names).not.toContain('authorization');
     expect(names).not.toContain('x-shopify-access-token');
-    expectNoCredentialPath(atStore + atShop);
+    // The same page as an OpenAPI address: the second discovery read, again with no credential.
+    const asSpec = await setup({ action: 'bootstrap', openapi_url: SHOP_PAGE });
+    expect(sent.map((s) => s.url), asSpec).toEqual([SHOP_PAGE, SHOP_PAGE]);
+    const specNames = Object.keys(sent[1]!.headers).map((k) => k.toLowerCase());
+    expect(specNames).not.toContain('authorization');
+    expect(specNames).not.toContain('x-shopify-access-token');
+    expectNoCredentialPath(atStore + atShop + asSpec);
+  });
+
+  it('api_setup delete of the store connection asks the user, starts the erasure for it, sends nothing, never reads the access token out, and leaves the chat uncontained', async () => {
+    const restoreErasure = setContainmentErasureForTests(true);
+    try {
+      const begun: string[] = [];
+      ctx.containmentErasure = { begin: (id: string): ErasureBegin => { begun.push(id); return { kind: 'started', id: 'e-1' }; } } as never;
+      const out = await setup({ action: 'delete', id: 'shop-acme' });
+      expect(asked, out).toHaveLength(1);
+      expect(asked[0]).toContain('shop-acme');
+      expect(begun, out).toEqual(['shop-acme']);
+      expect(out).toContain('(erasure e-1)');
+      expect(sent, out).toEqual([]);
+      expectNoCredentialPath(out);
+    } finally {
+      restoreErasure();
+    }
   });
 
   it('bulk_plan of a list on the store records the plan, sends nothing, never reads the access token out, and leaves the chat uncontained', async () => {
