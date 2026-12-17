@@ -571,12 +571,18 @@ const PINNED_WORKFLOW: Readonly<Record<string, unknown>> = {
     "env": {
       "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24": true,
       "ONNXRUNTIME_NODE_INSTALL": "skip"
+    },
+    "permissions": {
+      "contents": "read"
     }
   },
   "release.yml": {
     "env": {
       "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24": true,
       "ONNXRUNTIME_NODE_INSTALL": "skip"
+    },
+    "permissions": {
+      "contents": "read"
     }
   },
   "dep-scan-daily.yml": {

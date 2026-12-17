@@ -18,6 +18,11 @@ env:
   # Skipping it removes a CDN dependency from every install.
   ONNXRUNTIME_NODE_INSTALL: skip
 
+# The token gets only what a job names. Jobs without their own block get this
+# read-only grant; tests/workflow-token-permissions.test.ts keeps it read-only.
+permissions:
+  contents: read
+
 jobs:
   # Decides ONCE whether this change is docs-only; the required jobs below read its answer.
   # Not a required check itself.

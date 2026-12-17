@@ -17847,7 +17847,7 @@ describe('LynoxHTTPApi', () => {
       const key = `https://${host}/products/1`;
       const planned = bulkLedger.recordExternalPlan({
         // The title gains a soft hyphen between letters: counted where the run is approved.
-        createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: [{ key, after: { price: '1', title: 'Wasser\u00adfilter' } }], contract: mintBulkContract(host, [key]),
+        createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: [{ key, after: { price: '1', title: 'Glas\u00adkaraffe' } }], contract: mintBulkContract(host, [key]),
       });
       if (!planned.ok) throw new Error('not planned');
       const id = planned.status.id;
@@ -17862,7 +17862,7 @@ describe('LynoxHTTPApi', () => {
       // Not halted any more: nothing to resume.
       expect((await jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: '{}' })).status).toBe(409);
 
-      bulkLedger.recordRead(id, 0, { before: { price: '2', title: 'Wasserfilter' } });
+      bulkLedger.recordRead(id, 0, { before: { price: '2', title: 'Glaskaraffe' } });
       expect(bulkLedger.finishPreview(id)).toBe(true);
       // The fixture shop's `/products/<id>` is not a measured write form.
       const approve = (extra: Record<string, unknown> = { unmeasuredConfirmed: true }): Promise<Response> =>

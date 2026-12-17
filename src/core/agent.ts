@@ -1974,7 +1974,7 @@ export class Agent implements IAgent {
     // Bulk runs are on while the tool context holds their ledger (`Engine._applyBulkSwitch`), the
     // source the session reads too (`Engine.getBulkLedger`). Not this agent's tool list: a child or a
     // workflow step gets a list without bulk_plan when its parent is locked or the step names none,
-    // and would read as off, so unlocked, on Mistral. The context reaches them (`copyToolContext`).
+    // and would read as off, so unlocked, on a locked endpoint. The context reaches them (`copyToolContext`).
     this.bulkPlanModelLocked = bulkPlanLocked(this.toolContext.bulkLedger !== null, config.apiBaseURL);
     this.sessionCounters = config.sessionCounters ?? {
       httpRequests: 0,

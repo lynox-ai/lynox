@@ -1,10 +1,20 @@
 /**
- * A turn on Mistral is not offered bulk_plan (`bulk-plan-model-lock.ts`); bulk_status stays, so a
- * run planned before a switch is not cut off. Decided per agent from the endpoint its own client
- * uses, so a session that rebuilds its agent for another model gets the other answer.
+ * A turn on an endpoint on the lock list is not offered bulk_plan (`bulk-plan-model-lock.ts`);
+ * bulk_status stays, so a run planned before a switch is not cut off. The list is empty in
+ * production; the Mistral API stands in for an entry here (the mock below). Decided per agent
+ * from the endpoint its own client uses, so a session that rebuilds its agent for another model
+ * gets the other answer.
  */
 
 import { describe, it, expect, vi } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the endpoint locked before, stands in for one here so the locked path stays tested.
+vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { createHash } from 'node:crypto';
 
 vi.mock('@anthropic-ai/sdk', () => {
@@ -53,8 +63,8 @@ const call = (agent: Agent, name: string): Promise<{ content: unknown; is_error?
   (agent as unknown as { _executeOneInner(tc: unknown): Promise<{ content: unknown; is_error?: boolean }> })
     ._executeOneInner({ type: 'tool_use', id: 'tu_1', name, input: {} });
 
-describe('bulkPlanLocked', () => {
-  it('locks the Mistral API, EU and global, while bulk runs are on', () => {
+describe('bulkPlanLocked with an endpoint on the list (the stand-in above)', () => {
+  it('locks that endpoint, EU and global, while bulk runs are on', () => {
     expect(bulkPlanLocked(true, MISTRAL_EU)).toBe(true);
     expect(bulkPlanLocked(true, MISTRAL_GLOBAL)).toBe(true);
   });

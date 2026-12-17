@@ -3536,9 +3536,9 @@ export class Session {
     if (engine.getGoogleAuth()?.isAuthenticated() === true) {
       basePrompt += GOOGLE_PROMPT_SUFFIX;
     }
-    // The endpoint the agent's client uses (passed as `apiBaseURL` below): on Mistral, bulk_plan is
-    // withheld (`bulk-plan-model-lock.ts`); the bulk suffix says so, and the Shopify preset leaves
-    // out its planning steps rather than contradict that.
+    // The endpoint the agent's client uses (passed as `apiBaseURL` below): on an endpoint on the lock
+    // list (`PLAN_LOCKED_ENDPOINTS`), bulk_plan is withheld; the bulk suffix says so, and the Shopify
+    // preset leaves out its planning steps rather than contradict that.
     const agentApiBaseURL = slotCfg.crossProviderSlot ? slotCfg.apiBaseURL : (this._profileOverride?.api_base_url ?? userConfig.api_base_url);
     const bulkRunsOn = engine.getBulkLedger() !== null;
     const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);

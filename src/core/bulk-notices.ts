@@ -646,8 +646,9 @@ const ownerContinues = (): Readonly<Record<NoticeLanguage, Readonly<Record<strin
 
 /**
  * Halt causes for the owner's surfaces alone: the run page and the owner's push. Every text a model
- * or a mandate reads names such a halt only in a fixed sentence (`bulkHaltForModel`), never its
- * cause: the write form lynox counts as unchecked, or a target table removed and created again or
+ * or a mandate reads names such a halt only in a fixed sentence, never its cause (`bulkHaltForModel`
+ * for a model and a mandate's history and push, `BULK_HALT_OWNER_ONLY_SHOWN` on the run routes):
+ * the write form lynox counts as unchecked, or a target table removed and created again or
  * holding data a store chat read, which a chat that does not see the table must not learn. Built
  * when asked, like `ownerContinues`, for the same import cycle.
  */
@@ -655,7 +656,16 @@ export const bulkHaltOwnerOnly = (): ReadonlySet<string> =>
   new Set([BULK_HALT_REASONS.writeFormUnconfirmed, BULK_HALT_REASONS.targetCollectionChanged]);
 
 /**
- * The fixed sentence a model or a mandate reads for an owner-only halt (`bulkHaltOwnerOnly`):
+ * What a reader other than the owner reads on the run page for an owner-only halt
+ * (`bulkHaltOwnerOnly`, U-752): the run routes give it this key and this sentence in place of the
+ * cause, and the page words it by the key. Not a key of `BULK_HALT_REASONS`.
+ */
+export const BULK_HALT_OWNER_ONLY_KEY = 'ownerOnly';
+export const BULK_HALT_OWNER_ONLY_SHOWN = 'This run cannot go on for now. Only the owner of this instance can see why and resolve it. If you need the run, ask the owner.';
+
+/**
+ * The fixed sentence a model, or a mandate's history and push, reads for an owner-only halt
+ * (`bulkHaltOwnerOnly`; the run routes give a mandate `BULK_HALT_OWNER_ONLY_SHOWN` instead):
  * `status`, the line of `bulk_status` (English, as the tool's other lines), or `history`, the
  * run's recorded result and a mandate's push. Null for every other halt, whose cause any reader may
  * read. The one place every model-facing text of such a halt comes from.

@@ -1,8 +1,16 @@
-import { isMistralHost } from '../types/models.js';
 import { isFeatureEnabled } from './features.js';
 
 /** The planning tool the lock withholds; `bulk_status` and the run page are not locked. */
 export const BULK_PLAN_TOOL_NAME = 'bulk_plan';
+
+/**
+ * The endpoints whose chat model is not offered `bulk_plan`: a model that, in measurement, mostly
+ * does not call it when asked for a bulk run, so the user would get a plan in prose and no run.
+ * Empty: Mistral, the one entry so far, plans a run in measurement since the Shopify prompt plans
+ * a change to many products before it reads the store. An entry needs a `LOCKED_WAY` that names
+ * its model; the texts below name Mistral.
+ */
+export const PLAN_LOCKED_ENDPOINTS: ReadonlyArray<(apiBaseURL: string | undefined) => boolean> = [];
 
 /**
  * Whether a turn may not plan a bulk run although bulk runs are on: the one predicate the agent
@@ -12,20 +20,18 @@ export const BULK_PLAN_TOOL_NAME = 'bulk_plan';
  * parent trimmed does not change the answer. With bulk runs off nothing is locked: the off text
  * says why, and a model switch would not help.
  *
- * Mistral, in measurement, mostly does not call `bulk_plan` when asked for a bulk run: it
- * describes the plan in prose or says it will read the store first, and the user gets no run.
- * So an agent whose client points at the Mistral API is not offered `bulk_plan`; the prompt
- * tells the model to say so and to name the way out (another chat model). Decided per agent,
- * from the endpoint the agent's own client uses: a session rebuilds its agent when the model,
- * the tier slot or the provider changes, so the lock follows the model in use, not the instance
- * setting. A child agent or a workflow step gets the tools its parent may hand on, so a child
- * of a locked agent has no bulk_plan either, whatever its own model. `bulk_status`, the approval
- * and the run page stay: a run planned before a switch is not cut off. Only the follow-up chips
- * are left as they are: a locked turn is not a turn with bulk runs off, and its chips may name
- * a planned run or the model switch.
+ * An agent whose client points at an endpoint on `PLAN_LOCKED_ENDPOINTS` is not offered
+ * `bulk_plan`; the prompt tells the model to say so and to name the way out (another chat model).
+ * Decided per agent, from the endpoint the agent's own client uses: a session rebuilds its agent
+ * when the model, the tier slot or the provider changes, so the lock follows the model in use, not
+ * the instance setting. A child agent or a workflow step gets the tools its parent may hand on, so
+ * a child of a locked agent has no bulk_plan either, whatever its own model. `bulk_status`, the
+ * approval and the run page stay: a run planned before a switch is not cut off. Only the follow-up
+ * chips are left as they are: a locked turn is not a turn with bulk runs off, and its chips may
+ * name a planned run or the model switch.
  */
 export function bulkPlanLocked(bulkRunsOn: boolean, apiBaseURL: string | undefined): boolean {
-  return bulkRunsOn && isMistralHost(apiBaseURL);
+  return bulkRunsOn && PLAN_LOCKED_ENDPOINTS.some(isLocked => isLocked(apiBaseURL));
 }
 
 /** Read by a tool handler, which gets the agent it runs under as `IAgent`. */

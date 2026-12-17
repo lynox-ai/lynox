@@ -174,9 +174,9 @@ export interface BulkEffectOutcome {
    *  in this pass, and the probe's cap over a wider approval. A failure from an earlier pass
    *  was announced at that pass's halt; the run's summary still counts it. */
   planned?: true;
-  /** The halt reason whose sentence opens `summary`, set with that sentence wherever one is said:
-   *  the run's end is told from it, not from the row, which a resume or a purge may have changed
-   *  since (`bulkHaltForReaders`). */
+  /** The halt reason this pass recorded, set with the sentence it says wherever the pass halts the
+   *  run, its own sentence included: the run's end is told from it, not from the row, which a
+   *  resume or a purge may have changed since (`bulkHaltForReaders`). */
   haltReason?: string;
   /** Engine-authored, counts only. Recorded as the trigger's run result. */
   summary: string;
@@ -432,6 +432,7 @@ async function applyRunEffect(
         const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
         return {
           status: 'refused',
+          haltReason: BULK_HALT_REASONS.productWriteNotAsked,
           summary: summarize(ledger, runId, say.productWriteNotAsked(access, nothingYet), say),
           pushSummary: summarize(ledger, runId, say.productWriteNotAskedPush(access, nothingYet), say),
         };
@@ -441,7 +442,7 @@ async function applyRunEffect(
     if (blocked.length > 0) {
       if (ledger.halt(runId, BULK_HALT_REASONS.consentOutdated, lease) === 'lease') return displaced();
       const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
-      return { status: 'refused', summary: summarize(ledger, runId, say.consentOutdated(blocked, nothingYet), say) };
+      return { status: 'refused', haltReason: BULK_HALT_REASONS.consentOutdated, summary: summarize(ledger, runId, say.consentOutdated(blocked, nothingYet), say) };
     }
   }
   // A writer that cannot be built for a reason of its own (a data-store run that may not write to its

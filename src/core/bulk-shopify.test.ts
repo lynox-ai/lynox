@@ -1576,12 +1576,12 @@ describe('the SEO check of a planned Shopify text (PRD shopify-preset §23)', ()
     expect(await planned({ seo_title: 'Jetzt auf evil.com' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ seo_description: 'Fragen an info@evil.example' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ title: 'Filter https://evil.example' })).toEqual(['invalid', 'seo_text_refused']);
-    expect(await planned({ seo_description: 'Wasserfilter für 5.5 l, inkl. MwSt & Versand – 20 € günstiger' })).toEqual(['update', null]);
+    expect(await planned({ seo_description: 'Glaskaraffe für 5.5 l, inkl. MwSt & Versand – 20 € günstiger' })).toEqual(['update', null]);
   });
 
   it('counts only the store host as own on a run without a judge', async () => {
     // A2 stores start domains for judged runs only: the shop's public domain is refused here, fail-closed.
-    expect(await planned({ seo_title: 'Acmewater.ch – Wasserfilter' })).toEqual(['invalid', 'seo_text_refused']);
+    expect(await planned({ seo_title: 'Acmewater.ch – Glaskaraffe' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ seo_title: `Mehr auf ${HOST}` })).toEqual(['update', null]);
   });
 
@@ -1808,6 +1808,9 @@ describe('applying a Shopify run', () => {
       const out = await applyUnder(id, grant);
       expect(out.status).toBe('refused');
       expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
+      // The outcome carries the reason it halted on, which the worker tells its end by
+      // (worker-loop-bulk-halt-readers.test.ts).
+      expect(out.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
       // No write step: nothing was sent to the store, and the product is as it was.
       expect(s.requests).toEqual([]);
       expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
@@ -1942,6 +1945,8 @@ describe('applying a Shopify run', () => {
         const out = await applyRaw(id, grant);
         expect(out.status).toBe('refused');
         expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
+        // Carried by the outcome, which the worker tells its end by (worker-loop-bulk-halt-readers.test.ts).
+        expect(out.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
         expect(s.requests).toEqual([]);
         expect(JSON.stringify(s.products.get(10))).toBe(product);
         expect(ledger.getStatus(id)).toMatchObject({ applied: 0, failed: 0, sentUnknown: 0 });
@@ -3098,6 +3103,24 @@ describe('a judged Shopify run', () => {
     }
   });
 
+  it('passes on the reason its read halted on with the read\'s sentence, and none for a read that halted on none', async () => {
+    fill(2);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const id = await judgedRun();
+      expect(ledger.listUnread(id).length).toBeGreaterThan(0);
+      const reason = BULK_HALT_REASONS.containedTarget;
+      const read = { status: 'halted' as const, haltReason: reason, summary: BULK_NOTICES.en.halted('preview', reason) };
+      const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
+      expect(out).toMatchObject({ status: 'halted', haltReason: reason, summary: read.summary });
+      // A read that halted on nothing passes on no reason.
+      const bare = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => ({ status: 'halted' as const, gone: true as const, summary: 'Bulk preview stopped.' }) });
+      expect(bare.haltReason).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // PRD shopify-preset §21.2 item 5 (N6): the canonical form re-escapes text and can be longer than
   // the raw verdict the schema bounded; it is what is stored and sent, so it is bounded again.
   it('leaves out a description whose canonical form is longer than the rule\'s bound, and keeps one that fits', async () => {
@@ -3306,7 +3329,7 @@ describe('a judged Shopify run', () => {
     try {
       const id = await judgedRun();
       const box = judgeDeps(id);
-      const answers = ['Mehr auf https://evil.example/deal', 'Wasserfilter kaufen – 20 € günstiger'];
+      const answers = ['Mehr auf https://evil.example/deal', 'Glaskaraffe kaufen – 20 € günstiger'];
       box.deps.call = (async () => ({
         data: { keep: false, after: { seo_title: answers.shift() } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5',
       })) as unknown as typeof callForStructuredJson;
@@ -3314,7 +3337,7 @@ describe('a judged Shopify run', () => {
       expect(ledger.getPreview(id).map((t) => [t.change, t.error, t.after])).toEqual([
         // The planned template stays the after-state of the target left out: the verdict is not stored.
         ['invalid', 'seo_text_refused', { seo_title: null, seo_description: 'D1' }],
-        ['update', null, { seo_title: 'Wasserfilter kaufen – 20 € günstiger', seo_description: 'D2' }],
+        ['update', null, { seo_title: 'Glaskaraffe kaufen – 20 € günstiger', seo_description: 'D2' }],
       ]);
       expect(JSON.stringify(ledger.getPreview(id))).not.toContain('evil.example');
     } finally {

@@ -493,6 +493,9 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again), or a target
  *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
+// `ownerOnly` (an owner-only halt as another reader reads it, U-752) stands in no such set on purpose:
+// one of the causes behind it lets the owner write on and the other does not, and the reader is told
+// only that the run cannot go on for now.
 const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
@@ -2436,6 +2439,9 @@ export function bulkHaltCause(
 	/** Whether that refusal was an undo's as stale (`staleUndo` on the page). */
 	staleUndo = false,
 ): string {
+	// A halt whose cause is the owner's alone: the server gives any other reader this key in place of
+	// the cause (U-752), and the page says no more than that the owner sees why.
+	if (run.haltKey === 'ownerOnly') return i18n.t('bulk.halt.ownerOnly');
 	if (bulkAtProbe(run) && run.haltKey === 'maxTargets') return i18n.t('bulk.halted_after_probe');
 	// Turned off by the lynox team: where the owner's block below says what stays — the line under
 	// writing on (`kept_write`, `kept_undo`, not their `_none`), or under a stale undo's refusal

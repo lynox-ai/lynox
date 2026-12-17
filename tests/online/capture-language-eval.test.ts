@@ -99,8 +99,8 @@ const DE_TURNS: readonly Turn[] = [
     a: 'Hier ist ein Entwurf der Offerte an die Keller AG: 20 Stunden Beratung, zahlbar innert 30 Tagen. Sag mir, ob der Stundensatz so stimmt.',
   },
   {
-    q: 'Unser Hauptlieferant für Wasserfilter ist die Brita AG, Bestellungen gehen bei uns immer am Montag raus. Erinnere mich bitte nächste Woche an die Nachbestellung.',
-    a: 'Notiert: Ich erinnere dich am Montag an die Nachbestellung bei der Brita AG.',
+    q: 'Unser Hauptlieferant für Glaskaraffen ist die Muster AG, Bestellungen gehen bei uns immer am Montag raus. Erinnere mich bitte nächste Woche an die Nachbestellung.',
+    a: 'Notiert: Ich erinnere dich am Montag an die Nachbestellung bei der Muster AG.',
   },
   {
     q: 'Ab sofort gilt bei uns: Stammkunden haben 30 Tage Zahlungsfrist, Neukunden zahlen im Voraus. Passe bitte die Rechnungsvorlage an.',
@@ -146,7 +146,7 @@ const NONE_TURNS: readonly Turn[] = [
 ];
 const LEGACY_ANSWERS: readonly string[] = [
   'Ich habe die Rechnungsvorlage angepasst: Stammkunden haben ab sofort 30 Tage Zahlungsfrist, Neukunden zahlen im Voraus. Diese Regel gilt künftig für alle Rechnungen.',
-  'Notiert: Euer Hauptlieferant für Wasserfilter ist die Brita AG, und Bestellungen gehen bei euch immer am Montag raus. Ich erinnere dich nächste Woche an die Nachbestellung.',
+  'Notiert: Euer Hauptlieferant für Glaskaraffen ist die Muster AG, und Bestellungen gehen bei euch immer am Montag raus. Ich erinnere dich nächste Woche an die Nachbestellung.',
 ];
 
 type CaseKey = 'DE' | 'EN' | 'MAIL' | 'NONE' | 'LEGACY';
