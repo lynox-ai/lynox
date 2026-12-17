@@ -92,9 +92,6 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     if (workflowHiddenFromReader(agent.principal ?? OWNER_PRINCIPAL, { history: runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
       return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
     }
-    // What this call returns quotes it, so within the run of a plan its chats go with what the run
-    // writes after this, the change itself included (`sourceChatsOf`).
-    try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
     // What the chat had read before this call (or, when it is 'none', the mark held beside a
     // workflow only this process holds). The save below records this, not the mark the next line
     // sets from the workflow's own row: a workflow saved before the mark existed would otherwise be
@@ -126,6 +123,10 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
         `Confirm with the user, then call update_workflow_steps again with "confirm": true.${confirmResetNote}`
       );
     }
+    // From here on what this call returns can quote the workflow (step ids in a refused edit, the
+    // change itself), so within the run of a plan its chats go with what the run writes after this
+    // (`sourceChatsOf`). The two refusals above quote only its id and counts, so they note nothing.
+    try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
     // Apply edits to a deep copy — discarded on any validation error below. The
     // copy clones each step's `input_from` array too (not just the step object),
