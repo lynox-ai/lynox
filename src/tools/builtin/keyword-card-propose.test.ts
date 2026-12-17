@@ -291,10 +291,13 @@ describe('refusals that read nothing and store nothing', () => {
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 
-  it('a run without a chat is refused without reading', async () => {
-    const out = await propose(chat(undefined));
-    expect(out).toContain('Make the request from a chat.');
+  it('a run without a chat, or with an empty chat id, is refused without reading', async () => {
+    for (const thread of [undefined, '']) {
+      const out = await propose(chat(thread));
+      expect(out, JSON.stringify(thread)).toContain('Make the request from a chat.');
+    }
     expect(received).toEqual([]);
+    expect(cards.listForThread('')).toEqual([]);
   });
 });
 
