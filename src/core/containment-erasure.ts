@@ -655,10 +655,10 @@ export class ContainmentErasure {
    * Step (4b): the shop's address closed in every container that held the connection
    * (`Containment.scrubStoreHost`), so the address does not outlive the shop's data. Every
    * attempt whose sinks are done goes through it before the profile and the release, a run resumed
-   * at a later phase as well, unless its mark is released already; a second call writes nothing. Chat runs in its reach were stopped
-   * already, so `force` aborts only one that started since and waits for it. Null when it is
-   * done; a scrub that cannot run, answers a live run or throws leaves the mark set, and the next
-   * attempt tries again.
+   * at a later phase as well, unless its mark is released already; a second call writes nothing.
+   * Chat runs in its reach were stopped already, so `force` aborts only one that started since and
+   * waits for it. Null when it is done; a scrub that cannot run, answers a live run or throws leaves
+   * the mark set, and the next attempt tries again.
    */
   private async scrubHost(id: string, row: ContainmentErasureRow): Promise<AttemptEnd | null> {
     const containment = this.deps.containment();
