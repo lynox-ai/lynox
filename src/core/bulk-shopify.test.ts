@@ -1576,12 +1576,12 @@ describe('the SEO check of a planned Shopify text (PRD shopify-preset §23)', ()
     expect(await planned({ seo_title: 'Jetzt auf evil.com' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ seo_description: 'Fragen an info@evil.example' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ title: 'Filter https://evil.example' })).toEqual(['invalid', 'seo_text_refused']);
-    expect(await planned({ seo_description: 'Wasserfilter für 5.5 l, inkl. MwSt & Versand – 20 € günstiger' })).toEqual(['update', null]);
+    expect(await planned({ seo_description: 'Glaskaraffe für 5.5 l, inkl. MwSt & Versand – 20 € günstiger' })).toEqual(['update', null]);
   });
 
   it('counts only the store host as own on a run without a judge', async () => {
     // A2 stores start domains for judged runs only: the shop's public domain is refused here, fail-closed.
-    expect(await planned({ seo_title: 'Acmewater.ch – Wasserfilter' })).toEqual(['invalid', 'seo_text_refused']);
+    expect(await planned({ seo_title: 'Acmewater.ch – Glaskaraffe' })).toEqual(['invalid', 'seo_text_refused']);
     expect(await planned({ seo_title: `Mehr auf ${HOST}` })).toEqual(['update', null]);
   });
 
@@ -3329,7 +3329,7 @@ describe('a judged Shopify run', () => {
     try {
       const id = await judgedRun();
       const box = judgeDeps(id);
-      const answers = ['Mehr auf https://evil.example/deal', 'Wasserfilter kaufen – 20 € günstiger'];
+      const answers = ['Mehr auf https://evil.example/deal', 'Glaskaraffe kaufen – 20 € günstiger'];
       box.deps.call = (async () => ({
         data: { keep: false, after: { seo_title: answers.shift() } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5',
       })) as unknown as typeof callForStructuredJson;
@@ -3337,7 +3337,7 @@ describe('a judged Shopify run', () => {
       expect(ledger.getPreview(id).map((t) => [t.change, t.error, t.after])).toEqual([
         // The planned template stays the after-state of the target left out: the verdict is not stored.
         ['invalid', 'seo_text_refused', { seo_title: null, seo_description: 'D1' }],
-        ['update', null, { seo_title: 'Wasserfilter kaufen – 20 € günstiger', seo_description: 'D2' }],
+        ['update', null, { seo_title: 'Glaskaraffe kaufen – 20 € günstiger', seo_description: 'D2' }],
       ]);
       expect(JSON.stringify(ledger.getPreview(id))).not.toContain('evil.example');
     } finally {
