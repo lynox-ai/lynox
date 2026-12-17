@@ -6446,8 +6446,8 @@ export class Agent implements IAgent {
       mask: (text: string) => this._maskCallText(text),
       // Asked after each answer to a question the handler raises (`heldIfContainedSince`), and
       // by a handler right before it sends. A containment the call caused itself (its own store
-      // request) does not hold it.
-      containedBeyondOwn: () => chatContainedBeyond(this, callSlot.ownContainment ?? []),
+      // request) does not hold it, nor one on a connection the handler names as its own too.
+      containedBeyondOwn: (alsoOwn = []) => chatContainedBeyond(this, [...(callSlot.ownContainment ?? []), ...alsoOwn]),
       containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its

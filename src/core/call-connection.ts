@@ -147,9 +147,10 @@ export interface CallSlot {
   /** The store connections this call contained its own chat for ({@link noteOwnContainment}):
    *  a containment the call caused itself does not hold it. */
   ownContainment?: ContainedConnection[] | undefined;
-  /** Whether the chat is contained by something other than this call ({@link ownContainment}).
-   *  Set by the agent with the slot. */
-  containedBeyondOwn?: (() => boolean) | undefined;
+  /** Whether the chat is contained by something other than this call ({@link ownContainment})
+   *  and the connections `alsoOwn` names, which the caller counts as its own as well. Set by the
+   *  agent with the slot. */
+  containedBeyondOwn?: ((alsoOwn?: readonly ContainedConnection[]) => boolean) | undefined;
 }
 
 /**
@@ -365,10 +366,11 @@ export function currentCallHeldByContainment(): boolean {
  *  A tool that sends in a loop stops well before it, so what it got back still reaches the model. */
 export const TOOL_CALL_TIMEOUT_MS = 900_000;
 
-/** Whether the current call's chat is contained by something other than the call itself;
- *  undefined outside a call the agent dispatched. */
-export function currentCallContainedBeyondOwn(): boolean | undefined {
-  return slotStorage.getStore()?.containedBeyondOwn?.();
+/** Whether the current call's chat is contained by something other than the call itself and the
+ *  connections `alsoOwn` names; undefined outside a call the agent dispatched. Without `alsoOwn`
+ *  only what the call contained itself is left out. */
+export function currentCallContainedBeyondOwn(alsoOwn: readonly ContainedConnection[] = []): boolean | undefined {
+  return slotStorage.getStore()?.containedBeyondOwn?.(alsoOwn);
 }
 
 /** Count `answer` as a question the current call waits on until it settles; outside a slot it

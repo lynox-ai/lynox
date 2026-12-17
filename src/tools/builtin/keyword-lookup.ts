@@ -19,7 +19,9 @@ import { wrapUntrustedData } from '../../core/data-boundary.js';
 import type { KeywordCardRefusal, KeywordCardStore } from '../../core/keyword-cards.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
 import type { KeywordSettingsStore } from '../../core/keyword-settings.js';
-import { currentCallSignal, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
+import { currentCallContainedBeyondOwn, currentCallSignal, noteHeldByContainment, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
+import { containedCallRefusal, type ContainedConnection } from '../../core/containment.js';
+import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { assertHostPolicy, fetchPinned } from '../../core/network-guard.js';
 import { hostPolicyOf, type ToolContext } from '../../core/tool-context.js';
 import type { IAgent, ToolEntry } from '../../types/index.js';
@@ -111,6 +113,9 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
+      // The chat may have become contained while the key was attached: refused before the card is
+      // used, so it stays approved.
+      refuseIfContained(input);
 
       const used = cards.consume(card.id, card.checksum, runId, agent.ownerWatching === true);
       if (!used.ok) return REFUSALS[used.refusal];
@@ -131,6 +136,8 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       for (const post of plan.posts) {
         if (stopped) { unanswered.push({ terms: post.forms.length, reason: 'redirect', status: null }); continue; }
         if (stop.aborted) { unanswered.push({ terms: post.forms.length, reason: 'time', status: null }); continue; }
+        // Asked again before each send: the chat may have become contained during the one before.
+        refuseIfContained(input);
         const outcome = await sendOne(post.url, JSON.stringify(post.body), headers, agent, policy, send, stop);
         if (outcome.kind === 'failed' && stop.aborted) { unanswered.push({ terms: post.forms.length, reason: 'time', status: null }); continue; }
         if (outcome.kind === 'answer') {
@@ -158,6 +165,21 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_LOOKUP_TOOL);
     },
   };
+}
+
+/**
+ * Refuse the call when its chat became contained while it waited, with the refusal the dispatch
+ * gives a contained chat for this tool (`containedCallRefusal`). The call is marked, so the agent
+ * answers it with that refusal (`noteHeldByContainment`). A containment on a connection `ownStamp`
+ * names does not count; without it any containment does. Only for a call the agent dispatched; the
+ * dispatch itself asks before the handler runs.
+ */
+function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly ContainedConnection[] = []): void {
+  if (currentCallContainedBeyondOwn(ownStamp) !== true) return;
+  const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, input);
+  if (refusal === null) return;
+  noteHeldByContainment(refusal);
+  throw new ToolSoftFailure(refusal.text, refusal.text);
 }
 
 /** Whether the API profile on the fixed host signs in the one way this search takes: basic, with
