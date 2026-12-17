@@ -914,7 +914,8 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
     if (!deps.readTargets) return halt(BULK_HALT_REASONS.unavailable);
     const read = await deps.readTargets();
     // A read that found its run no longer its own says so to the worker, which reads why.
-    if (read.status !== 'done') return { status: read.status, summary: read.summary, retryAt: read.retryAt, gone: read.gone, displaced: read.displaced };
+    // Its halt reason goes with it, so the end is told by the reason the read halted on.
+    if (read.status !== 'done') return { status: read.status, ...(read.haltReason !== undefined ? { haltReason: read.haltReason } : {}), summary: read.summary, retryAt: read.retryAt, gone: read.gone, displaced: read.displaced };
     if (ledger.listUnread(runId).length > 0) return pending(now() + JUDGE_RETRY_MS, 'Bulk judge has targets left to read.');
   }
 
