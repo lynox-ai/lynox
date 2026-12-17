@@ -85,7 +85,9 @@ describe('with the contained-tools switch unset or off, every text is the one be
       expect(containedCallRefusal('http_request', OTHER)!.text).toBe(CONTAINED_OTHER_SERVICE_REFUSAL);
       expect(shopifyPresetSuffix(true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
       // Frozen as hashes of the texts on the base this branch started from.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('dc9ad4b791ffe7a8a7768364c21073b31c088f8ac60f1f0a343a835aa356de62');
+      // The suffix's hash moved once on purpose: the bullet for changing many products now plans
+      // first instead of reading first (prompts.test.ts says what it reads).
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('62fd50339298c6f9c5a6d5c2ea23d7f71e347f4b9978c1fb83c6bc4203dea084');
       expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
       expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
