@@ -183,6 +183,42 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     expect(r.code).toBe(1);
   });
 
+  it('does not take a replace graft as a merge: a repeated line stays found', () => {
+    // The base already holds the line; a commit adds it a second time. Grafted to look like a
+    // merge, the commit would get the parent-line filter, and its real parent has the line.
+    commit('note.md', `see ${ID}\n`, 'old line, below the base');
+    const base = git('rev-parse', 'HEAD');
+    const again = commit('note.md', `see ${ID}\nsee ${ID}\n`, 'again');
+    git('checkout', '-qb', 'other', base);
+    const other = commit('o.md', 'o\n', 'other');
+    git('checkout', '-q', '-');
+    git('replace', '--graft', again, base, other);
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${again.slice(0, 9)} note.md:2: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
+  it('reads a real merge\'s own parents, not a replace graft\'s', () => {
+    const base = git('rev-parse', 'HEAD');
+    const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+    git('checkout', '-qb', 'side', base);
+    const side = commit('s.md', 's\n', 'side');
+    git('checkout', '-qb', 'hidden', base);
+    const hidden = commit('typed.md', `see ${ID}\n`, 'hidden');
+    git('checkout', '-q', branch);
+    commit('m.md', 'm\n', 'main');
+    git('merge', '-q', '--no-commit', side);
+    writeFileSync(join(dir, 'typed.md'), `see ${ID}\n`);
+    git('add', '--', 'typed.md');
+    git('commit', '-qm', 'merge');
+    const merge = git('rev-parse', 'HEAD');
+    // With replace refs honoured, the merge's parents would include hidden, which has the line.
+    git('replace', '--graft', merge, `${merge}^1`, hidden);
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${merge.slice(0, 9)} typed.md:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
   it('reads the root commit of a merged unrelated history under log.showRoot=false', () => {
     const base = git('rev-parse', 'HEAD');
     const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
