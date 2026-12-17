@@ -141,8 +141,9 @@ export interface CallSlot {
    *  may. Set by the agent with the slot. Asked after each answer to a question the handler
    *  raises ({@link heldIfContainedSince}), since the chat can become contained while it waits. */
   containedNow?: (() => ContainedRefusal | null) | undefined;
-  /** Set when an answer was turned into a no because the chat became contained while the
-   *  question was open; the agent then answers the call with this refusal. */
+  /** Set when the chat became contained while the call ran and the call was held for it: an
+   *  answer to an open question turned into a no, or a handler that refused for it itself
+   *  ({@link noteHeldByContainment}). The agent then answers the call with this refusal. */
   heldByContainment?: ContainedRefusal | undefined;
   /** Set with {@link heldByContainment} when the call raised no question before it was held: the
    *  agent then answers it with the refusal alone, as the dispatch does. */
