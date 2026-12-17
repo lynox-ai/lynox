@@ -38,7 +38,10 @@ import { ERASED_PLANS } from './erased-plans.js';
  * the engine's sinks (`contained-sinks.ts`, `thread-erasure.ts`), from the ids the record holds:
  * the own stores, then one engine.db transaction, then one history.db transaction, then what
  * follows the commits. Each sink's state is in `sinks_json`; a sink that failed stays `pending`
- * and the run stops with its mark set. (5) Once every sink is done: the profile is removed with
+ * and the run stops with its mark set. (4b) Once every sink is done, while the mark stands: every
+ * container that held the connection keeps it at the erased host alone (`Containment.scrubStoreHost`),
+ * so the shop's address does not outlive the shop's data; a scrub that cannot run stops the run with
+ * its mark set. (5) Then the profile is removed with
  * the record of its removal, as it was then (`profile_snapshot`), unless its delete would now have
  * to leave a token behind (the run ends `failed`); then the tokens its exchanges wrote leave the
  * vault, read from that snapshot. (6) The mark is released and the write-ahead logs folded in;
@@ -334,7 +337,8 @@ export interface ContainmentErasureDeps {
   readonly apiStore: () => ErasureApiStore | null;
   /** Where a profile kept as a file is; engine.db's profiles need none. */
   readonly apisDir?: (() => string | undefined) | undefined;
-  readonly containment: () => Pick<Containment, 'namesConnection'> | null;
+  /** Whether a profile names a store connection, and the close of its host rows before the release. */
+  readonly containment: () => Pick<Containment, 'namesConnection' | 'scrubStoreHost'> | null;
   readonly secretStore: () => SecretStoreLike | null;
   readonly runs?: (() => ErasureRunStopper | null) | undefined;
   /** The runs of the plans it records; `null` leaves them to the queue's refusal and the sinks. */
@@ -605,7 +609,10 @@ export class ContainmentErasure {
       if (waited !== null) end = waited;
       else {
         const erased = await this.erase(id);
-        end = erased.kind === 'done' ? this.finish(id) : erased;
+        // A run that stopped between the release and its `done` (a crash in between) has nothing
+        // left to scrub: the mark is gone, and the scrub, which runs only under it, would refuse.
+        const released = (this.read(id)?.releasedAt ?? null) !== null;
+        end = erased.kind === 'done' ? (released ? null : await this.scrubHost(id, row)) ?? this.finish(id) : erased;
       }
     } catch (err) {
       // A throw no step answered counts as an attempt of the step the row stands at, so a run
@@ -642,6 +649,31 @@ export class ContainmentErasure {
     if (phaseNo(this.read(id)?.phase ?? 'marked') >= phaseNo('own_done') && !this.foldLogs()) {
       db.prepare('UPDATE containment_erasures SET wal_scrub_pending = 1 WHERE id = ?').run(id);
     }
+  }
+
+  /**
+   * Step (4b): the shop's address closed in every container that held the connection
+   * (`Containment.scrubStoreHost`), so the address does not outlive the shop's data. Every
+   * attempt whose sinks are done goes through it before the profile and the release, a run resumed
+   * at a later phase as well, unless its mark is released already; a second call writes nothing.
+   * Chat runs in its reach were stopped already, so `force` aborts only one that started since and
+   * waits for it. Null when it is done; a scrub that cannot run, answers a live run or throws leaves
+   * the mark set, and the next attempt tries again.
+   */
+  private async scrubHost(id: string, row: ContainmentErasureRow): Promise<AttemptEnd | null> {
+    const containment = this.deps.containment();
+    if (containment === null) return { kind: 'pending', step: 'host' };
+    try {
+      const wait = this.deps.waitBoundMs;
+      const scrub = await containment.scrubStoreHost(
+        { kind: row.kind, connectionId: row.connectionId },
+        { force: true, closeUnwatched: true, ...(wait !== undefined ? { waitBoundMs: wait } : {}) },
+      );
+      if (scrub.scrubbed) return null;
+    } catch (err) {
+      process.stderr.write(`[lynox] containment erasure ${id}: the host step stopped (${err instanceof Error ? err.name : 'error'}); the mark stays\n`);
+    }
+    return { kind: 'pending', step: 'host' };
   }
 
   /**
