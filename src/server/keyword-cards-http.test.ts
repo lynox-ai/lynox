@@ -198,4 +198,58 @@ describe('the keyword card routes (real engine)', () => {
       });
     });
   });
+
+  describe('PUT /api/keyword-settings', () => {
+    const OK = { endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' };
+
+    it('refuses a mandate and stores nothing', async () => {
+      const res = await ask('PUT', '/api/keyword-settings', mandateCookie, OK);
+      expect(res.status).toBe(403);
+      expect(engine().getKeywordSettingsStore()!.get()).toBeNull();
+    });
+
+    it('stores the owner\'s settings, reads an empty or absent domain as none, and binds the next decision to them', async () => {
+      for (const ownDomain of [undefined, null, '']) {
+        const res = await ask('PUT', '/api/keyword-settings', ownerCookie, ownDomain === undefined ? OK : { ...OK, ownDomain });
+        expect(res.status, String(ownDomain)).toBe(200);
+        expect(((await res.json()) as { settings: { ownDomain: unknown } }).settings.ownDomain, String(ownDomain)).toBeNull();
+      }
+      const res = await ask('PUT', '/api/keyword-settings', ownerCookie, { ...OK, ownDomain: 'shop.example.ch' });
+      expect(((await res.json()) as { settings: unknown }).settings).toMatchObject({ ...OK, ownDomain: 'shop.example.ch' });
+      expect(engine().getKeywordCardSettings()!.params()).toEqual(OK);
+      const c = propose('shop-owner', ['vase']);
+      const decided = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['vase'] });
+      expect(decided.status).toBe(200);
+      expect(cards().get(c.id)!.params).toEqual(OK);
+    });
+
+    it('refuses each field that does not fit, with its own code, and keeps what was stored', async () => {
+      await ask('PUT', '/api/keyword-settings', ownerCookie, { ...OK, ownDomain: 'shop.example.ch' });
+      const cases: Array<[Record<string, unknown>, string]> = [
+        [{ ...OK, endpoint: 'backlinks' }, 'endpoint'],
+        [{ ...OK, endpoint: undefined }, 'endpoint'],
+        [{ ...OK, locationCode: '2756' }, 'location'],
+        [{ ...OK, locationCode: 0 }, 'location'],
+        [{ ...OK, languageCode: 'DE' }, 'language'],
+        [{ ...OK, ownDomain: 'https://shop.example.ch' }, 'domain'],
+        [{ ...OK, ownDomain: 42 }, 'domain'],
+      ];
+      for (const [body, code] of cases) {
+        const res = await ask('PUT', '/api/keyword-settings', ownerCookie, body);
+        expect(res.status, JSON.stringify(body)).toBe(400);
+        expect(((await res.json()) as { code?: string }).code, JSON.stringify(body)).toBe(code);
+      }
+      expect(engine().getKeywordSettingsStore()!.get()).toMatchObject({ ...OK, ownDomain: 'shop.example.ch' });
+    });
+
+    it('answers without engine.db that the settings are not available', async () => {
+      const spy = vi.spyOn(engine(), 'getKeywordSettingsStore').mockReturnValue(null);
+      try {
+        const res = await ask('PUT', '/api/keyword-settings', ownerCookie, OK);
+        expect(res.status).toBe(503);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
 });

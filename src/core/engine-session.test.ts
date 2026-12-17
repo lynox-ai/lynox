@@ -693,7 +693,9 @@ describe('Engine + Session (Orchestrator)', () => {
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
       // +1 `keyword_card_propose` since 2026-12-16: registered wherever engine.db opens.
-      expect([46, 51]).toContain(mockRegister.mock.calls.length);
+      // +1 `keyword_lookup` whenever engine.db opens: it sends only a keyword list the owner
+      // approved on its card, so it is offered with the cards' store.
+      expect([47, 52]).toContain(mockRegister.mock.calls.length);
 
       // Agent should have been created by Session
       expect(Agent).toHaveBeenCalled();
@@ -2020,7 +2022,9 @@ describe('Engine + Session (Orchestrator)', () => {
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
       // +1 `keyword_card_propose` since 2026-12-16: registered wherever engine.db opens.
-      expect([46, 51]).toContain(mockRegister.mock.calls.length);
+      // +1 `keyword_lookup` whenever engine.db opens: it sends only a keyword list the owner
+      // approved on its card, so it is offered with the cards' store.
+      expect([47, 52]).toContain(mockRegister.mock.calls.length);
     });
 
     it('does NOT register calendar_read while the flag is off', async () => {

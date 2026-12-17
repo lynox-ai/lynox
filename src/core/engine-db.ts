@@ -2116,6 +2116,18 @@ const MIGRATIONS: string[] = [
               AND (t.read_connection_id = h.connection_id OR t.write_connection_id = h.connection_id)))
         AND NOT EXISTS (SELECT 1 FROM containment_erasures e
                          WHERE e.kind = h.kind AND e.connection_id = h.connection_id AND e.released_at IS NULL);`,
+  // v105: the owner's keyword settings (`keyword-settings.ts`): which endpoint a decided keyword card
+  // goes to, with which location and language, and the shop's own domain for a search position. One
+  // row, written only through the owner's route; nothing a model writes reaches it.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (105);
+   CREATE TABLE IF NOT EXISTS keyword_settings (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     endpoint TEXT NOT NULL,
+     location_code INTEGER NOT NULL,
+     language_code TEXT NOT NULL,
+     own_domain TEXT,
+     updated_at TEXT NOT NULL
+   );`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

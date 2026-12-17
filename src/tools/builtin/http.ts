@@ -4934,6 +4934,29 @@ async function describeConnectedWrite(
 }
 
 /**
+ * The credential of the API profile on `url`'s host, attached to `headers` for a tool that builds
+ * its own request to a fixed host (`keyword_lookup`). It is a call of the attach `http_request`
+ * makes, with every check of that path, for the calling agent's own chat; nothing of the request
+ * comes from the model. As a read: the request asks for data, and the tool's own approval (a
+ * decided keyword card) stands in for the write question.
+ *
+ * Only a credential the engine attached counts: `{ ok: true }` names the header it filled. A
+ * refusal carries the engine's text; `refusal: null` means nothing was attached (no profile on the
+ * host, or a credential shape the engine leaves to the model, such as `pre_encoded_b64`).
+ */
+export async function attachToolCredential(
+  url: string,
+  headers: Record<string, string>,
+  toolContext: ToolContext | undefined,
+  toolAgent: import('../../types/index.js').IAgent,
+): Promise<{ readonly ok: true; readonly slot: string } | { readonly ok: false; readonly refusal: string | null }> {
+  const auth = await attachEngineManagedAuth(url, headers, toolContext, toolAgent, false, containerOf(toolAgent));
+  if (auth.refusal !== undefined) return { ok: false, refusal: auth.refusal };
+  if (auth.slot === undefined) return { ok: false, refusal: null };
+  return { ok: true, slot: auth.slot };
+}
+
+/**
  * The engine-managed credential attach for a caller with no agent — a bulk run's
  * worker effect (`core/bulk-external.ts`). It is a CALL of the decision
  * `http_request` makes, not a copy: the attach reads only the profile store and the
