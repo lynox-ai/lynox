@@ -296,39 +296,6 @@ describe('a search term list in a store chat', () => {
 		}
 	});
 
-	it('says a second approval again when its line reads the same as the first', async () => {
-		const k2 = { id: 'k2', accepted: [{ input: 'Tisch', term: 'tisch rund' }, { input: 'Stuhl', term: 'stuhl grau' }] };
-		cards = [makeCard(), makeCard(k2)];
-		await render();
-		const elsewhere = document.createElement('textarea');
-		document.body.appendChild(elsewhere);
-		try {
-			await tickTerm('lampe rot');
-			cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] }), makeCard(k2)];
-			q('[data-keyword-card="k1"] [data-keyword-card-approve]')!.click();
-			elsewhere.focus();
-			await settle();
-			const first = text('[data-keyword-card-announce]');
-			expect(first).not.toBe('');
-			await tickTerm('tisch rund');
-			cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] }), makeCard({ ...k2, state: 'decided', version: 2, decided: ['tisch rund'] })];
-			const said: string[] = [];
-			const region = q('[data-keyword-card-announce]')!;
-			const watch = new MutationObserver(() => said.push(region.textContent ?? ''));
-			watch.observe(region, { childList: true, characterData: true, subtree: true });
-			q('[data-keyword-card="k2"] [data-keyword-card-approve]')!.click();
-			elsewhere.focus();
-			await settle();
-			watch.disconnect();
-			// The same words, emptied and written again, so a screen reader says them once more.
-			expect(text('[data-keyword-card="k2"] [data-keyword-card-sent-count]')).toBe(first);
-			expect(said).toContain('');
-			expect(said[said.length - 1]).toBe(first);
-		} finally {
-			elsewhere.remove();
-		}
-	});
-
 	it('sends nothing for an untick, and nothing when no term is ticked', async () => {
 		await render();
 		await tickTerm('lampe rot');

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { getLocale, setLocale } from '../i18n.svelte.js';
+import { configure } from '../config.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 import { dismissToast, getToasts } from '../stores/toast.svelte.js';
 import { KEYWORD_LANGUAGE_CODES, KEYWORD_LOCATION_CODES } from './keyword-cards.js';
@@ -179,13 +180,33 @@ describe('the search terms settings page', () => {
 		expect(target.textContent).not.toContain('Lädt');
 	});
 
+	it('shows the page once a later load answers, after one that failed', async () => {
+		configStatus = 503;
+		stored = { location_code: 2756, language_code: 'de' };
+		await render();
+		expect(q('[data-testid="search-terms-load-failed"]')).not.toBeNull();
+		configStatus = 200;
+		try {
+			// A new address for the engine reads the settings again.
+			configure({ apiBase: '/api-next' });
+			await settle();
+			expect(calls.filter((c) => c.url === '/api-next/config')).toHaveLength(1);
+			expect(q('[data-testid="search-terms-load-failed"]')).toBeNull();
+			expect(q<HTMLSelectElement>('[data-testid="search-terms-country"]')!.value).toBe('2756');
+		} finally {
+			configure({ apiBase: '/api' });
+		}
+	});
+
 	it('shows a known session that is neither owner nor mandate the values as text, without a picker', async () => {
+		setLocale('de');
 		viewer = 'none';
 		stored = { location_code: 2756, language_code: 'de' };
 		await render();
 		expect(q('[data-testid="owner-only-notice"]')).not.toBeNull();
 		expect(q('select')).toBeNull();
 		expect(q('[data-testid="search-terms-save"]')).toBeNull();
+		expect(rows()).toEqual(['Land: Schweiz', 'Sprache: Deutsch']);
 	});
 
 	it('reads each stored field off the lists as not set, and keeps the other', async () => {

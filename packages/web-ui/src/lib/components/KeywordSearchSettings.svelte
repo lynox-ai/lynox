@@ -35,6 +35,7 @@
 			location = typeof set?.location_code === 'number' && KEYWORD_LOCATION_CODES.includes(set.location_code) ? set.location_code : null;
 			language = typeof set?.language_code === 'string' && KEYWORD_LANGUAGE_CODES.includes(set.language_code) ? set.language_code : null;
 			loaded = true;
+			failed = false;
 		} catch {
 			failed = true;
 		}

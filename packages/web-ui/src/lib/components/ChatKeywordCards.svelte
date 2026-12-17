@@ -175,11 +175,8 @@
 		const node = [...document.querySelectorAll<HTMLElement>('[data-keyword-card]')].find((n) => n.dataset['keywordCard'] === id);
 		const line = node?.querySelector<HTMLElement>('[data-keyword-card-sent-count]') ?? null;
 		if (line === null) return;
-		if (inCard && focusInCard(id)) { line.focus(); return; }
-		// Emptied first, so words the same as the last approval's are said again.
-		announced = '';
-		await tick();
-		announced = line.textContent ?? '';
+		if (inCard && focusInCard(id)) line.focus();
+		else announced = line.textContent ?? '';
 	}
 
 	/** The box of a term, open or not. */
