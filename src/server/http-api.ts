@@ -167,6 +167,7 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
+import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN, bulkHaltOwnerOnly } from '../core/bulk-notices.js';
 import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
@@ -12205,8 +12206,14 @@ export class LynoxHTTPApi {
     };
     const bulkHaltKey = (haltReason: string | null): string | null =>
       haltReason === null ? null : (Object.entries(BULK_HALT_REASONS).find(([, text]) => text === haltReason)?.[0] ?? null);
-    const withBinding = <T extends { checksumBinding: 'keyed' | 'unkeyed'; haltReason: string | null }>(status: T): T & { checksumNote?: string; haltKey: string | null } => {
-      const named = { ...status, haltKey: bulkHaltKey(status.haltReason) };
+    /** A run's status as the reader of `req` reads it: a reader other than the owner reads an
+     *  owner-only halt (`bulkHaltOwnerOnly`, the set the chat side reads too) under its neutral key
+     *  and sentence, never its cause; the owner reads the cause. */
+    const withBinding = <T extends { checksumBinding: 'keyed' | 'unkeyed'; haltReason: string | null }>(status: T, req: IncomingMessage): T & { checksumNote?: string; haltKey: string | null } => {
+      const hidden = status.haltReason !== null && bulkHaltOwnerOnly().has(status.haltReason) && !isOwnerPrincipal(this._principalOf(req));
+      const named = hidden
+        ? { ...status, haltReason: BULK_HALT_OWNER_ONLY_SHOWN, haltKey: BULK_HALT_OWNER_ONLY_KEY }
+        : { ...status, haltKey: bulkHaltKey(status.haltReason) };
       return status.checksumBinding === 'unkeyed' ? { ...named, checksumNote: BULK_UNKEYED_CHECKSUM_NOTE } : named;
     };
     /** When a run that stands still is picked up again, from the lease of the trigger it runs
@@ -12333,20 +12340,20 @@ export class LynoxHTTPApi {
       return true;
     };
 
-    this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
+    this.addStatic('user', 'GET /api/bulk/runs', async (req, res) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       // Why emptying idle runs does not take effect although it is on (no vault key), or null.
-      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
+      jsonResponse(res, 200, { runs: ledger.listRuns(50).map((r) => withBinding(r, req)), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
     // The runs a chat shows: those planned in a chat the server recorded as opened from it
     // (`planner_origin`). Read as the chat is: a chat with shop data only by the owner and whoever
     // started it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/bulk-runs', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/bulk-runs', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      jsonResponse(res, 200, { runs: ledger.listRunsShownIn(params['id']!, 50).map(withBinding) });
+      jsonResponse(res, 200, { runs: ledger.listRunsShownIn(params['id']!, 50).map((r) => withBinding(r, req)) });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
@@ -12393,7 +12400,7 @@ export class LynoxHTTPApi {
       // whose own approval and whose chain's apply run both lack the confirmation.
       const writeFormAsks = ledger.writeFormUnconfirmed(params['id']!);
       jsonResponse(res, 200, {
-        ...withBinding(status),
+        ...withBinding(status, req),
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
         // Whether the values can come from shop data: the approval then says they become public,
         // may hold text from orders or customers, and stay after disconnecting the store.
@@ -12785,7 +12792,7 @@ export class LynoxHTTPApi {
         approvedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown', ...(unmeasuredConfirmed ? { unmeasuredConfirmed: true } : {}) }),
       });
       if (!out.ok) { refuseOut(res, out); return; }
-      jsonResponse(res, 200, withBinding(out.status));
+      jsonResponse(res, 200, withBinding(out.status, req));
     }, ownerOnly('approve a bulk run')));
 
     // The owner's page reports the verdict rows that came on screen, and, once they all have, the
@@ -12849,7 +12856,7 @@ export class LynoxHTTPApi {
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A
     // mandate asks the owner (U-324). Nothing was written, so nothing is told: the owner did it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/discard', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/discard', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       const id = params['id']!;
@@ -12858,7 +12865,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'Only a run that is not yet approved can be discarded; an approved run is stopped instead.', 'not_discardable');
         return;
       }
-      jsonResponse(res, 200, withBinding(ledger.getStatus(id)!));
+      jsonResponse(res, 200, withBinding(ledger.getStatus(id)!, req));
     }, ownerOnly('discard a bulk run')));
 
     // Taking one target out of a previewed run before approving it, or putting it back (PRD
@@ -12988,7 +12995,7 @@ export class LynoxHTTPApi {
           return;
         }
         if (!read.ok) { refuse(res, read.reason); return; }
-        jsonResponse(res, 200, withBinding(read.status));
+        jsonResponse(res, 200, withBinding(read.status, req));
         return;
       }
       if ((body as Record<string, unknown> | null)?.['startDomains'] !== undefined) {
@@ -13021,7 +13028,7 @@ export class LynoxHTTPApi {
         confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }),
       });
       if (!out.ok) { refuseOut(res, out); return; }
-      jsonResponse(res, 200, withBinding(out.status));
+      jsonResponse(res, 200, withBinding(out.status, req));
     }, ownerOnly('resume a bulk run')));
 
     // The owner's statement that the one target an external run wrote kept every field the
@@ -13033,7 +13040,7 @@ export class LynoxHTTPApi {
       if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.confirmProbe(params['id']!, { confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }) });
       if (!out.ok) { refuse(res, out.reason); return; }
-      jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
+      jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!, req));
     }, ownerOnly('confirm the probe of a bulk run')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (req, res, params) => {
@@ -13048,7 +13055,7 @@ export class LynoxHTTPApi {
       // planning dropped to stay under the cap go along: deleted with their previews, they are
       // named nowhere else; the cap goes along so the page says it without a number of its own.
       jsonResponse(res, 201, {
-        ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id),
+        ...withBinding(out.status, req), checksum: ledger.computeChecksum(out.status.id),
         dropped: out.dropped, previewCap: BULK_MAX_PREVIEWED_RUNS,
       });
     }, ownerOnly('undo a bulk run')));

@@ -1072,6 +1072,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.halt.discarded_mandate': { de: 'Der Inhaber hat diesen Lauf verworfen. lynox hat nichts geschrieben.', en: 'The owner discarded this run. lynox wrote nothing.' },
 	'bulk.owner_only_notice': { de: 'Massenläufe freigeben, starten, weiterschreiben und zurücknehmen kann nur der Inhaber dieser Instanz. Brauchst du das, wende dich an den Inhaber.', en: 'Only the owner of this instance can approve, start, continue or take back bulk runs. If you need that, ask the owner.' },
 	'bulk.halt.wait_no_start': { de: 'Der Lauf kann gerade nicht starten. Warum, steht im Hinweis bei diesem Lauf.', en: 'The run cannot start right now. The note on this run says why.' },
+	'bulk.halt.ownerOnly': { de: 'Dieser Lauf kann vorerst nicht weitergehen. Den Grund sehen und beheben kann nur der Inhaber dieser Instanz. Brauchst du den Lauf, wende dich an den Inhaber.', en: 'This run cannot go on for now. Only the owner of this instance can see why and resolve it. If you need the run, ask the owner.' },
 	'bulk.halt.support_mail': { de: 'Mail an den Support', en: 'Email support' },
 	'bulk.halt.support_subject': { de: 'lynox: Massenlauf {run} auf {host} angehalten', en: 'lynox: bulk run {run} on {host} halted' },
 	'bulk.target.not_taken_back': { de: 'nicht zurückgenommen', en: 'not taken back' },

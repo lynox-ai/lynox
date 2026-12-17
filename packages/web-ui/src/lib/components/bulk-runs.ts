@@ -2436,6 +2436,9 @@ export function bulkHaltCause(
 	/** Whether that refusal was an undo's as stale (`staleUndo` on the page). */
 	staleUndo = false,
 ): string {
+	// A halt whose cause is the owner's alone: the server gives any other reader this key in place of
+	// the cause (U-752), and the page says no more than that the owner sees why.
+	if (run.haltKey === 'ownerOnly') return i18n.t('bulk.halt.ownerOnly');
 	if (bulkAtProbe(run) && run.haltKey === 'maxTargets') return i18n.t('bulk.halted_after_probe');
 	// Turned off by the lynox team: where the owner's block below says what stays — the line under
 	// writing on (`kept_write`, `kept_undo`, not their `_none`), or under a stale undo's refusal

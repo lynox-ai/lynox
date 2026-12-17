@@ -655,6 +655,14 @@ export const bulkHaltOwnerOnly = (): ReadonlySet<string> =>
   new Set([BULK_HALT_REASONS.writeFormUnconfirmed, BULK_HALT_REASONS.targetCollectionChanged]);
 
 /**
+ * What a reader other than the owner reads on the run page for an owner-only halt
+ * (`bulkHaltOwnerOnly`, U-752): the run routes give it this key and this sentence in place of the
+ * cause, and the page words it by the key. Not a key of `BULK_HALT_REASONS`.
+ */
+export const BULK_HALT_OWNER_ONLY_KEY = 'ownerOnly';
+export const BULK_HALT_OWNER_ONLY_SHOWN = 'This run cannot go on for now. Only the owner of this instance can see why and resolve it. If you need the run, ask the owner.';
+
+/**
  * The fixed sentence a model or a mandate reads for an owner-only halt (`bulkHaltOwnerOnly`):
  * `status`, the line of `bulk_status` (English, as the tool's other lines), or `history`, the
  * run's recorded result and a mandate's push. Null for every other halt, whose cause any reader may
