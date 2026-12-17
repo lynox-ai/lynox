@@ -23,7 +23,7 @@ const VS16 = 0xfe0f;
 describe('hiddenAddsOf', () => {
   it('names no code point a field holds as often as before, nor one it holds less often', () => {
     expect(hiddenAddsOf('Ketab\u200cha', 'Ketab\u200cha neu')).toEqual([]);
-    expect(hiddenAddsOf('Was\u00adser\u00adfilter', 'Glas\u00adkaraffe')).toEqual([]);
+    expect(hiddenAddsOf('Glas\u00adka\u00adraffe', 'Glas\u00adkaraffe')).toEqual([]);
   });
 
   it('names a code point the field holds once more than before', () => {

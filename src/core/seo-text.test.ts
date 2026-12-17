@@ -41,7 +41,7 @@ describe('the SEO value rule (PRD shopify-preset §23.1 item 3)', () => {
   });
 
   it.each([
-    [null], [''], ['Glaskaraffe & Kalkschutz – 20 € günstiger'], ["Kinder's Shirt"], ['5.5 l für 0.5l-Flaschen, 1.5kg'],
+    [null], [''], ['Glaskaraffe & Deckel – 20 € günstiger'], ["Kinder's Shirt"], ['5.5 l für 0.5l-Flaschen, 1.5kg'],
     ['Inkl.MwSt'], ['Inkl.MWSt'], ['GmbH & Co.KG'], ['Gr.XL'], ['Vol.II'], ['2.OG'], ['Nr.CH-123'],
     ['Bio // vegan'], ['Rot//Blau'], ['Größe 38//40'], ['Evil.Com'], ['Preis @ 5 €'], ['Team@Home'], ['Team@Home @ Mo.Fr'], ['Pipe 2" wide > 1"'],
   ])('lets %s pass', (value) => {

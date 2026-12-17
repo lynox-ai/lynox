@@ -38,9 +38,9 @@ const PRODUCTS = JSON.stringify({
   products: [
     { id: 1, title: 'Dichtungsset', vendor: 'Müller AG', product_type: 'Zubehör' },
     { id: 2, title: 'Kaffeefilter 10"', vendor: 'Müller AG', product_type: 'Filter' },
-    { id: 3, title: 'Ersatzdeckel Basic', vendor: 'Aqua Pro', product_type: 'Deckel' },
-    { id: 4, title: 'Wasserflasche 1 l', vendor: 'Aqua Pro', product_type: 'Flaschen' },
-    { id: 5, title: 'Teefilter', vendor: 'Aqua Pro', product_type: 'Filter' },
+    { id: 3, title: 'Ersatzdeckel Basic', vendor: 'Nordwerk', product_type: 'Deckel' },
+    { id: 4, title: 'Wasserflasche 1 l', vendor: 'Nordwerk', product_type: 'Flaschen' },
+    { id: 5, title: 'Teefilter', vendor: 'Nordwerk', product_type: 'Filter' },
   ],
 });
 
