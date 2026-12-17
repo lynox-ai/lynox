@@ -54,6 +54,27 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
 
 const COUNTS = ' 2 von 5 Zielen geschrieben.';
 
+/** A halt the apply pass records (`ledger.halt` under the run lease). */
+const APPLY_HALT = /ledger\.halt\(runId, ([^,]+), lease\) === 'lease'\) return displaced\(\);/g;
+
+/**
+ * The reasons of the halts in `text` whose own return does not carry them: the statement right
+ * after the halt (only comments and constants may come between) is a `return {`, and the reason is
+ * looked for from that `return {` to its `};`, not in what comes before it.
+ */
+function haltsWithoutReason(text: string): string[] {
+  const missing: string[] = [];
+  for (const h of text.matchAll(APPLY_HALT)) {
+    const after = text.slice(h.index + h[0].length);
+    const own = /^(?:\s*(?:\/\/[^\n]*|const \w+ = [^\n]+;))*\s*return \{/.exec(after);
+    if (own === null) { missing.push(h[1]!); continue; }
+    const from = own[0].length - 'return {'.length;
+    const end = after.indexOf('};', own[0].length);
+    if (!after.slice(from, end).includes(`haltReason: ${h[1]},`)) missing.push(h[1]!);
+  }
+  return missing;
+}
+
 describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
   it('records only the fact, pushes the way to the owner\'s devices and the owner to every grant\'s', () => {
     const h = harness({ reason: R.storeAccessEnded, plannedBy: 'mandate' });
@@ -294,17 +315,9 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     // A halt said in a sentence of its own (a product write not asked for, an outdated consent)
     // is told by its reason as well: the outcome after `ledger.halt` carries the reason it recorded.
     const text = readFileSync(join(HERE, 'bulk-apply.ts'), 'utf8');
-    const halts = [...text.matchAll(/ledger\.halt\(runId, ([^,]+), lease\) === 'lease'\) return displaced\(\);/g)];
+    const halts = [...text.matchAll(APPLY_HALT)];
     expect(halts.length).toBeGreaterThan(15);
-    for (const h of halts) {
-      // The halt's own return, the statement right after it (only comments and constants it
-      // says the end with may come between), not a later one.
-      const after = text.slice(h.index! + h[0].length);
-      const own = /^(?:\s*(?:\/\/[^\n]*|const \w+ = [^\n]+;))*\s*return \{/.exec(after);
-      expect(own, h[0]).not.toBeNull();
-      const end = after.indexOf('};', own![0].length);
-      expect(after.slice(0, end), h[0]).toContain(`haltReason: ${h[1]},`);
-    }
+    expect(haltsWithoutReason(text)).toEqual([]);
     // No halt in the pass bypasses that form.
     expect([...text.matchAll(/ledger\.halt\(/g)].length).toBe(halts.length);
     const judge = readFileSync(join(HERE, 'bulk-judge.ts'), 'utf8').split('\n');
@@ -312,5 +325,16 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     expect(passedOn).toHaveLength(1);
     expect(passedOn[0]).toContain('haltReason: read.haltReason');
   });
-});
 
+  it('reads the reason only in the halt\'s own return: not in a comment or a constant before it, not in a later return', () => {
+    const halt = "if (ledger.halt(runId, R.x, lease) === 'lease') return displaced();\n";
+    expect(haltsWithoutReason(`${halt}    return { status: 'refused', haltReason: R.x, summary: s };`)).toEqual([]);
+    expect(haltsWithoutReason(`${halt}    const n = 1;\n    // why\n    return {\n      status: 'refused',\n      haltReason: R.x,\n      summary: s,\n    };`)).toEqual([]);
+    // The reason in a comment between the halt and its return does not count.
+    expect(haltsWithoutReason(`${halt}    // haltReason: R.x, as said\n    return { status: 'refused', summary: s };`)).toEqual(['R.x']);
+    expect(haltsWithoutReason(`${halt}    const said = 'haltReason: R.x, ';\n    return { status: 'refused', summary: said };`)).toEqual(['R.x']);
+    // A return handed to a helper, or a reason only in a later return.
+    expect(haltsWithoutReason(`${halt}    return out(R.x);\n  }\n  return { status: 'halted', haltReason: R.x, summary: s };`)).toEqual(['R.x']);
+    expect(haltsWithoutReason(`${halt}    foo();\n    return { status: 'halted', haltReason: R.x, summary: s };`)).toEqual(['R.x']);
+  });
+});
