@@ -161,7 +161,8 @@ import {
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
-import { KeywordCardStore, keywordCardsSink, type KeywordCardSettings } from './keyword-cards.js';
+import { isKeywordSettingsValue } from './dataforseo-endpoints.js';
+import { KeywordCardStore, keywordCardsSink, type KeywordCardParams, type KeywordCardSettings } from './keyword-cards.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
@@ -3402,11 +3403,15 @@ export class Engine {
   }
 
   /**
-   * The owner's settings a keyword card's decision binds (endpoint, location, language). None yet:
-   * they come with the owner's keyword settings, and until then every decision is refused.
+   * The owner's settings a keyword card's decision binds: the location and language the owner set
+   * (`keyword_settings`, written only by the owner-only config route) and the endpoint, which is
+   * search volume for every decision so far. None set: null, and every decision is refused.
    */
   getKeywordCardSettings(): KeywordCardSettings | null {
-    return null;
+    const set = this.userConfig.keyword_settings;
+    if (!isKeywordSettingsValue(set)) return null;
+    const params: KeywordCardParams = { endpoint: 'search_volume', locationCode: set.location_code, languageCode: set.language_code };
+    return { params: () => params };
   }
 
   /** See {@link durableStoreForRemoval}. */

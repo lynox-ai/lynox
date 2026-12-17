@@ -162,6 +162,31 @@ export const SERP_OPERATOR_FACTOR = 5;
 const LANGUAGE_CODE = /^[a-z]{2}$/;
 const MAX_LOCATION_CODE = 9_999_999;
 
+/**
+ * The countries an owner may set for keyword searches, as DataForSEO location codes (2000 plus the
+ * ISO 3166 numeric code). A closed list: the card names each of them, so nothing it cannot name is set.
+ */
+export const KEYWORD_LOCATION_CODES = [2040, 2056, 2250, 2276, 2380, 2438, 2442, 2528, 2724, 2756, 2826, 2840] as const;
+/** The languages an owner may set for keyword searches. */
+export const KEYWORD_LANGUAGE_CODES = ['de', 'en', 'es', 'fr', 'it', 'nl'] as const;
+export type KeywordLocationCode = (typeof KEYWORD_LOCATION_CODES)[number];
+export type KeywordLanguageCode = (typeof KEYWORD_LANGUAGE_CODES)[number];
+
+/**
+ * Whether `value` is keyword settings an owner may set: exactly a location code and a language code
+ * from the lists above, nothing else. The config route refuses anything else, and the engine treats
+ * a stored value that fails it (a code a later version no longer lists) as not set; the config
+ * loader only checks the shape, so such a value never drops the rest of the stored config.
+ */
+export function isKeywordSettingsValue(value: unknown): value is { location_code: KeywordLocationCode; language_code: KeywordLanguageCode } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !keys.includes('location_code') || !keys.includes('language_code')) return false;
+  const v = value as Record<string, unknown>;
+  return (KEYWORD_LOCATION_CODES as readonly unknown[]).includes(v['location_code'])
+    && (KEYWORD_LANGUAGE_CODES as readonly unknown[]).includes(v['language_code']);
+}
+
 /** The form every check reads: compatibility forms folded (fullwidth colon and digits, some dots). */
 function normalizedTerm(term: string): string {
   return term.normalize('NFKC');

@@ -872,6 +872,11 @@ export interface LynoxUserConfig {
    * without a code change.
    */
   tts_voice?: string | undefined;
+  /**
+   * The owner's country (DataForSEO location code) and language for keyword searches; a keyword
+   * card's decision binds them. Closed lists (`KEYWORD_LOCATION_CODES`, `KEYWORD_LANGUAGE_CODES`).
+   */
+  keyword_settings?: { location_code: number; language_code: string } | undefined;
 }
 
 // === DataStore ===

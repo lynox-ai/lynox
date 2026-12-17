@@ -69,6 +69,8 @@ export type KeywordCardRefusal =
   | 'not_accepted'
   /** No location and language are set for keyword searches. */
   | 'settings_missing'
+  /** The location or language set now is not the one the owner was shown when deciding. */
+  | 'settings_changed'
   /** The checksum does not match the decision. */
   | 'checksum'
   /** Nobody who could have approved is watching the run. */
@@ -80,9 +82,15 @@ export type KeywordCardResult =
   | { readonly ok: true; readonly card: KeywordCard }
   | { readonly ok: false; readonly refusal: KeywordCardRefusal };
 
-/** The owner's settings a decision binds; absent until they are set (a7). */
+/** The owner's settings a decision binds; absent until they are set. */
 export interface KeywordCardSettings {
   params(): KeywordCardParams | null;
+}
+
+/** The location and language the owner was shown when deciding; null when the decision named none. */
+export interface KeywordSettingsShown {
+  readonly locationCode: number;
+  readonly languageCode: string;
 }
 
 interface CardRow {
@@ -268,9 +276,12 @@ export class KeywordCardStore {
   /**
    * The owner's decision: `selected` names catalog forms of the card's accepted terms, at least one.
    * The engine sorts them canonically and checksums them with the settings' endpoint, location and
-   * language; without settings the decision is refused. Only while `proposed` and at `version`.
+   * language; without settings the decision is refused. `shown` is the location and language the
+   * owner saw: a decision binds only what was shown, so one that named none, or other values than
+   * are set now, is refused. The settings are read once, so what is compared is what is bound.
+   * Only while `proposed` and at `version`.
    */
-  decide(id: string, version: number, selected: readonly string[], settings: KeywordCardSettings | null): KeywordCardResult {
+  decide(id: string, version: number, selected: readonly string[], settings: KeywordCardSettings | null, shown: KeywordSettingsShown | null): KeywordCardResult {
     const card = this.get(id);
     if (card === null) return { ok: false, refusal: 'not_found' };
     if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
@@ -279,6 +290,7 @@ export class KeywordCardStore {
     if (chosen.length === 0 || chosen.some((f) => typeof f !== 'string' || !accepted.has(f))) return { ok: false, refusal: 'not_accepted' };
     const params = settings?.params() ?? null;
     if (params === null) return { ok: false, refusal: 'settings_missing' };
+    if (shown === null || shown.locationCode !== params.locationCode || shown.languageCode !== params.languageCode) return { ok: false, refusal: 'settings_changed' };
     chosen.sort(compareCatalogForms);
     const checksum = keywordCardChecksum(params, chosen);
     const changes = this.db.prepare(`UPDATE keyword_cards SET state = 'decided', decided_json = ?, params_json = ?, checksum = ?, decided_at = ?, version = version + 1

@@ -13,6 +13,8 @@ const SHOP: Stamp = [{ kind: 'api', connectionId: 'shop-1', host: 'acme.myshopif
 const OTHER: Stamp = [{ kind: 'api', connectionId: 'shop-2', host: 'other.myshopify.com' }];
 const PARAMS: KeywordCardParams = { endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' };
 const settings = (p: KeywordCardParams | null = PARAMS) => ({ params: () => p });
+/** What the owner was shown: the settings as set. */
+const SHOWN = { locationCode: PARAMS.locationCode, languageCode: PARAMS.languageCode };
 
 function match(forms: Array<[string, string]>, extra: Partial<CatalogMatch> = {}): CatalogMatch {
   return { accepted: forms.map(([input, catalogForm]) => ({ input, catalogForm })), notInCatalog: [], truncated: null, nothingPublic: false, ...extra };
@@ -125,7 +127,7 @@ describe('KeywordCardStore', () => {
     it('are refused once the card is decided', () => {
       const p = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
       if (!p.ok) throw new Error('fixture');
-      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
       if (!d.ok) throw new Error(d.refusal);
       expect(store.addTyped(p.card.id, d.card.version, match([['besen', 'besen']]))).toEqual({ ok: false, refusal: 'stale' });
     });
@@ -140,7 +142,7 @@ describe('KeywordCardStore', () => {
 
     it('takes a subset of the accepted forms, sorted, and checksums exactly the stored forms with the endpoint, location and language', () => {
       const c = proposed(['zeta', 'lampe rot', 'besen']);
-      const out = store.decide(c.id, c.version, ['zeta', 'lampe rot'], settings());
+      const out = store.decide(c.id, c.version, ['zeta', 'lampe rot'], settings(), SHOWN);
       if (!out.ok) throw new Error(out.refusal);
       expect(out.card.state).toBe('decided');
       expect(out.card.decided).toEqual(['lampe rot', 'zeta']);
@@ -162,30 +164,51 @@ describe('KeywordCardStore', () => {
 
     it('refuses an empty selection and a form the card did not accept, and changes nothing', () => {
       const c = proposed(['lampe']);
-      expect(store.decide(c.id, c.version, [], settings())).toEqual({ ok: false, refusal: 'not_accepted' });
-      expect(store.decide(c.id, c.version, ['lampe', 'Lampe'], settings())).toEqual({ ok: false, refusal: 'not_accepted' });
-      expect(store.decide(c.id, c.version, ['fenster'], settings())).toEqual({ ok: false, refusal: 'not_accepted' });
+      expect(store.decide(c.id, c.version, [], settings(), SHOWN)).toEqual({ ok: false, refusal: 'not_accepted' });
+      expect(store.decide(c.id, c.version, ['lampe', 'Lampe'], settings(), SHOWN)).toEqual({ ok: false, refusal: 'not_accepted' });
+      expect(store.decide(c.id, c.version, ['fenster'], settings(), SHOWN)).toEqual({ ok: false, refusal: 'not_accepted' });
       expect(store.get(c.id)!.state).toBe('proposed');
     });
 
     it('is refused without settings for keyword searches', () => {
       const c = proposed(['lampe']);
-      expect(store.decide(c.id, c.version, ['lampe'], null)).toEqual({ ok: false, refusal: 'settings_missing' });
-      expect(store.decide(c.id, c.version, ['lampe'], settings(null))).toEqual({ ok: false, refusal: 'settings_missing' });
+      expect(store.decide(c.id, c.version, ['lampe'], null, SHOWN)).toEqual({ ok: false, refusal: 'settings_missing' });
+      expect(store.decide(c.id, c.version, ['lampe'], settings(null), SHOWN)).toEqual({ ok: false, refusal: 'settings_missing' });
       expect(store.get(c.id)!.state).toBe('proposed');
+    });
+
+    it('binds only the location and language the owner was shown: none, or any other, is refused', () => {
+      const c = proposed(['lampe']);
+      for (const shown of [null, { locationCode: 2276, languageCode: 'de' }, { locationCode: 2756, languageCode: 'fr' }, { locationCode: 2756, languageCode: 'DE' }, { locationCode: 2756, languageCode: 'de ' }]) {
+        expect(store.decide(c.id, c.version, ['lampe'], settings(), shown), JSON.stringify(shown)).toEqual({ ok: false, refusal: 'settings_changed' });
+      }
+      expect(store.get(c.id)!.state).toBe('proposed');
+      const out = store.decide(c.id, c.version, ['lampe'], settings(), { locationCode: 2756, languageCode: 'de' });
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.params).toEqual(PARAMS);
+    });
+
+    it('reads the settings once, so what it compares is what it binds', () => {
+      const c = proposed(['lampe']);
+      let calls = 0;
+      const changing = { params: () => (++calls === 1 ? PARAMS : { ...PARAMS, locationCode: 2276 }) };
+      const out = store.decide(c.id, c.version, ['lampe'], changing, SHOWN);
+      if (!out.ok) throw new Error(out.refusal);
+      expect(calls).toBe(1);
+      expect(out.card.params).toEqual(PARAMS);
     });
 
     it('happens once: a second decision is refused, also with the version it saw', () => {
       const c = proposed(['lampe', 'besen']);
-      const first = store.decide(c.id, c.version, ['lampe'], settings());
+      const first = store.decide(c.id, c.version, ['lampe'], settings(), SHOWN);
       if (!first.ok) throw new Error(first.refusal);
-      expect(store.decide(c.id, c.version, ['besen'], settings())).toEqual({ ok: false, refusal: 'stale' });
-      expect(store.decide(c.id, first.card.version, ['besen'], settings())).toEqual({ ok: false, refusal: 'stale' });
+      expect(store.decide(c.id, c.version, ['besen'], settings(), SHOWN)).toEqual({ ok: false, refusal: 'stale' });
+      expect(store.decide(c.id, first.card.version, ['besen'], settings(), SHOWN)).toEqual({ ok: false, refusal: 'stale' });
       expect(store.get(c.id)!.decided).toEqual(['lampe']);
     });
 
     it('answers not_found for a card that is not there', () => {
-      expect(store.decide('nope', 0, ['lampe'], settings())).toEqual({ ok: false, refusal: 'not_found' });
+      expect(store.decide('nope', 0, ['lampe'], settings(), SHOWN)).toEqual({ ok: false, refusal: 'not_found' });
     });
   });
 
@@ -193,7 +216,7 @@ describe('KeywordCardStore', () => {
     function decided(): { id: string; checksum: string } {
       const p = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
       if (!p.ok) throw new Error('fixture');
-      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
       if (!d.ok) throw new Error('fixture');
       return { id: d.card.id, checksum: d.card.checksum! };
     }
@@ -235,7 +258,7 @@ describe('KeywordCardStore', () => {
       it(`is not used when ${column} changes, with its version, between the check and the use`, () => {
         const p = store.propose('t1', SHOP, match([['lampe', 'lampe'], ['glas', 'glas']]));
         if (!p.ok) throw new Error('fixture');
-        const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+        const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
         if (!d.ok) throw new Error('fixture');
         const other = new Database(join(dir, 'engine.db'));
         const read = store.get.bind(store);
@@ -259,7 +282,7 @@ describe('KeywordCardStore', () => {
     it('returns the card it checked, with the use recorded', () => {
       const p = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
       if (!p.ok) throw new Error('fixture');
-      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
       if (!d.ok) throw new Error('fixture');
       const out = store.consume(d.card.id, d.card.checksum!, 'run-1', true);
       if (!out.ok) throw new Error('not consumed');
@@ -285,14 +308,14 @@ describe('KeywordCardStore', () => {
         expect(store.get(bad.card.id)).toBeNull();
         expect(store.listForThread('t1').map((c) => c.id)).toEqual([good.card.id]);
         expect(store.addTyped(bad.card.id, bad.card.version, match([['besen', 'besen']]))).toEqual({ ok: false, refusal: 'not_found' });
-        expect(store.decide(bad.card.id, bad.card.version, ['lampe'], settings())).toEqual({ ok: false, refusal: 'not_found' });
+        expect(store.decide(bad.card.id, bad.card.version, ['lampe'], settings(), SHOWN)).toEqual({ ok: false, refusal: 'not_found' });
       });
     }
 
     it('is not used once its decided terms cannot be read', () => {
       const p = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
       if (!p.ok) throw new Error('fixture');
-      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
       if (!d.ok) throw new Error('fixture');
       damage(d.card.id, 'decided_json', 'x');
       expect(store.consume(d.card.id, d.card.checksum!, 'run-1', true)).toEqual({ ok: false, refusal: 'not_found' });
@@ -302,7 +325,7 @@ describe('KeywordCardStore', () => {
     it('reads damaged settings as none, and the card stays readable', () => {
       const p = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
       if (!p.ok) throw new Error('fixture');
-      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+      const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
       if (!d.ok) throw new Error('fixture');
       damage(d.card.id, 'params_json', 'x');
       expect(store.get(d.card.id)).toMatchObject({ state: 'decided', params: null, decided: ['lampe'] });
@@ -314,7 +337,7 @@ describe('KeywordCardStore', () => {
       it(`is not used once ${column} = ${value} no longer reads back to its checksum, and stays decided`, () => {
         const p = store.propose('t1', SHOP, match([['lampe', 'lampe'], ['glas', 'glas']]));
         if (!p.ok) throw new Error('fixture');
-        const d = store.decide(p.card.id, p.card.version, ['lampe'], settings());
+        const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN);
         if (!d.ok) throw new Error('fixture');
         damage(d.card.id, column, value);
         expect(store.consume(d.card.id, d.card.checksum!, 'run-1', true)).toEqual({ ok: false, refusal: 'checksum' });

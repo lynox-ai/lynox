@@ -325,6 +325,13 @@ export const LynoxUserConfigSchema = z.object({
   // deletes the key in the merge) and background runs return to `worker_profile`.
   // On a managed pool tier the config gate refuses any change to it, the clear included.
   background_model:        TierSlotSchema.nullable().optional(),
+  // The owner's country and language for keyword searches. Only the shape here: the config route
+  // checks the closed lists (`isKeywordSettingsValue`, 400), and the engine treats a stored value off
+  // them as not set, so a code a later version drops never fails the load of the whole config.
+  keyword_settings:        z.object({
+    location_code: z.number().int(),
+    language_code: z.string().max(8),
+  }).optional(),
 }).strict(); // reject unknown keys — prevents stale-tab ghost-writes from
               // landing GET-response-only fields (capabilities, locks,
               // managed, bugsink_dsn_configured) in ~/.lynox/config.json.

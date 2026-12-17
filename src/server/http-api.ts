@@ -78,7 +78,8 @@ import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
-import type { KeywordCard, KeywordCardRefusal } from '../core/keyword-cards.js';
+import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
+import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -289,6 +290,7 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   stale: [409, 'This keyword list has changed or was decided already. Reload it and decide again.'],
   not_accepted: [400, 'Choose at least one term, and only terms the list shows as found in your catalog.'],
   settings_missing: [409, 'Set the location and language for keyword searches first.'],
+  settings_changed: [409, 'The location or language for keyword searches changed. Reload and decide again.'],
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
@@ -1279,6 +1281,11 @@ export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'max_session_cost_usd',
   'max_daily_cost_usd',
   'max_monthly_cost_usd',
+  // The owner's country and language for keyword searches. The config route refuses a change off
+  // the closed lists (`isKeywordSettingsValue`, a 400 before this gate) and the engine reads a stored
+  // value off them as not set, and a decision binds them, so they only choose which of the supported
+  // markets the owner's own approved terms are looked up in.
+  'keyword_settings',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
   // worker routing covers a tenant's own choice. Self-host and BYOK are not behind this
@@ -8304,10 +8311,23 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Send the card\'s "version" and the "selected" terms.', 'bad_request');
         return;
       }
+      // The location and language the owner saw; the decision binds only these. Absent: none shown.
+      const shownRaw = b['shown'];
+      let shown: KeywordSettingsShown | null = null;
+      if (shownRaw !== undefined) {
+        const s = (typeof shownRaw === 'object' && shownRaw !== null ? shownRaw : {}) as Record<string, unknown>;
+        const locationCode = s['locationCode'];
+        const languageCode = s['languageCode'];
+        if (typeof locationCode !== 'number' || !Number.isInteger(locationCode) || typeof languageCode !== 'string') {
+          errorResponse(res, 400, 'Send "shown" as the location and language you saw.', 'bad_request');
+          return;
+        }
+        shown = { locationCode, languageCode };
+      }
       const card = cards.get(params['cardId']!);
       // A card of another chat answers as one that is not there.
       if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
-      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings());
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown);
       if (!out.ok) {
         const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
         errorResponse(res, status, message, out.refusal);
@@ -8315,6 +8335,13 @@ export class LynoxHTTPApi {
       }
       jsonResponse(res, 200, { card: keywordCardView(out.card) });
     }, ownerOnly('approve a keyword list')));
+
+    // The owner's location and language for keyword searches, as the keyword card shows them and a
+    // decision binds them. Owner only like the decision; a mandate reads them in the config.
+    this.addStatic('user', 'GET /api/keyword-settings', async (_req, res) => {
+      const params = engine.getKeywordCardSettings()?.params() ?? null;
+      jsonResponse(res, 200, { settings: params === null ? null : { locationCode: params.locationCode, languageCode: params.languageCode } });
+    }, ownerOnly('read the keyword search settings'));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell
     // exportThreadJson) carries only the thread record + rendered messages;
@@ -9927,6 +9954,22 @@ export class LynoxHTTPApi {
       for (const cap of COST_CAP_NAMES) {
         const field = COST_CAP_FIELDS[cap];
         if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
+      }
+      // Keyword settings: exactly a country and a language from the closed lists, checked on the raw
+      // value because the schema takes only their shape (so the loader never fails on a dropped code).
+      // Only a CHANGE is checked, like the caps below: a stored value a later version no longer lists
+      // (the engine reads it as not set) must not block saving it back with everything else.
+      // Unchanged = exactly the two fields, each equal to the stored one, in any key order.
+      const sentKeywords = bodyObj['keyword_settings'];
+      const storedKeywords = readUserConfig().keyword_settings;
+      const keywordsUnchanged = storedKeywords !== undefined
+        && typeof sentKeywords === 'object' && sentKeywords !== null && !Array.isArray(sentKeywords)
+        && Object.keys(sentKeywords).length === 2
+        && (sentKeywords as Record<string, unknown>)['location_code'] === storedKeywords.location_code
+        && (sentKeywords as Record<string, unknown>)['language_code'] === storedKeywords.language_code;
+      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(sentKeywords) && !keywordsUnchanged) {
+        errorResponse(res, 400, 'Invalid config: keyword_settings must name a supported country and language.');
+        return;
       }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
