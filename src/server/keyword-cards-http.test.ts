@@ -284,6 +284,14 @@ describe('the keyword card routes (real engine)', () => {
       const c = propose('shop-owner', ['lampe']);
       const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: { locationCode: 2208, languageCode: 'pt' } });
       expect(((await res.json()) as { code?: string }).code).toBe('settings_missing');
+      // Saved back unchanged with another field, the stored value does not block the save.
+      const again = await put({ display_name: 'Probe 2', keyword_settings: { location_code: 2208, language_code: 'pt' } });
+      expect(again.status, await again.text()).toBe(200);
+      expect(engine().getUserConfig().display_name).toBe('Probe 2');
+      expect(engine().getKeywordCardSettings()).toBeNull();
+      // Changed to another value off the lists, it is refused.
+      const changed = await put({ keyword_settings: { location_code: 2208, language_code: 'it' } });
+      expect(changed.status).toBe(400);
     });
 
     it('are not written by a mandate', async () => {

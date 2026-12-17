@@ -1279,9 +1279,10 @@ export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'max_session_cost_usd',
   'max_daily_cost_usd',
   'max_monthly_cost_usd',
-  // The owner's country and language for keyword searches. Closed lists in the schema (a code
-  // outside them is a 400 before this gate), and a decision binds them, so they only choose which
-  // of the supported markets the owner's own approved terms are looked up in.
+  // The owner's country and language for keyword searches. The config route refuses a change off
+  // the closed lists (`isKeywordSettingsValue`, a 400 before this gate) and the engine reads a stored
+  // value off them as not set, and a decision binds them, so they only choose which of the supported
+  // markets the owner's own approved terms are looked up in.
   'keyword_settings',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
@@ -9954,7 +9955,10 @@ export class LynoxHTTPApi {
       }
       // Keyword settings: exactly a country and a language from the closed lists, checked on the raw
       // value because the schema takes only their shape (so the loader never fails on a dropped code).
-      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(bodyObj['keyword_settings'])) {
+      // Only a CHANGE is checked, like the caps below: a stored value a later version no longer lists
+      // (the engine reads it as not set) must not block saving it back with everything else.
+      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(bodyObj['keyword_settings'])
+        && JSON.stringify(bodyObj['keyword_settings']) !== JSON.stringify(readUserConfig().keyword_settings)) {
         errorResponse(res, 400, 'Invalid config: keyword_settings must name a supported country and language.');
         return;
       }
