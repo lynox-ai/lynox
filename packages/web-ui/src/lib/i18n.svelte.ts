@@ -2732,6 +2732,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'access_trail.read.onboarding_status': { de: 'Einrichtungsstand', en: 'Setup status' },
 	'access_trail.read.thread_messages': { de: 'Nachrichten eines Chats', en: 'Messages of a chat' },
 	'access_trail.read.keyword_cards': { de: 'Suchbegriff-Listen eines Chats, mit den gewählten Begriffen und ihrem Stand', en: 'Search term lists of a chat, with the chosen terms and their state' },
+	'access_trail.read.keyword_settings': { de: 'Land und Sprache für Suchbegriffe', en: 'Country and language for search terms' },
 	'access_trail.read.threads': { de: 'Liste der Chats mit Titel, Zusammenfassung und Kosten', en: 'List of chats with title, summary and cost' },
 	'access_trail.read.thread': { de: 'Titel, Zusammenfassung und Kosten eines Chats', en: 'Title, summary and cost of a chat' },
 	'access_trail.read.knowledge_queue': { de: 'Vorschläge fürs Gedächtnis', en: 'Memory suggestions' },
