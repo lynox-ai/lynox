@@ -286,21 +286,20 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       for (const k of MANAGED) delete process.env[k];
     }
 
-    // The mail context keeps the instance it was built with; after a reload that is no
-    // longer the engine's, and a grant it still holds is what a refresh writes back.
-    const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
-    const bootInstance = ctx.googleAuth;
+    // The mail context reads the engine's credential through a resolver, so it holds no copy of
+    // its own; the erasure still asks it, and a grant another credential holds there refuses.
+    const ctx = mail();
     const store = new Map<string, string>();
     const older = new GoogleAuth({
       clientId: 'older', clientSecret: 's',
       vault: { get: (k: string) => store.get(k) ?? null, set: (k: string, v: string) => { store.set(k, v); }, delete: (k: string) => store.delete(k) } as unknown as SecretVault,
     });
     await older.setTokens(tokens());
-    ctx.googleAuth = older;
+    Object.defineProperty(ctx, 'googleAuth', { value: older, configurable: true });
     try {
       await expectRefused('google_connected');
     } finally {
-      ctx.googleAuth = bootInstance;
+      delete (ctx as unknown as { googleAuth?: unknown }).googleAuth;
     }
 
     let release!: () => void;
@@ -336,11 +335,9 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
     // As after a restart without a client pair: the boot built no credential, so neither the
     // engine nor the mail context holds one, and the vault still holds the grant's token.
     const engine = engineOf() as unknown as { _googleAuth: GoogleAuth | null; _googleAuthHeld: boolean };
-    const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
-    const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
+    const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld };
     engine._googleAuth = null;
     engine._googleAuthHeld = false;
-    ctx.googleAuth = null;
     const refreshToken = 'refresh-after-restart-xxxxxxxx';
     vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: refreshToken }));
     googleFetchMock.mockClear();
@@ -382,7 +379,6 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       vaultOf().delete('GOOGLE_OAUTH_TOKENS');
       engine._googleAuth = saved.instance;
       engine._googleAuthHeld = saved.held;
-      ctx.googleAuth = saved.mail;
     }
   }, 60_000);
 
@@ -396,11 +392,9 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
       extra: Record<string, string> = {},
     ): Promise<void> {
       const engine = engineOf() as unknown as Slots;
-      const ctx = mail() as unknown as { googleAuth: GoogleAuth | null };
-      const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld, mail: ctx.googleAuth };
+      const saved = { instance: engine._googleAuth, held: engine._googleAuthHeld };
       engine._googleAuth = null;
       engine._googleAuthHeld = false;
-      ctx.googleAuth = null;
       vaultOf().set('GOOGLE_OAUTH_TOKENS', JSON.stringify({ ...tokens(), refresh_token: 'refresh-held-back-xxxxxxxx', ...extra }));
       let release!: () => void;
       const answered = new Promise<Response>((resolve) => { release = () => { resolve(new Response('{}', { status: 200 })); }; });
@@ -413,7 +407,6 @@ describe('Art. 17 erasure refuses while a writer is live (real engine)', () => {
         vaultOf().delete('GOOGLE_OAUTH_TOKENS');
         engine._googleAuth = saved.instance;
         engine._googleAuthHeld = saved.held;
-        ctx.googleAuth = saved.mail;
       }
     }
     const revokeInFlight = async (): Promise<void> => {

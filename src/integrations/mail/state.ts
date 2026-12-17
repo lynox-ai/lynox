@@ -23,6 +23,36 @@ function defaultDbPath(): string {
   return join(getLynoxDir(), 'mail-state.db');
 }
 
+/** The `inbox_settings` key of the owner's removal of the Google mailbox. */
+export const GOOGLE_MAILBOX_REMOVED_KEY = 'google.mailbox_removed';
+
+/**
+ * Read the removal mark from a mail-state connection. Also used on a read-only connection by the
+ * migration export, so it tolerates a database that has no `inbox_settings` table yet.
+ */
+export function readGoogleMailboxRemoved(db: Database.Database): boolean {
+  try {
+    const row = db
+      .prepare<[string], { value: string }>('SELECT value FROM inbox_settings WHERE key = ?')
+      .get(GOOGLE_MAILBOX_REMOVED_KEY);
+    return row?.value === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Set or clear the removal mark. Cleared means the key is absent, not stored as false. */
+export function writeGoogleMailboxRemoved(db: Database.Database, removed: boolean): void {
+  if (removed) {
+    db.prepare<[string, string, number], unknown>(
+      `INSERT INTO inbox_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(GOOGLE_MAILBOX_REMOVED_KEY, 'true', Date.now());
+  } else {
+    db.prepare<[string], unknown>('DELETE FROM inbox_settings WHERE key = ?').run(GOOGLE_MAILBOX_REMOVED_KEY);
+  }
+}
+
 /**
  * Reserved id prefixes that must not appear in `mail_accounts.id`. The
  * inbox tables (v9+) treat the same string as a polymorphic discriminator
@@ -1798,6 +1828,19 @@ export class MailStateDb {
    */
   getConnection(): Database.Database {
     return this.db;
+  }
+
+  /**
+   * Whether the owner removed the mailbox of the Google connection. While set, nothing attaches
+   * that mailbox again by itself (not a token refresh, a reload or a restart); a new consent or a
+   * disconnect clears it. One key of `inbox_settings`, so it is erased with the mail state.
+   */
+  googleMailboxRemoved(): boolean {
+    return readGoogleMailboxRemoved(this.db);
+  }
+
+  setGoogleMailboxRemoved(removed: boolean): void {
+    writeGoogleMailboxRemoved(this.db, removed);
   }
 
   private _migrate(): void {

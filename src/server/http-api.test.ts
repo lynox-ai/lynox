@@ -21969,6 +21969,18 @@ describe('LynoxHTTPApi', () => {
       expect(body['foreign_grant']).toBe(false);
     });
 
+    it('reports the owner\'s removal of the Google mailbox as mailbox_removed, connected or not', async () => {
+      repayRateWindow();
+      override('getGoogleClientSource', () => 'vault');
+      let removed = true;
+      override('getMailStateDb', () => ({ googleMailboxRemoved: () => removed }));
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(true);
+      override('getGoogleAuth', () => null);
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(true);
+      removed = false;
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
+    });
+
     it('treats an EMPTY instance marker as not provisioned', async () => {
       vi.stubEnv('LYNOX_MANAGED_INSTANCE_ID', '');
       override('getGoogleClientSource', () => null);

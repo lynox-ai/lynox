@@ -481,6 +481,22 @@ function wrapGmailError(err: unknown, fallback: string): MailError {
 
 // ── Provider ───────────────────────────────────────────────────────────────
 
+/**
+ * The Google credential a provider uses: the instance itself, or a resolver read at the start of
+ * every public call. Mail passes a resolver, so the provider always uses the credential the engine
+ * holds now and never one captured when the provider was built.
+ */
+export type GoogleAuthSource = GoogleAuth | (() => GoogleAuth | null);
+
+export interface OAuthGmailProviderOptions {
+  /**
+   * Called when a send finds that the connected Google account's address is no longer this row's
+   * address (a reconnect as another account, or a renamed primary address). The send is refused;
+   * the callback lets the mail context bring its Google mailbox in step with the connection.
+   */
+  onAddressMismatch?: (() => void) | undefined;
+}
+
 export class OAuthGmailProvider implements MailProvider {
   readonly accountId: string;
   readonly address: string;
@@ -495,7 +511,8 @@ export class OAuthGmailProvider implements MailProvider {
    */
   private static readonly MAX_UID_MAP_SIZE = 10_000;
 
-  private readonly googleAuth: GoogleAuth;
+  private readonly resolveAuth: () => GoogleAuth | null;
+  private readonly onAddressMismatch: (() => void) | undefined;
   private readonly account: MailAccountConfig;
 
   /** What `send` puts in From as the name — the preview reads this same getter. */
@@ -514,22 +531,33 @@ export class OAuthGmailProvider implements MailProvider {
   private nextUid = 1;
   private readonly watchers = new Set<NodeJS.Timeout>();
   private closed = false;
-  // Fired by close() to cancel any in-flight Gmail fetches; without this,
+  // Fired by close() to cancel any in-flight Gmail READ; without this,
   // a fetch that resolves *after* close() can call assignUid on the just-
   // cleared uid map and leave dangling entries on a closed provider.
-  private readonly aborter = new AbortController();
+  // The send request does not take it: a send already on the wire finishes, so a
+  // message Gmail accepted is never reported as failed (and sent twice on a retry).
+  private readonly readAborter = new AbortController();
 
-  constructor(account: MailAccountConfig, googleAuth: GoogleAuth) {
+  constructor(account: MailAccountConfig, googleAuth: GoogleAuthSource, options: OAuthGmailProviderOptions = {}) {
     this.accountId = account.id;
     this.address = account.address;
     this.account = account;
-    this.googleAuth = googleAuth;
+    this.resolveAuth = typeof googleAuth === 'function' ? googleAuth : () => googleAuth;
+    this.onAddressMismatch = options.onAddressMismatch;
+  }
+
+  /** The credential for one public call, resolved once at its start. */
+  private auth(): GoogleAuth {
+    if (this.closed) throw new MailError('connection_failed', 'Provider closed');
+    const auth = this.resolveAuth();
+    if (auth === null) throw new MailError('connection_failed', 'Google is not connected');
+    return auth;
   }
 
   // ── Public MailProvider methods ─────────────────────────────────────────
 
   async list(opts: MailListOptions = {}): Promise<ReadonlyArray<MailEnvelope>> {
-    if (this.closed) throw new MailError('connection_failed', 'Provider closed');
+    const auth = this.auth();
     const limit = Math.min(opts.limit ?? DEFAULT_LIST_LIMIT, 100);
     const labelIds = (opts.folder ?? INBOX_LABEL).toUpperCase();
     const params = new URLSearchParams({ labelIds, maxResults: String(limit) });
@@ -537,15 +565,15 @@ export class OAuthGmailProvider implements MailProvider {
     if (query) params.set('q', query);
 
     try {
-      const refs = await this.gmailGet<GmailListResponse>(`messages?${params.toString()}`);
-      return await this.envelopesFor(refs.messages ?? [], opts.folder ?? INBOX_LABEL);
+      const refs = await this.gmailGet<GmailListResponse>(auth, `messages?${params.toString()}`);
+      return await this.envelopesFor(auth, refs.messages ?? [], opts.folder ?? INBOX_LABEL);
     } catch (err) {
       throw wrapGmailError(err, 'Gmail list failed');
     }
   }
 
   async search(query: MailSearchQuery, opts: MailSearchOptions = {}): Promise<ReadonlyArray<MailEnvelope>> {
-    if (this.closed) throw new MailError('connection_failed', 'Provider closed');
+    const auth = this.auth();
     const limit = Math.min(opts.limit ?? DEFAULT_SEARCH_LIMIT, 100);
     const params = new URLSearchParams({ maxResults: String(limit) });
     const q = buildSearchQuery(query);
@@ -553,21 +581,21 @@ export class OAuthGmailProvider implements MailProvider {
     if (opts.folder) params.set('labelIds', opts.folder.toUpperCase());
 
     try {
-      const refs = await this.gmailGet<GmailListResponse>(`messages?${params.toString()}`);
-      return await this.envelopesFor(refs.messages ?? [], opts.folder ?? INBOX_LABEL);
+      const refs = await this.gmailGet<GmailListResponse>(auth, `messages?${params.toString()}`);
+      return await this.envelopesFor(auth, refs.messages ?? [], opts.folder ?? INBOX_LABEL);
     } catch (err) {
       throw wrapGmailError(err, 'Gmail search failed');
     }
   }
 
   async fetch(opts: MailFetchOptions): Promise<MailMessage> {
-    if (this.closed) throw new MailError('connection_failed', 'Provider closed');
+    const auth = this.auth();
     const gmailId = this.uidToGmailId.get(opts.uid);
     if (!gmailId) {
       throw new MailError('not_found', `Gmail uid=${String(opts.uid)} not in current session map. Re-run mail_triage or mail_search to refresh.`);
     }
     try {
-      const msg = await this.gmailGet<GmailMessage>(`messages/${gmailId}?format=full`);
+      const msg = await this.gmailGet<GmailMessage>(auth, `messages/${gmailId}?format=full`);
       const env = this.toEnvelope(msg, opts.folder ?? INBOX_LABEL, opts.uid);
       const text = extractText(msg.payload);
       const html = opts.includeHtml ? this.extractHtml(msg.payload) : undefined;
@@ -585,14 +613,23 @@ export class OAuthGmailProvider implements MailProvider {
   }
 
   async send(input: MailSendInput): Promise<MailSendResult> {
-    if (this.closed) throw new MailError('connection_failed', 'Provider closed');
-    if (!this.googleAuth.hasScope(SCOPES.GMAIL_SEND)) {
+    const auth = this.auth();
+    if (!auth.hasScope(SCOPES.GMAIL_SEND)) {
       throw new MailError('unsupported', 'Gmail send requires the gmail.send scope. Grant write access in Settings → Channels → Google.');
     }
-    const fromAddress = await this.resolveFromAddress();
+    // Exactly one token per send: the address is read with it and the request carries it, so a
+    // grant to another account that lands in between cannot send from that account.
+    const token = await auth.getAccessToken();
+    const fromAddress = await this.addressFor(auth, token);
+    if (fromAddress.toLowerCase() !== this.account.address.toLowerCase()) {
+      // The connection now belongs to another address than this row's: refuse, and let the mail
+      // context bring its rows in step (a renamed primary address is picked up that way).
+      try { this.onAddressMismatch?.(); } catch { /* the refusal stands either way */ }
+      throw new MailError('connection_failed', 'The connected Google account no longer matches this mailbox. Open Settings → Channels → Google to check the connection.');
+    }
     const raw = base64urlEncode(Buffer.from(buildRfc2822(input, fromAddress, this.fromDisplayName), 'utf-8'));
     try {
-      const result = await this.gmailPost<GmailSendResponse>('messages/send', { raw });
+      const result = await this.gmailPost<GmailSendResponse>(auth, token, 'messages/send', { raw });
       const allRecipients = [
         ...input.to.map(a => a.address),
         ...(input.cc?.map(a => a.address) ?? []),
@@ -668,7 +705,7 @@ export class OAuthGmailProvider implements MailProvider {
 
   async close(): Promise<void> {
     this.closed = true;
-    this.aborter.abort();
+    this.readAborter.abort();
     for (const timer of this.watchers) clearInterval(timer);
     this.watchers.clear();
     this.uidToGmailId.clear();
@@ -676,36 +713,35 @@ export class OAuthGmailProvider implements MailProvider {
   }
 
   /** The live profile address `send` puts in From — the same memoised value. */
-  fromAddress(): Promise<string> {
-    if (this.closed) return Promise.reject(new MailError('connection_failed', 'Provider closed'));
-    return this.resolveFromAddress();
+  async fromAddress(): Promise<string> {
+    const auth = this.auth();
+    return this.addressFor(auth, await auth.getAccessToken());
   }
 
   // ── Internals ────────────────────────────────────────────────────────────
 
   /**
-   * Resolve the user's email address via the Gmail profile endpoint. Memoised
-   * per access token: reconnecting Google as another account yields a new token,
-   * so the next call reads the new profile instead of the old address (a token
-   * refresh costs one profile read).
+   * The user's email address for `token`, from the Gmail profile endpoint read with that same
+   * token. Memoised per access token: reconnecting Google as another account yields a new token,
+   * so the next call reads the new profile instead of the old address (a token refresh costs one
+   * profile read).
    */
   private cachedFrom: { token: string; address: string } | undefined;
-  private async resolveFromAddress(): Promise<string> {
-    const token = await this.googleAuth.getAccessToken();
+  private async addressFor(auth: GoogleAuth, token: string): Promise<string> {
     if (this.cachedFrom?.token === token) return this.cachedFrom.address;
-    const profile = await this.gmailGet<GmailProfile>('profile');
+    const profile = await this.gmailGetWith<GmailProfile>(auth, token, 'profile');
     const address = typeof profile.emailAddress === 'string' ? profile.emailAddress.trim() : '';
     if (address === '') throw new MailError('connection_failed', 'Gmail profile returned no address');
     this.cachedFrom = { token, address };
     return address;
   }
 
-  private async envelopesFor(refs: ReadonlyArray<{ id: string; threadId: string }>, folder: string): Promise<MailEnvelope[]> {
+  private async envelopesFor(auth: GoogleAuth, refs: ReadonlyArray<{ id: string; threadId: string }>, folder: string): Promise<MailEnvelope[]> {
     const headerParam = metadataHeaders().map(h => `metadataHeaders=${encodeURIComponent(h)}`).join('&');
 
     const fetchOne = async (ref: { id: string; threadId: string }): Promise<MailEnvelope | null> => {
       try {
-        const msg = await this.gmailGet<GmailMessage>(`messages/${ref.id}?format=metadata&${headerParam}`);
+        const msg = await this.gmailGet<GmailMessage>(auth, `messages/${ref.id}?format=metadata&${headerParam}`);
         const uid = this.assignUid(msg.id);
         return this.toEnvelope(msg, folder, uid);
       } catch {
@@ -811,34 +847,38 @@ export class OAuthGmailProvider implements MailProvider {
 
   // ── HTTP plumbing ────────────────────────────────────────────────────────
 
-  private async authHeaders(): Promise<Record<string, string>> {
-    const token = await this.googleAuth.getAccessToken();
+  private static authHeaders(token: string): Record<string, string> {
     return {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     };
   }
 
-  private async gmailGet<T>(path: string): Promise<T> {
-    const headers = await this.authHeaders();
+  private async gmailGet<T>(auth: GoogleAuth, path: string): Promise<T> {
+    return this.gmailGetWith<T>(auth, await auth.getAccessToken(), path);
+  }
+
+  private async gmailGetWith<T>(auth: GoogleAuth, token: string, path: string): Promise<T> {
     const res = await googleFetch(`${GMAIL_BASE}/${path}`, {
-      headers,
-      // A read also ends with the call it runs in, when the run is stopped. The POST below
-      // (`send`) does not: a send that started runs to its end. Neither passes the call to the
-      // token refresh in `authHeaders`, which is shared by every call waiting on it.
-      signal: joinCallSignal(AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), this.aborter.signal])),
-    }, this.googleAuth.hostPolicy);
+      headers: OAuthGmailProvider.authHeaders(token),
+      // A read also ends with the call it runs in, when the run is stopped, and with close().
+      // The send request below does neither: a send that started runs to its end. Neither passes
+      // the call to the token refresh, which is shared by every call waiting on it.
+      signal: joinCallSignal(AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), this.readAborter.signal])),
+    }, auth.hostPolicy);
     return await this.parseResponse<T>(res, `GET ${path}`);
   }
 
-  private async gmailPost<T>(path: string, body: unknown): Promise<T> {
-    const headers = await this.authHeaders();
+  /** The send request, with the token the send resolved its address with. */
+  private async gmailPost<T>(auth: GoogleAuth, token: string, path: string, body: unknown): Promise<T> {
+    // The last moment a detach can still stop the send; once the request is made it finishes.
+    if (this.closed) throw new MailError('connection_failed', 'Provider closed');
     const res = await googleFetch(`${GMAIL_BASE}/${path}`, {
       method: 'POST',
-      headers,
+      headers: OAuthGmailProvider.authHeaders(token),
       body: JSON.stringify(body),
-      signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), this.aborter.signal]),
-    }, this.googleAuth.hostPolicy);
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    }, auth.hostPolicy);
     return await this.parseResponse<T>(res, `POST ${path}`);
   }
 

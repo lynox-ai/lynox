@@ -26,6 +26,9 @@ import { snapshotSqlite } from './sqlite-snapshot.js';
 import { MigrationStop } from './migration-stop.js';
 import { getLynoxDir } from './config.js';
 import { SecretVault } from './secret-vault.js';
+import Database from 'better-sqlite3';
+import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
+import { readGoogleMailboxRemoved } from '../integrations/mail/state.js';
 import { parsePortableMemoryKey } from './memory-file.js';
 import { isMergeLedgerFileName } from './subject-merge-runner.js';
 import { MIGRATE_SQLITE_DBS, GENERIC_PORTABLE_DIRS, isPortableDirEntryName, MAX_PORTABLE_DIR_BYTES, MAX_PORTABLE_DIR_ENTRIES } from './data-dir-inventory.js';
@@ -63,6 +66,12 @@ export interface ExportedSecret {
   ttlMs: number;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
+  /**
+   * On the Google token only: whether the owner removed the Google mailbox on the source. The mail
+   * state is not migrated, so the mark travels with the token it belongs to; the import sets the
+   * target's mark to it. Absent in a bundle from an older source.
+   */
+  googleMailboxRemoved?: boolean | undefined;
 }
 
 export interface ExportProgress {
@@ -613,6 +622,21 @@ export class MigrationExporter {
 
   // ── Private collectors ──
 
+  /** The owner's removal of the Google mailbox on this source, read without changing the mail state. */
+  private googleMailboxRemoved(): boolean {
+    const path = join(this.lynoxDir, 'mail-state.db');
+    if (!existsSync(path)) return false;
+    let db: Database.Database | undefined;
+    try {
+      db = new Database(path, { readonly: true, fileMustExist: true });
+      return readGoogleMailboxRemoved(db);
+    } catch {
+      return false;
+    } finally {
+      db?.close();
+    }
+  }
+
   private collectSecrets(): PlaintextChunk | null {
     const vaultPath = join(this.lynoxDir, 'vault.db');
     if (!existsSync(vaultPath)) return null;
@@ -634,6 +658,7 @@ export class MigrationExporter {
           ttlMs: entry.ttlMs,
           createdAt: meta?.createdAt,
           updatedAt: meta?.updatedAt,
+          ...(name === GOOGLE_OAUTH_TOKENS_KEY ? { googleMailboxRemoved: this.googleMailboxRemoved() } : {}),
         });
       }
 

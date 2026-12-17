@@ -41,6 +41,8 @@ import { importRefusal } from './sidecar-refusals.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
 import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockFile, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
+import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
+import { MailStateDb } from '../integrations/mail/state.js';
 import { deriveEngineEncKey } from './engine-db.js';
 import { deriveHistoryEncKey } from './run-history.js';
 import { migrationCeiling, storePath, type MigrationCeiling } from './migration-ceiling.js';
@@ -1138,9 +1140,10 @@ export class MigrationImporter {
       for (const item of list) {
         if (item === null) throw malformed('secrets');
         if (typeof item !== 'object') continue;
-        const { name, value, scope, ttlMs } = item as Record<string, unknown>;
+        const { name, value, scope, ttlMs, googleMailboxRemoved } = item as Record<string, unknown>;
         if (!name || !value) continue;
         if (typeof value !== 'string' || !bindable(name) || !bindable(ttlMs)) throw malformed('secrets');
+        if (googleMailboxRemoved !== undefined && typeof googleMailboxRemoved !== 'boolean') throw malformed('secrets');
         if (scope !== undefined && scope !== null && !(typeof scope === 'string' && Object.hasOwn(SECRET_SCOPES, scope))) throw malformed('secrets');
       }
       return { meta, secrets: list as ExportedSecret[], data };
@@ -1246,6 +1249,9 @@ export class MigrationImporter {
 
         vault.set(secret.name, secret.value, secret.scope, secret.ttlMs);
         count++;
+        if (secret.name === GOOGLE_OAUTH_TOKENS_KEY && typeof secret.googleMailboxRemoved === 'boolean') {
+          this.restoreGoogleMailboxRemoved(secret.googleMailboxRemoved);
+        }
       }
 
       return count;
@@ -1253,6 +1259,26 @@ export class MigrationImporter {
       vault.close();
       // Zeroize plaintext secrets buffer
       data.fill(0);
+    }
+  }
+
+  /**
+   * The owner's removal of the Google mailbox, set to the source's value with the token it belongs
+   * to: the mail state is not migrated, and without this a mailbox removed on the source would be
+   * attached again by the target's boot. A bundle from an older source carries no value and leaves
+   * the target's mark as it is. Best effort: the token is already written.
+   */
+  private restoreGoogleMailboxRemoved(removed: boolean): void {
+    const path = join(this.lynoxDir, 'mail-state.db');
+    if (!removed && !existsSync(path)) return;
+    let state: MailStateDb | undefined;
+    try {
+      state = new MailStateDb({ path });
+      state.setGoogleMailboxRemoved(removed);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:migration] The removal of the Google mailbox could not be carried over: ${err instanceof Error ? err.name : 'error'}\n`);
+    } finally {
+      state?.close();
     }
   }
 
