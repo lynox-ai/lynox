@@ -7,14 +7,6 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
-// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
-// Mistral API, the list's last entry, stands in for one here so the locked path stays tested.
-vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
-  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
-  const { isMistralHost } = await import('../types/models.js');
-  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
-});
-
 vi.mock('@anthropic-ai/sdk', () => {
   class MockAnthropic { beta = { messages: { stream: vi.fn() } }; }
   class APIError extends Error {}

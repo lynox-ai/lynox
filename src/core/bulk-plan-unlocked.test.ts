@@ -20,6 +20,7 @@ import { chatBulkPlanLocked, sessionInitialTier } from './session.js';
 import { reloadConfig } from './config.js';
 import { BULK_PLAN_MODEL_LOCKED_TEXT } from './prompts.js';
 import { PLAN_LOCKED_ENDPOINTS, bulkPlanLocked } from './bulk-plan-model-lock.js';
+import { isMistralHost } from '../types/models.js';
 import type { Agent } from './agent.js';
 import type { LynoxConfig } from '../types/index.js';
 
@@ -73,6 +74,7 @@ describe('no endpoint is on the lock list', () => {
     inner._createAgent();
     const agent = inner.agent!;
     const prompt = (agent as unknown as { systemPrompt: string }).systemPrompt;
+    expect(isMistralHost((agent as unknown as { inheritedApiBaseURL: string | undefined }).inheritedApiBaseURL), 'the agent runs on the Mistral API').toBe(true);
     expect(agent.bulkPlanModelLocked).toBe(false);
     expect(agent.getAvailableTools().map(t => t.definition.name)).toContain('bulk_plan');
     expect(prompt).not.toContain(BULK_PLAN_MODEL_LOCKED_TEXT);
