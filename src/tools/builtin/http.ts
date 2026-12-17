@@ -5022,7 +5022,8 @@ export async function attachStoredCredential(
  * a store's catalog: the same call of the decision `http_request` makes for that chat, with the
  * chat's own tool context and agent (its principal, its vault view, its thread store), contained
  * under the chat ({@link containerOf}). A request to a store contains the chat on its first read,
- * with every check of the store pass. Only a read: the caller's client hands no write here.
+ * with every check of the store pass. Only a read: for a write method ({@link isWriteMethod})
+ * nothing is attached and the answer is null.
  *
  * Returns the profile whose credential was attached, or null for every other answer, with `out`
  * filled as {@link attachStoredCredential} fills it.
@@ -5030,10 +5031,12 @@ export async function attachStoredCredential(
 export async function attachChatReadCredential(
   url: string,
   headers: Record<string, string>,
+  method: string,
   toolContext: ToolContext,
   chat: import('../../types/index.js').IAgent,
   out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined } | undefined,
 ): Promise<ApiProfile | null> {
+  if (isWriteMethod(method)) return null;
   const auth = await attachEngineManagedAuth(url, headers, toolContext, chat, false, containerOf(chat));
   if (out !== undefined && auth.refusal === undefined) {
     out.pass = auth.pass;

@@ -8,6 +8,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('node:dns/promises', () => ({ default: { lookup: vi.fn() } }));
 
+/** The credential funnel as it is, unless a test puts another answer in its place. */
+const funnel = vi.hoisted(() => ({ instead: null as null | ((...args: Parameters<typeof import('./http.js').attachChatReadCredential>) => Promise<import('../../core/api-store.js').ApiProfile | null>) }));
+vi.mock('./http.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./http.js')>();
+  return {
+    ...real,
+    attachChatReadCredential: (...args: Parameters<typeof real.attachChatReadCredential>) =>
+      funnel.instead !== null ? funnel.instead(...args) : real.attachChatReadCredential(...args),
+  };
+});
+
 import dns from 'node:dns/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +31,12 @@ import { ExactClearance } from '../../core/exact-clearance.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { AuditLog } from '../../core/audit-log.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from '../../core/history-markers.js';
-import { KeywordCardStore } from '../../core/keyword-cards.js';
+import { KeywordCardStore, keywordCardsSink } from '../../core/keyword-cards.js';
+import { RunHistory } from '../../core/run-history.js';
+import { ThreadStore } from '../../core/thread-store.js';
+import { PromptStore } from '../../core/prompt-store.js';
+import { ContainedSinkRegistry } from '../../core/contained-sinks.js';
+import { eraseThreads, registerThreadContentSinks, threadErasureIds, type ThreadErasureResult } from '../../core/thread-erasure.js';
 import {
   Containment, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, KEYWORD_LIST_CONTAINED_REFUSAL, containedCallRefusal, threadIsContained,
 } from '../../core/containment.js';
@@ -29,7 +45,8 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { Agent } from '../../core/agent.js';
 import { CATALOG_READ_ACTION } from '../../core/shop-catalog-terms.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
-import { KEYWORD_CARD_NO_ISOLATION, keywordCardProposeTool } from './keyword-card-propose.js';
+import { KEYWORD_CARD_CHAT_DELETED, KEYWORD_CARD_NO_ISOLATION, keywordCardProposeTool } from './keyword-card-propose.js';
+import { attachChatReadCredential } from './http.js';
 
 const HOST = 'acme.myshopify.com';
 const ORIGIN = `https://${HOST}`;
@@ -72,6 +89,8 @@ let cards: KeywordCardStore;
 let ctx: ToolContext;
 let skipSet: string[];
 let received: string[];
+/** What the store answers to a catalog page; the catalog by default. */
+let respond: () => Promise<Response>;
 let restoreTransport: () => void;
 
 beforeEach(() => {
@@ -87,6 +106,8 @@ beforeEach(() => {
   cards = new KeywordCardStore(engineDb.getDb());
   skipSet = [];
   received = [];
+  respond = async () => new Response(CATALOG, { status: 200, headers: { 'content-type': 'application/json' } });
+  funnel.instead = null;
   const store = new ApiStore();
   store.register(shopProfile());
   ctx = createToolContext({});
@@ -105,10 +126,11 @@ beforeEach(() => {
   ctx.threadStore = {
     getThread: (id: string) => ({ id, skip_extraction: skipSet.includes(id) ? 1 : 0 }),
     updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (u.skip_extraction === true) skipSet.push(id); },
+    isDeleted: () => false,
   } as never;
   restoreTransport = setPinnedTransportForTests(async (input) => {
     received.push(input.url);
-    return new Response(CATALOG, { status: 200, headers: { 'content-type': 'application/json' } });
+    return respond();
   });
 });
 
@@ -196,7 +218,10 @@ describe('refusals that read nothing and store nothing', () => {
   it('a shell that does not run apart from lynox is refused first: nothing read, the chat stays clean, no card', async () => {
     ctx.shellIsolation = { kind: 'local' };
     const erasing = vi.spyOn(containment, 'erasing');
-    const out = await propose(chat('chat-1'));
+    // Terms that are refused and no containment: the isolation is asked before either.
+    ctx.containment = null;
+    const out = await propose(chat('chat-1'), []);
+    ctx.containment = containment;
     expect(out).toBe(KEYWORD_CARD_NO_ISOLATION);
     expect(out).toContain('its shell does not run apart from lynox');
     // Before the erasure check, and before any read.
@@ -225,19 +250,41 @@ describe('refusals that read nothing and store nothing', () => {
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 
-  it('a term with a control character, a line separator or over 200 characters is refused without reading', async () => {
-    for (const bad of ['ker\u0000ze', 'ker\u0085ze', 'ker\u2028ze', 'k'.repeat(201)]) {
+  it('a term with a control, format or invisible character, a line separator or over 200 characters is refused without reading', async () => {
+    const invisible = [
+      'ker\u0000ze', 'ker\u0085ze', 'ker\u2028ze', 'ker\u00ADze', 'ker\u200Bze', 'ker\u202Eze', 'ker\u2066ze', 'ker\u034Fze',
+      'ker\u115Fze', 'ker\u17B4ze', 'ker\u180Bze', 'ker\u3164ze', 'ker\uFE0Fze', 'ker\uFFA0ze', 'ker\u{E0041}ze', 'ker\u{E01EF}ze',
+    ];
+    for (const bad of invisible) {
       const out = await propose(chat('chat-1'), ['lampe', bad]);
-      expect(out, JSON.stringify(bad)).toMatch(/^Not run: /);
+      expect(out, JSON.stringify(bad)).toBe('Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.');
     }
+    const long = await propose(chat('chat-1'), ['lampe', 'k'.repeat(201)]);
+    expect(long).toMatch(/^Not run: a search term is at most 200 characters long\./);
     expect(received).toEqual([]);
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 
-  it('a profile that is not a store of the built-in provider is refused without reading', async () => {
+  it('a profile id with no profile behind it is refused without reading', async () => {
     const out = await propose(chat('chat-1'), ['kerze'], 'no-such-profile');
     expect(out).toContain('is not a Shopify store connected through the built-in provider');
     expect(received).toEqual([]);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('an oauth2 profile without a provider and one of another provider are refused without reading', async () => {
+    const own = { ...shopProfile(), id: 'shop-own' } as ApiProfile;
+    own.auth = { type: 'oauth2', oauth: { preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } } as ApiProfile['auth'];
+    const other = { ...shopProfile(), id: 'shop-other-provider' } as ApiProfile;
+    other.auth = { type: 'oauth2', oauth: { preset_id: 'google', preset_params: { shop: 'acme' }, client_id_key: 'S_CID', client_secret_key: 'S_CSECRET' } } as ApiProfile['auth'];
+    ctx.apiStore!.register(own);
+    ctx.apiStore!.register(other);
+    for (const id of ['shop-own', 'shop-other-provider']) {
+      const out = await propose(chat('chat-1'), ['kerze'], id);
+      expect(out, id).toBe(`Not run: "${id}" is not a Shopify store connected through the built-in provider. No keyword card was made.`);
+    }
+    expect(received).toEqual([]);
+    expect(threadIsContained(containment, 'chat-1')).toBe(false);
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 
@@ -274,6 +321,129 @@ describe('a read the funnel refuses, or a stamp that is not this connection alon
       expect(out, String(i)).toContain('No keyword card was made.');
       expect(cards.listForThread(`chat-${i}`), String(i)).toEqual([]);
     }
+  });
+});
+
+describe('after the read', () => {
+  it('a connection that starts being erased during the read stores no card', async () => {
+    // The funnel asks too: the erasure starts once the page was sent.
+    vi.spyOn(containment, 'erasing').mockImplementation(() => received.length > 0);
+    const out = await propose(chat('chat-1'));
+    expect(received).toHaveLength(1);
+    expect(out).toBe('Not run: this store connection is being erased. No keyword card was made.');
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('a page the store does not answer with its catalog is a failed read, after the attach, and stores no card', async () => {
+    respond = async () => new Response('{"errors":"boom"}', { status: 500, headers: { 'content-type': 'application/json' } });
+    const out = await propose(chat('chat-1'));
+    expect(received).toHaveLength(1);
+    expect(out).toBe("Not run: the store's catalog could not be read. No keyword card was made. Tell the user to try again in a new chat.");
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('a funnel that attaches the credential of another profile sends nothing and stores no card', async () => {
+    funnel.instead = async () => ({ ...shopProfile(), id: 'shop-other' } as ApiProfile);
+    const out = await propose(chat('chat-1'));
+    expect(out).toMatch(/^Not run: /);
+    expect(out).toContain('No keyword card was made.');
+    expect(received).toEqual([]);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('a store that throws on the proposal is answered with a refusal, and no card is made', async () => {
+    ctx.keywordCards = { countForThread: () => 0, propose: () => { throw new Error('a keyword card takes only catalog forms the catalog match built'); } } as never;
+    const out = await propose(chat('chat-1'));
+    expect(out).toBe('Not run: the catalog gave a form this engine cannot keep. No keyword card was made.');
+    expect(cards.listForThread('chat-1')).toEqual([]);
+  });
+
+  it('counts the accepted terms of the stored card, one per catalog form', async () => {
+    const out = await propose(chat('chat-1'), ['kerze', 'Kerze', 'fenster']);
+    const stored = cards.listForThread('chat-1');
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.accepted).toHaveLength(1);
+    expect(out).toContain(`Keyword card ${stored[0]!.id} proposed: 1 of 3 search terms are in the store's catalog, 1 are not.`);
+  });
+
+  it('two calls of one turn store one card, and the other is told to start a new chat', async () => {
+    const outs = await Promise.all([propose(chat('chat-1')), propose(chat('chat-1'))]);
+    expect(cards.listForThread('chat-1')).toHaveLength(1);
+    expect(outs.filter((o) => o.startsWith('Keyword card '))).toHaveLength(1);
+    expect(outs.filter((o) => o === KEYWORD_LIST_CONTAINED_REFUSAL)).toHaveLength(1);
+  });
+});
+
+describe('the funnel for a chat\'s catalog read', () => {
+  it('attaches nothing for a write method and answers null', async () => {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const headers: Record<string, string> = {};
+      const got = await attachChatReadCredential(`${ORIGIN}/admin/api/2025-01/graphql.json`, headers, method, ctx, chat('chat-1'));
+      expect(got, method).toBeNull();
+      expect(headers, method).toEqual({});
+    }
+    expect(threadIsContained(containment, 'chat-1')).toBe(false);
+  });
+});
+
+describe('a chat deleted while its catalog is read (real chat erasure, real history.db and engine.db)', () => {
+  let history: RunHistory;
+  let threads: ThreadStore;
+  let prompts: PromptStore;
+
+  beforeEach(() => {
+    history = new RunHistory(join(dir, 'history.db'));
+    threads = new ThreadStore(history.getDb());
+    prompts = new PromptStore(history.getDb());
+    ctx.threadStore = threads;
+    threads.createThread('chat-1', { title: 'chat' });
+  });
+  afterEach(() => {
+    history.close();
+  });
+
+  /** The user's delete of a chat as the route runs it: the built-in sinks plus the keyword cards' sink. */
+  const deleteChat = (t: string): Promise<ThreadErasureResult> => {
+    const registry = new ContainedSinkRegistry();
+    registerThreadContentSinks(registry, {
+      knowledgeLayer: () => null,
+      durableStore: async () => null,
+      threadStore: () => threads,
+      promptStore: () => prompts,
+      env: { LYNOX_DEBUG_WIRE_SINK: join(dir, 'wire'), LYNOX_DEBUG_WIRE_RAW_SINK: join(dir, 'wire-raw') },
+    });
+    registry.register(keywordCardsSink);
+    return eraseThreads(registry, { history: history.getDb(), engine: engineDb.getDb() }, {
+      kind: 'chat', connectionId: null, containerIds: () => threadErasureIds(history.getDb(), [t]),
+    });
+  };
+  const cardRows = (t: string): number =>
+    (engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM keyword_cards WHERE thread_id = ?').get(t) as { n: number }).n;
+
+  it('an erasure that completes while the page is pending leaves the chat deleted, and the call refuses and stores no card', async () => {
+    let erased: ThreadErasureResult | undefined;
+    respond = async () => {
+      // The page was asked for (the chat is contained); the store has not answered yet.
+      expect(threadIsContained(containment, 'chat-1')).toBe(true);
+      erased = await deleteChat('chat-1');
+      return new Response(CATALOG, { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const out = await propose(chat('chat-1'));
+    expect(erased?.ok).toBe(true);
+    expect(threads.isDeleted('chat-1')).toBe(true);
+    expect(out).toBe(KEYWORD_CARD_CHAT_DELETED);
+    expect(out).toBe('Not run: this chat was deleted. No keyword card was made.');
+    expect(cardRows('chat-1')).toBe(0);
+  });
+
+  it('a card stored before the erasure is taken by it', async () => {
+    const out = await propose(chat('chat-1'));
+    expect(out).toMatch(/^Keyword card /);
+    expect(cardRows('chat-1')).toBe(1);
+    const erased = await deleteChat('chat-1');
+    expect(erased.ok).toBe(true);
+    expect(erased.ok && erased.sinks.find((s) => s.name === 'keyword-cards')).toMatchObject({ state: 'done', count: 1 });
+    expect(cardRows('chat-1')).toBe(0);
   });
 });
 

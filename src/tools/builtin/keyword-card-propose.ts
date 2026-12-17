@@ -19,6 +19,7 @@ import { resolveGuardedAckHosts } from '../../core/tool-context.js';
 import { externalClient, type ExternalClient } from '../../core/bulk-external.js';
 import { httpTarget, outwardReadRecorder } from '../../core/audit-log.js';
 import { presetStoreHost } from '../../core/oauth-presets.js';
+import { currentCallSignal } from '../../core/call-connection.js';
 import {
   chatIsContained, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, STAMP_HOST_UNKNOWN,
   type Stamp, type StoreConnection,
@@ -27,7 +28,8 @@ import {
   CATALOG_READ_ACTION, CATALOG_TERMS_MAX, catalogPageReader, createCatalogMatcher,
   type CatalogMatch, type CatalogRefusal,
 } from '../../core/shop-catalog-terms.js';
-import { attachChatReadCredential, connectedAccountProfiles, detectSecretInContent, isWriteMethod } from './http.js';
+import type { KeywordCardStore } from '../../core/keyword-cards.js';
+import { attachChatReadCredential, connectedAccountProfiles, detectSecretInContent } from './http.js';
 
 export interface KeywordCardProposeInput {
   profile_id: string;
@@ -37,9 +39,14 @@ export interface KeywordCardProposeInput {
 /** Longest term taken, in UTF-16 code units. A search term is far shorter; this bounds what the model can make the engine store. */
 export const KEYWORD_TERM_MAX_LENGTH = 200;
 
-/** C0 and C1 controls (U+0085 among them) and the line and paragraph separators. */
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/u;
+/**
+ * C0 and C1 controls (U+0085 among them), the line and paragraph separators, every format
+ * character (`Cf`: zero-width, bidi controls, tags) and the other characters that show as nothing
+ * (soft hyphen, combining grapheme joiner, Hangul fillers, Khmer inherent vowels, Mongolian and
+ * other variation selectors).
+ */
+// eslint-disable-next-line no-control-regex, no-misleading-character-class
+const CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029\p{Cf}\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0000}-\u{E0FFF}]/u;
 
 const NOTHING_STORED = 'No keyword card was made.';
 
@@ -52,13 +59,16 @@ export const KEYWORD_CARD_NO_ISOLATION =
   'Not run: a keyword card would hold data read through a store connection, and this instance does not keep such data, because its shell does not run apart from lynox. Nothing was read. '
   + `${NOTHING_STORED} Tell the user that on this instance a search term list cannot be made from the store's catalog.`;
 
+/** A card is not stored for a chat that was deleted while its catalog was read. */
+export const KEYWORD_CARD_CHAT_DELETED = `Not run: this chat was deleted. ${NOTHING_STORED}`;
+
 /** The refusal for each way the catalog read ended without a match. */
 const READ_REFUSAL: Readonly<Record<CatalogRefusal, string>> = {
   not_one_connection: `Not run: the store's catalog could not be read for this one connection. ${NOTHING_STORED}`,
   host_unknown: `Not run: this engine does not know which store this chat read. ${NOTHING_STORED} Tell the user to start a new chat for a search term list.`,
   connection_refused: `Not run: the store did not let its catalog be read with this connection. It may need to be connected again (api_setup action "connect"). ${NOTHING_STORED}`,
-  read_failed: `Not run: the store's catalog could not be read. ${NOTHING_STORED} Try again later.`,
-  timeout: `Not run: reading the store's catalog took too long. ${NOTHING_STORED} Try again with fewer terms or later.`,
+  read_failed: `Not run: the store's catalog could not be read. ${NOTHING_STORED} Tell the user to try again in a new chat.`,
+  timeout: `Not run: reading the store's catalog took too long. ${NOTHING_STORED} Tell the user to try again in a new chat.`,
   aborted: `Not run: the run was stopped while the store's catalog was read. ${NOTHING_STORED}`,
 };
 
@@ -69,7 +79,7 @@ function termsRefusal(terms: unknown): string | null {
   for (const t of terms) {
     if (typeof t !== 'string' || t.trim() === '') return 'Not run: every search term must be non-empty text. Nothing was read.';
     if (t.length > KEYWORD_TERM_MAX_LENGTH) return `Not run: a search term is at most ${KEYWORD_TERM_MAX_LENGTH} characters long. Nothing was read.`;
-    if (CONTROL.test(t)) return 'Not run: a search term holds a control character or a line break. Nothing was read.';
+    if (CONTROL.test(t)) return 'Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.';
   }
   return null;
 }
@@ -108,9 +118,8 @@ function catalogClientFor(agent: IAgent, toolContext: ToolContext): (contract: P
       hostPolicy: toolContext,
       ackHosts: resolveGuardedAckHosts(toolContext),
       attach: async (url, headers, method, out) => {
-        // A catalog page is a read; the contract grants no write, and none is attached for one.
-        if (isWriteMethod(method)) return null;
-        const profile = await attachChatReadCredential(url, headers, toolContext, agent, out);
+        // A catalog page is a read; the contract grants no write, and the funnel attaches none.
+        const profile = await attachChatReadCredential(url, headers, method, toolContext, agent, out);
         // The credential of another profile on the host is not this connection's.
         if (profile === null || profile.id !== connection.connectionId) return null;
         const grantId: unknown = profile.oauth_grant?.grant_id;
@@ -125,6 +134,13 @@ function catalogClientFor(agent: IAgent, toolContext: ToolContext): (contract: P
   };
 }
 
+/** The catalog read stops when this call is stopped or when the run is: either signal aborts it. */
+function readSignal(agent: IAgent): AbortSignal {
+  const signals = [currentCallSignal(), agent.runSignal].filter((s): s is AbortSignal => s !== undefined);
+  if (signals.length === 0) return new AbortController().signal;
+  return signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
+}
+
 /** Whether `stamp` is exactly this one connection at this store host. */
 function stampIsThisConnection(stamp: Stamp | 'clean' | typeof STAMP_HOST_UNKNOWN, connection: StoreConnection): stamp is Stamp {
   if (stamp === 'clean' || stamp === STAMP_HOST_UNKNOWN || stamp.length !== 1) return false;
@@ -132,9 +148,9 @@ function stampIsThisConnection(stamp: Stamp | 'clean' | typeof STAMP_HOST_UNKNOW
   return only.kind === connection.kind && only.connectionId === connection.connectionId && only.host === connection.host;
 }
 
-function resultText(cardId: string, match: CatalogMatch, total: number): string {
+function resultText(cardId: string, acceptedStored: number, match: CatalogMatch, total: number): string {
   const lines = [
-    `Keyword card ${cardId} proposed: ${match.accepted.length} of ${total} search terms are in the store's catalog, ${match.notInCatalog.length} are not.`,
+    `Keyword card ${cardId} proposed: ${acceptedStored} of ${total} search terms are in the store's catalog, ${match.notInCatalog.length} are not.`,
   ];
   if (match.nothingPublic) lines.push('No product in this store is public, so the card has no terms from the catalog.');
   else if (match.truncated !== null) lines.push(`Only the first ${match.truncated.productsRead} products were read, so terms from further products are missing from the card.`);
@@ -167,7 +183,10 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     const toolContext = agent.toolContext;
     const cards = toolContext.keywordCards ?? null;
     const containment = toolContext.containment;
-    if (cards === null || containment === null) return `Not run: keyword cards are not available on this instance. ${NOTHING_STORED}`;
+    const threadStore = toolContext.threadStore;
+    // Without the chat store it cannot be checked that the chat still exists when the card is
+    // stored, so no card is made. A real engine opens it with history.db, which every chat needs.
+    if (cards === null || containment === null || threadStore === null) return `Not run: keyword cards are not available on this instance. ${NOTHING_STORED}`;
     const threadId = containerThreadOf(agent);
     if (threadId === undefined || threadId === '') return `Not run: a search term list is made for a chat, and this run has none. Make the request from a chat. ${NOTHING_STORED}`;
     // The dispatch refuses this call in a contained chat already; asked here again from the record.
@@ -188,7 +207,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
       stampOf: () => [connection],
       readPage: catalogPageReader(catalogClientFor(agent, toolContext)),
     });
-    const outcome = await matcher({ threadId }, wanted, agent.runSignal ?? new AbortController().signal);
+    const outcome = await matcher({ threadId }, wanted, readSignal(agent));
     if (!outcome.ok) return READ_REFUSAL[outcome.refusal];
 
     // The stamp as recorded now, not as assumed: a card is stored only for a chat contained for
@@ -202,9 +221,24 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     if (!stampIsThisConnection(stamp, connection)) {
       return `Not run: this chat is not recorded as reading this one store connection alone. ${NOTHING_STORED} Tell the user to start a new chat for a search term list.`;
     }
+    // From here to the insert nothing awaits, so no erasure can run in between. A chat's erasure
+    // (`eraseThreads`, thread-erasure.ts:380-396) commits its engine.db transaction, which takes
+    // the chat's cards (`keywordCardsSink`), and then its history.db transaction, which marks the
+    // chat deleted (`ThreadStore.deleteThread`, thread-store.ts:363), with no await between the
+    // two. So a card stored before that erasure is taken by it, and a card asked for after it
+    // finds the chat marked deleted here and is not stored.
     if (containment.erasing(connection)) return `Not run: this store connection is being erased. ${NOTHING_STORED}`;
-    const stored = cards.propose(threadId, stamp, outcome.match);
+    if (threadStore.isDeleted(threadId)) return KEYWORD_CARD_CHAT_DELETED;
+    // One card per chat, also for two calls of one turn that both read the catalog before either stored.
+    if (cards.countForThread(threadId) > 0) return KEYWORD_LIST_CONTAINED_REFUSAL;
+    let stored: ReturnType<KeywordCardStore['propose']>;
+    try {
+      stored = cards.propose(threadId, stamp, outcome.match);
+    } catch {
+      // The store takes only forms the catalog match builds; the terms check keeps others out.
+      return `Not run: the catalog gave a form this engine cannot keep. ${NOTHING_STORED}`;
+    }
     if (!stored.ok) return `Not run: the catalog matched more terms than one card holds. ${NOTHING_STORED}`;
-    return resultText(stored.card.id, outcome.match, wanted.length);
+    return resultText(stored.card.id, stored.card.accepted.length, outcome.match, wanted.length);
   },
 };
