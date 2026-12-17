@@ -213,6 +213,7 @@ interface TriggerFullDbRow {
   last_run_status: string | null;
   last_run_cause: string | null;
   last_run_member_notes: string | null;
+  last_run_id: string | null;
   notification_channel: string | null;
   max_retries: number | null;
   retry_count: number;
@@ -277,7 +278,7 @@ const TRIGGER_READ_COLS =
    last_escalation_outcome, last_escalation_case, last_escalation_thread_id, last_escalation_chat_kind,
    paused_at, paused_due_at, paused_for,
    covered_created_by, covered_created_id, covered_created_at, covered_edited_by, covered_edited_id, covered_edited_at,
-   last_run_member_notes, text_by, text_by_mandate_id`;
+   last_run_member_notes, text_by, text_by_mandate_id, last_run_id`;
 
 /**
  * Pure INVERSE of {@link triggerRecordToRow}: map an engine.db `triggers` row onto
@@ -350,6 +351,7 @@ export function triggerDbRowToRecord(row: TriggerFullDbRow): TriggerRecord {
     last_run_status: row.last_run_status ?? undefined,
     last_run_cause: row.last_run_cause ?? undefined,
     ...memberNotesOf(row.last_run_member_notes),
+    last_run_id: row.last_run_id ?? undefined,
     waiting_until: row.waiting_until ?? undefined,
     source: row.source as TriggerSource,
     effect: row.effect as TriggerEffect,
