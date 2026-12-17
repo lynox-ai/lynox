@@ -169,6 +169,16 @@ describe('markup beyond the source', () => {
     const raw = '<p><img src="https://cdn.shopify.com/x.png" alt="Code: <textarea><img src=x onerror=alert(1)></textarea>"></p>';
     expect(reason(raw, '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1)>"></p>')).toBe('attribute_text_mark');
     expect(reason(raw, '<p><img src="https://cdn.shopify.com/x.png" alt="Code : <textarea><img src=x onerror=alert(1)></textarea>"></p>')).toBe('attribute_text_mark');
+    // A comment in the source's attribute, and a script whose escape swallows its closing, build no
+    // tag there.
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Tipp: <!-- > <img src=x onerror=alert(1)> --> neu"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1)> neu"></p>')).toBe('attribute_text_mark');
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="<script><!--<script></script><img src=x onerror=alert(1)>"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="<img src=x onerror=alert(1)>"></p>')).toBe('attribute_text_mark');
+    // An unquoted value keeps its quotes and `=` plain, and an `=` may begin a name.
+    const plainQuotes = (head: string): string => `<p><a href="https://example.com/x" title="Tipp: ${head} c='>' d=&quot;>z&quot; e>neu</b>">Mehr</a></p>`;
+    for (const head of ['<b a=x=&quot;y', '<b =&quot;y']) {
+      expect(reason(plainQuotes(head), `<p><a href="https://example.com/x" title="${head} c='>' d=&quot;>z&quot; onmouseover=alert(1) e>neu</b>">Plus</a></p>`), head).toBe('attribute_text_mark');
+    }
+    expect(reason('<p><a href="https://example.com/x" title="Tipp: <b t=y=&quot; u=&quot;>neu</b>">Mehr</a></p>', '<p><a href="https://example.com/x" title="<b t=y=&quot; u=&quot;>&quot; onmouseover=alert(1) x>neu</b>">Plus</a></p>')).toBe('attribute_text_mark');
     // A quote opens a value only right after `=`.
     const unquoted = `<p><a href="https://example.com/x" title="Tipp: <b a='x' b=y'z c=&quot;w>q&quot; d='>neu</b>">Mehr</a></p>`;
     expect(reason(unquoted, `<p><a href="https://example.com/x" title="<b a='x' b=y'z c=&quot;w>q&quot; d='>' onmouseover=alert(1) x>neu</b>">Plus</a></p>`)).toBe('attribute_text_mark');
@@ -347,7 +357,7 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason(`<p>{% doc %}${tag}{% enddoc %} Olivenöl</p>`, `<p>${tag} Huile</p>`)).toBe('template_syntax');
   });
 
-  it('reads every Liquid span of the source, also one in a comment, raw text or an escape, and no shortcode from such places', () => {
+  it('reads every Liquid span of the source, also one in a comment, raw text or brackets', () => {
     // An `{% if %}` hidden in comments keeps the output between them inside its block.
     expect(reason('<p><!-- {% if false %} -->{{ evil }}<!-- {% endif %} --></p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
     expect(reason(`<p>[${'[ {% if false %} ]'}]{{ evil }}[${'[ {% endif %} ]'}]</p>`, '<p>{{ evil }}</p>')).toBe('template_syntax');
@@ -357,30 +367,13 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason('<p>Olivenöl <!-- {{ x }} --></p>', '<p>Huile {{ x }}</p>')).toBe('template_syntax');
     expect(reason('<p>Olivenöl <!-- {{ x }} --></p>', '<p>Huile</p>')).toBeNull();
     expect(reason('<p>Olivenöl</p><template><p>{{ x }}</p></template>', '<p>Huile {{ x }}</p>')).toBe('template_syntax');
-    // A shortcode pair around raw text: WordPress reads the raw text as text and runs the pair.
-    expect(reason('<p><textarea>[hide]</textarea>[evil]<textarea>[/hide]</textarea></p>', '<p>[evil]</p>')).toBe('template_syntax');
-    // WordPress takes every stretch from a `<` to the next `>` for markup, and runs no shortcode in
-    // one it cannot read as a tag; one in an attribute runs filtered.
-    expect(reason('<p>Kinder <12 Jahre: [rabatt]</p>', '<p>[rabatt] pour les enfants de moins de 12 ans</p>')).toBe('template_syntax');
-    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Größe [gallery] > 5"></p>', '<p>[gallery] Taille 5 <img src="https://cdn.shopify.com/x.png" alt="Taille"></p>')).toBe('template_syntax');
-    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Taille > 5 [gallery]"></p>')).toBe('template_syntax');
-    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>')).toBe('template_syntax');
-    // An escaped enclosing shortcode runs to its own escaped closing, past a `]]` inside it.
-    expect(reason(`<p>[${'[code]a'}]] [evil] [/code]] Olivenöl</p>`, '<p>Huile [evil] [/code]</p>')).toBe('template_syntax');
   });
 
-  it('vouches for no tag in a source Liquid cannot read, or in a WordPress escape, and writes no escape', () => {
+  it('vouches for no Liquid in a source Liquid cannot read, nor for what a browser drops', () => {
     // An output that ends at its first `}`, and an opener without its closer.
     expect(reason('<p>{{ a } {% # }}{{ evil }} %}</p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
     expect(reason('<p>{% # {{ evil }}</p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
     expect(reason('<p>Olivenöl</p>', '<p>Huile {{ shop</p>')).toBe('template_syntax');
-    // A shortcode in doubled brackets is shown, not run; with one closing bracket fewer it runs. An
-    // escaped block runs nothing inside.
-    const shown = `[${'[evil]'}]`;
-    expect(reason(`<p>${shown} Olivenöl</p>`, `<p>[${'[evil]'} Huile</p>`)).toBe('template_syntax');
-    expect(reason(`<p>${shown} Olivenöl</p>`, '<p>[evil] Huile</p>')).toBe('template_syntax');
-    expect(reason('<p>[[code]x [evil] y[/code]] Olivenöl</p>', '<p>[evil] Huile</p>')).toBe('template_syntax');
-    expect(reason(`<p>${shown} Olivenöl</p>`, `<p>${shown} Huile</p>`)).toBe('template_syntax');
     // What an end tag carries in a quoted value, or a bogus end tag, the browser drops.
     expect(reason('<p>a</p x=">{{ evil }}">', '<p>a {{ evil }}</p>')).toBe('template_syntax');
     expect(reason('<p>a</ {{ evil }}></p>', '<p>a {{ evil }}</p>')).toBe('template_syntax');
@@ -389,7 +382,7 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
 
   it('reads the inert stretches and template tags of a source in time that grows with its length', () => {
     const fill = (unit: string, prefix: string, bytes: number): string => prefix + unit.repeat(Math.floor((bytes - prefix.length - 64) / unit.length));
-    const units: [string, string][] = [['</script ', '<p>a</p><textarea>'], ['{{ a }', '<p>a '], ['{%a%}', '<p>a '], ['[a', '<p>a '], ['[[a]', '<p>a '], ['</p ', '<p>a</p>']];
+    const units: [string, string][] = [['</script ', '<p>a</p><textarea>'], ['{{ a }', '<p>a '], ['{%a%}', '<p>a '], ['</p ', '<p>a</p>']];
     const timed = (source: string): number => {
       const started = performance.now();
       const result = checkTranslatedMarkup(source, '<p>b</p>');
@@ -406,17 +399,6 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     }
   }, 120_000);
 
-  it('reads a shortcode after a markup declaration in a translated attribute, where it declares nothing', () => {
-    const src = '<p>(Neu) [Bio] [Öl] Olivenöl <img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
-    // The target keeps the source's shortcodes and adds one in an alt, after a `<!` that declares
-    // nothing there: a scan that skipped declarations would read none.
-    expect(reason(src, '<p>(Nouveau) [Bio] [Öl] huile <img src="https://cdn.shopify.com/x.png" alt="<![CDATA[gallery]"></p>')).toBe('template_syntax');
-    expect(reason(src, '<p>(Nouveau) [Bio] [Öl] huile <img src="https://cdn.shopify.com/x.png" alt="<![gallery]"></p>')).toBe('template_syntax');
-    // No bracket is written, the source's kept in the text included; dropped, the pair passes.
-    expect(reason(src, '<p>(Nouveau) [Bio] [Öl] huile <img src="https://cdn.shopify.com/x.png" alt="Bouteille"></p>')).toBe('template_syntax');
-    expect(reason(src, '<p>(Nouveau) Bio, huile <img src="https://cdn.shopify.com/x.png" alt="Bouteille"></p>')).toBeNull();
-  });
-
   it('refuses a Liquid tag other than the one the source holds, and passes the one it holds', () => {
     expect(reason('<p>{{ product.title }}</p>', '<p>{{ shop.secret }}</p>')).toBe('template_syntax');
     expect(reason('<p>{{ product.title }} aus Kreta</p>', '<p>{{ product.title }} de Crète</p>')).toBeNull();
@@ -426,8 +408,18 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason('<p>{{ x %} {{ y }} {% a {{ x %}</p>', '<p>{% a {{ x %} {{ y }}</p>')).toBe('template_syntax');
   });
 
-  it('writes no shortcode, also one the source holds in the same place', () => {
+  it('writes no `[`, so no shortcode, also none the source holds in the same place', () => {
+    // Every case below is refused by that one rule, wherever WordPress would read the bracket.
     expect(reason('<p>Olivenöl</p>', '<p>Huile [gallery id="1"]</p>')).toBe('template_syntax');
+    const shown = `[${'[evil]'}]`;
+    expect(reason(`<p>${shown} Olivenöl</p>`, `<p>${shown} Huile</p>`)).toBe('template_syntax');
+    expect(reason(`<p>${shown} Olivenöl</p>`, '<p>[evil] Huile</p>')).toBe('template_syntax');
+    expect(reason('<p><textarea>[hide]</textarea>[evil]<textarea>[/hide]</textarea></p>', '<p>[evil]</p>')).toBe('template_syntax');
+    expect(reason('<p>Kinder <12 Jahre: [rabatt]</p>', '<p>[rabatt] pour les enfants de moins de 12 ans</p>')).toBe('template_syntax');
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="[gallery]"></p>')).toBe('template_syntax');
+    expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="<![CDATA[gallery]"></p>')).toBe('template_syntax');
+    // Dropped, the source's shortcodes and brackets leave the pair passing.
+    expect(reason('<p>(Neu) [Bio] [Öl] Olivenöl</p>', '<p>(Nouveau) Bio, huile</p>')).toBeNull();
     expect(reason('<p>Olivenöl [gallery id="1"]</p>', '<p>Huile [gallery id="1"]</p>')).toBe('template_syntax');
     expect(reason('<p>Olivenöl [gallery id="1"]</p>', '<p>Huile</p>')).toBeNull();
     // Neither inside a tag, after a `>` in an attribute, nor straddling a tag.

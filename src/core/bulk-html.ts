@@ -337,16 +337,9 @@ function isCdataBracket(value: string, i: number): boolean {
   return (i >= 2 && value.slice(i - 2, i) === '<!') || (i >= 8 && value.slice(i - 8, i) === '<![CDATA');
 }
 
-/** Every shortcode tag, as `/(?<!<!|<!\[CDATA)\[[^\]]*\]/g` reads them: from a `[` to the first `]`.
- *  With `declarations: 'read'` a `[` after `<!` or `<![CDATA` opens one too: in bytes where no
- *  markup declaration can stand (an attribute value) it is plain text the shop's server reads. */
-function shortcodeTagsOf(value: string, declarations: 'skip' | 'read' = 'skip'): string[] {
-  return shortcodeTagSpans(value, declarations).map(([from, to]) => value.slice(from, to));
-}
-
-/** The spans of {@link shortcodeTagsOf}, each from its `[` to past its `]`. */
-function shortcodeTagSpans(value: string, declarations: 'skip' | 'read' = 'skip'): [number, number][] {
-  const out: [number, number][] = [];
+/** Every shortcode tag, as `/(?<!<!|<!\[CDATA)\[[^\]]*\]/g` reads them: from a `[` to the first `]`. */
+function shortcodeTagsOf(value: string): string[] {
+  const out: string[] = [];
   let from = 0;
   let close = -1;
   // run-group-starter: a scan of one string in memory; it starts no run, call or timer, and ends at the string's end.
@@ -356,8 +349,8 @@ function shortcodeTagSpans(value: string, declarations: 'skip' | 'read' = 'skip'
     if (close <= i) close = value.indexOf(']', i + 1);
     // No `]` after this `[`, so none after a later one either.
     if (close < 0) break;
-    if (declarations === 'skip' && isCdataBracket(value, i)) { from = i + 1; continue; }
-    out.push([i, close + 1]);
+    if (isCdataBracket(value, i)) { from = i + 1; continue; }
+    out.push(value.slice(i, close + 1));
     from = close + 1;
   }
   return out;
@@ -1701,10 +1694,20 @@ function inertMask(value: string): Uint8Array {
   return mask;
 }
 
-/** The content of a value's raw-text elements and `template`s, a mask: from past the `>` of the
- *  opening to the LAST closing of its name, or the end. Their tags stay outside it. */
+/** Where in a value a page that copies it into its markup builds no tag, a mask: comments, from
+ *  `<!--` to their `-->` or the end, and the content of raw-text elements and `template`s, from
+ *  past the `>` of the opening to the LAST closing of its name or the end; a `script` whose content
+ *  holds `<!--` to the end (an escape there can swallow its closing). The tags of the elements stay
+ *  outside it. Read too far, it only takes more for inert, so it vouches for less. */
 function rawTextContent(value: string): Uint8Array {
   const mask = new Uint8Array(value.length);
+  for (let i = value.indexOf('<!--'); i >= 0; i = value.indexOf('<!--', i + 1)) {
+    const end = value.indexOf('-->', i + 4);
+    const to = end < 0 ? value.length : end + 3;
+    mask.fill(1, i, to);
+    if (end < 0) break;
+    i = to - 1;
+  }
   const lastClose = new Map<string, number>();
   INERT_CLOSE.lastIndex = 0;
   for (let m = INERT_CLOSE.exec(value); m !== null; m = INERT_CLOSE.exec(value)) lastClose.set(m[1]!.toLowerCase(), m.index);
@@ -1713,7 +1716,9 @@ function rawTextContent(value: string): Uint8Array {
     const gt = value.indexOf('>', m.index);
     const from = gt < 0 ? value.length : gt + 1;
     const last = lastClose.get(m[1]!.toLowerCase());
-    const to = m[1]!.toLowerCase() === 'plaintext' || last === undefined || last < from ? value.length : last;
+    const name = m[1]!.toLowerCase();
+    const escaped = name === 'script' && value.includes('<!--', from);
+    const to = name === 'plaintext' || escaped || last === undefined || last < from ? value.length : last;
     mask.fill(1, from, to);
     if (to >= value.length) break;
     INERT_CONTENT.lastIndex = Math.max(to, from);
@@ -1721,13 +1726,60 @@ function rawTextContent(value: string): Uint8Array {
   return mask;
 }
 
-/** A tag of HTML as a page that copies the value into its markup reads it: from `<` before a letter,
- *  `/`, `!` or `?` to the first `>` outside a quoted value (a quote right after `=`; one left open
- *  runs to the end), or the end.
- *  A `<` before anything else is text. */
-const TAG_OPENER = /<[A-Za-z/!?](?:[^>=]|=[\t\n\f\r ]*"[^"]*"?|=[\t\n\f\r ]*'[^']*'?|=)*>?/g;
+/** HTML's whitespace inside a tag. */
+const TAG_SPACE = /[\t\n\f\r ]/;
 
-/** The tags ({@link TAG_OPENER}) in a tree's translated attributes outside a `template`'s content,
+/** The tags of a value as a page that copies it into its markup reads them, each as `[from, to)`:
+ *  from a `<` before a letter or `/` through the tag's `>` (or the end), stepping attribute by
+ *  attribute as HTML's tokenizer does: a name (its first character may be `=`) runs to whitespace,
+ *  `/`, `>` or `=`; a value after `=` is quoted only when a quote comes first, and an unquoted one
+ *  runs to whitespace or `>`, its quotes and `=` plain. A `<!` or `<?` runs to the next `>`. A `<`
+ *  before anything else is text. */
+function tagsIn(value: string): [number, number][] {
+  const out: [number, number][] = [];
+  const n = value.length;
+  // run-group-starter: a scan of one string in memory; it starts no run, call or timer, and ends at the string's end.
+  for (let i = value.indexOf('<'); i >= 0 && i < n; i = value.indexOf('<', i)) {
+    const next = value[i + 1] ?? '';
+    if (next === '!' || next === '?') {
+      const end = value.indexOf('>', i + 2);
+      const to = end < 0 ? n : end + 1;
+      out.push([i, to]);
+      i = to;
+      continue;
+    }
+    if (!/[A-Za-z/]/.test(next)) { i += 1; continue; }
+    let j = i + 1;
+    if (value[j] === '/') j++;
+    while (j < n && !TAG_SPACE.test(value[j]!) && value[j] !== '/' && value[j] !== '>') j++;
+    while (j < n && value[j] !== '>') {
+      const c = value[j]!;
+      if (TAG_SPACE.test(c) || c === '/') { j++; continue; }
+      // An attribute's name; its first character may be `=`.
+      j++;
+      while (j < n && !TAG_SPACE.test(value[j]!) && value[j] !== '/' && value[j] !== '>' && value[j] !== '=') j++;
+      let k = j;
+      while (k < n && TAG_SPACE.test(value[k]!)) k++;
+      if (value[k] !== '=') { j = k; continue; }
+      k++;
+      while (k < n && TAG_SPACE.test(value[k]!)) k++;
+      const q = value[k];
+      if (q === '"' || q === "'") {
+        const close = value.indexOf(q, k + 1);
+        j = close < 0 ? n : close + 1;
+      } else {
+        while (k < n && !TAG_SPACE.test(value[k]!) && value[k] !== '>') k++;
+        j = k;
+      }
+    }
+    const to = j < n ? j + 1 : n;
+    out.push([i, to]);
+    i = to;
+  }
+  return out;
+}
+
+/** The tags ({@link tagsIn}) in a tree's translated attributes outside a `template`'s content,
  *  each whole with what it carries, after its attribute's name (`title <b>`, `alt </b>`), in lower
  *  case: a source's `<b>` vouches for no `<b onmouseover=…>`. */
 function translatedAttributeOpeners(tree: HtmlFragment, vouching: boolean): string[] {
@@ -1739,8 +1791,8 @@ function translatedAttributeOpeners(tree: HtmlFragment, vouching: boolean): stri
       // A source's tag that a page copying the value reads as raw text (inside a `textarea`, a
       // `title`) runs nothing there, and vouches for none that runs.
       const inert = vouching ? rawTextContent(a.value) : null;
-      for (const m of a.value.matchAll(TAG_OPENER)) {
-        if (inert?.[m.index] !== 1) out.push(`${a.name} ${m[0].toLowerCase()}`);
+      for (const [from, to] of tagsIn(a.value)) {
+        if (inert?.[from] !== 1) out.push(`${a.name} ${a.value.slice(from, to).toLowerCase()}`);
       }
     }
   }
@@ -1775,8 +1827,8 @@ function hiddenIn(texts: readonly string[]): Map<number, number> {
  *   raw text or a `template` vouches for none; one spelled with references in the stored bytes
  *   differs between the readings. No `[` is written: no shortcode, whatever the source holds.
  * - A word in a translated attribute that may name a link ({@link wordsOf}) is a word of the
- *   source; a tag there is one the source's attributes of that name hold, whole, with what it
- *   carries.
+ *   source, and none holds a script scheme (`javascript:`, `vbscript:`); a tag there is one the
+ *   source's attributes of that name hold where it builds one, whole, with what it carries.
  * - A `template`'s content in the source is inert and holds nothing for the target.
  * Comments fall away and are never written. Every check reads the tree of the bytes returned, so
  * what passes is what the store will hold. It never throws.
