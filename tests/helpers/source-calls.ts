@@ -79,10 +79,19 @@ export interface Call {
   readonly line: number;
 }
 
+/** Whether `e` is `this`, also in brackets, cast with `as`, `satisfies` or `<T>`, or with `!`. */
+function isThis(e: ts.Expression | undefined): boolean {
+  while (e !== undefined && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)
+    || ts.isTypeAssertionExpression(e) || ts.isNonNullExpression(e))) e = e.expression;
+  return e !== undefined && e.kind === ts.SyntaxKind.ThisKeyword;
+}
+
 /** How the source uses the member `name` of `this`: each direct call `this.<name>(…)`, and every
  *  other mention as `stray` with its line — an optional call, an element access, an alias, a call
- *  through call, apply or bind, a string naming it — and every element access on `this` by a key
- *  that is not written out, which can name it unseen. The member's own declaration is neither. */
+ *  through call, apply or bind, a string naming it — and every element access on `this` (also in
+ *  brackets, cast or with `!`) by a key that is not written out, and every name bound to `this`,
+ *  since either can reach it unseen. The member's own declaration is neither. Not seen: `this`
+ *  handed to a function, which then reaches the member by a computed key; only a type check can. */
 export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; stray: string[] } {
   const calls: Call[] = [];
   const stray: string[] = [];
@@ -99,7 +108,11 @@ export function memberUses(sf: ts.SourceFile, name: string): { calls: Call[]; st
     stray.push(`${lineOf(node)}: ${printed(parent, sf)}`);
   }
   const visit = (node: ts.Node): void => {
-    if (ts.isElementAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword && !ts.isStringLiteralLike(node.argumentExpression) && !ts.isNumericLiteral(node.argumentExpression)) {
+    if (ts.isElementAccessExpression(node) && isThis(node.expression) && !ts.isStringLiteralLike(node.argumentExpression) && !ts.isNumericLiteral(node.argumentExpression)) {
+      stray.push(`${lineOf(node)}: ${printed(node, sf)}`);
+    }
+    if ((ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isThis(node.initializer))
+      || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isThis(node.right))) {
       stray.push(`${lineOf(node)}: ${printed(node, sf)}`);
     }
     ts.forEachChild(node, visit);

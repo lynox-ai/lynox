@@ -89,14 +89,23 @@ describe('what a run\'s end tells a person with access who may not read its chat
 
   it('reaches the method only by a direct call, so no call goes uncounted', () => {
     expect(uses.stray).toEqual([]);
-    // An alias, an optional call, an element access, a call through call/apply/bind, or a key not
-    // written out reach it unseen: each is a stray use.
+    // An alias, an optional call, an element access, a call through call/apply/bind, a key not
+    // written out (also on `this` in brackets, cast or with `!`), or a name bound to `this` reach
+    // it unseen: each is a stray use.
     for (const body of [
       'const r = this.recordAndNotify; r(task, task.title, false);',
       'this.recordAndNotify?.(task, task.title, false);',
       'this[\'recordAndNotify\'](task, task.title, false);',
       'this.recordAndNotify.call(this, task, task.title, false);',
+      'this.recordAndNotify.apply(this, [task, task.title, false]);',
+      'const r = this.recordAndNotify.bind(this);',
       'this[name](task, task.title, false);',
+      '(this)[name](task, task.title, false);',
+      '(this as unknown as Record<string, Function>)[\'record\' + \'AndNotify\'](task, task.title, false);',
+      'this![name](task, task.title, false);',
+      '(<C>this satisfies C)[name](task, task.title, false);',
+      'const self = this;',
+      'let self; self = (this as C);',
       'const { recordAndNotify } = this;',
     ]) expect(memberUses(parseSource(`class C { m() {\n${body}\n} }`), 'recordAndNotify').stray, body).toHaveLength(1);
     // A source that does not parse is not read at all.
