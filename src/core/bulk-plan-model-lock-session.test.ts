@@ -1,9 +1,18 @@
 /**
- * The session wires the Mistral lock (`bulk-plan-model-lock.ts`) into the agent it builds: the
- * endpoint the agent's client uses decides both the withheld bulk_plan and the prompt sentence.
+ * The session wires the lock (`bulk-plan-model-lock.ts`) into the agent it builds: the endpoint
+ * the agent's client uses decides both the withheld bulk_plan and the prompt sentence. The Mistral
+ * API stands in for an endpoint on the lock list here (the mock below).
  * A real Engine and Session; no model call is made.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the endpoint locked before, stands in for one here so the locked path stays tested.
+vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
