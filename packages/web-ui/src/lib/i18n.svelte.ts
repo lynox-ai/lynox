@@ -1839,6 +1839,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.settings': { de: 'Backup-Einstellungen', en: 'Backup settings' },
 	// The stored "never delete" (0) as a value in a mandate's read-only view (ux U-104).
 	'backups.retention_never_value': { de: 'Nie löschen', en: 'Never delete' },
+	'backups.retention_managed': { de: 'Bei lynox-Hosting werden lokale Backups nach höchstens 30 Tagen gelöscht, auch wenn hier mehr steht. Das neueste Backup bleibt immer.', en: 'On lynox hosting, local backups are deleted after 30 days at most, even if a longer period is set here. The newest backup always stays.' },
 	'backups.retention_never': { de: 'Lokale Backups werden nie gelöscht. Diese Einstellung lässt sich nicht mehr neu wählen, sie bleibt, bis du sie änderst.', en: 'Local backups are never deleted. This setting can no longer be chosen anew; it stays until you change it.' },
 	'backups.retention_confirm': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Lauf. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days, starting with the next run. Older backups are gone after that.' },
 	'backups.retention_apply': { de: 'Übernehmen', en: 'Apply' },
