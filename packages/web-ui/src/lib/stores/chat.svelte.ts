@@ -1797,8 +1797,6 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		if (a && a.role === 'assistant' && !a.content && !a.blocks?.length && !a.toolCalls?.length) {
 			messages.splice(aIdx, 1);
 		}
-		// The 404 path drops the session to re-create it; if that failed, keep the thread.
-		if (sessionId === null && turn.sid !== null) sessionId = turn.sid;
 	}
 	// Only what this turn claimed: a turn that failed before claiming the stream leaves alone
 	// whatever is streaming now.
@@ -2309,22 +2307,45 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// cookie-level auth failure handled below.
 	// The session is opened again for the turn's own thread, and made the chat's only while that
 	// thread is still the open one, before and after the request: a new chat or another thread
-	// opened meanwhile keeps its own session, and the turn ends there as one not run.
+	// opened meanwhile keeps its own session, and the turn ends there as one not run. A stop the
+	// user gave meanwhile ends it too, as stopped: nothing is sent again.
 	if (res.status === 404) {
 		const previousThreadId = sid;
 		const threadLeft = (): boolean => sessionId !== previousThreadId || _resumeGeneration !== turnGen;
+		const stoppedMeanwhile = (): boolean => _userStopEpoch === epoch;
+		const endStopped = (): void => {
+			if (turn.userMsg) {
+				turn.userMsg.queued = false;
+				turn.userMsg.failed = true;
+				turn.userMsg.stoppedByUser = true;
+			}
+			const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
+			if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
+			if (epoch === streamEpoch) {
+				endStreaming(turn.assistantMsg);
+				streamingActivity = 'idle';
+				streamingToolName = null;
+				streamingToolPhase = null;
+				retryStatus = null;
+			}
+			persistChat();
+		};
 		if (threadLeft()) throw new SessionStartRefusedError(404);
+		if (stoppedMeanwhile()) { endStopped(); return; }
 		let opened: OpenedSession;
 		try {
 			opened = await requestSession(previousThreadId);
 		} catch (err) {
 			if (err instanceof SessionExpiredError) {
-				handleSessionExpired(assistantIdx, userMsgIdx);
+				// The positions name this turn's bubbles only in the list it started in.
+				if (threadLeft()) handleSessionExpired();
+				else handleSessionExpired(assistantIdx, userMsgIdx);
 				return;
 			}
 			throw err;
 		}
 		if (threadLeft()) throw new SessionStartRefusedError(404);
+		if (stoppedMeanwhile()) { endStopped(); return; }
 		sid = takeSession(opened);
 		res = await sendRun();
 	}

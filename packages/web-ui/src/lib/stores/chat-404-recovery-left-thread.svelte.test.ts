@@ -43,6 +43,15 @@ function serve(route: (url: string, n: number) => Response | Promise<Response> |
 	}));
 }
 
+/** Back in thread t1: its message is there, failed, and not marked as possibly run. */
+async function expectFailedInT1(): Promise<void> {
+	await store.resumeThread('t1');
+	await settle();
+	const msg = store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
+	expect(msg?.failed, 'failed in its thread').toBe(true);
+	expect(msg?.sendUnconfirmed, 'the server answered: it did not run').toBeFalsy();
+}
+
 const runPosts = (): string[] => calls.filter((c) => c.url.endsWith('/run')).map((c) => c.url);
 const resumes = (): Array<string | undefined> => calls.filter((c) => c.url.endsWith('/sessions')).map((c) => c.threadId);
 
@@ -93,13 +102,8 @@ describe('a run request that finds its session gone (404)', () => {
 		expect(resumes(), 'no session request for the old thread').toEqual([undefined]);
 		expect(runPosts(), 'nothing sent again').toHaveLength(1);
 		expect(store.getMessages(), 'the new chat shows nothing of the old turn').toEqual([]);
-		expect(store.getIsStreaming()).toBe(false);
-		// Back in its thread, the message is failed: the server answered, so it did not run.
-		await store.resumeThread('t1');
-		await settle();
-		const msg = store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
-		expect(msg?.failed).toBe(true);
-		expect(msg?.sendUnconfirmed).toBeFalsy();
+		expect(store.getChatError(), 'no error in the new chat').toBeNull();
+		await expectFailedInT1();
 	});
 
 	it('when a new chat is opened while the session is being opened again: the new chat keeps none, nothing is sent', async () => {
@@ -118,14 +122,16 @@ describe('a run request that finds its session gone (404)', () => {
 		expect(store.getSessionId(), 'the new chat is not bound to the old thread').toBeNull();
 		expect(runPosts(), 'nothing sent again').toHaveLength(1);
 		expect(store.getMessages()).toEqual([]);
-		expect(store.getIsStreaming()).toBe(false);
+		expect(store.getChatError(), 'no error in the new chat').toBeNull();
+		await expectFailedInT1();
 	});
 
-	it('when another thread is opened while the session is being opened again: that thread keeps its session', async () => {
+	it('when another thread is opened while the session is being opened again: that thread keeps its session, its list and no error', async () => {
 		const reopened = held<Response>();
 		serve((url, n) => {
 			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
 			if (url.endsWith('/sessions') && n === 2) return reopened.promise;
+			if (url.includes('/threads/t2/messages')) return json({ messages: [{ role: 'user', content: 'other' }, { role: 'assistant', content: '' }], activeRun: null });
 			return undefined;
 		});
 		void store.sendMessage('go');
@@ -136,9 +142,12 @@ describe('a run request that finds its session gone (404)', () => {
 		await settle();
 		expect(store.getSessionId()).toBe('t2');
 		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+		expect(store.getMessages().map((m) => [m.role, m.content, m.failed === true])).toEqual([['user', 'other', false], ['assistant', '', false]]);
+		expect(store.getChatError()).toBeNull();
+		await expectFailedInT1();
 	});
 
-	it('when its own thread is opened again meanwhile: that opening is a new list, and nothing is sent into it', async () => {
+	it('when its own thread is opened again meanwhile: nothing is sent into the new opening', async () => {
 		const reopened = held<Response>();
 		serve((url, n) => {
 			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
@@ -154,5 +163,61 @@ describe('a run request that finds its session gone (404)', () => {
 		expect(store.getSessionId()).toBe('t1');
 		expect(runPosts(), 'nothing sent again').toHaveLength(1);
 		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('when the user stops while the first send is out: on its 404 no session is opened again and nothing is sent', async () => {
+		const answer = held<Response>();
+		serve((url) => {
+			if (url.endsWith('/run')) return answer.promise;
+			if (url.endsWith('/abort')) return json({ ok: true });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		answer.release(json({ error: 'no session' }, 404));
+		await settle();
+		expect(resumes(), 'no session request after the stop').toEqual([undefined]);
+		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+		const msg = store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
+		expect(msg?.stoppedByUser, 'marked as stopped').toBe(true);
+		expect(store.getMessages().some((m) => m.role === 'assistant' && !m.content), 'empty answer removed').toBe(false);
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('when the user stops while the session is being opened again: nothing is sent once it is open', async () => {
+		const reopened = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
+			if (url.endsWith('/sessions') && n === 2) return reopened.promise;
+			if (url.endsWith('/abort')) return json({ ok: true });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.abortRun();
+		reopened.release(json({ sessionId: 't1' }));
+		await settle();
+		expect(runPosts(), 'nothing sent again').toHaveLength(1);
+		const msg = store.getMessages().find((m) => m.role === 'user' && m.content === 'go');
+		expect(msg?.stoppedByUser, 'marked as stopped').toBe(true);
+		expect(store.getIsStreaming()).toBe(false);
+	});
+
+	it('when the login ran out while another thread was opened: that thread\'s messages are left as they are', async () => {
+		const reopened = held<Response>();
+		serve((url, n) => {
+			if (url.endsWith('/run')) return json({ error: 'no session' }, 404);
+			if (url.endsWith('/sessions') && n === 2) return reopened.promise;
+			if (url.includes('/threads/t2/messages')) return json({ messages: [{ role: 'user', content: 'other' }, { role: 'assistant', content: '' }], activeRun: null });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		reopened.release(json({ error: 'unauthorized' }, 401));
+		await settle();
+		expect(store.getMessages().map((m) => [m.role, m.content, m.failed === true])).toEqual([['user', 'other', false], ['assistant', '', false]]);
 	});
 });
