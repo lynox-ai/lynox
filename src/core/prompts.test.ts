@@ -1028,7 +1028,7 @@ describe('SHOPIFY_PRESET_PROMPT_SUFFIX', () => {
     const bullet = SHOPIFY_PRESET_PROMPT_SUFFIX.split('\n').find((l) => l.startsWith('- The user asks in their own message'));
     expect(bullet).toBeDefined();
     expect(bullet).toContain(': do not read the store first. Plan the bulk run with bulk_plan in this turn;');
-    expect(bullet).toContain('Do not ask first whether to plan it or how the new texts should read: write the rule from what the user said, call bulk_plan, and then tell the user that the preview shows each text before they approve it. Ask first only when the request names neither the field to change nor which products.');
+    expect(bullet).toContain('Do not ask first whether to plan it or how the new texts should read: write the rule from what the user said, call bulk_plan, and then tell the user that nothing in the store changes before they approve the run in its preview. Ask first only when the request names neither the field to change nor which products.');
     expect(bullet).toContain('Read the store first only when you cannot plan without it, for example when the user wants to look at the products before deciding; then, before your first read, say "For this I read your store first. After that this chat can only read; you then plan the change in a new chat with one click."');
     expect(bullet!.indexOf('Plan the bulk run with bulk_plan')).toBeLessThan(bullet!.indexOf('Read the store first only'));
   });
