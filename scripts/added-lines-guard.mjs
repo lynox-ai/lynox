@@ -415,6 +415,7 @@ export function main(argv) {
  * repository takes its lines from here instead of reading the history a second time.
  * Returns { commits, added, pathsAdded }, or { octopus } with the first octopus merge, or
  * { unreadable } with git's reason. Both of the last two mean no verdict, never clean.
+ * An empty `commits` is no verdict either: zero lines read must not pass as zero found.
  * Runs git in the current directory.
  */
 export function readRange(base, head) {

@@ -373,7 +373,7 @@ describe('the pragma is an exception surface whose size is visible', () => {
   const PINNED_PRAGMA_LINES = 10;
   const SELF = new Set([
     'scripts/public-repo-guard.sh', 'scripts/added-lines-guard.mjs',
-    'tests/public-repo-guard.test.ts', 'tests/added-lines-guard.test.ts', 'tests/added-lines-guard-read-range.test.ts',
+    'tests/public-repo-guard.test.ts', 'tests/added-lines-guard.test.ts',
     '.github/workflows/public-repo-guard.yml', 'lefthook.yml', 'CLAUDE.md',
   ]);
 
