@@ -1283,20 +1283,31 @@ describe('bulk_plan with a Shopify source', () => {
 // the boundary: that is what `withShopifyRead` checks in what it is handed.
 describe('who mints a Shopify read grant', () => {
   const NAME = 'withShopifyRead';
-  /** `access`: every way into a module that mints the grant (its definition and the two wrappers
-   *  that call it) other than a named import or export, every dynamic import or require whose path
-   *  is not written out, and every require made by `createRequire`. Through those, a call needs no
-   *  name (a namespace's computed property, a loaded module's), so a name count cannot see it. */
+  /** `access`: every way into a watched module other than a named import or export, or a lazy
+   *  load whose members are taken by name; every dynamic import or require whose path is not
+   *  written out; and every use of `require` other than a direct call, and of `createRequire` at
+   *  all. Through those, a call needs no name (a namespace's computed property, a loaded module's,
+   *  a require that was renamed), so a name count cannot see it. Watched: the grant's definition,
+   *  the two wrappers that call it, and Node's `module`, which hands out a require of any name. */
   interface Found { mint: number; phase: number; access: string[] }
-  const MINTING_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$/;
+  const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$|^(?:node:)?module$/;
+  const LOADERS = new Set(['require', 'createRequire']);
   const written = (n: ts.Node | undefined): string | null =>
     n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
-  /** The function a call reaches through parentheses and a comma: `(0, require)(p)` calls `require`. */
-  const callee = (n: ts.Expression): ts.Expression =>
-    ts.isParenthesizedExpression(n) ? callee(n.expression)
-      : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.CommaToken ? callee(n.right) : n;
-  const named = (n: ts.Expression, name: string): boolean =>
-    (ts.isIdentifier(n) && n.text === name) || (ts.isPropertyAccessExpression(n) && n.name.text === name);
+  /** A name that declares something (a variable, a parameter, a member), not one that reads a value. */
+  const declares = (n: ts.Identifier): boolean => {
+    const p = n.parent;
+    return (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isPropertyAssignment(p) || ts.isPropertySignature(p)
+      || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isMethodSignature(p) || ts.isFunctionDeclaration(p)) && p.name === n;
+  };
+  /** `const { a, b: c } = await import(p)`: every member taken by a name written out, none by a
+   *  computed one or a rest. */
+  const takenByName = (call: ts.CallExpression): boolean => {
+    const aw = call.parent;
+    const decl = ts.isAwaitExpression(aw) ? aw.parent : undefined;
+    return decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer === aw && ts.isObjectBindingPattern(decl.name)
+      && decl.name.elements.every((e) => e.dotDotDotToken === undefined && (e.propertyName === undefined || ts.isIdentifier(e.propertyName)));
+  };
   function sources(d: string): string[] {
     return readdirSync(d).flatMap((name) => {
       const p = join(d, name);
@@ -1315,24 +1326,25 @@ describe('who mints a Shopify read grant', () => {
     const found: Found = { mint: 0, phase: 0, access: [] };
     const visit = (node: ts.Node): void => {
       if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text.includes(NAME)) found.mint++;
-      if (ts.isImportDeclaration(node) && node.importClause !== undefined && !node.importClause.isTypeOnly && MINTING_MODULE.test(written(node.moduleSpecifier) ?? '')) {
+      if (ts.isImportDeclaration(node) && node.importClause !== undefined && !node.importClause.isTypeOnly && WATCHED_MODULE.test(written(node.moduleSpecifier) ?? '')) {
         if (node.importClause.name !== undefined) found.access.push('default import');
         if (node.importClause.namedBindings !== undefined && ts.isNamespaceImport(node.importClause.namedBindings)) found.access.push('namespace import');
       }
-      if (ts.isExportDeclaration(node) && !node.isTypeOnly && MINTING_MODULE.test(written(node.moduleSpecifier) ?? '')) {
+      if (ts.isExportDeclaration(node) && !node.isTypeOnly && WATCHED_MODULE.test(written(node.moduleSpecifier) ?? '')) {
         if (node.exportClause === undefined) found.access.push('export *');
         else if (ts.isNamespaceExport(node.exportClause)) found.access.push('export * as');
       }
-      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && MINTING_MODULE.test(written(node.moduleReference.expression) ?? '')) found.access.push('import = require');
-      if (ts.isCallExpression(node)) {
-        const fn = callee(node.expression);
-        if (named(fn, 'createRequire')) found.access.push('createRequire');
-        if (fn.kind === ts.SyntaxKind.ImportKeyword || named(fn, 'require')) {
-          const kind = fn.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require';
-          const path = written(node.arguments[0]);
-          if (path === null) found.access.push(`${kind} of a path not written out`);
-          else if (MINTING_MODULE.test(path)) found.access.push(`${kind} of a minting module`);
-        }
+      if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && WATCHED_MODULE.test(written(node.moduleReference.expression) ?? '')) found.access.push('import = require');
+      if (ts.isIdentifier(node) && LOADERS.has(node.text) && !declares(node)) {
+        const direct = node.text === 'require' && ts.isCallExpression(node.parent) && node.parent.expression === node;
+        if (!direct) found.access.push(node.text === 'require' ? 'require taken as a value' : 'createRequire');
+      }
+      if (ts.isStringLiteralLike(node) && LOADERS.has(node.text) && ts.isElementAccessExpression(node.parent)) found.access.push(`${node.text} by a computed name`);
+      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+        const kind = node.expression.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require';
+        const path = written(node.arguments[0]);
+        if (path === null) found.access.push(`${kind} of a path not written out`);
+        else if (WATCHED_MODULE.test(path)) found.access.push(kind === 'import' && takenByName(node) ? 'named load of a watched module' : `${kind} of a watched module`);
       }
       if (ts.isObjectLiteralExpression(node) || ts.isTypeLiteralNode(node)) {
         const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node) ? node.properties : node.members;
@@ -1387,16 +1399,24 @@ describe('who mints a Shopify read grant', () => {
       ["export * from '../tools/permission-guard.js'", 'export *'],
       ["export * as pg from '../tools/permission-guard.js'", 'export * as'],
       ["import pg = require('../tools/permission-guard.js')", 'import = require'],
-      ["const pg = await import('../tools/permission-guard.js'); pg[k](a)", 'import of a minting module'],
-      ['const pg = await import(`../tools/permission-guard`)', 'import of a minting module'],
-      ["const pg = await import('../tools/permission-guard.js?v=2')", 'import of a minting module'],
-      ["const pg = require('./permission-guard.ts')", 'require of a minting module'],
-      ["const pg = (0, require)('./permission-guard.js')", 'require of a minting module'],
-      ["const pg = module.require('./permission-guard.js')", 'require of a minting module'],
+      ["const pg = await import('../tools/permission-guard.js'); pg[k](a)", 'import of a watched module'],
+      ['const pg = await import(`../tools/permission-guard`)', 'import of a watched module'],
+      ["const pg = await import('../tools/permission-guard.js?v=2')", 'import of a watched module'],
+      ["const pg = require('./permission-guard.ts')", 'require of a watched module'],
+      ["const pg = (0, require)('./permission-guard.js')", 'require taken as a value'],
+      ["const pg = module.require('./permission-guard.js')", 'require taken as a value'],
+      ["const pg = (require as any)('./permission-guard.js')", 'require taken as a value'],
+      ['const pg = require.call(null, p)', 'require taken as a value'],
+      ["const pg = module['require']('./permission-guard.js')", 'require by a computed name'],
+      ["const { [k]: f } = await import('./bulk-external-writer.js')", 'import of a watched module'],
+      ["const { a, ...rest } = await import('./bulk-external-writer.js')", 'import of a watched module'],
+      ["import * as m from 'node:module'; m[k](u)", 'namespace import'],
+      ["import { createRequire as cr } from 'node:module'", 'createRequire'],
+      ["const mk = nm['createRequire']", 'createRequire by a computed name'],
       ["import * as w from './bulk-external-writer.js'; w[k](a)", 'namespace import'],
       ["export * from '../../core/shop-catalog-terms.js'", 'export *'],
-      ["const w = await import('./bulk-external-writer.js')", 'import of a minting module'],
-      ["const r = createRequire(import.meta.url); r(p)", 'createRequire'],
+      ["const w = await import('./bulk-external-writer.js')", 'import of a watched module'],
+      ['const r = createRequire(import.meta.url); r(p)', 'createRequire'],
       ["const r = nodeModule.createRequire(u)", 'createRequire'],
       ['const m = await import(p); m[k](a)', 'import of a path not written out'],
       ['await import(`../tools/${n}.js`)', 'import of a path not written out'],
@@ -1408,9 +1428,16 @@ describe('who mints a Shopify read grant', () => {
     for (const text of ["import { withShopifyRead as g } from '../tools/permission-guard.js'", "export { withShopifyRead } from './permission-guard.js'",
       "import type * as T from '../tools/permission-guard.js'", "export type * from '../tools/permission-guard.js'", "import '../tools/permission-guard.js'",
       "type G = typeof import('../tools/permission-guard.js')", "await import('./bulk-ledger.js')", "import * as p from './permission-guard-notes.js'",
-      "import { catalogPageReader } from './shop-catalog-terms.js'", "const x = { require: 1, createRequire: 2 }"]) {
+      "import { catalogPageReader } from './shop-catalog-terms.js'", "const x = { require: 1, createRequire: 2 }", 'const require = make(u)',
+      "require('../package.json')", "import { readFileSync } from 'node:fs'"]) {
       expect(scan('x.ts', text).access, text).toEqual([]);
     }
+    // A lazy load whose members are all taken by a name written out is what the name count sees;
+    // it is still listed, so the tree's lazy loads are counted where they are.
+    for (const text of ["const { externalRunWriter } = await import('./bulk-external-writer.js')", "const { a, b: c } = await import('../tools/permission-guard.js')"]) {
+      expect(scan('x.ts', text).access, text).toEqual(['named load of a watched module']);
+    }
+    expect(scan('x.ts', "const { createRequire: mk } = await import('node:module')").access).toEqual(['createRequire', 'named load of a watched module']);
   });
 
   it('is named by its definition, the worker\'s bulk client contract and the catalog page read, and nothing else', () => {
@@ -1425,16 +1452,16 @@ describe('who mints a Shopify read grant', () => {
   }, TREE_SCAN_MS);
 
   it('is reached only through a named import, and a lazy load, a computed path or a createRequire only where they already are', () => {
-    // No file takes a minting module whole. The worker loads the bulk writer lazily, twice, and takes
+    // No file takes a watched module whole. The worker loads the bulk writer lazily, twice, and takes
     // the run writer and the contract from it by name. The dynamic imports whose path is computed
     // load a plugin, an agent definition and the Web UI handler, each from a path the file builds
-    // itself, and the entry point's `createRequire` reads its package.json; a new one of either
-    // could load a minting module, so it is counted here and read before it is added.
+    // itself, and the entry point imports and calls `createRequire` to read its package.json; a new
+    // one of any of these could load the grant's module, so it is counted here and read before it is added.
     const access: Record<string, string[]> = {};
     for (const [f, found] of Object.entries(parsed())) if (found.access.length > 0) access[f] = found.access;
     const computed = ['import of a path not written out'];
     expect(access).toEqual({
-      'core/worker-loop.ts': ['import of a minting module', 'import of a minting module'], 'index.ts': ['createRequire'],
+      'core/worker-loop.ts': ['named load of a watched module', 'named load of a watched module'], 'index.ts': ['createRequire', 'createRequire'],
       'core/plugins.ts': computed, 'orchestrator/agent-registry.ts': computed, 'server/http-api.ts': computed,
     });
   }, TREE_SCAN_MS);
