@@ -16,21 +16,21 @@ const rowsOf = (endpoint: DataForSeoEndpointId, forms: string[], response: unkno
 
 describe('planKeywordLookup', () => {
   it('sends a list endpoint the card forms as one list, in the card order, to the fixed host', () => {
-    const plan = planKeywordLookup(params('search_volume'), ['kerze', 'lampe rot']);
+    const plan = planKeywordLookup(params('search_volume'), ['lampe rot', 'kerze']);
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     expect(plan.posts).toHaveLength(1);
     expect(plan.posts[0]!.url).toBe(`https://${DATAFORSEO_HOST}${DATAFORSEO_ENDPOINTS.search_volume.path}`);
-    expect(plan.posts[0]!.body[0]).toEqual({ keywords: ['kerze', 'lampe rot'], location_code: 2756, language_code: 'de' });
-    expect(plan.posts[0]!.forms).toEqual(['kerze', 'lampe rot']);
+    expect(plan.posts[0]!.body[0]).toEqual({ keywords: ['lampe rot', 'kerze'], location_code: 2756, language_code: 'de' });
+    expect(plan.posts[0]!.forms).toEqual(['lampe rot', 'kerze']);
   });
 
   it('sends a single-term endpoint one request per form, each carrying exactly its form', () => {
-    const plan = planKeywordLookup(params('serp_organic'), ['kerze', 'lampe rot']);
+    const plan = planKeywordLookup(params('serp_organic'), ['lampe rot', 'kerze']);
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.posts.map((p) => p.forms)).toEqual([['kerze'], ['lampe rot']]);
-    expect(plan.posts.map((p) => p.body[0]['keyword'])).toEqual(['kerze', 'lampe rot']);
+    expect(plan.posts.map((p) => p.forms)).toEqual([['lampe rot'], ['kerze']]);
+    expect(plan.posts.map((p) => p.body[0]['keyword'])).toEqual(['lampe rot', 'kerze']);
     expect(plan.maxUsd).toBeCloseTo(2 * DATAFORSEO_ENDPOINTS.serp_organic.price.perTaskUsd);
   });
 
