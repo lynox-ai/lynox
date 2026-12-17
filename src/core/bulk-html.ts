@@ -76,7 +76,8 @@ export function droppedTagsOf(value: string): string[] {
         keep(node.sourceCodeLocation?.startTag);
         keep(node.sourceCodeLocation?.endTag);
         const raw = node.namespaceURI === p5.NS.HTML && RAW_TEXT_PARENTS.has(node.tagName);
-        if (node.tagName === 'template') visit(defaultTreeAdapter.getTemplateContent(node as DefaultTreeAdapterTypes.Template), false);
+        // Only an HTML template has content: in SVG or MathML it is an ordinary element.
+        if (node.tagName === 'template' && node.namespaceURI === p5.NS.HTML) visit(defaultTreeAdapter.getTemplateContent(node as DefaultTreeAdapterTypes.Template), false);
         visit(node, raw);
       } else {
         const at = node.sourceCodeLocation;
