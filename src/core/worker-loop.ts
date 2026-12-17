@@ -47,6 +47,7 @@ import { runAsPlanOf, runAsRunOfPlan, type StampEntry } from './plan-run-context
 import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFromRow, stampedWorkflowRefusal } from './plan-stamp.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, planIsErased } from './erased-plans.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
 import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -286,6 +287,11 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
+/**
+ * A failed event's reasons for a plan an erasure recorded (`erased-plans.ts`), told to no one: the
+ * drain's push carries the plan's title, which is among the words the erasure deletes.
+ */
+const UNTOLD_ERASED: ReadonlySet<string> = new Set([ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT]);
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -1674,6 +1680,10 @@ export class WorkerLoop {
     if (!taskManager) return { ok: false, reason: 'not_found' };
     const trigger = taskManager.getTrigger(triggerId);
     if (!trigger) return { ok: false, reason: 'not_found' };
+    // A plan an erasure recorded is being deleted (`erased-plans.ts`): to the person starting it,
+    // already gone. Refused before any lease or run record, so nothing of it is written again; a
+    // record that cannot be read refuses the same way, as the dispatch would refuse the run.
+    if (this.#erasedNow(trigger.id) !== false) return { ok: false, reason: 'not_found' };
     // A paused plan (`plan-pause.ts`) waits for its takeover, by hand as well: refused before
     // anything is recorded, read fresh.
     if (this.#pausedNow(trigger.id)) return { ok: false, reason: 'paused' };
@@ -2270,7 +2280,7 @@ export class WorkerLoop {
               : EVENT_RUN_FAILED;
             // The owner who stopped the run asked for it, and is not told of it again; nor of a run
             // its paused plan ended, which the pause's notice tells. The reason stays on the event.
-            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '')) continue;
+            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
@@ -2644,6 +2654,16 @@ export class WorkerLoop {
         // so a value the union doesn't know — a newer schema, a synced/corrupt row —
         // is possible at runtime) → the default fails CLOSED, never a money run.
         const effect: string = task.effect;
+        // Erasure gate, before every other: a plan a store connection's erasure recorded
+        // (`erased-plans.ts`) is about to be deleted, and its row stays until the erasure's sinks
+        // run. A due time, an event or a hand start in that gap, here or in another engine process,
+        // would run it after `stopPlanRuns` looked, so neither refused nor stopped. Read fresh from
+        // engine.db, where the erasure writes its record and the approval queue reads it.
+        const erased = this.#erasedNow(task.id);
+        if (erased !== false) {
+          await this.#refuseErased(task, entry, erased);
+          return;
+        }
         // Mandate gate — DEFENSE-IN-DEPTH backstop to the getDueTriggers exclusion (PRD
         // customer-granted-operator-access §3.12, §3.13). A trigger a mandate created or
         // last changed runs only after the OWNER stamped it, whatever its effect: a
@@ -4881,6 +4901,46 @@ export class WorkerLoop {
     const ms = Math.max(Date.now(), this.#lastEscalationStart + 1);
     this.#lastEscalationStart = ms;
     return new Date(ms).toISOString();
+  }
+
+  /**
+   * Whether an erasure recorded the plan `id` (`erased-plans.ts`), read now. `unreadable` when the
+   * read throws: the plan may be one, so the caller does not run it. No engine.db, no record: an
+   * erasure writes there and nowhere else.
+   */
+  #erasedNow(id: string): boolean | 'unreadable' {
+    try {
+      // Inside the try with the read: a failure to reach engine.db is as unknown as a failed
+      // read, and thrown out of here it would reach the frame's catch, whose push names the plan.
+      const engineDb = this.engine.getEngineDb();
+      if (engineDb === null || engineDb === undefined) return false;
+      return planIsErased(engineDb.getDb(), id);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it did not run: ${processErrorText(err)}\n`);
+      return 'unreadable';
+    }
+  }
+
+  /**
+   * Record the refusal of a plan an erasure recorded, or might have (`#erasedNow`), and push
+   * nothing: every push names the plan by its title, and the title is what the erasure deletes.
+   * Recorded as a stop, so a one-shot does not come due again and a schedule waits for its next
+   * time, not the next tick; the erasure deletes the row soon after. A record that could not be
+   * read is a failure instead, since the read can succeed on a retry. Lynox's own sentence either
+   * way; a webhook run's event takes it as its failed reason, and the drain does not tell it
+   * (`UNTOLD_ERASED`). Started by someone other than the owner, recorded in the hand-run scope, as
+   * `#refuseBeforeDispatch` does, so the schedule stays as it was.
+   */
+  async #refuseErased(task: TriggerRecord, entry: ActiveTask, erased: true | 'unreadable'): Promise<void> {
+    const record = (): void => {
+      if (erased === true) this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLAN_RESULT, 'stopped');
+      else this.#recordRun(this.engine.getTaskManager(), task.id, ERASED_PLANS_UNREADABLE_RESULT, 'failed');
+    };
+    if (!startedByOther(entry)) {
+      record();
+      return;
+    }
+    await runAsHandRun(task.id, async () => { record(); });
   }
 
   /**
