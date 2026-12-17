@@ -21,21 +21,12 @@
 import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
-import { parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
+import { canonicalHtml, htmlEqual, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
-import { htmlEqual } from './html-tree.js';
 
 export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
-
-// A fragment in a `div` context with scripting on, from `html-tree`: it takes the parser's tree over
-// in one pass, where `parse5`'s own fragment parse moves each top-level node one at a time.
-
-
-function canonicalHtml(value: string): string {
-  return serialize(parseHtmlFragment(value));
-}
 
 /**
  * The tags of a value that its fragment does not keep: every stretch of the source no node of the
