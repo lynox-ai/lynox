@@ -50,6 +50,25 @@ const JUDGED: readonly { call: string; why: string }[] = [
   { call: 'this.recordAndNotify(task, reason ? say.halted(\'judge\', reason) : say.judgeEnded, false, undefined, reason ? { haltReason: reason } : undefined)', why: 'a bulk judge that ended: a fixed sentence, no workflow; the options are a halt reason or none' },
 ];
 
+/** The options of `recordAndNotify` that give a reader no text of their own: a halt reason picks lynox's
+ *  own sentence, the rest are flags and an id. `resultNamed` and `refusedForGrants` are not here. */
+const READ_OPTIONS: ReadonlySet<string> = new Set(['haltReason', 'noRetry', 'toldOnLastAttempt', 'runId']);
+
+/** The properties of an options literal's body, split at its top-level commas. */
+function properties(body: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (ch === ',' && depth === 0) { out.push(body.slice(start, i)); start = i + 1; }
+  }
+  out.push(body.slice(start));
+  return out.map((p) => p.trim()).filter((p) => p !== '');
+}
+
 /** Whether a call tells text that is neither judged nor lynox's own sentence. */
 function isOpen(call: string): boolean {
   if (JUDGED.some((j) => j.call === call)) return false;
@@ -57,11 +76,18 @@ function isOpen(call: string): boolean {
   if (/^this\.recordAndNotify\(task, `\$\{this\.#notices\(\)\.workflowCompleted\(result\.runId\)\}\$\{grantReport\}`, true, undefined, \{.*resultNamed: /.test(call)) return false;
   const args = call.slice('this.recordAndNotify('.length, -1).split(/, (?![^()]*\))/);
   // Options can give a hidden reader its own body or the grants their own lines, text the census
-  // does not read here. Read only from a literal that names its keys: options passed any other way
-  // (a variable, a call, a spread) count as open until the call is judged and listed.
+  // does not read here. Read only from a literal whose every key is written as a plain name from
+  // READ_OPTIONS: options passed any other way (a variable, a call, a spread, a computed, quoted or
+  // escaped key, any other key) count as open until the call is judged and listed.
   const opts = args.slice(4).join(', ').trim();
-  if (opts !== '' && (!/^\{[^{}]*\}$/.test(opts) || opts.includes('...'))) return true;
-  if (/\b(?:resultNamed|refusedForGrants)\b/.test(opts)) return true;
+  if (opts !== '') {
+    const body = /^\{([^{}]*)\}$/.exec(opts)?.[1];
+    if (body === undefined) return true;
+    for (const prop of properties(body)) {
+      const key = /^([A-Za-z_$][\w$]*)\s*(?::|$)/.exec(prop)?.[1];
+      if (key === undefined || !READ_OPTIONS.has(key)) return true;
+    }
+  }
   // No push text (absent, or passed as `undefined` before the options): the push tells the result.
   const push = args[3]?.trim();
   const toldText = push !== undefined && push !== 'undefined' ? push : args[1] ?? '';
@@ -85,8 +111,17 @@ describe('what a run\'s end tells a person with access who may not read its chat
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, optionsOf(task))')).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { ...extra })')).toBe(true);
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason, ...extra })')).toBe(true);
-    // Control: the same call with only a halt reason tells the fixed sentence.
+    // Keys the census cannot read as written: computed, escaped, quoted, or none it knows.
+    expect(isOpen("this.recordAndNotify(task, say.previewEnded, false, undefined, { ['result' + 'Named']: () => task.title })")).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { \\u0072esultNamed: () => task.title })')).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason, r\\u0065fusedForGrants: () => task.title })')).toBe(true);
+    expect(isOpen("this.recordAndNotify(task, say.previewEnded, false, undefined, { 'resultNamed': () => task.title })")).toBe(true);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { told: task.title })')).toBe(true);
+    // Control: the same call with only a halt reason tells the fixed sentence, written in full,
+    // as a shorthand, or with a trailing comma, and with the other options that give no text.
     expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: reason })')).toBe(false);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason, })')).toBe(false);
+    expect(isOpen('this.recordAndNotify(task, say.previewEnded, false, undefined, { haltReason: haltOf(a, b), noRetry: true, toldOnLastAttempt: true, runId: task.id })')).toBe(false);
   });
 
   it('counts a notice with an argument as fixed only when it is listed', () => {
