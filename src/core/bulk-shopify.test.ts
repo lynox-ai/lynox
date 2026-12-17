@@ -1808,6 +1808,9 @@ describe('applying a Shopify run', () => {
       const out = await applyUnder(id, grant);
       expect(out.status).toBe('refused');
       expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
+      // The outcome carries the reason it halted on, so its end is told by it even after a resume
+      // cleared the row's reason or a purge removed the row.
+      expect(out.haltReason).toBe(BULK_HALT_REASONS.consentOutdated);
       // No write step: nothing was sent to the store, and the product is as it was.
       expect(s.requests).toEqual([]);
       expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
@@ -1942,6 +1945,8 @@ describe('applying a Shopify run', () => {
         const out = await applyRaw(id, grant);
         expect(out.status).toBe('refused');
         expect(ledger.getStatus(id)!.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
+        // Carried by the outcome, so its end is told by it once the row no longer holds it.
+        expect(out.haltReason).toBe(BULK_HALT_REASONS.productWriteNotAsked);
         expect(s.requests).toEqual([]);
         expect(JSON.stringify(s.products.get(10))).toBe(product);
         expect(ledger.getStatus(id)).toMatchObject({ applied: 0, failed: 0, sentUnknown: 0 });
@@ -3093,6 +3098,24 @@ describe('a judged Shopify run', () => {
       const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
       expect(out).toMatchObject({ status: 'halted', displaced: true });
       expect(ledger.getStatus(id)!.haltReason).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('passes on the reason its read halted on, so the end is told by that reason and not by the row', async () => {
+    fill(2);
+    vi.stubEnv(FLAG, '1');
+    try {
+      const id = await judgedRun();
+      expect(ledger.listUnread(id).length).toBeGreaterThan(0);
+      const reason = BULK_HALT_REASONS.containedTarget;
+      const read = { status: 'halted' as const, haltReason: reason, summary: BULK_NOTICES.en.halted('preview', reason) };
+      const out = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => read });
+      expect(out).toMatchObject({ status: 'halted', haltReason: reason, summary: read.summary });
+      // A read that halted on nothing passes on no reason.
+      const bare = await runBulkJudge(id, { ...judgeDeps(id).deps, readTargets: async () => ({ status: 'halted' as const, gone: true as const, summary: 'Bulk preview stopped.' }) });
+      expect(bare.haltReason).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
     }

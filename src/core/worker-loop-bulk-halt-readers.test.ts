@@ -289,5 +289,26 @@ describe('a halted bulk run\'s end, as each reader gets it (U-383)', () => {
     expect(ends.length).toBe(5);
     for (const l of ends) expect(l, l.trim()).toMatch(/haltOf\(outcome\)\);|outcome\.haltReason\); return; }/);
   });
+
+  it('returns the reason with every halt the apply pass records, its own sentences included, and the judge passes on its read\'s', () => {
+    // A halt said in a sentence of its own (a product write not asked for, an outdated consent)
+    // is told by its reason as well: the outcome after `ledger.halt` carries the reason it recorded.
+    const text = readFileSync(join(HERE, 'bulk-apply.ts'), 'utf8');
+    const halts = [...text.matchAll(/ledger\.halt\(runId, ([^,]+), lease\) === 'lease'\) return displaced\(\);/g)];
+    expect(halts.length).toBeGreaterThan(15);
+    for (const h of halts) {
+      const after = text.slice(h.index! + h[0].length);
+      const start = after.indexOf('return {');
+      const end = after.indexOf('};', start);
+      expect(start, h[0]).toBeGreaterThanOrEqual(0);
+      expect(after.slice(start, end), h[0]).toContain(`haltReason: ${h[1]},`);
+    }
+    // No halt in the pass bypasses that form.
+    expect([...text.matchAll(/ledger\.halt\(/g)].length).toBe(halts.length);
+    const judge = readFileSync(join(HERE, 'bulk-judge.ts'), 'utf8').split('\n');
+    const passedOn = judge.filter((l) => /if \(read\.status !== 'done'\) return /.test(l));
+    expect(passedOn).toHaveLength(1);
+    expect(passedOn[0]).toContain('haltReason: read.haltReason');
+  });
 });
 
