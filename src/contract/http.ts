@@ -1135,8 +1135,10 @@ export function isChatRunClientKey(value: unknown): value is string {
  *   nothing was started.
  * - `turn_unknown` (503): the engine could not read whether the turn of this `client_key` ran, so
  *   it started nothing. Send the same request again after `retryAfterMs`.
+ * - `turn_stopped` (409): the turn of this `client_key` was stopped (`/abort`) while it was still being
+ *   prepared, so nothing was started. Do not send it again.
  */
-export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran', 'turn_unknown'] as const;
+export const CHAT_RUN_CONFLICT_CODES = ['review_pending', 'review_pending_owner', 'turn_in_progress', 'turn_already_ran', 'turn_unknown', 'turn_stopped'] as const;
 
 export type ChatRunConflictCode = (typeof CHAT_RUN_CONFLICT_CODES)[number];
 

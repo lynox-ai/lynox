@@ -1250,3 +1250,76 @@ describe('where a streaming run writes', () => {
 		expect(bubble.content, 'and taken out of its text').toBe('one two');
 	});
 });
+
+describe('a message stopped before it started (turn_stopped)', () => {
+	const STOPPED = { error: 'This message was stopped before it ran', code: 'turn_stopped' };
+	const BUSY = { error: 'A run is already in progress for this session' };
+
+	/** The message ended as stopped: no error, nothing streaming, nothing waiting, nothing unconfirmed. */
+	function expectEndedStopped(): void {
+		const msg = users().at(-1)!;
+		expect(msg.stoppedByUser).toBe(true);
+		expect(msg.failed).toBe(true);
+		expect(msg.queued).toBeFalsy();
+		expect(msg.sendUnconfirmed).toBeFalsy();
+		expect(store.getChatError()).toBeNull();
+		expect(store.getIsStreaming()).toBe(false);
+		expect(store.getRetryStatus()).toBeNull();
+	}
+
+	it('on the first send, from a stop this tab did not give, ends as stopped and is not sent again', async () => {
+		serve((url) => (url.endsWith('/run') ? json(STOPPED, 409) : undefined));
+		await store.sendMessage('go');
+		await settle();
+		expectEndedStopped();
+		// Past one poll interval of the busy answer: nothing was sent again.
+		await wait(3400);
+		await settle();
+		expect(runPosts()).toBe(1);
+		expect(calls.some((u) => u.includes('/abort')), 'this tab gave no stop').toBe(false);
+	});
+
+	it('inside the busy poll ends the poll as stopped, and nothing is sent after it', async () => {
+		serve((url, n) => (url.endsWith('/run') ? json(n === 1 ? BUSY : STOPPED, 409) : undefined));
+		await store.sendMessage('go');
+		await wait(3400);
+		await settle();
+		expect(runPosts(), 'positive control: the busy answer was polled once').toBe(2);
+		expectEndedStopped();
+		await wait(3400);
+		await settle();
+		expect(runPosts()).toBe(2);
+	});
+
+	it('after the wait of a key still being prepared ends as stopped, and nothing is sent after it', async () => {
+		serve((url, n) => (url.endsWith('/run')
+			? json(n === 1 ? { error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 250 } : STOPPED, 409)
+			: undefined));
+		await store.sendMessage('go');
+		await wait(600);
+		await settle();
+		expect(runPosts(), 'positive control: the key was sent again after its wait').toBe(2);
+		expect(new Set(runKeys).size).toBe(1);
+		expectEndedStopped();
+		await wait(3400);
+		await settle();
+		expect(runPosts()).toBe(2);
+	});
+
+	it('while a question of the run waits, ends as stopped and not as blocked by that question', async () => {
+		serve((url) => (url.endsWith('/pending-prompt')
+			? json({ pending: true, promptType: 'ask_user', question: 'Which list, A or B?', options: ['A', 'B'], promptId: 'p1' })
+			: undefined));
+		await store.sendMessage('first');
+		await settle();
+		await store.checkPendingPrompt();
+		expect(store.getPendingPermission(), 'positive control: the question is open in this tab').not.toBeNull();
+		serve((url) => (url.endsWith('/run') ? json(STOPPED, 409) : undefined));
+		const before = runPosts();
+		await store.sendMessage('go');
+		await settle();
+		expect(runPosts() - before, 'positive control: the message was sent').toBe(1);
+		expect(store.getChatError()).not.toBe(i18n.t('chat.error_blocked_by_prompt'));
+		expectEndedStopped();
+	});
+});
