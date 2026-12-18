@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineDb } from '../../core/engine-db.js';
-import { KeywordCardStore, type KeywordCard, type KeywordCardSettings, type KeywordFanout } from '../../core/keyword-cards.js';
+import { fanoutCeilingCents, KeywordCardStore, type KeywordCard, type KeywordCardSettings, type KeywordFanout } from '../../core/keyword-cards.js';
 import { DATAFORSEO_ENDPOINTS, DATAFORSEO_HOST } from '../../core/dataforseo-endpoints.js';
 import { CONTAINED_TOOLS, containedCallRefusal, type Stamp } from '../../core/containment.js';
 import type { IAgent } from '../../types/index.js';
-import { KEYWORD_EXPAND_MAX_ITEMS, KEYWORD_EXPAND_ROUND_READ_MAX } from '../../core/keyword-expand.js';
+import { KEYWORD_EXPAND_ANSWER_TERMS_MAX, KEYWORD_EXPAND_MAX_ITEMS, KEYWORD_EXPAND_ROUND_READ_MAX } from '../../core/keyword-expand.js';
 import { createKeywordExpandTool, KEYWORD_EXPAND_TOOL } from './keyword-expand.js';
 import { createKeywordLookupTool } from './keyword-lookup.js';
 
@@ -171,22 +171,55 @@ describe('keyword_expand', () => {
     expect(cards.get(card.id)!.candidates).toEqual(fresh);
   });
 
+  it('takes new terms from the later requests of a round of many seeds whose earlier answers repeat the same terms', async () => {
+    // Twenty-one seeds, each answer as long as a real one: the first twenty bring the same terms, the
+    // last one brings new ones. A round reads all of them.
+    const seeds = Array.from({ length: 21 }, (_, i) => `kerze ${String(i).padStart(4, '0')}`);
+    const same = Array.from({ length: KEYWORD_EXPAND_ANSWER_TERMS_MAX - 1 }, (_, i) => `begriff ${String(i).padStart(4, '0')}`);
+    const fresh = Array.from({ length: 50 }, (_, i) => `neu ${String(i).padStart(4, '0')}`);
+    const card = decidedCard(seeds, fan({ rounds: 1, perRound: seeds.length, capCents: fanoutCeilingCents('related_keywords', 1, seeds.length) }));
+    const { entry, fetch } = tool((term) => relatedAnswer(String(term), (term === seeds.at(-1) ? fresh : same).map((f) => [f, 1])));
+    await entry.handler({ card_id: card.id }, agent());
+    expect(fetch).toHaveBeenCalledTimes(seeds.length);
+    const after = cards.get(card.id)!;
+    expect(after.candidates.filter((c) => c.startsWith('neu '))).toEqual(fresh);
+    expect(after.candidates).toHaveLength(same.length + fresh.length);
+  });
+
+  it('takes new terms after the candidates of an earlier round come back first', async () => {
+    // Round 1 puts 150 candidates on the card. Round 2's answer brings those 150 again, then 60 new
+    // terms: the card has room for 50 of them.
+    const first = Array.from({ length: 150 }, (_, i) => `begriff ${String(i).padStart(4, '0')}`);
+    const fresh = Array.from({ length: 60 }, (_, i) => `neu ${String(i).padStart(4, '0')}`);
+    const card = decidedCard(['kerze'], fan({ rounds: 2, perRound: 1, capCents: 5 }));
+    const { entry } = tool((term) => term === 'kerze'
+      ? relatedAnswer('kerze', first.map((f, i) => [f, 1000 - i]))
+      : relatedAnswer(String(term), [...first.map((f): [string, number] => [f, 1]), ...fresh.map((f): [string, number] => [f, 1])]));
+    await entry.handler({ card_id: card.id }, agent());
+    const after = cards.get(card.id)!;
+    expect(after.sentRounds.map((r) => r.sent)).toEqual([['kerze'], ['begriff 0000']]);
+    expect(after.candidates).toEqual([...first, ...fresh.slice(0, 50)]);
+  });
+
   it('reads at most a fixed number of further terms per round from all its answers together', async () => {
-    // Each of the first two answers brings the same terms, at 10 searches each; an answer is read up
-    // to its item limit, the seed at depth 0 among them. The third answer brings known terms up to
-    // what the round reads, then raises one of them far above the others: that one is past the
-    // bound and not read, so the next round is picked as if it had not come.
-    const many = Array.from({ length: KEYWORD_EXPAND_MAX_ITEMS }, (_, i) => `begriff ${String(i).padStart(4, '0')}`);
-    const readFromFirstTwo = 2 * (KEYWORD_EXPAND_MAX_ITEMS - 1);
-    const filler = many.slice(0, KEYWORD_EXPAND_ROUND_READ_MAX - readFromFirstTwo).map((f): [string, number] => [f, 10]);
-    const card = decidedCard(['kerze', 'lampe', 'rot'], fan({ perRound: 3, capCents: 15 }));
+    // Answers longer than real ones, each bringing the same terms at 10 searches: an answer is read
+    // up to its item limit, the seed at depth 0 not counted. The last answer of the round brings
+    // known terms up to what the round reads, then raises another of them far above the others: that
+    // one is past the bound and not read, so the next round is picked as if it had not come.
+    const perAnswer = KEYWORD_EXPAND_MAX_ITEMS - 1;
+    const full = Math.floor(KEYWORD_EXPAND_ROUND_READ_MAX / perAnswer);
+    const seeds = Array.from({ length: full + 1 }, (_, i) => `kerze ${String(i).padStart(4, '0')}`);
+    const many = Array.from({ length: perAnswer }, (_, i) => `begriff ${String(i).padStart(4, '0')}`);
+    // Known terms from the end of the list; the raised one is among the first, which the card holds.
+    const filler = many.slice(-(KEYWORD_EXPAND_ROUND_READ_MAX - full * perAnswer)).map((f): [string, number] => [f, 10]);
+    const card = decidedCard(seeds, fan({ rounds: 2, perRound: seeds.length, capCents: fanoutCeilingCents('related_keywords', 2, seeds.length) }));
     const { entry, fetch } = tool((term) => {
-      if (term === 'rot') return relatedAnswer('rot', [...filler, ['begriff 0150', 999_999]]);
-      if (term === 'kerze' || term === 'lampe') return relatedAnswer(String(term), many.map((f) => [f, 10]));
+      if (term === seeds.at(-1)) return relatedAnswer(String(term), [...filler, ['begriff 0150', 999_999]]);
+      if (seeds.includes(String(term))) return relatedAnswer(String(term), many.map((f) => [f, 10]));
       return relatedAnswer(String(term), []);
     });
     await entry.handler({ card_id: card.id }, agent());
-    expect(fetch.mock.calls.slice(3).map(([, init]) => sentTerm(init))).toEqual(['begriff 0000', 'begriff 0001', 'begriff 0002']);
+    expect(fetch.mock.calls.slice(seeds.length).map(([, init]) => sentTerm(init))).toEqual(many.slice(0, seeds.length));
   });
 
   it('names the approved terms no round sent', async () => {

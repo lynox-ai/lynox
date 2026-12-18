@@ -12,18 +12,33 @@
  * only those sharing a word with a decided term (`word_match`). A tie goes by the canonical order of
  * catalog forms, so the same answers always give the same round.
  */
-import { buildDataForSeoTask, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
+import { buildDataForSeoTask, LABS_LIMIT, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
 import type { KeywordCardParams, KeywordFanoutEndpoint, KeywordFanoutRule } from './keyword-cards.js';
-import { buildCatalogForm, compareCatalogForms, sendableCatalogForm } from './shop-catalog-terms.js';
+import { buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, sendableCatalogForm } from './shop-catalog-terms.js';
 
 /** Items read from one result; a longer list is read up to here. */
 export const KEYWORD_EXPAND_MAX_ITEMS = 1000;
 
 /**
- * Further terms read from all answers of one round together, known ones included: a round of many
- * requests reads its answers' terms up to here and takes only their numbers after that.
+ * Requests one round sends at most: the endpoints that take one term per request send one for each
+ * term, and a round sends at most CATALOG_TERMS_MAX terms (the bound on `perRound`, keyword-cards.ts).
+ * An endpoint that takes a list sends fewer.
  */
-export const KEYWORD_EXPAND_ROUND_READ_MAX = 2 * KEYWORD_EXPAND_MAX_ITEMS;
+export const KEYWORD_EXPAND_ROUND_POSTS_MAX = CATALOG_TERMS_MAX;
+
+/**
+ * Terms a real answer holds at most: the `limit` every request of an expansion endpoint carries
+ * (LABS_LIMIT, dataforseo-endpoints.ts) plus the seed itself, which keyword_suggestions returns as
+ * an item with `include_seed_keyword` (related_keywords returns it at depth 0, which is not read).
+ */
+export const KEYWORD_EXPAND_ANSWER_TERMS_MAX = LABS_LIMIT + 1;
+
+/**
+ * Further terms read from all answers of one round together, known ones included. A round of real
+ * answers stays below it; an answer longer than a real one can make a round reach it, and the round
+ * takes no further terms after that.
+ */
+export const KEYWORD_EXPAND_ROUND_READ_MAX = KEYWORD_EXPAND_ROUND_POSTS_MAX * KEYWORD_EXPAND_ANSWER_TERMS_MAX;
 
 /** A further term a response brought back, as the form a request may carry, with its monthly searches when the response gave a usable number. */
 export interface ExpandFound {
