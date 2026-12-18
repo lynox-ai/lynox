@@ -500,6 +500,8 @@ describe('where the stored Shopify list form is read', () => {
     'tools/builtin/bulk.ts | if (access.kind !== \'writable\' && (form === \'shopify_media\' ',
     'tools/builtin/bulk.ts | throw new ShopifyAccessRefusal(SHOPIFY_MEDIA_NO_SCOPE[access',
     'tools/builtin/bulk.ts | const images = form !== \'shopify\' ? \'\' : access.kind === \'wr',
+    // The translation form where the connection cannot write translations: refused at plan time.
+    'tools/builtin/bulk.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM) {',
     'tools/builtin/bulk.ts | import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY',
     // The planner's own after-state names `shopify`, filtered or not: an empty description is refused.
     'tools/builtin/bulk.ts | const after = judgeInput === undefined && form === SHOPIFY_L',
