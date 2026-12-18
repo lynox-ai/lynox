@@ -549,6 +549,17 @@ describe('the webhook drain', () => {
       await vi.waitFor(() => expect(namedShop()).toBe(1), { timeout: 5_000 });
     });
 
+    it('withholds the plan\'s name in a hold notice when the check for an erasure cannot be read', async () => {
+      slots.locked = [{ tier: 'balanced' }];
+      const check = vi.spyOn(history, 'erasureWithholdsName').mockImplementation(() => { throw new Error('database is locked'); });
+      duePlan();
+      await loop.tick();
+      await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+      expect(check).toHaveBeenCalled();
+      expect(pushed()[0]!.title).toContain(NEUTRAL);
+      expect(namedShop()).toBe(0);
+    });
+
     it('tells events the receiver did not keep, of an idle trigger, under a neutral name', async () => {
       erasing();
       const t = shopTrigger();
