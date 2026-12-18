@@ -65,3 +65,28 @@ export function planIsErased(db: Database.Database, triggerId: unknown): boolean
   if (unknown !== undefined) throw new Error(`${UNREADABLE_RECORD} (erasure ${unknown.erasure_id})`);
   return false;
 }
+
+/**
+ * Records `workflowIds` as saved workflows erasure `erasureId` deletes (`erased_workflows`), in the
+ * transaction that records its plans. Like the plans, the record only grows.
+ */
+export function recordErasedWorkflowIds(db: Database.Database, erasureId: string, workflowIds: readonly string[]): void {
+  const insert = db.prepare('INSERT OR IGNORE INTO erased_workflows (erasure_id, workflow_id) VALUES (?, ?)');
+  for (const workflowId of workflowIds) if (workflowId !== '') insert.run(erasureId, workflowId);
+}
+
+/** The saved workflows erasure `erasureId` recorded, sorted. */
+export function workflowsOfErasure(db: Database.Database, erasureId: string): string[] {
+  return (db.prepare('SELECT workflow_id FROM erased_workflows WHERE erasure_id = ? ORDER BY workflow_id').all(erasureId) as Array<{ workflow_id: string }>).map((r) => r.workflow_id);
+}
+
+/**
+ * Whether `workflowId` names a saved workflow an erasure recorded: what a run of it reads at its
+ * start and before each step (`run-source.ts`). Throws when the record cannot be read; the run then
+ * does not start, or stops before its next step. The plans' mark of unknown plans
+ * (`erased_plans_unknown`) holds no workflow back: a plan that runs one is held by the plan gate.
+ */
+export function workflowIsErased(db: Database.Database, workflowId: string): boolean {
+  if (workflowId === '') return false;
+  return db.prepare('SELECT 1 FROM erased_workflows WHERE workflow_id = ? LIMIT 1').get(workflowId) !== undefined;
+}

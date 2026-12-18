@@ -26,7 +26,7 @@ import { APPROVAL_CLAIM_STALE_MS } from './approval-store.js';
 import { CONTAINED_GAP_SINKS, registerContainedGapSinks } from './contained-gap-sinks.js';
 import { APPROVALS_WAIT, ContainmentErasure, setContainmentErasureForTests, type ErasurePlanRunStopper } from './containment-erasure.js';
 import { ApprovalStore } from './approval-store.js';
-import { ERASED_PLANS, erasedPlanIds, plansOfErasure } from './erased-plans.js';
+import { ERASED_PLANS, erasedPlanIds, plansOfErasure, workflowIsErased, workflowsOfErasure } from './erased-plans.js';
 import { runAsRunOfPlan } from './plan-run-context.js';
 import { madeFromChatOf } from '../tools/builtin/private-thread.js';
 import type { SecretStoreLike } from '../types/index.js';
@@ -588,6 +588,40 @@ describe('the plans and workflows a contained chat wrote', () => {
     const view = e.view(id)!;
     expect(view.steps['contained-plans']).toEqual({ state: 'done', count: 2 });
     expect(view.plansKept).toBe(1);
+  });
+
+  it('a workflow it deletes is recorded before anything is deleted, while its row is still there; one another chat also wrote is not', async () => {
+    containedChat('t-x', X);
+    freeChat('t-free');
+    workflow('wf-x', ['t-x']);
+    workflow('wf-shared', ['t-x', 't-free']);
+    // A plan that runs the erased workflow: the erasure asks its run to stop after it recorded
+    // and before the sinks delete, which is when this looks.
+    plan('plan-runs-wf', ['t-free'], 'wf-x');
+    const seen: Array<{ erased: boolean; shared: boolean; row: number }> = [];
+    const stopper: ErasurePlanRunStopper = {
+      stopPlanRuns: () => [],
+      isPlanRunning: () => {
+        seen.push({ erased: workflowIsErased(engine.getDb(), 'wf-x'), shared: workflowIsErased(engine.getDb(), 'wf-shared'), row: count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-x'") });
+        return false;
+      },
+    };
+    const e = erasure(stopper);
+    const id = await erase(e);
+    expect(state(id)).toBe('done');
+    expect(seen[0]).toEqual({ erased: true, shared: false, row: 1 });
+    expect(workflowsOfErasure(engine.getDb(), id)).toEqual(['wf-x']);
+    expect(count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-x'")).toBe(0);
+    // The record outlives the row, as the plans' does.
+    expect(workflowIsErased(engine.getDb(), 'wf-x')).toBe(true);
+  });
+
+  it('an erasure that deletes no workflow records none', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const id = await erase(erasure());
+    expect(state(id)).toBe('done');
+    expect(workflowsOfErasure(engine.getDb(), id)).toEqual([]);
   });
 
   it('a workflow erased hands its chats to a plan that runs it and stays', async () => {
