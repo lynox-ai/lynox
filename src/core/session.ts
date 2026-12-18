@@ -1622,7 +1622,7 @@ export class Session {
     basePrompt += languageOverrideSuffix(this.engine.config.language);
     const mirrorBulkOn = this.engine.getBulkLedger() !== null;
     const mirrorPlanLocked = this.agent?.bulkPlanModelLocked === true;
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn);
     basePrompt += bulkRunsPromptSuffix(mirrorBulkOn, mirrorPlanLocked);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
@@ -3544,7 +3544,7 @@ export class Session {
     const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn);
     // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
     // agent is rebuilt with the other sentence on the next turn.
     basePrompt += bulkRunsPromptSuffix(bulkRunsOn, bulkPlanLocked);

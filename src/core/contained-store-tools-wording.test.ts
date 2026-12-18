@@ -56,8 +56,12 @@ describe('with the contained-tools switch on', () => {
       + 'It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.'
       + ' A change is planned as a bulk run');
     expect(prompt).toContain('say "For this I read your store first. After that this chat changes nothing in the store. You then plan the change in a new chat with one click."');
-    // The notice for an instance with bulk runs off says the same, without the new chat.
+    // The clause the planning steps keep for bulk runs off says the same, without the new chat.
     expect(prompt).toContain('When bulk runs are off on this instance, say instead, before your first read of the store: "For this I read your store first. After that this chat changes nothing in the store."');
+    // With bulk runs off the step asks before the first read, in the same wording.
+    const off = shopifyPresetSuffix(true, false, false);
+    expect(off).toContain('"For this I read your store first. After that this chat changes nothing in the store. Shall I read it now?"');
+    expect(off).not.toContain('can only read');
     expect(prompt).not.toContain('After that this chat can only read');
     expect(prompt).not.toContain('only reads now');
     // Locked, the planning steps are not there, the sentence about tables and reports is.

@@ -92,3 +92,20 @@ function withStoreTools(source: PlanWaySource, text: string): string {
   for (const [from, to] of STORE_TOOLS_WORDING[source] ?? []) out = out.split(from).join(to);
   return out;
 }
+
+/**
+ * The Shopify prompt's step for a change to products while bulk runs are off on the instance, in
+ * place of its planning steps (`shopify-plan-steps`): no run can be planned, so the chat would read
+ * the store, after which it only reads. The step asks first, as its own reply, and reads only on a
+ * clear yes: the question is the user's consent to that change of mode. Asked to say the notice and
+ * read in the same reply instead, a model measured said it and then ended the reply without reading.
+ */
+const STORE_READ_STEP_BULK_OFF = `
+- The user wants to change products (titles, descriptions, SEO fields, or the products' own metafields), also when they want to see the current texts first: do not read the store yet. Ask first, and make the question your whole reply: "For this I read your store first. After that this chat can only read. Shall I read it now?" Read the store only after the user clearly agrees. Any other answer, or a new question, is not a yes: do not read, and answer that message. When the user says no, say in one sentence that you have read nothing and that this chat stays as it is, and do not ask again unless the user asks for a change again. Not when the user only wants to read or understand something, without a change in view.`;
+
+/** {@link STORE_READ_STEP_BULK_OFF}, in the contained-tools wording when that switch is on. */
+export function storeReadStepBulkOff(): string {
+  return isFeatureEnabled('contained-tools')
+    ? STORE_READ_STEP_BULK_OFF.split('After that this chat can only read.').join('After that this chat changes nothing in the store.')
+    : STORE_READ_STEP_BULK_OFF;
+}
