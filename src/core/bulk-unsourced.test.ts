@@ -44,6 +44,12 @@ describe('a unit written in fullwidth or mathematical letters', () => {
     expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`500 ${FULLWIDTH_ML}`, `5 ${BOLD_ML}`]);
   });
 
+  it('starts a number at its raw place after letters that fold from two UTF-16 units each', () => {
+    const text = `${BOLD_ML} 5 ${BOLD_ML}`;
+    expect(numbersIn(text).map((t) => `${t.value}|${t.unit}@${String(t.start)}-${String(t.end)}`)).toEqual(['5|ml@5-11']);
+    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`5 ${BOLD_ML}`]);
+  });
+
   it('counter: every other character is read as before, signs included, so no number or bound changes', () => {
     // What the reading gave before letters were folded, place by place.
     const before: ReadonlyArray<readonly [string, readonly string[]]> = [
