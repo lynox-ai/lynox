@@ -77,7 +77,11 @@ export interface UsageFlushResponse {
  */
 export const SETUP_POT_PATH = '/setup-pot';
 
-/** A batch of pot reports, each shaped as a usage report and booked once per `run_id`. */
+/**
+ * A batch of pot reports, each shaped as a usage report and booked once per `run_id`. The
+ * batch may be empty: the engine sends one to ask whether the route is back after it did not
+ * take a batch, and the answer states what is left as for any other batch.
+ */
 export interface SetupPotFlushRequest {
   runs: UsageReportRun[];
 }

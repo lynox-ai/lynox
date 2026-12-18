@@ -246,10 +246,21 @@ export function createManagedHook(opts: {
   // on it, and one that names the pot without an admission books on neither side.
   const potBound = new Map<string, number>(); // run id → when it was admitted
   // Set when the pot route did not take a batch (404, 5xx, network): no call is admitted on
-  // the pot, whatever a status answer states, until the route answers again or nothing is left
-  // to send. Otherwise reports dropped past the queue's bounds would give their cents back as
-  // room on the pot, and calls would go on while none of their cost is booked.
+  // the pot, whatever a status answer states, until the route itself answers again. Otherwise
+  // reports dropped past the queue's bounds would give their cents back as room on the pot,
+  // and calls would go on while none of their cost is booked.
   let potRouteDown = false;
+  // Run ids whose binding aged out or was pushed out before they reported. A late report of one
+  // is lynox's cost the pot did not book: it is dropped as such, never booked on the balance.
+  const potExpired = new Set<string>();
+  function retirePotBinding(id: string): void {
+    potBound.delete(id);
+    potExpired.add(id);
+    if (potExpired.size > POT_BOUND_CAP) {
+      const oldest = potExpired.values().next().value; // FIFO evict
+      if (oldest !== undefined) potExpired.delete(oldest);
+    }
+  }
   // Dropped pot reports: lynox's own cost left unrecorded, not money a customer owes.
   let droppedPotReports = 0;
   let droppedPotCents = 0;
@@ -335,15 +346,16 @@ export function createManagedHook(opts: {
     const over: UsageReportRun[] = [];
     while (potPending.length > MAX_POT_PENDING) over.push(potPending.shift()!.report);
     reportPotDrop(over, 'pot-queue-full');
-    // Nothing left to send: the pot opens again on the next statement, and the next batch
-    // tries the route again.
-    if (potPending.length === 0 && !potFlushing) potRouteDown = false;
   }
 
-  /** Send the queued pot reports to the pot route. Never to the usage route. */
+  /**
+   * Send the queued pot reports to the pot route. Never to the usage route. While the route is
+   * down and nothing is queued (the reports were dropped), an empty batch asks the route
+   * whether it is back: only its answer opens the pot again.
+   */
   function flushPot(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<void> {
     trimPotPending();
-    if (potFlushing || potPending.length === 0) return Promise.resolve();
+    if (potFlushing || (potPending.length === 0 && !potRouteDown)) return Promise.resolve();
     potFlushing = true;
     const batch = potPending.splice(0);
     // run-group-starter: clears the slot when this one request ends; it reports no spend.
@@ -595,7 +607,7 @@ export function createManagedHook(opts: {
     for (const [id, r] of potReservations) if (now - r.atMs > POT_RESERVATION_TTL_MS) potReservations.delete(id);
     for (const [id, atMs] of potBound) {
       if (now - atMs <= POT_BINDING_TTL_MS) break; // admitted in order: the rest are younger
-      potBound.delete(id);
+      retirePotBinding(id);
     }
     let reserved = 0;
     for (const r of potReservations.values()) reserved += r.cents;
@@ -606,10 +618,12 @@ export function createManagedHook(opts: {
       throw new Error(SETUP_POT_REFUSED);
     }
     potReservations.set(runId, { cents: requested, atMs: now });
+    potBound.delete(runId); // so the map's order stays the order of admission
     potBound.set(runId, now);
+    potExpired.delete(runId);
     if (potBound.size > POT_BOUND_CAP) {
       const oldest = potBound.keys().next().value; // FIFO evict, as seenRunIds
-      if (oldest !== undefined) potBound.delete(oldest);
+      if (oldest !== undefined) retirePotBinding(oldest);
     }
     // Called when a later hook refuses the call: it never runs, so it holds nothing. A call
     // that is admitted keeps its hold until it reports (the gate does not release a pot call).
@@ -808,6 +822,7 @@ export function createManagedHook(opts: {
 
       // The call's report gives back what its admission held on the pot, whatever it cost.
       const onPot = runId !== '' && potBound.has(runId);
+      const potLapsed = !onPot && runId !== '' && potExpired.has(runId);
       if (onPot) potReservations.delete(runId);
 
       if (!Number.isFinite(costUsd) || costUsd <= 0) return; // Skip zero/negative/NaN
@@ -827,9 +842,17 @@ export function createManagedHook(opts: {
 
       if (onPot) {
         // Taken now: the binding goes once the report is in. Calls that never report (failed,
-        // cost nothing) age out after POT_BINDING_TTL_MS, so the FIFO cap meets them first.
+        // cost nothing) age out after POT_BINDING_TTL_MS, so the FIFO cap meets them first; a
+        // late report of one is still kept off the balance (potExpired).
         potBound.delete(runId);
         reportOnPot(runId, costUsd, context);
+        return;
+      }
+      if (potLapsed) {
+        // Admitted on the pot, but reporting after its binding lapsed: lynox's cost, never the
+        // customer's, whatever the report says.
+        potExpired.delete(runId);
+        reportPotDrop([{ run_id: runId, model: context.modelTier, cost_cents: Math.round(costUsd * 100) }], 'pot-binding-expired');
         return;
       }
       if (context.pot !== undefined) {

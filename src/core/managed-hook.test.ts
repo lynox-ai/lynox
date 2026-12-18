@@ -1991,25 +1991,84 @@ describe('managed-hook setup pot', () => {
     await vi.waitFor(async () => { await expect(hook.onBeforeRun!('x', potCtx(1))).rejects.toThrow(SETUP_POT_REFUSED); });
     potAnswer = { status: 200, body: { accepted: 10, setup_pot_remaining_cents: 70 } };
     await hook.onShutdown?.(); // the queued batch is taken now
+    await hook.onInit?.(); // a status answer after the pot answer must not close it again
     await expect(hook.onBeforeRun!('y', potCtx(70))).resolves.toBeDefined();
     stderr.mockRestore();
+    await hook.onShutdown?.();
   });
 
-  it('a binding ages out: a report long after its admission that names the pot is dropped, counted and reported', async () => {
+  it('a queue emptied only by drops keeps the pot closed; an empty probe the route takes opens it', async () => {
+    // Kills: reopening the pot because the queue ran empty (its reports were dropped, unbooked),
+    // and a pot that never opens again once nothing is left to send.
+    vi.useFakeTimers();
+    potAnswer = { status: 503, body: {} };
+    const hook = await ready();
+    const stderr = quiet();
+    await potCall(hook, 'p1', 0.07, 10);
+    await vi.advanceTimersByTimeAsync(POT_REPORT_MAX_AGE_MS + 120_000); // ticks fail, p1 expires
+    expect(stderr.mock.calls.map((c) => String(c[0])).some((l) => l.includes('DROP (pot-report-expired)'))).toBe(true);
+    await hook.onInit?.(); // states 100c left
+    await expect(hook.onBeforeRun!('x', potCtx(1)), 'dropped, not booked: still closed').rejects.toThrow(SETUP_POT_REFUSED);
+    const probes = (): number => sent.filter((x) => x.url === POT && x.runs.length === 0).length;
+    expect(probes(), 'empty batches ask while the route is down').toBeGreaterThan(0);
+    potAnswer = { status: 200, body: { accepted: 0, setup_pot_remaining_cents: 80 } };
+    await vi.advanceTimersByTimeAsync(120_000); // the next tick's probe is taken
+    await expect(hook.onBeforeRun!('y', potCtx(80))).resolves.toBeDefined();
+    stderr.mockRestore();
+    expect(on(USAGE)).toEqual([]);
+    await hook.onShutdown?.();
+  });
+
+  it('an empty probe answered 404 keeps the pot closed', async () => {
+    // Kills: a probe whose refusal is read as the route being back.
+    vi.useFakeTimers();
+    potAnswer = { status: 404, body: {} };
+    const hook = await ready();
+    const stderr = quiet();
+    await potCall(hook, 'p1', 0.07, 10);
+    await vi.advanceTimersByTimeAsync(POT_REPORT_MAX_AGE_MS + 120_000);
+    const before = sent.filter((x) => x.url === POT && x.runs.length === 0).length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sent.filter((x) => x.url === POT && x.runs.length === 0).length, 'probed again').toBeGreaterThan(before);
+    await hook.onInit?.();
+    await expect(hook.onBeforeRun!('x', potCtx(1))).rejects.toThrow(SETUP_POT_REFUSED);
+    stderr.mockRestore();
+    expect(on(USAGE)).toEqual([]);
+    await hook.onShutdown?.();
+  });
+
+  it('a binding ages out, and a late report of it is a pot drop, never a debit on the balance', async () => {
     // Kills: bindings of calls that never reported kept for good (they would crowd out live ones
-    // under the FIFO cap), and a report booked on neither side without a trace.
+    // under the FIFO cap), and a late report — its pot lost on the way — booked on the customer.
     vi.useFakeTimers();
     const hook = await ready();
     await hook.onBeforeRun!('dead', potCtx(1));
+    await hook.onBeforeRun!('dead2', potCtx(1));
     await vi.advanceTimersByTimeAsync(POT_BINDING_TTL_MS + 60_000);
     await hook.onBeforeRun!('next', potCtx(1)); // admissions sweep the old bindings
     const stderr = quiet();
-    hook.onAfterRun?.('dead', 0.07, potCtx());
+    hook.onAfterRun?.('dead', 0.07, CTX); // the pot lost on the way
+    hook.onAfterRun?.('dead2', 0.03, potCtx());
     const lines = stderr.mock.calls.map((c) => String(c[0]));
     stderr.mockRestore();
-    expect(lines.some((l) => l.includes('setup-pot report DROP (pot-named-without-admission): 1 report(s), 7c'))).toBe(true);
+    expect(lines.some((l) => l.includes('setup-pot report DROP (pot-binding-expired): 1 report(s), 7c'))).toBe(true);
+    expect(lines.some((l) => l.includes('setup-pot report DROP (pot-binding-expired): 1 report(s), 3c'))).toBe(true);
     await hook.onShutdown?.();
     expect(on(POT)).toEqual([]);
+    expect(on(USAGE)).toEqual([]);
+  });
+
+  it('a binding pushed out by the cap is kept off the balance too', async () => {
+    // Kills: a FIFO eviction that forgets the run id, so its report lands on the customer.
+    const hook = await ready();
+    await hook.onBeforeRun!('first', potCtx(1));
+    for (let i = 0; i < 10_000; i++) await hook.onBeforeRun!(`s${String(i)}`, potCtx(0.0001));
+    const stderr = quiet();
+    hook.onAfterRun?.('first', 0.05, CTX);
+    const lines = stderr.mock.calls.map((c) => String(c[0]));
+    stderr.mockRestore();
+    expect(lines.some((l) => l.includes('DROP (pot-binding-expired)'))).toBe(true);
+    await hook.onShutdown?.();
     expect(on(USAGE)).toEqual([]);
   });
 

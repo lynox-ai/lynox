@@ -128,6 +128,8 @@ export async function fireBeforeRunGate(
     const admission = await fireAdmissionHooks(host.getHooks(), runId, runContext);
     // A call on the pot keeps what its admission holds until it reports: calls running side by
     // side must not all be admitted on the same remainder. Any other call holds nothing.
+    // The rule for hooks: one that admits a call on the pot holds nothing but the pot, and gives
+    // that back itself when the call reports. Nothing here releases a pot call's admission.
     if (pot === null) admission.release();
   } catch (err: unknown) {
     return {
