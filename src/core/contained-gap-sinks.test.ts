@@ -616,6 +616,30 @@ describe('the plans and workflows a contained chat wrote', () => {
     expect(workflowIsErased(engine.getDb(), 'wf-x')).toBe(true);
   });
 
+  it('a workflow that comes to be deleted only after the record fails the step and stays; the next attempt records it first, then deletes it', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    // After the record and before the sinks: a contained chat writes a new workflow, which the
+    // sink would delete although nothing refused its runs.
+    let wrote = false;
+    const stopper: ErasurePlanRunStopper = {
+      stopPlanRuns: () => [],
+      isPlanRunning: () => {
+        if (!wrote) { wrote = true; workflow('wf-late', ['t-x']); }
+        return false;
+      },
+    };
+    const e = erasure(stopper);
+    const id = await erase(e);
+    expect(state(id)).not.toBe('done');
+    expect(count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-late'")).toBe(1);
+    expect(workflowIsErased(engine.getDb(), 'wf-late')).toBe(false);
+    await e.runOnce(id);
+    expect(state(id)).toBe('done');
+    expect(workflowsOfErasure(engine.getDb(), id)).toEqual(['wf-late']);
+    expect(count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-late'")).toBe(0);
+  });
+
   it('an erasure that deletes no workflow records none', async () => {
     containedChat('t-x', X);
     plan('plan-x', ['t-x']);

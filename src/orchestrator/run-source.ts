@@ -85,18 +85,22 @@ export class NestedRunEndedError extends Error {
 /**
  * A saved workflow a store connection's erasure deletes (`erased_workflows`): its title, steps and
  * results carry what the erasure removes, so no run of it starts, and a run that is going stops
- * before its next step. Fixed sentences with no word of the workflow.
+ * before its next step. Fixed sentences with no word of the workflow; no way on, because the steps
+ * come from the data being deleted. A check that cannot be read is the instance's fault, said so,
+ * with no invitation to try again. U-777.
  */
 export const WORKFLOW_ERASED_REFUSAL = 'This workflow is being deleted together with the data of a removed connection, so it does not run.';
-export const WORKFLOW_ERASED_UNREAD_REFUSAL = 'Whether this workflow is being deleted could not be checked right now, so it did not run.';
+export const WORKFLOW_ERASED_UNREAD_REFUSAL = 'Whether this workflow is being deleted could not be checked, so it did not run. This is a fault of this instance, not of the workflow.';
 /** The run's stored error when the erasure recorded the workflow while it ran. */
 export const WORKFLOW_ERASED_MID_RUN_ERROR = 'This workflow is being deleted together with the data of a removed connection, so it stopped before its next step.';
 /** The run's stored error when that record could not be read before a step. */
-export const WORKFLOW_ERASED_CHECK_FAILED_ERROR = 'Whether this workflow is being deleted could not be checked, so it stopped before its next step.';
-/** What the model is told, as the result's `endedBecause`, for either of the two. */
-export const WORKFLOW_ERASED_MID_RUN = 'This workflow stopped before its next step because it is being deleted together with the data of a removed connection, '
-  + 'or because that could not be checked. The steps listed in this result ran; the others did not. Do not start it again, '
-  + 'and do not repeat or describe what its steps did.';
+export const WORKFLOW_ERASED_CHECK_FAILED_ERROR = 'Whether this workflow is being deleted could not be checked, so it stopped before its next step. This is a fault of this instance, not of the workflow.';
+/** What the model is told, as the result's `endedBecause`, for {@link WORKFLOW_ERASED_MID_RUN_ERROR}. */
+export const WORKFLOW_ERASED_MID_RUN = 'This workflow stopped before its next step because it is being deleted together with the data of a removed connection. '
+  + 'The steps listed in this result ran, the others did not. Do not start it again, and do not repeat or describe what its steps did.';
+/** What the model is told for {@link WORKFLOW_ERASED_CHECK_FAILED_ERROR}: one text per cause, so a failed check is never told as a deletion. */
+export const WORKFLOW_ERASED_CHECK_FAILED = 'This workflow stopped before its next step because lynox could not check whether it is being deleted. This is a fault of this instance. '
+  + 'The steps listed in this result ran, the others did not. Do not start it again, and do not repeat or describe what its steps did.';
 
 /** Whether a run's error is one of those that stop a run before a step: its makers' access, or the store erasure of its workflow. */
 export function isAuthorStop(error: string | undefined): error is string {
@@ -108,13 +112,25 @@ export function isAuthorStop(error: string | undefined): error is string {
  * Whether a run of `source` is refused because a store connection's erasure deletes its workflow:
  * `'erased'`, `'unread'` when the record cannot be read (the workflow may be one), or undefined.
  */
-export function erasedSource(source: SavedRunSource): 'erased' | 'unread' | undefined {
+export function erasedSource(source: Pick<SavedRunSource, 'workflowId' | 'erased'>): 'erased' | 'unread' | undefined {
   if (source.erased === null) return undefined;
   try {
     return source.erased(source.workflowId) ? 'erased' : undefined;
   } catch {
     return 'unread';
   }
+}
+
+/**
+ * The refusal of a start of the saved workflow `workflowId` because a store connection's erasure
+ * deletes it, or undefined. `sourceRefusal` asks it first; a caller asks it also before it binds the
+ * run's parameters, whose refusals name parameters and their allowed values, which are the
+ * workflow's words.
+ */
+export function erasedRefusal(erased: SavedRunSource['erased'], workflowId: string): string | undefined {
+  const found = erasedSource({ workflowId, erased });
+  if (found === undefined) return undefined;
+  return found === 'erased' ? WORKFLOW_ERASED_REFUSAL : WORKFLOW_ERASED_UNREAD_REFUSAL;
 }
 
 export const WORKFLOW_UNREADABLE_REFUSAL = 'Could not read who set up this workflow, so it did not run.';
@@ -233,9 +249,7 @@ export function sourceRefusal(source: RunSource, depth: number): string | undefi
     case 'adhoc': return undefined;
     case 'nested': return depth > 0 ? undefined : NESTED_AT_TOP_REFUSAL;
     case 'saved': {
-      const erased = erasedSource(source);
-      if (erased !== undefined) return erased === 'erased' ? WORKFLOW_ERASED_REFUSAL : WORKFLOW_ERASED_UNREAD_REFUSAL;
-      return authorRefusal(source);
+      return erasedRefusal(source.erased, source.workflowId) ?? authorRefusal(source);
     }
     default: {
       const never: never = source;

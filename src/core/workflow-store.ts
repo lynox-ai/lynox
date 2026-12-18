@@ -336,13 +336,13 @@ export class WorkflowStore {
     return workflowStampDigest(this.engine, planned).digest;
   }
 
-  /** Whether a chat made the workflow with exactly this id (`upsert`'s `madeFromChat`, `created_from_chat`);
-   *  undefined when there is no such row. */
   /** Whether a store connection's erasure recorded the workflow with exactly this id as one it deletes (`erased_workflows`). Throws when that cannot be read. */
   isErased(id: string): boolean {
     return workflowIsErased(this.db, id);
   }
 
+  /** Whether a chat made the workflow with exactly this id (`upsert`'s `madeFromChat`, `created_from_chat`);
+   *  undefined when there is no such row. */
   madeFromChat(id: string): boolean | undefined {
     const row = this.db.prepare('SELECT created_from_chat AS c FROM workflows WHERE id = ?').get(id) as { c: number | null } | undefined;
     return row === undefined ? undefined : row.c === 1;
