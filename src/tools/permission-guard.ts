@@ -12,6 +12,7 @@ import { shellIsolation } from '../core/shell-isolation.js';
 import { namesSidecarLabel } from '../core/workspace-root.js';
 import { getLynoxDir } from '../core/config.js';
 import { isStampedPath, namesStampedDir } from '../core/stamped-paths.js';
+import { isStampHoldingDbPath, reachesStampHoldingDb, stampedDataOnDisk } from '../core/stamped-presence.js';
 import { channels } from '../core/observability.js';
 import { globToRegex } from '../core/glob.js';
 import { detectInjectionAttempt } from '../core/data-boundary.js';
@@ -81,6 +82,17 @@ const LYNOX_DB_FILES = new RegExp(
   String.raw`${LYNOX_DIR_AT}(?:${LYNOX_PATH_CHAR}+\/+)*${LYNOX_PATH_CHAR}*\.(?:db|db3|sqlite3?)(?![\w.])`,
   'i',
 );
+
+/**
+ * Whether the databases that can hold stamped data, and their copies in the data dir, are closed to
+ * the file tools at `reaches`: the shell does not run apart from lynox, the path reaches such a
+ * database (`reaches` answers it without touching the disk), and the data dir holds data a chat read
+ * through a store connection (`stamped-presence.ts`). In that order: in sidecar mode nothing is
+ * looked up, and the data dir is read only for a path that reaches such a database.
+ */
+function stampedDbClosed(reaches: () => boolean): boolean {
+  return shellIsolation().kind !== 'sidecar' && reaches() && stampedDataOnDisk();
+}
 
 const WORKSPACE_IN_LYNOX = '.lynox/workspace/';
 const UP_A_DIR = '/../';
@@ -2211,7 +2223,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
     for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
-      if (isStampedPath(judged)) {
+      if (isStampedPath(judged) || stampedDbClosed(() => isStampHoldingDbPath(judged))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
       }
     }
@@ -2239,7 +2251,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // writes exactly it (`ToolCallContext`); a caller that hands none gets it resolved here.
     const target = writeTarget !== undefined ? writeTarget : entry?.writeTarget?.(rawPath) ?? null;
     for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
-      if (isStampedPath(judged)) {
+      if (isStampedPath(judged) || stampedDbClosed(() => isStampHoldingDbPath(judged))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.writeSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
       }
     }
@@ -2274,7 +2286,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const dirPath = dirRaw ? resolveRealPath(dirRaw) : '';
 
     if (dirPath) {
-      if (isStampedPath(dirRaw) || isStampedPath(dirPath)) {
+      // A walk from the data dir, above it or through its copies reaches a stamp-holding database.
+      if (isStampedPath(dirRaw) || isStampedPath(dirPath)
+        || stampedDbClosed(() => reachesStampHoldingDb(dirRaw, true) || reachesStampHoldingDb(dirPath, true))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
       }
       if (isSensitivePath(dirRaw) || isSensitivePath(dirPath) || LYNOX_DIR.test(dirRaw) || LYNOX_DIR.test(dirPath)) {
@@ -2288,7 +2302,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (obj.operation === 'move' && typeof obj.destination === 'string') {
       const destRaw = resolveToolPath(asPath('destination', obj.destination));
       const destPath = resolveRealPath(destRaw);
-      if (isStampedPath(destRaw) || isStampedPath(destPath)) {
+      // A file moved into the data dir or its copies lands beside such a database, under its name too.
+      if (isStampedPath(destRaw) || isStampedPath(destPath)
+        || stampedDbClosed(() => reachesStampHoldingDb(destRaw, false) || reachesStampHoldingDb(destPath, false))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);
       }
       if (isSensitivePath(destRaw) || isSensitivePath(destPath) || LYNOX_DIR.test(destRaw) || LYNOX_DIR.test(destPath)) {
