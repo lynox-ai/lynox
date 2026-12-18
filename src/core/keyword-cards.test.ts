@@ -89,6 +89,21 @@ describe('KeywordCardStore', () => {
       expect(store.countForThread('t3')).toBe(0);
     });
 
+    it('counts the cards of one chat in one state alone when the state is given', () => {
+      const a = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
+      store.propose('t1', SHOP, match([['glas', 'glas']]));
+      store.propose('t2', SHOP, match([['glas', 'glas']]));
+      if (!a.ok) throw new Error('fixture');
+      expect(store.countForThread('t1', 'proposed')).toBe(2);
+      const d = store.decide(a.card.id, a.card.version, ['lampe'], settings(), { locationCode: PARAMS.locationCode, languageCode: PARAMS.languageCode });
+      if (!d.ok) throw new Error(`decide: ${d.refusal}`);
+      expect(store.countForThread('t1', 'proposed')).toBe(1);
+      expect(store.countForThread('t1', 'decided')).toBe(1);
+      expect(store.countForThread('t1', 'consumed')).toBe(0);
+      expect(store.countForThread('t1')).toBe(2);
+      expect(store.countForThread('t2', 'decided')).toBe(0);
+    });
+
     it('throws for a form the catalog match does not build: upper case, a format character, a line separator, empty, a fullwidth letter', () => {
       for (const bad of ['Lampe', 'lam\u200Bpe', 'lampe\u2028rot', '', 'lampe  rot', ' lampe', 'x\uFF41', '\uFB01nale']) {
         expect(() => store.propose('t1', SHOP, match([['x', bad]])), JSON.stringify(bad)).toThrow(/catalog forms/);

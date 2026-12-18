@@ -666,6 +666,9 @@ describe('keyword_lookup: the chat is contained while its key is attached', () =
     }) as unknown as ToolEntry;
     const ctx = createToolContext({});
     (ctx as { apiStore: unknown }).apiStore = { getByHostname: () => ({ id: 'dfs', auth: { type: 'basic', basic_format: 'user_pass_split' } }) };
+    // The chat store, which a real engine has: the tool holds the chat for the list's store with it.
+    const flags = new Map<string, number>();
+    ctx.threadStore = { getThread: (id: string) => ({ id, skip_extraction: flags.get(id) ?? 0 }), updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (u.skip_extraction === true) flags.set(id, 1); } } as never;
     const { agent, events } = agentWith(entry, 'yes', false, ctx);
     agent.currentRunId = 'run-k';
     agent.ownerWatching = true;
