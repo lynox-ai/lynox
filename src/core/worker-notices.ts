@@ -438,6 +438,10 @@ export interface WorkerNotices {
    * title as it came, and the sentences of its body.
    */
   notRunTitle(title: string): string;
+  /** The name a notice of lynox's own gives a plan while a store erasure may still find the shop in its title. */
+  readonly planNameWithheld: string;
+  /** A dropped event's reason that is not one of lynox's own sentences, said in its place; the reason stays on the event. */
+  readonly eventReasonWithheld: string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
   /** The owner's own budget, set below the ceiling, reached: named as the owner's own. */
@@ -713,6 +717,8 @@ const EN: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} did not run`,
+  planNameWithheld: 'A plan',
+  eventReasonWithheld: 'its reason is kept with the event, not in this message.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
     : `The monthly budget of ${limit} is reached (this month ${spent}).`,
@@ -764,22 +770,7 @@ export function resumedRunNotContained(provisioned: boolean = isProvisionedInsta
  */
 let deEventReasons: Readonly<Record<string, string>> | undefined;
 function deEventReason(stored: string): string {
-  deEventReasons ??= Object.freeze({
-    [NO_REASON_RECORDED]: 'kein Grund festgehalten',
-    [EVENT_RUN_FAILED_EN]: DE_EVENT_RUN_FAILED,
-    [EVENT_TRIGGER_NOT_LIVE]: 'Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
-    [EVENT_SHOP_MOVED]: 'Das Ereignis kam von einem anderen Shop als dem, mit dem der Auslöser jetzt verbunden ist; darum lief es nicht.',
-    [EVENT_VALUES_UNREADABLE]: 'Die Werte des Ereignisses liessen sich mit dem Schlüssel dieser Instanz nicht lesen; es lief nicht und läuft auch später nicht.',
-    [EVENT_MAPPING_REFUSED]: 'Nicht ausgeführt: Ein Wert aus dem Ereignis bestimmt in diesem Workflow, womit ein Schritt läuft; erlaubt ist er nur im Aufgabentext. Ändere den Workflow oder bitte lynox im Chat, den Schritt zu finden. Dieses Ereignis läuft nicht mehr.',
-    [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
-    [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
-    [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
-    [PLAN_ENDED_RESULT]: DE_PLAN_ENDED,
-    // Stored by the webhook receiver when it does not keep a delivery (ux Rest-P, refuter 05.11.).
-    [QUEUE_FULL_REASON]: `Der Auslöser hatte schon ${String(MAX_WAITING_EVENTS)} Ereignisse in der Warteschlange; was darüber hinaus kam, hat lynox nicht aufbewahrt. Prüf, ob dabei Änderungen fehlen.`,
-    [SHOP_MISMATCH_REASON]: 'Die Lieferung nennt einen anderen Shop als die Verbindung des Auslösers. Prüf unter Automation → Trigger, mit welchem Shop er verbunden ist.',
-  });
-  const own = deEventReasons[stored];
+  const own = deEventReasonTable()[stored];
   if (own !== undefined) return own;
   const workflowId = firstRunUnconfirmedId(stored);
   if (workflowId !== undefined) {
@@ -794,6 +785,33 @@ function deEventReason(stored: string): string {
     return `Workflow „${saidWorkflowId(modeId)}“ kann mehr als eine Antwort brauchen, und bei einem Lauf durch ein Ereignis gibt sie niemand. Bitte lynox im Chat, ihn ohne Rückfragen umzubauen.`;
   }
   return stored;
+}
+
+/**
+ * Whether an event's stored reason is one of lynox's own sentences (with at most a workflow's
+ * generated id in it), and so may be told: any other text can be a run's or a third party's.
+ */
+export function isOwnEventReason(stored: string): boolean {
+  return deEventReasonTable()[stored] !== undefined || firstRunUnconfirmedId(stored) !== undefined
+    || webhookAwaitsStampId(stored) !== undefined || eventModeRefusedId(stored) !== undefined;
+}
+
+function deEventReasonTable(): Readonly<Record<string, string>> {
+  return deEventReasons ??= Object.freeze({
+    [NO_REASON_RECORDED]: 'kein Grund festgehalten',
+    [EVENT_RUN_FAILED_EN]: DE_EVENT_RUN_FAILED,
+    [EVENT_TRIGGER_NOT_LIVE]: 'Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
+    [EVENT_SHOP_MOVED]: 'Das Ereignis kam von einem anderen Shop als dem, mit dem der Auslöser jetzt verbunden ist; darum lief es nicht.',
+    [EVENT_VALUES_UNREADABLE]: 'Die Werte des Ereignisses liessen sich mit dem Schlüssel dieser Instanz nicht lesen; es lief nicht und läuft auch später nicht.',
+    [EVENT_MAPPING_REFUSED]: 'Nicht ausgeführt: Ein Wert aus dem Ereignis bestimmt in diesem Workflow, womit ein Schritt läuft; erlaubt ist er nur im Aufgabentext. Ändere den Workflow oder bitte lynox im Chat, den Schritt zu finden. Dieses Ereignis läuft nicht mehr.',
+    [WEBHOOK_ASKS_RESULT]: 'Nicht ausgeführt: Dieser Workflow stellt beim Laufen eine Frage, und ein Lauf durch ein Webhook-Ereignis kann nicht auf eine Antwort warten. Ändere den Workflow, damit er nicht fragt; dann laufen spätere Ereignisse, dieses nicht mehr.',
+    [ACCESS_ENDED_RESULT]: 'Mittendrin angehalten: Der Zugang einer Person, die diesen Plan eingerichtet oder geändert hat, ist beendet.',
+    [MANDATE_UNSTAMPED_RESULT]: DE_MANDATE_UNSTAMPED,
+    [PLAN_ENDED_RESULT]: DE_PLAN_ENDED,
+    // Stored by the webhook receiver when it does not keep a delivery.
+    [QUEUE_FULL_REASON]: `Der Auslöser hatte schon ${String(MAX_WAITING_EVENTS)} Ereignisse in der Warteschlange; was darüber hinaus kam, hat lynox nicht aufbewahrt. Prüf, ob dabei Änderungen fehlen.`,
+    [SHOP_MISMATCH_REASON]: 'Die Lieferung nennt einen anderen Shop als die Verbindung des Auslösers. Prüf unter Automation → Trigger, mit welchem Shop er verbunden ist.',
+  });
 }
 
 const DE_EVENT_RUN_FAILED = 'Der Lauf zu einem Ereignis wurde nicht fertig. lynox führt dieses Ereignis nicht noch einmal aus; spätere Ereignisse laufen wie gewohnt. Sollte es etwas ändern, prüf, ob das fehlt, und erledige es von Hand oder bitte lynox im Chat darum.';
@@ -918,6 +936,8 @@ const DE: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
+  planNameWithheld: 'Ein Plan',
+  eventReasonWithheld: 'Der Grund steht beim Ereignis, nicht in dieser Meldung.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
     : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,

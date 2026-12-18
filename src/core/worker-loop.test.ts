@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { scheduledTaskTurn } from '../../packages/web-ui/src/lib/utils/scheduled-task-turn.js';
 import { OWNER_PRINCIPAL, principalFromTag, principalTag } from './request-principal.js';
@@ -3090,18 +3091,21 @@ describe('WorkerLoop', () => {
     expect(writer('#settleEvent')).toContain('.settle(entry)');
     expect(writer('#settleEvent')).toContain('underRunErasureFence');
     expect(writer('#pushOut')).toContain('kind !== NOT_RUN_END');
-    // Held back by default: only these calls, none a run's end, carry the mark that lets a push
-    // leave while an erasure overlaps the trigger's run. A new push is held back unless listed here.
-    const marked = src.split('\n').filter((l) => l.includes('NOT_RUN_END)') && !l.includes('typeof NOT_RUN_END')).map((l) => l.trim());
-    expect(marked).toEqual([
-      '}, NOT_RUN_END);',
-      expect.stringContaining("void this.#notify({ ...asked, audience: 'owner' }, NOT_RUN_END)"),
-      expect.stringContaining('...askedOf }, NOT_RUN_END)'),
-      'notify: (msg) => this.#notify(msg, NOT_RUN_END),',
-    ]);
-    const at = src.indexOf('  private async executeReminder(');
-    const reminder = src.slice(at, src.indexOf('\n  }\n', at));
-    expect(reminder).toContain('}, NOT_RUN_END);');
+    // Every push's mark, read from the syntax tree: held back by default, and only the calls listed
+    // here let a push leave while an erasure overlaps the trigger's run. A new push is held back; a
+    // mark this list does not know (a literal, an alias) fails.
+    const marks = pushMarksOf(src);
+    expect(marks.filter((m) => m.mark === 'unknown')).toEqual([]);
+    expect(marks.filter((m) => m.mark === 'not-run-end').map((m) => m.method).sort()).toEqual(
+      ['#workflowQuestions', 'executeReminder', 'executeStandard', 'executeStandard'],
+    );
+    expect(marks.filter((m) => m.mark === 'own').map((m) => m.method).sort()).toEqual(
+      ['#endOperatorStop', '#holdForLockedSlot', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
+    );
+    expect(marks.filter((m) => m.mark === 'forwarded').map((m) => m.method)).toEqual(['#notify']);
+    // The reading itself: a literal or an alias in place of the mark is unknown, not a pass.
+    const probe = `class P { a() { this.#notify(m, 'not-run-end'); } b() { const k = NOT_RUN_END; this.#notify(m, k); } c() { this.#pushOut(m, NOT_RUN_END); } d() { this.#notify(m, ownSentence(t)); } e() { this.#notify(m); } }`;
+    expect(pushMarksOf(probe).map((m) => `${m.method}:${m.mark}`)).toEqual(['a:unknown', 'b:unknown', 'c:not-run-end', 'd:own', 'e:hold']);
   });
 
   it('pushes neither the end nor the failure of a run a store erasure overlapped, and books both', async () => {
@@ -8573,3 +8577,27 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(sent(router)[0]!.title).toBe(`\u2713 ${task.title}`);
   });
 });
+
+/** Each `this.#notify(…)` / `this.#pushOut(…)` call in `text`, with its method and the mark it passes. */
+function pushMarksOf(text: string): Array<{ method: string; mark: 'hold' | 'not-run-end' | 'own' | 'forwarded' | 'unknown' }> {
+  const sf = ts.createSourceFile('worker-loop.ts', text, ts.ScriptTarget.Latest, true);
+  const out: Array<{ method: string; mark: 'hold' | 'not-run-end' | 'own' | 'forwarded' | 'unknown' }> = [];
+  const visit = (node: ts.Node, method: string): void => {
+    let inside = method;
+    if (ts.isMethodDeclaration(node) && node.name !== undefined) inside = node.name.getText(sf);
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+      && ['#notify', '#pushOut'].includes(node.expression.name.getText(sf))) {
+      const arg = node.arguments[1];
+      const mark = arg === undefined ? 'hold'
+        : ts.isIdentifier(arg) && arg.text === 'NOT_RUN_END' ? 'not-run-end'
+        : ts.isIdentifier(arg) && arg.text === 'kind' && inside === '#notify' ? 'forwarded'
+        : ts.isCallExpression(arg) && ts.isIdentifier(arg.expression) && arg.expression.text === 'ownSentence' ? 'own'
+        : 'unknown';
+      out.push({ method: inside, mark });
+    }
+    node.forEachChild((child) => { visit(child, inside); });
+  };
+  visit(sf, '');
+  return out;
+}

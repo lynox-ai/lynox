@@ -1545,6 +1545,23 @@ export class TriggerStore {
   }
 
   /**
+   * Whether a notice of lynox's own about trigger `id` names the plan by a neutral name: while a
+   * store erasure is not released, the plan's title can still name the shop (the erasure rewrites
+   * kept plans' titles before it releases), and a run that overlapped one read its title before
+   * that. Instance-wide, like {@link erasureOverlaps}: what a title names is not known once the
+   * erasure has cleared its records. The record of a profile that could not be read does not count.
+   */
+  erasureWithholdsName(id: string): boolean {
+    const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'containment_erasures'").get();
+    if (table === undefined) return false;
+    const unreleased = this.db.prepare(
+      `SELECT 1 FROM containment_erasures WHERE released_at IS NULL
+        AND NOT (state = 'failed' AND failed_step IS 'profile_unreadable') LIMIT 1`,
+    ).get() !== undefined;
+    return unreleased || this.erasureOverlapsRun(id);
+  }
+
+  /**
    * Run `fn` with {@link erasureOverlapsRun} for `id`, in one immediate transaction with the
    * check: an erasure another process marks while `fn` writes waits for the write, and then clears
    * what it wrote.
