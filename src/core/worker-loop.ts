@@ -3553,7 +3553,8 @@ export class WorkerLoop {
     // Auto-prune old backups
     const config = this.engine.getUserConfig();
     const retentionDays = config.backup_retention_days ?? 30;
-    if (retentionDays > 0) {
+    // A retention of 0 keeps every backup, except on a hosted instance: there it counts as the bound.
+    if (retentionDays > 0 || isProvisionedInstance()) {
       backupManager.pruneBackups(retentionDays);
     }
 
@@ -5471,7 +5472,9 @@ export class WorkerLoop {
       this.#recordRun(taskManager, task.id, truncatedAnalysis, 'success');
       // A test run of a proposal does not move the baseline: the first run after the
       // owner's stamp compares against what the proposal was set up with.
-      if (!isHandRunOf(task.id)) taskManager.updateWatchConfig(task.id, config);
+      // Written only over the settings this run read: changed since (a store erasure takes the
+      // shop out of them), the run's baseline is not stored.
+      if (!isHandRunOf(task.id)) taskManager.updateWatchConfig(task.id, config, task.watch_config ?? null);
     }
 
     // Slice B3 — escalation primitive (consumer #2): a watcher finding opens (or

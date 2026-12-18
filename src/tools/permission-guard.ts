@@ -1042,8 +1042,9 @@ export type ShopifyReadPhase =
   /** Each target is read by the document of the form its run writes with: a product's or an
    *  image's. A GID that is not of that form's type is no read of it. */
   | { readonly phase: 'read'; readonly form: ShopifySingleDocumentWriteForm; readonly targets: readonly string[] }
-  /** Each product target's metafields `fields`, read by one document. */
-  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[] }
+  /** Each product target's metafields `fields`, read by one document: with the product's texts
+   *  only when `texts` (a judged run, whose judge reads them). */
+  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[]; readonly texts: boolean }
   /** The definition of each metafield `fields` names, in `custom` and of products only. */
   | { readonly phase: 'definitions'; readonly fields: readonly string[] }
   /** A translation run's targets (`shopifyTranslationTargetKey`): the store's locales, and each
@@ -1089,7 +1090,7 @@ function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
   switch (read.phase) {
     case 'list': return [read.form === 'shopify_media_list' ? shopifyMediaListBody(read.afterId) : shopifyListBody(read.afterId, read.filters)];
     case 'read': return read.targets.map((t) => shopifyTargetReadBody(read.form, t));
-    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields));
+    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields, read.texts));
     case 'definitions': return definitionReadBodies(read.fields);
     case 'translations': return shopifyTranslationReadBodies(read.targets) ?? [null];
     case 'catalog': return [shopifyCatalogListBody(read.afterId)];
@@ -1128,7 +1129,8 @@ export function withShopifyApply(contract: CapabilityContract, host: string, app
   const formsFit = apply.writes.every((w) => w.form === form) && (form === 'shopify_product_metafields') === (metafields !== undefined);
   // A translation run reads its targets as its preview did: the locales, then each product once in its one locale.
   const reads = form === 'shopify_product_metafields'
-    ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)])
+    // An apply or undo compares and writes the metafields only: it reads no texts, judged or not.
+    ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields, false)), ...definitionReadBodies(metafields.fields)])
     : form === 'shopify_product_translation' ? shopifyTranslationReadBodies(apply.reads) ?? [null] : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {

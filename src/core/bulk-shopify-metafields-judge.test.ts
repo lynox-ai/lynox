@@ -33,7 +33,7 @@ import {
 import { judgeRefusalDetail, runBulkJudge, type BulkJudgeDeps } from './bulk-judge.js';
 import { SchemaValueError } from './llm-helper.js';
 import type { callForStructuredJson } from './llm-helper.js';
-import { SHOPIFY_METAFIELD_JUDGE_TYPES, SHOPIFY_METAFIELD_READ_DOCUMENTS, type ShopifyWrite } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_JUDGE_TYPES, SHOPIFY_METAFIELD_READ_DOCUMENTS, SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS, type ShopifyWrite } from './shopify-graphql.js';
 import { shopifyMetafieldTargetIo } from './bulk-shopify.js';
 import { createToolContext } from './tool-context.js';
 import { mintStorePass } from './store-pass.js';
@@ -304,8 +304,8 @@ describe('reading a judged metafield run', () => {
     expect(first.before).toMatchObject({ absent: false, value: { [MATERIAL]: 'Cotton', [CARE]: null } });
   });
 
-  it('reads every product\'s texts in the fixed form too, and stores no context there (twin)', async () => {
-    // The texts are read: the same document as a judged run's.
+  it('reads no product\'s texts in the fixed form, and stores no context there (twin)', async () => {
+    // Only the metafields, the title and the handle are read: not the document of a judged run.
     fill();
     const src = parseListSource(HOST, { form: 'shopify_metafields', after: { [MATERIAL]: 'Wool' } }, 'PATCH', scan);
     const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src) });
@@ -318,7 +318,10 @@ describe('reading a judged metafield run', () => {
     expect(ledger.getStatus(id)).toMatchObject({ phase: 'previewed', haltReason: null });
     const reads = s.requests.filter((r) => r.query.includes('metafield(namespace'));
     expect(reads.length).toBe(3);
-    for (const r of reads) expect(r.query).toContain('descriptionHtml productType vendor tags seo { title description }');
+    for (const r of reads) {
+      expect(SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS).toContain(r.query);
+      expect(r.query).not.toContain('descriptionHtml');
+    }
     const row = engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND context IS NOT NULL').get(id) as { n: number };
     expect(row.n).toBe(0);
   });
@@ -457,6 +460,17 @@ describe('writing a judged metafield run, and taking it back', () => {
     await apply(undo.status.id, 'bulk_undo');
     expect(stored(10)).toEqual({ material: 'Cotton' });
     expect(stored(20)).toEqual({});
+  });
+
+  it('reads no product texts in its apply or its undo: only the metafields, the title and the handle', async () => {
+    const id = await written();
+    const undo = ledger.planUndo(id);
+    if (!undo.ok) throw new Error(undo.reason);
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! })).toMatchObject({ ok: true });
+    await apply(undo.status.id, 'bulk_undo');
+    const reads = s.requests.filter((r) => r.query.includes('metafield(namespace'));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const r of reads) expect(SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS).toContain(r.query);
   });
 });
 

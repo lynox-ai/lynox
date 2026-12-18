@@ -216,7 +216,7 @@ export function judgesTranslationOfListForm(form: unknown): boolean {
 export function contextFieldsOfListForm(form: unknown): readonly string[] | undefined {
   if (judgesTranslationOfListForm(form)) return TRANSLATION_CONTEXT_FIELDS;
   // A filtered product list (`shopify_filtered`) reads its products with the same document.
-  // A metafield list reads its products' texts beside their metafields (`SHOPIFY_METAFIELD_READ_DOCUMENTS`).
+  // A judged metafield list's preview reads its products' texts beside their metafields (`SHOPIFY_METAFIELD_READ_DOCUMENTS`).
   if (form === 'shopify' || form === 'shopify_filtered' || form === 'shopify_metafields') return SHOPIFY_CONTEXT_FIELDS;
   if (form === 'shopify_media') return [];
   return undefined;

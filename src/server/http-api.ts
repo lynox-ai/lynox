@@ -78,7 +78,7 @@ import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
-import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
+import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -267,9 +267,14 @@ const readsThread = (thread: ThreadNamer): MandateStance => ({ kind: 'reads', th
 
 /** A mandate may not; `what` completes "Only the owner of this instance can …". */
 const ownerOnly = (what: string): MandateStance => ({ kind: 'owner-only', what });
-/** What a keyword card shows: never its stamp, its checksum or the run that used it. */
-function keywordCardView(card: KeywordCard): Record<string, unknown> {
-  return {
+/**
+ * What a keyword card shows: never its stamp, its checksum or the run that used it. The fan-out,
+ * the terms each round sent and the candidates it brought back are shown only when `owner` is
+ * true: the candidates are terms the owner has not approved, so whoever else may read the chat (a
+ * mandate that started it) does not get them, and they are never in a tool result either.
+ */
+function keywordCardView(card: KeywordCard, owner: boolean): Record<string, unknown> {
+  const base = {
     id: card.id,
     state: card.state,
     version: card.version,
@@ -281,6 +286,13 @@ function keywordCardView(card: KeywordCard): Record<string, unknown> {
     createdAt: card.createdAt,
     decidedAt: card.decidedAt,
     consumedAt: card.consumedAt,
+  };
+  if (!owner) return base;
+  return {
+    ...base,
+    fanout: card.fanout,
+    sentRounds: card.sentRounds.map((r) => ({ endpoint: r.endpoint, sent: r.sent })),
+    candidates: card.candidates,
   };
 }
 
@@ -294,6 +306,7 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
+  fanout_invalid: [400, 'The expansion settings are outside what one list allows.'],
 };
 
 /** Rows one page of the access trail reads at most. */
@@ -2198,7 +2211,7 @@ export const CHAT_TURN_UNKNOWN_RETRY_MS = 2000;
  * the sentence and the missing code of the thread's busy answer. Exported so the golden fixtures
  * are produced from exactly what the route sends.
  */
-export function chatTurnConflict(verdict: Extract<ChatTurnKeyVerdict, { kind: 'reserved' | 'in-progress' | 'busy' | 'already-ran' }> | { kind: 'unknown' }): {
+export function chatTurnConflict(verdict: Extract<ChatTurnKeyVerdict, { kind: 'reserved' | 'in-progress' | 'busy' | 'already-ran' }> | { kind: 'unknown' } | { kind: 'stopped' }): {
   status: 409 | 503;
   message: string;
   code?: ChatRunConflictCode;
@@ -2216,6 +2229,9 @@ export function chatTurnConflict(verdict: Extract<ChatTurnKeyVerdict, { kind: 'r
     case 'unknown':
       // Not knowing whether the message ran is no reason to run it again.
       return { status: 503, message: 'The message could not be checked, so it was not run. Send it again in a moment.', code: 'turn_unknown', extra: { retryAfterMs: CHAT_TURN_UNKNOWN_RETRY_MS } };
+    case 'stopped':
+      // Stopped while it was being prepared: nothing ran, and nothing is owed.
+      return { status: 409, message: 'This message was stopped before it ran', code: 'turn_stopped' };
   }
 }
 
@@ -2617,9 +2633,10 @@ export class LynoxHTTPApi {
    * the message that arrives meanwhile is answered from here and never starts a second run. One
    * entry per thread; it is freed only by the request that set it (`token`), when its run takes
    * the slot or when the request ends without one. A message without a key neither reads nor
-   * sets it.
+   * sets it. `stopped` is set by a stop (`/abort`) that comes while the message is held here: the
+   * request then starts no run (`_turnStartRefused`).
    */
-  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string; author: string }>();
+  private readonly turnReservations = new Map<string, { token: symbol; clientKey: string; author: string; stopped: boolean }>();
   /** The key the in-memory author digests of `turnReservations` and the slots are made with
    *  (`_turnAuthorOf`): per process, as those entries are. */
   private readonly turnAuthorKey = randomBytes(32);
@@ -3806,6 +3823,34 @@ export class LynoxHTTPApi {
   private _freeTurnReservation(res: ServerResponse): void {
     this.turnReservationRelease.get(res)?.();
     this.turnReservationRelease.delete(res);
+  }
+
+  /**
+   * Whether a keyed message that is about to start must not: `stopped` when a stop reached its
+   * reservation, `left` when its client closed the connection while it was being prepared (no
+   * view would show the run, and the client sends the message again with its key if it still
+   * wants it). Null for a message without a key, which keeps running headless as before.
+   */
+  private _turnStartRefused(reservation: { stopped: boolean } | undefined, res: ServerResponse): 'stopped' | 'left' | null {
+    if (reservation === undefined) return null;
+    if (reservation.stopped) return 'stopped';
+    if (res.destroyed) return 'left';
+    return null;
+  }
+
+  /**
+   * A stop that comes while a keyed message of the thread is still being prepared marks its
+   * reservation, so the message is not started (`_turnStartRefused`). With `clientKey`, only the
+   * reservation of that message. Only the sender's own, or any for the owner, as a stop of a run
+   * reaches only one's own run (§3.13 E7). True when a reservation was marked.
+   */
+  private _stopTurnReservation(sessionId: string, req: IncomingMessage, clientKey: string | undefined): boolean {
+    const reservation = this.turnReservations.get(sessionId);
+    if (reservation === undefined) return false;
+    if (clientKey !== undefined && reservation.clientKey !== clientKey) return false;
+    if (!isOwnerPrincipal(this._principalOf(req)) && reservation.author !== this._turnAuthorOf(req)) return false;
+    reservation.stopped = true;
+    return true;
   }
 
   /** The route a request matches, as registered (`/api/x/:id`), or null for none. */
@@ -6074,6 +6119,9 @@ export class LynoxHTTPApi {
       const existingSlotStale = existingSlot !== undefined && chatSlotIsStale(existingSlot);
       // Who sends the message, as the reservation and the slot compare it.
       const turnAuthor = clientKey !== undefined ? this._turnAuthorOf(req) : undefined;
+      // This request's own reservation, once it holds one: a stop marks it, and the check before the
+      // start reads it.
+      let ownReservation: { token: symbol; clientKey: string; author: string; stopped: boolean } | undefined;
       if (clientKey !== undefined && turnAuthor !== undefined) {
         const reservation = this.turnReservations.get(sessionId);
         let latestRun: string | null | 'no-history' = null;
@@ -6103,7 +6151,8 @@ export class LynoxHTTPApi {
         }
         // Held from here until this request's run takes the slot, or the request ends without one.
         const token = Symbol('turn-reservation');
-        this.turnReservations.set(sessionId, { token, clientKey, author: turnAuthor });
+        ownReservation = { token, clientKey, author: turnAuthor, stopped: false };
+        this.turnReservations.set(sessionId, ownReservation);
         this.turnReservationRelease.set(res, () => {
           if (this.turnReservations.get(sessionId)?.token === token) this.turnReservations.delete(sessionId);
         });
@@ -6667,6 +6716,16 @@ export class LynoxHTTPApi {
         errorResponse(res, 410, ERASED_DURING_REQUEST);
         return;
       }
+      // A keyed message is not started once its sender stopped it or left while it was being
+      // prepared. Here, with no await from this line to `runningSessions.set`, so a stop that comes
+      // later finds the slot instead and ends the run there.
+      const refusedStart = this._turnStartRefused(ownReservation, res);
+      if (refusedStart === 'stopped') {
+        const stopped = chatTurnConflict({ kind: 'stopped' });
+        errorResponse(res, stopped.status, stopped.message, stopped.code, stopped.extra);
+        return;
+      }
+      if (refusedStart === 'left') return;
       // After the refusals, and with no await between them and here: a refused message
       // writes nothing into the files area, and an erasure cannot end in between.
       resolveTextUploads?.();
@@ -7762,7 +7821,7 @@ export class LynoxHTTPApi {
         (id) => ps.answerMailConnect(id, connected, by), 'No pending mail prompt', (id) => this._answerRecorded(_req, res, by, id));
     }, OWN));
 
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/sessions/:id/abort', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/sessions/:id/abort', async (_req, res, params, body) => {
       const sessionId = params['id']!;
       // BEFORE the 404: the slot does not live on the Session, and the case that
       // needs reclaiming most is the one where the Session is already gone
@@ -7776,6 +7835,11 @@ export class LynoxHTTPApi {
       // anything is reclaimed: the live session's last run, else the registry's row for the
       // thread, when there is one.
       if (this._refuseUnlessOwns(_req, res, 'stop this run', () => [this._threadRow(sessionId), ...this._liveRunRows(sessionId)])) return;
+      // A message still being prepared holds no slot yet: its reservation is marked, so it is not
+      // started. `client_key` names the message; a stop without one reaches the thread's.
+      const rawStopKey = (body as Record<string, unknown> | null)?.['client_key'];
+      if (rawStopKey !== undefined && !isChatRunClientKey(rawStopKey)) { errorResponse(res, 400, 'Invalid client_key'); return; }
+      this._stopTurnReservation(sessionId, _req, rawStopKey);
       this.reclaimRunSlot(sessionId, 'run_stopped');
       const session = this.sessionStore.get(sessionId);
       if (!session) { errorResponse(res, 404, 'Session not found'); return; }
@@ -8297,11 +8361,13 @@ export class LynoxHTTPApi {
 
     // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read
     // the chat (`readsThread`; a contained chat only by the owner and whoever started it). Only
-    // what the card shows goes out: never the stamp, the checksum or the run that used it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (_req, res, params) => {
+    // what the card shows goes out: never the stamp, the checksum or the run that used it; the
+    // fan-out, the sent rounds and the candidates only to the owner.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (req, res, params) => {
       const cards = engine.getKeywordCardStore();
       if (!requireService(res, cards, 'Keyword cards')) return;
-      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map(keywordCardView) });
+      const owner = isOwnerPrincipal(this._principalOf(req));
+      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map((c) => keywordCardView(c, owner)) });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // The owner decides a keyword card: which of its accepted terms go out, bound to the owner's
@@ -8330,16 +8396,31 @@ export class LynoxHTTPApi {
         }
         shown = { locationCode, languageCode };
       }
+      // The fan-out the owner saw, if any. Only its shape is checked here; whether its values are
+      // within bounds is the store's decision (`fanout_invalid`), so no other caller can skip it.
+      const fanoutRaw = b['fanout'];
+      let fanout: KeywordFanout | null = null;
+      if (fanoutRaw !== undefined) {
+        const f = (typeof fanoutRaw === 'object' && fanoutRaw !== null && !Array.isArray(fanoutRaw) ? fanoutRaw : null) as Record<string, unknown> | null;
+        const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
+        if (f === null || typeof f['endpoint'] !== 'string' || typeof f['rule'] !== 'string' || !whole(f['rounds']) || !whole(f['perRound']) || !whole(f['capCents'])) {
+          errorResponse(res, 400, 'Send "fanout" as an endpoint, rounds, terms per round, a cap in cents and a rule.', 'bad_request');
+          return;
+        }
+        // The endpoint and rule are strings of any value here; the store refuses one off its lists.
+        fanout = { endpoint: f['endpoint'], rounds: f['rounds'], perRound: f['perRound'], capCents: f['capCents'], rule: f['rule'] } as KeywordFanout;
+      }
       const card = cards.get(params['cardId']!);
       // A card of another chat answers as one that is not there.
       if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
-      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown);
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown, fanout);
       if (!out.ok) {
         const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
         errorResponse(res, status, message, out.refusal);
         return;
       }
-      jsonResponse(res, 200, { card: keywordCardView(out.card) });
+      // The route is owner only (`ownerOnly` below), so the owner's view.
+      jsonResponse(res, 200, { card: keywordCardView(out.card, true) });
     }, ownerOnly('approve a keyword list')));
 
     // The owner's location and language for keyword searches, as the keyword card shows them and a

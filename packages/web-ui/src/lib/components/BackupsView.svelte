@@ -6,7 +6,7 @@
 	import { addToast } from '../stores/toast.svelte.js';
 	import { pickBackupConfig, fetchBackupConfig, requestRestore, restoreSkippedLines, retentionChangeFromNever, type BackupConfigFields } from '../backup-config.js';
 	import { backupCoverageNotice, type BackupCoverageFields } from '../backup-coverage.js';
-	import { managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
+	import { isManaged, managedWayOut, loadManagedStatus } from '../stores/integrations/managed.svelte.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ViewerUnavailableNotice from './settings-readonly/ViewerUnavailableNotice.svelte';
 	import OwnerOnlyNotice from './settings-readonly/OwnerOnlyNotice.svelte';
@@ -16,6 +16,16 @@
 	interface Backup extends BackupCoverageFields { backup_id: string; version: string; created_at: string; encrypted: boolean; file_count?: number; total_bytes?: number; files?: { size_bytes?: number }[]; checksum: string; }
 
 	type Config = BackupConfigFields;
+
+	/** On a hosted instance the engine keeps no backup longer than this, whatever the setting says. */
+	const MANAGED_MAX_DAYS = 30;
+
+	/** The retention as it applies: on a hosted instance a longer or switched-off one counts as the bound. */
+	function shownRetention(): string {
+		const days = config.backup_retention_days;
+		if (isManaged()) return orNotSet(days === undefined || days <= 0 || days > MANAGED_MAX_DAYS ? MANAGED_MAX_DAYS : days);
+		return neverDelete ? t('backups.retention_never_value') : orNotSet(days);
+	}
 
 	let backups = $state<Backup[]>([]);
 	let loading = $state(true);
@@ -316,7 +326,7 @@
 
 		{#if isMandateSession()}
 			<ReadOnlyRows rows={[
-				{ label: t('config.backup_retention'), value: neverDelete ? t('backups.retention_never_value') : orNotSet(config.backup_retention_days) },
+				{ label: t('config.backup_retention'), value: shownRetention() },
 				{ label: t('config.backup_encrypt'), value: onOff(config.backup_encrypt) },
 			]} />
 		{:else}
@@ -324,9 +334,12 @@
 
 			<div class={cardClass}>
 				<label for="backup-retention" class="block text-sm font-medium mb-1">{t('config.backup_retention')}</label>
+				{#if isManaged()}
+					<p id="backup-retention-managed" class="text-xs text-text-muted mb-2">{t('backups.retention_managed')}</p>
+				{/if}
 				{#if neverDelete}
-					<p id="backup-retention-never" class="text-xs text-text-muted mb-2">{t('backups.retention_never')}</p>
-					<input id="backup-retention" type="number" min="1" max="365" step="1" placeholder="30" aria-describedby="backup-retention-never"
+					{#if !isManaged()}<p id="backup-retention-never" class="text-xs text-text-muted mb-2">{t('backups.retention_never')}</p>{/if}
+					<input id="backup-retention" type="number" min="1" max="365" step="1" placeholder="30" aria-describedby={isManaged() ? 'backup-retention-managed' : 'backup-retention-never'}
 						bind:this={retentionInput} bind:value={newDays} oninput={() => (confirmDays = null)} class="{inputClass} font-mono" />
 					<!-- Present for as long as the field is, so the confirmation is announced when its text
 					     appears: a live region inserted together with its text often is not. -->
@@ -351,7 +364,7 @@
 						</div>
 					{/if}
 				{:else}
-					<input id="backup-retention" type="number" min="1" placeholder="30"
+					<input id="backup-retention" type="number" min="1" placeholder="30" aria-describedby={isManaged() ? 'backup-retention-managed' : undefined}
 						bind:value={config.backup_retention_days} class="{inputClass} font-mono" />
 				{/if}
 			</div>

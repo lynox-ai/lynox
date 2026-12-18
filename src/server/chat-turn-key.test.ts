@@ -158,4 +158,11 @@ describe('chat run conflict contract fixtures', () => {
     expect(produced).toEqual(load('chat-run-conflict.turn-unknown.json'));
     expect(produced['retryAfterMs']).toBe(CHAT_TURN_UNKNOWN_RETRY_MS);
   });
+
+  it('the real serializer produces exactly the turn-stopped fixture (generator test)', () => {
+    const produced = body({ kind: 'stopped' });
+    expect(produced).toEqual(load('chat-run-conflict.turn-stopped.json'));
+    expect(produced).not.toHaveProperty('runId');
+    expect(produced).not.toHaveProperty('retryAfterMs');
+  });
 });

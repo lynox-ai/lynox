@@ -8,7 +8,7 @@ import { DATAFORSEO_ENDPOINTS, DATAFORSEO_HOST, type DataForSeoEndpointId } from
 import type { Stamp } from '../../core/containment.js';
 import type { IAgent } from '../../types/index.js';
 import { CONTAINED_TOOLS, containedCallRefusal } from '../../core/containment.js';
-import { TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
+import { runInCallSlot, TOOL_CALL_TIMEOUT_MS, type CallSlot } from '../../core/call-connection.js';
 import { createKeywordLookupTool, KEYWORD_LOOKUP_DEADLINE_MS, KEYWORD_LOOKUP_TIMEOUT_MS, KEYWORD_LOOKUP_TOOL } from './keyword-lookup.js';
 
 const SHOP: Stamp = [{ kind: 'api', connectionId: 'shop-1', host: 'acme.myshopify.com' }];
@@ -145,6 +145,23 @@ describe('keyword_lookup', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('refuses a card decided with further search rounds: nothing sent, nothing used, the card still decided', async () => {
+    const proposed = cards.propose('t1', SHOP, { accepted: [{ input: 'lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!proposed.ok) throw new Error('propose');
+    const settings: KeywordCardSettings = { params: () => ({ endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' }) };
+    const fanout = { endpoint: 'related_keywords', rounds: 2, perRound: 3, capCents: 10, rule: 'top_volume' } as const;
+    const decided = cards.decide(proposed.card.id, proposed.card.version, ['lampe'], settings, { locationCode: 2756, languageCode: 'de' }, fanout);
+    if (!decided.ok) throw new Error(`decide: ${decided.refusal}`);
+    const { entry, fetch, attach } = tool(async () => svAnswer([]));
+    expect(await entry.handler({ card_id: decided.card.id }, agent())).toMatch(/^Error: this keyword list was approved with further search rounds/);
+    expect(attach).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    const after = cards.get(decided.card.id)!;
+    expect(after.state).toBe('decided');
+    expect(after.consumedBy).toBeNull();
+    expect(after.version).toBe(decided.card.version);
+  });
+
   it('does not use the card when no key can be attached', async () => {
     const card = decidedCard(['lampe']);
     const { entry, fetch } = tool(async () => svAnswer([]), false);
@@ -211,5 +228,70 @@ describe('keyword_lookup', () => {
     expect(out).toContain('"serpPosition":3');
     expect(out).not.toContain(CANARY);
     expect(out).not.toContain('acme.myshopify.com');
+  });
+});
+
+describe('keyword_lookup when its chat becomes contained while the call runs', () => {
+  /** A dispatched call whose chat reads as contained once `contained.now` is set. */
+  function containedSlot(): { slot: CallSlot; contained: { now: boolean }; asked: unknown[] } {
+    const contained = { now: false };
+    const asked: unknown[] = [];
+    const slot: CallSlot = { containedBeyondOwn: (alsoOwn) => { asked.push(alsoOwn); return contained.now; } };
+    return { slot, contained, asked };
+  }
+  const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, {})!;
+
+  it('refuses when the chat became contained during the key attach, and the card stays approved', async () => {
+    const card = decidedCard(['lampe']);
+    const { slot, contained, asked } = containedSlot();
+    const fetch = vi.fn(async () => svAnswer([]));
+    const attach = vi.fn(async (_url: string, headers: Record<string, string>) => {
+      headers['Authorization'] = AUTH;
+      contained.now = true;
+      return { ok: true as const, slot: 'authorization' };
+    });
+    const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, attach: attach as never, callSignal: () => undefined });
+    await expect(runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()))).rejects.toMatchObject({ agentVisibleResult: refusal.text, reason: refusal.text });
+    expect(slot.heldByContainment).toEqual(refusal);
+    expect(slot.heldWithoutQuestion).toBe(true);
+    expect(asked).toEqual([[]]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
+  it('sends nothing more once the chat became contained during a send, and gives the numbers already back', async () => {
+    const card = decidedCard(['kerze', 'lampe', 'vase'], 'serp_organic');
+    const { slot, contained, asked } = containedSlot();
+    const { entry, fetch } = tool(async () => {
+      contained.now = true;
+      return json({ status_code: 20000, status_message: CANARY, tasks: [{ status_code: 20000, result: [{ items: [{ type: 'organic', rank_group: 4, domain: 'acme.myshopify.com', title: CANARY }] }] }] });
+    });
+    const out = await runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(out).toContain('"serpPosition":4');
+    expect(out).toContain('"unanswered":[{"terms":1,"reason":"contained","status":null},{"terms":1,"reason":"contained","status":null}]');
+    expect(out).toContain('The list is now used.');
+    const note = JSON.parse(`"${/"note":"((?:[^"\\]|\\.)*)"/.exec(out)?.[1] ?? ''}"`) as string;
+    expect(note).toContain(' The chat became contained while the list was sent, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(note).not.toContain(';');
+    expect(out).not.toContain(CANARY);
+    // Asked after the attach, before the first send and before the second; once contained, the
+    // third is not sent and not asked about.
+    expect(asked).toHaveLength(3);
+    expect(slot.heldByContainment).toBeUndefined();
+    expect(cards.get(card.id)!.state).toBe('consumed');
+  });
+
+  it('sends every request while the chat stays open', async () => {
+    const card = decidedCard(['kerze', 'lampe'], 'serp_organic');
+    const { slot, asked } = containedSlot();
+    const { entry, fetch } = tool(async () => json({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [] }] }] }));
+    const out = await runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent()));
+    expect(out).toContain('"unanswered":[]');
+    expect(out).not.toContain('became contained');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // Once after the attach and once before each send.
+    expect(asked).toHaveLength(3);
+    expect(slot.heldByContainment).toBeUndefined();
   });
 });

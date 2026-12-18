@@ -74,14 +74,14 @@ describe('the record of erased plans', () => {
   });
 });
 
-describe('the plans move from the erasures\' records into their own table (v105)', () => {
-  /** An engine.db one version before v105 with `rows` as its erasures, then opened so v105 runs. */
+describe('the plans move from the erasures\' records into their own table (v106)', () => {
+  /** An engine.db one version before v106 with `rows` as its erasures, then opened so v106 runs. */
   const migrated = (rows: ReadonlyArray<readonly [id: string, sinks: string]>): Database.Database => {
     engine.close();
-    const path = join(dir, 'v104.db');
+    const path = join(dir, 'v105.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec('DROP TABLE erased_plans; DROP TABLE erased_plans_unknown; DELETE FROM schema_version WHERE version >= 105;');
+    raw.exec('DROP TABLE erased_plans; DROP TABLE erased_plans_unknown; DELETE FROM schema_version WHERE version >= 106;');
     const insert = raw.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, sinks_json)
       VALUES (?, 'api', ?, 'owner_remove', 'own_done', 5, 'done', '2026-10-21T08:00:00.000Z', '2026-11-20T08:00:00.000Z', ?)`);
     for (const [id, sinks] of rows) insert.run(id, `shop-${id}`, sinks);
@@ -122,8 +122,8 @@ describe('the plans move from the erasures\' records into their own table (v105)
     expect(planIsErased(d, 'p-1')).toBe(true);
     expect(planIsErased(d, 'p-4')).toBe(true);
     expect(() => planIsErased(d, 'p-9')).toThrow('does not read (erasure f-non-string)');
-    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(105);
-    expect(d.prepare("SELECT name FROM sqlite_temp_master WHERE name = 'erased_plans_v105'").get()).toBeUndefined();
+    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(106);
+    expect(d.prepare("SELECT name FROM sqlite_temp_master WHERE name = 'erased_plans_v106'").get()).toBeUndefined();
   });
 
   it('marks nothing where every record reads, and the gates then hold back only the recorded plans', () => {
@@ -137,9 +137,9 @@ describe('the plans move from the erasures\' records into their own table (v105)
     const d = migrated(ROWS);
     const before = { plans: plans(d), unknown: unknown(d) };
     engine.close();
-    const path = join(dir, 'v104.db');
+    const path = join(dir, 'v105.db');
     const raw = new Database(path);
-    raw.exec('DELETE FROM schema_version WHERE version >= 105;');
+    raw.exec('DELETE FROM schema_version WHERE version >= 106;');
     raw.close();
     engine = new EngineDb(path, '');
     expect({ plans: plans(engine.getDb()), unknown: unknown(engine.getDb()) }).toEqual(before);

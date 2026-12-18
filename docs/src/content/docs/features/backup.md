@@ -62,7 +62,7 @@ The other keys below do work:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `backup_retention_days` | 30 | Auto-delete backups older than this |
+| `backup_retention_days` | 30 | Auto-delete backups older than this. On lynox hosting, at most 30 days: a longer or switched-off retention counts as 30, and the newest backup always stays |
 | `backup_encrypt` | on when `LYNOX_VAULT_KEY` is non-empty | Encrypt backups with your vault key |
 | `backup_dir` | `<data dir>/backups/` (`~/.lynox/backups/` by default) | Where to store backup files |
 | `backup_gdrive` | `false` | Upload backups to Google Drive — see below |

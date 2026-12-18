@@ -714,8 +714,14 @@ export class DataStore {
 
     // Check limits
     this._checkDbSize();
-    const existing = this.db.prepare('SELECT COUNT(*) as cnt FROM ds_collections').get() as { cnt: number };
-    if (existing.cnt >= MAX_COLLECTIONS) {
+    // A writer without a chat counts only the tables it can list: counting the stamped ones it is
+    // answered about as if they were not there would tell it they exist. Stamped tables count for
+    // everyone else, so all tables together stay below twice the limit.
+    const counted = writer.kind === 'headless'
+      ? (this.db.prepare('SELECT name FROM ds_collections').all() as Array<{ name: string }>)
+        .filter((r) => !this._hiddenFrom(r.name, writer)).length
+      : (this.db.prepare('SELECT COUNT(*) as cnt FROM ds_collections').get() as { cnt: number }).cnt;
+    if (counted >= MAX_COLLECTIONS) {
       throw new Error(`Maximum of ${MAX_COLLECTIONS} tables reached. Delete unused tables first.`);
     }
 
