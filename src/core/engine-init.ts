@@ -173,10 +173,27 @@ export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCap
   };
 }
 
-// Env vars override config (managed hosting sets tier-specific limits via env)
+/** The unreadable ceilings already named in the server log, by variable and value. */
+const unreadableCeilingsLogged = new Set<string>();
+
+/**
+ * A spending ceiling as the environment sets it (managed hosting sets one per plan). Unset or
+ * empty: no ceiling, as before. An amount above 0: that ceiling. Anything else that is set (0, a
+ * negative amount, text, a number with trailing text, Infinity) cannot be read as a ceiling, and it
+ * holds as $0 rather than as no ceiling: a value the environment meant to limit spend must not
+ * lift the limit. The server log names the variable once per value.
+ */
 function envFloat(key: string): number | undefined {
-  const v = parseFloat(process.env[key] ?? '');
-  return Number.isFinite(v) && v > 0 ? v : undefined;
+  const raw = (process.env[key] ?? '').trim();
+  if (raw === '') return undefined;
+  const v = Number(raw);
+  if (Number.isFinite(v) && v > 0) return v;
+  const seen = `${key}=${raw}`;
+  if (!unreadableCeilingsLogged.has(seen)) {
+    unreadableCeilingsLogged.add(seen);
+    process.stderr.write(`[lynox] ${key} is set to ${JSON.stringify(raw.slice(0, 40))}, which is not an amount above 0: this spending ceiling holds at $0, so every run that would spend is refused until it is set to an amount or removed.\n`);
+  }
+  return 0;
 }
 
 function envInt(key: string): number | undefined {
