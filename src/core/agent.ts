@@ -6446,8 +6446,8 @@ export class Agent implements IAgent {
       mask: (text: string) => this._maskCallText(text),
       // Asked after each answer to a question the handler raises (`heldIfContainedSince`), and
       // by a handler right before it sends. A containment the call caused itself (its own store
-      // request) does not hold it.
-      containedBeyondOwn: () => chatContainedBeyond(this, callSlot.ownContainment ?? []),
+      // request) does not hold it, nor one on a connection the handler names as its own too.
+      containedBeyondOwn: (alsoOwn = []) => chatContainedBeyond(this, [...(callSlot.ownContainment ?? []), ...alsoOwn]),
       containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
@@ -6518,10 +6518,11 @@ export class Agent implements IAgent {
       // The chat became contained while the handler waited for an answer, and the answer was
       // turned into a no (`heldIfContainedSince`), or the handler refused for it itself: the call
       // is answered with the refusal and its reason, so the user sees why nothing was done and
-      // not what the handler made of the no.
+      // not what the handler made of the no. A handler that asked nothing gets the refusal alone,
+      // as the dispatch gives it.
       const held = callSlot.heldByContainment;
       if (held !== undefined) {
-        result = annotateNonRetryable(`${CONTAINED_AFTER_ANSWER} ${held.text}`);
+        result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
         softFailureReason = held.text;
         thrownSoftFailure = true;
       }
