@@ -5169,8 +5169,12 @@ export class WorkerLoop {
     if (typeof kind === 'object') {
       const name = kind.ownSentence;
       if (name !== '' && msg.taskId !== undefined && this.#nameWithheld(msg.taskId)) {
+        // The title names the plan once, where the notice put it; a body names it only quoted (the
+        // consent reminder), and the neutral name is not a title, so it stands without the quotes
+        // (U-771). lynox's fixed sentences around it stay whole whatever the title is.
         const neutral = this.#notices().planNameWithheld;
-        out = { ...msg, title: msg.title.split(name).join(neutral), body: msg.body.split(name).join(neutral) };
+        const body = [`\u201c${name}\u201d`, `\u201e${name}\u201c`].reduce((t, quoted) => t.split(quoted).join(neutral), msg.body);
+        out = { ...msg, title: msg.title.replace(name, () => neutral), body };
       }
     } else if (kind !== NOT_RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) {
       return Promise.resolve([]);

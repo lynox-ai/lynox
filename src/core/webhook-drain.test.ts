@@ -365,7 +365,7 @@ describe('the webhook drain', () => {
     const bodies = notify.mock.calls.map((c) => (c[0] as { body: string }).body).sort();
     expect(bodies).toEqual([
       '2 Ereignisse wurden nicht ausgeführt: Sein Auslöser nimmt keine Ereignisse an, darum laufen sie nicht. Sieh dir den Auslöser unter Automation → Trigger an.',
-      'Ein Ereignis wurde nicht ausgeführt: Der Grund steht beim Ereignis, nicht in dieser Meldung.',
+      'Ein Ereignis wurde nicht ausgeführt: Diese Meldung zeigt den Grund nicht.',
       'Ein Ereignis wurde nicht ausgeführt: kein Grund festgehalten',
     ]);
     // What is stored stays as it was.
@@ -562,6 +562,27 @@ describe('the webhook drain', () => {
       await loop.tick();
       expect(pushed().filter((m) => m.body.includes(EVENT_SHOP_MOVED))).toHaveLength(1);
       expect(namedShop()).toBe(0);
+    });
+
+    it('reminds the owner of a plan waiting for confirmation under the neutral name, without quotes around it', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-unconfirmed', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      const reminded = pushed().filter((m) => m.body.includes(NEUTRAL));
+      expect(reminded).toHaveLength(1);
+      expect(reminded[0]!.body).not.toContain(`\u201c${NEUTRAL}\u201d`);
+      expect(namedShop()).toBe(0);
+    });
+
+    it('keeps lynox\'s own sentence whole when the plan\'s title is a word of it', async () => {
+      erasing();
+      const t = tm.createWebhookTrigger({ title: 'shop', pipelineId: 'wf-orders', verifier: 'shared-token', confirmedAt: '2026-10-01T00:00:00.000Z' }).trigger.id;
+      ledger.record({ triggerId: t, dedupKey: 'moved-2', headers: {}, state: 'dropped', reason: EVENT_SHOP_MOVED });
+      await loop.tick();
+      expect(pushed()).toEqual([expect.objectContaining({ title: `\u26a0 ${NEUTRAL}`, body: `An event was not run: ${EVENT_SHOP_MOVED}` })]);
     });
 
     it('tells an event a lost process left running, under a neutral name', async () => {
@@ -969,7 +990,7 @@ describe('the webhook drain', () => {
     expect(notify).toHaveBeenCalledTimes(3);
     expect(pushes(`5 events were not run: ${SHOP_MISMATCH_REASON}`)).toBe(1);
     expect(pushes(`An event was not run: ${QUEUE_FULL_REASON}`)).toBe(1);
-    expect(pushes('An event was not run: its reason is kept with the event, not in this message.')).toBe(1);
+    expect(pushes('An event was not run: this message does not show the reason.')).toBe(1);
     expect(pushes(SHOP)).toBe(0);
   });
 
@@ -1182,7 +1203,7 @@ describe('the webhook drain', () => {
     await loop.tick();
     await loop.tick();
     expect(runner.run).not.toHaveBeenCalled();
-    expect(notify.mock.calls.filter((c) => String((c[0] as { body: string }).body).includes('its reason is kept with the event'))).toHaveLength(1);
+    expect(notify.mock.calls.filter((c) => String((c[0] as { body: string }).body).includes('this message does not show the reason'))).toHaveLength(1);
   });
 
   it('reports an event a lost process left running once, as of unknown outcome, and does not run it again', async () => {

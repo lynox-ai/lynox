@@ -440,7 +440,7 @@ export interface WorkerNotices {
   notRunTitle(title: string): string;
   /** The name a notice of lynox's own gives a plan while a store erasure may still find the shop in its title. */
   readonly planNameWithheld: string;
-  /** A dropped event's reason that is not one of lynox's own sentences, said in its place; the reason stays on the event. */
+  /** A dropped event's reason that is not one of lynox's own sentences, said in its place (U-771); the reason stays on the event, which no view shows. */
   readonly eventReasonWithheld: string;
   /** The budget reached, its amount and the spend against it. */
   capReached(cap: 'daily' | 'monthly', limit: string, spent: string): string;
@@ -717,8 +717,8 @@ const EN: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonEn(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} did not run`,
-  planNameWithheld: 'A plan',
-  eventReasonWithheld: 'its reason is kept with the event, not in this message.',
+  planNameWithheld: 'A plan (name hidden for now)',
+  eventReasonWithheld: 'this message does not show the reason.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
     : `The monthly budget of ${limit} is reached (this month ${spent}).`,
@@ -936,8 +936,8 @@ const DE: WorkerNotices = Object.freeze({
   watchFetchReason: (cause: WatchFetchCause) => watchFetchReasonDe(cause),
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
-  planNameWithheld: 'Ein Plan',
-  eventReasonWithheld: 'Der Grund steht beim Ereignis, nicht in dieser Meldung.',
+  planNameWithheld: 'Ein Plan (Name vorerst verborgen)',
+  eventReasonWithheld: 'Diese Meldung zeigt den Grund nicht.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`
     : `Das Monatsbudget von ${limit} ist erreicht (diesen Monat ${spent}).`,
