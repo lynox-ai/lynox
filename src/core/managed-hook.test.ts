@@ -1678,6 +1678,9 @@ describe('managed-hook setup pot', () => {
   let statusBody: Record<string, unknown>;
   let potAnswer: { status: number; body: Record<string, unknown> };
   let sent: Array<{ url: string; runs: Array<Record<string, unknown>> }>;
+  // /status reads too: a forced resync re-anchors the mirror, so a test that decides on the
+  // mirror must see that none happened (`sent` holds only the posted batches).
+  let statusReads: number;
   // When set, a pot request waits for this before it is answered (a batch in flight).
   let potGate: Promise<void> | null;
 
@@ -1689,9 +1692,11 @@ describe('managed-hook setup pot', () => {
     statusBody = { allowed: true, balance_cents: 500, spend_gate: 'balance', setup_pot_remaining_cents: 100 };
     potAnswer = { status: 200, body: { accepted: 1, setup_pot_remaining_cents: 100 } };
     sent = [];
+    statusReads = 0;
     potGate = null;
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: { body?: string }) => {
       const u = String(url);
+      if (u.endsWith('/status')) statusReads += 1;
       if (u.endsWith('/status')) return { ok: true, status: 200, json: async () => ({ ...statusBody }) };
       sent.push({ url: u, runs: (JSON.parse(String(init?.body)) as { runs: Array<Record<string, unknown>> }).runs });
       if (u === POT) {
@@ -1816,9 +1821,11 @@ describe('managed-hook setup pot', () => {
     // Kills: decrementing the balance mirror for a pot report, and not decrementing the pot.
     statusBody = { allowed: true, balance_cents: 50, spend_gate: 'balance', setup_pot_remaining_cents: 100 };
     const hook = await ready();
+    const readsBefore = statusReads;
     await potCall(hook, 'p1', 0.6); // 60c on the pot: more than the whole balance
     await expect(hook.onBeforeRun!('r1', CTX), 'the balance still has its 50c').resolves.toBeUndefined();
     expect(sent, 'decided on the mirror, not on a forced resync').toEqual([]);
+    expect(statusReads, 'no /status read re-anchored the balance in between').toBe(readsBefore);
     await expect(hook.onBeforeRun!('r2', potCtx(41)), '40c left of the pot').rejects.toThrow(SETUP_POT_REFUSED);
     hook.onAfterRun?.('b1', 0.3, CTX); // the balance side does not touch the pot either
     await expect(hook.onBeforeRun!('r3', potCtx(40))).resolves.toBeDefined();
