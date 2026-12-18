@@ -49,8 +49,8 @@ export interface DataForSeoEndpoint {
   readonly path: string;
   readonly doc: string;
   readonly seed: SeedShape;
-  /** Fixed numeric settings the engine sends; never taken from a caller. */
-  readonly fixed: Readonly<Record<string, number>>;
+  /** Fixed settings the engine sends (numbers and switches); never taken from a caller. */
+  readonly fixed: Readonly<Record<string, number | boolean>>;
   /** The item fields read from a response. Anything else in an item is dropped. */
   readonly itemFields: readonly string[];
   readonly price: DataForSeoPrice;
@@ -104,7 +104,10 @@ export const DATAFORSEO_ENDPOINTS: Readonly<Record<DataForSeoEndpointId, DataFor
     path: '/v3/dataforseo_labs/google/keyword_suggestions/live',
     doc: 'https://docs.dataforseo.com/v3/dataforseo_labs/google/keyword_suggestions/live/',
     seed: { kind: 'single', field: 'keyword', maxChars: 700 },
-    fixed: { limit: LABS_LIMIT },
+    // The seed's own data comes back only with `include_seed_keyword`; without it the term the
+    // owner chose has no numbers here. Whether the seed is billed as an item is not documented, so
+    // the cost bound counts it as one (`maxDataForSeoTaskUsd`).
+    fixed: { limit: LABS_LIMIT, include_seed_keyword: true },
     itemFields: [...LABS_ITEM_FIELDS],
     price: { perTaskUsd: 0.012, perItemUsd: 0.00012, source: LABS_PRICE_SOURCE, inferred: true },
   },
@@ -248,7 +251,10 @@ export function buildDataForSeoTask(id: string, input: DataForSeoTaskInput): Dat
 export function maxDataForSeoTaskUsd(id: string, terms: readonly string[]): number {
   if (!isDataForSeoEndpointId(id)) return Number.POSITIVE_INFINITY;
   const { price, fixed } = DATAFORSEO_ENDPOINTS[id];
-  const items = price.perItemUsd > 0 ? (fixed['limit'] ?? 0) * price.perItemUsd : 0;
+  // A requested seed is counted as one more item: the price page does not say it is free.
+  const limit = typeof fixed['limit'] === 'number' ? fixed['limit'] : 0;
+  const seed = fixed['include_seed_keyword'] === true ? 1 : 0;
+  const items = price.perItemUsd > 0 ? (limit + seed) * price.perItemUsd : 0;
   const operator = id === 'serp_organic' && terms.some((t) => normalizedTerm(t).includes(':'));
   return price.perTaskUsd * (operator ? SERP_OPERATOR_FACTOR : 1) + items;
 }

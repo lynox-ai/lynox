@@ -331,8 +331,11 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
   if (shopify && list.state === 'pending') return await readShopifyList(list);
   // Each target is read by the document of the run's form, never by the type its GID names.
   const translation = shopifyForm === 'shopify_product_translation';
+  // A metafield run reads its products' texts only for a judge: a run with fixed values reads the
+  // metafields and the title and handle that name the product.
+  const metafieldTexts = metafieldFields !== null && ledger.isJudgedRun(runId);
   const shopifyRead: ShopifyReadPhase | null = metafieldFields !== null
-    ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields }
+    ? { phase: 'metafields', targets: ledger.externalTargetKeys(runId), fields: metafieldFields, texts: metafieldTexts }
     : translation ? { phase: 'translations', targets: ledger.externalTargetKeys(runId) }
     : shopifyForm === 'shopify_product' || shopifyForm === 'shopify_media_alt'
       ? { phase: 'read', form: shopifyForm, targets: ledger.externalTargetKeys(runId) }
@@ -419,7 +422,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       }
       const got = endpoint !== null
         ? await targetClient.graphqlRead(endpoint, metafieldFields !== null
-          ? { form: 'shopify_metafield_read', gid: target.key, fields: metafieldFields }
+          ? { form: metafieldTexts ? 'shopify_metafield_read' : 'shopify_metafield_value_read', gid: target.key, fields: metafieldFields }
           : translated !== null ? { form: 'shopify_translation_read', gid: translated.gid, locale: translated.locale }
           : shopifyForm === 'shopify_media_alt'
             ? { form: 'shopify_media_read', gid: target.key }

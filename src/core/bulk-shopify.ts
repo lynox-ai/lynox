@@ -470,6 +470,18 @@ export interface ShopifyMetafieldIo extends TargetIo {
   foundRemoved(key: string): boolean;
 }
 
+/** Whether a write's answer is about the target it was sent for alone: the store refused or failed
+ *  that request (a 403 included: the caller has an accepted set of this pass, so the access may
+ *  write). Every other answer is about the run (a credential, the connection, the document) and
+ *  halts it, so it is never folded into one target's failure. */
+function aboutTarget(got: ExternalRead): boolean {
+  switch (got.kind) {
+    case 'failed': case 'graphql_error': case 'stale': case 'refused': case 'not_found': case 'not_json': case 'too_large': return true;
+    case 'unauthorized': return got.status === 403;
+    default: return false;
+  }
+}
+
 /**
  * How an approved metafield run reaches a product, through its store's GraphQL endpoint:
  * - Before the first target of a pass, the definition of every field is read again and must
@@ -477,11 +489,14 @@ export interface ShopifyMetafieldIo extends TargetIo {
  *   good (`metafieldDefinitionRefused`), before anything is read or sent.
  * - A read answers the run's fields, and keeps the digest each answered.
  * - A write sends exactly the writes the run's grant holds for the target (`writes`, from
- *   `shopifyApplyOf`), and only for the very value the loop passes: a removal first — only while
- *   the read just before still found the run's own write in each field (`metafieldsDelete` takes
- *   no digest), a field already gone counted apart — then the set, guarded by its digests.
- *   A set the store refuses after a removal went through leaves the target half written: no
- *   conflict, a failure whose send stays open, so the owner checks it by hand.
+ *   `shopifyApplyOf`), and only for the very value the loop passes:
+ *   the set first, guarded by its digests, then a removal — only while the read just before
+ *   still found the run's own write in each field (`metafieldsDelete` takes no digest; checked
+ *   before the set is sent, and again on a fresh read after a rate limit), a field already gone
+ *   counted apart. A refused set leaves every field as it was, and its answer (a 403 too) goes
+ *   to the caller as any write's. A removal that cannot follow a set that went through leaves
+ *   the target half written, nothing removed: a failure whose send stays open, so the owner
+ *   checks it by hand.
  */
 export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: string, apply: {
   readonly writes: readonly ShopifyWrite[];
@@ -494,7 +509,9 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   const digests = new Map<string, Readonly<Record<string, string | null>>>();
   const removedAlready = new Set<string>();
   const removedBy = new Set<string>();
-  // Targets whose removal a rate limit held back: the retry reads them fresh before it compares.
+  const setBy = new Set<string>();
+  // Targets whose set or removal a rate limit held back while a removal is still to come: the
+  // retry reads them fresh before it compares.
   const reread = new Set<string>();
   const byKey = new Map<string, { set?: ShopifyWrite; removal?: Extract<ShopifyWrite, { op: 'delete' }> }>();
   for (const w of apply.writes) {
@@ -533,7 +550,7 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   const read = async (key: string): Promise<ExternalRead> => {
     const unanswered = await definitionsHold();
     if (unanswered !== null) return unanswered;
-    const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_read', gid: key, fields: apply.fields });
+    const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_value_read', gid: key, fields: apply.fields });
     if (got.kind !== 'ok') return got;
     const image = shopifyMetafieldBeforeImage(got.value, key, apply.fields);
     if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };
@@ -553,41 +570,61 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       // Every other field must be one the grant holds, with the very value it holds.
       const sent = Object.keys(value).filter((f) => !(value[f] === null && !Object.hasOwn(planned, f)));
       if (sent.length !== Object.keys(planned).length || sent.some((f) => !Object.hasOwn(planned, f) || planned[f] !== value[f])) return { kind: 'not_granted' };
-      // A retry of this write (after a 429) does not send a removal that went through again.
-      if (at.removal !== undefined && !removedBy.has(key)) {
-        if (reread.has(key)) {
-          // Only a fresh read vouches for the field. An answer that is not ok goes to the caller,
-          // which halts on it or fails the target (one limited again too: the caller waits only
-          // once). One that finds no image leaves no digest: a conflict. Nothing is removed in
-          // either case; a resume (where the pass halts) or a new undo reads it fresh.
-          reread.delete(key);
-          digests.delete(key);
-          const fresh = await read(key);
-          // A refusal halts as on any read (a 403 as a refused read): the caller would take a 403
-          // here as the write's own, about this target only.
-          if (fresh.kind === 'unauthorized') throw new BulkWriterHalt(fresh.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized);
-          if (fresh.kind !== 'ok') return fresh;
-        }
+      // The set goes first, so a refused set leaves every field as it was: nothing is removed
+      // before the set went through. A retry of this write (after a 429) sends neither a set nor
+      // a removal that went through again.
+      const removalPending = at.removal !== undefined && !removedBy.has(key);
+      // Whether the set went through: from here a removal that cannot follow leaves the target
+      // half written, the set fields new and the removed ones as they were — a failure whose send
+      // stays open, so the owner checks it by hand; never a conflict, which reads as nothing written.
+      const half = (): boolean => at.set !== undefined && setBy.has(key);
+      const removalHolds = (): boolean => {
         const now = digests.get(key);
-        const own = at.removal.digests;
-        if (now === undefined || Object.keys(at.removal.after).some((f) => now[f] !== own[f])) return { kind: 'stale' };
-        const got = await client.graphqlWrite(endpoint, at.removal, undefined, onSend, onRefused);
+        const own = at.removal!.digests;
+        return now !== undefined && !Object.keys(at.removal!.after).some((f) => now[f] !== own[f]);
+      };
+      if (removalPending && reread.has(key)) {
+        // After a wait (a rate limit on the set or on the removal) only a fresh read vouches for the
+        // field. An answer that is not ok goes to the caller, which halts on it or fails the target
+        // (one limited again too: the caller waits only once). One that finds no image leaves no
+        // digest: a conflict, or a failure once the set went through. Nothing is removed in either
+        // case; a resume (where the pass halts) or a new undo reads it fresh.
+        reread.delete(key);
+        digests.delete(key);
+        const fresh = await read(key);
+        // A refusal halts as on any read (a 403 as a refused read): the caller would take a 403
+        // here as the write's own, about this target only.
+        if (fresh.kind === 'unauthorized') throw new BulkWriterHalt(fresh.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized);
+        if (fresh.kind !== 'ok') return fresh;
+      }
+      // The removal's guard is checked before the set is sent: a field someone changed since is a
+      // conflict while nothing of the target is written yet.
+      if (removalPending && !removalHolds()) return half() ? { kind: 'failed' } : { kind: 'stale' };
+      if (at.set !== undefined && !setBy.has(key)) {
+        const got = await client.graphqlWrite(endpoint, at.set, undefined, onSend, onRefused);
+        // A set held back by a rate limit is sent again after the wait, and the removal's field
+        // read afresh before it: the digests read before the wait no longer vouch for it.
+        if ((got.kind === 'retry_after' || got.kind === 'rate_limited') && removalPending) reread.add(key);
+        if (got.kind !== 'ok') return got;
+        setBy.add(key);
+      }
+      if (removalPending) {
+        const got = await client.graphqlWrite(endpoint, at.removal!, undefined, onSend, onRefused);
         // A removal held back by a rate limit is waited out like any request, and sent again only
         // against a fresh read: the digests read before the wait no longer vouch for the field.
         if (got.kind === 'retry_after' || got.kind === 'rate_limited') reread.add(key);
-        if (got.kind !== 'ok') return got;
+        // Once the set went through, an answer about this target fails it, never a conflict. Any
+        // other answer (a refused credential, a lost connection, a document refused for every
+        // target) goes to the caller as it came, which halts the run on it.
+        if (got.kind !== 'ok') return half() && aboutTarget(got) ? { kind: 'failed' } : got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
         // One entry per removed field, in the order sent: that field, or null where it was already gone.
-        const keys = Object.keys(at.removal.after).map((f) => shopifyMetafieldKeyOf(f)).sort();
+        const keys = Object.keys(at.removal!.after).map((f) => shopifyMetafieldKeyOf(f)).sort();
         if (!Array.isArray(deleted) || deleted.length !== keys.length || deleted.some((d, i) => d !== null && !(isPlainObject(d) && d['ownerId'] === key && d['namespace'] === 'custom' && d['key'] === keys[i]))) return { kind: 'graphql_error' };
-        if (deleted.every((d) => d === null) && at.set === undefined) removedAlready.add(key);
+        if (deleted.every((d) => d === null) && !half()) removedAlready.add(key);
       }
-      if (at.set === undefined) return { kind: 'ok', value: null };
-      const got = await client.graphqlWrite(endpoint, at.set, undefined, onSend, onRefused);
-      // Half written: the removal went through, the set did not.
-      if (at.removal !== undefined && got.kind !== 'ok' && got.kind !== 'retry_after' && got.kind !== 'rate_limited') return { kind: 'failed' };
-      return got;
+      return { kind: 'ok', value: null };
     },
     digestsOf: (key) => digests.get(key),
     foundRemoved: (key) => removedAlready.has(key),

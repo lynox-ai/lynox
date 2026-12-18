@@ -363,6 +363,10 @@ export function currentCallHeldByContainment(): boolean {
   return slotStorage.getStore()?.heldByContainment !== undefined;
 }
 
+/** How long the agent waits for one tool call before it gives the call up (`Agent.TOOL_TIMEOUT_MS`).
+ *  A tool that sends in a loop stops well before it, so what it got back still reaches the model. */
+export const TOOL_CALL_TIMEOUT_MS = 900_000;
+
 /** Whether the current call's chat is contained by something other than the call itself;
  *  undefined outside a call the agent dispatched. */
 export function currentCallContainedBeyondOwn(): boolean | undefined {

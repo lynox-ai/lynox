@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  SHOPIFY_METAFIELD_DELETE_DOCUMENTS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_METAFIELD_READ_DOCUMENTS,
+  SHOPIFY_METAFIELD_DELETE_DOCUMENTS, SHOPIFY_METAFIELD_PAIRS_MAX, SHOPIFY_METAFIELD_READ_DOCUMENTS, SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS,
   SHOPIFY_METAFIELD_SET_DOCUMENTS, SHOPIFY_METAFIELD_TYPES, SHOPIFY_READ_DOCUMENTS,
   shopifyMetafieldDefinitionReadBody, shopifyMetafieldDeleteBody, shopifyMetafieldField, shopifyMetafieldKeyOf,
   shopifyMetafieldReadBody, shopifyMetafieldSetBody, shopifyWriteRequest,
@@ -29,14 +29,14 @@ describe('the metafield field', () => {
 
 describe('the metafield documents', () => {
   it('hold one for each number of fields up to the cap', () => {
-    for (const docs of [SHOPIFY_METAFIELD_READ_DOCUMENTS, SHOPIFY_METAFIELD_SET_DOCUMENTS, SHOPIFY_METAFIELD_DELETE_DOCUMENTS]) {
+    for (const docs of [SHOPIFY_METAFIELD_READ_DOCUMENTS, SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS, SHOPIFY_METAFIELD_SET_DOCUMENTS, SHOPIFY_METAFIELD_DELETE_DOCUMENTS]) {
       expect(docs).toHaveLength(SHOPIFY_METAFIELD_PAIRS_MAX);
       expect(Object.isFrozen(docs)).toBe(true);
     }
   });
 
   it('each holds one operation, no fragment, only scalar variables, and the namespace as a literal', () => {
-    const all = [SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, ...SHOPIFY_METAFIELD_READ_DOCUMENTS, ...SHOPIFY_METAFIELD_SET_DOCUMENTS, ...SHOPIFY_METAFIELD_DELETE_DOCUMENTS];
+    const all = [SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, ...SHOPIFY_METAFIELD_READ_DOCUMENTS, ...SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS, ...SHOPIFY_METAFIELD_SET_DOCUMENTS, ...SHOPIFY_METAFIELD_DELETE_DOCUMENTS];
     for (const doc of all) {
       expect(doc.match(/\b(?:query|mutation|subscription)\s*\(/g), doc).toHaveLength(1);
       expect(doc).not.toMatch(/\bfragment\b/);
@@ -50,7 +50,7 @@ describe('the metafield documents', () => {
 
   it('reads definitions only of products, and no read writes', () => {
     expect(SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition).toContain('ownerType: PRODUCT');
-    for (const doc of [SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, ...SHOPIFY_METAFIELD_READ_DOCUMENTS]) {
+    for (const doc of [SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, ...SHOPIFY_METAFIELD_READ_DOCUMENTS, ...SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS]) {
       expect(doc.startsWith('query(')).toBe(true);
       expect(doc).not.toMatch(/\bmutation\b/);
     }
@@ -88,14 +88,27 @@ describe('the metafield read bodies', () => {
   });
 
   it('read a product\'s fields in sorted order, and nothing for another target or field', () => {
-    expect(body(shopifyMetafieldReadBody(P1, [f('weight_note'), f('material')]))).toEqual({
+    expect(body(shopifyMetafieldReadBody(P1, [f('weight_note'), f('material')], true))).toEqual({
       query: SHOPIFY_METAFIELD_READ_DOCUMENTS[1], variables: { id: P1, k0: 'material', k1: 'weight_note' },
     });
-    expect(shopifyMetafieldReadBody('gid://shopify/MediaImage/1', [f('material')])).toBeNull();
-    expect(shopifyMetafieldReadBody(P1, [])).toBeNull();
-    expect(shopifyMetafieldReadBody(P1, ['title'])).toBeNull();
-    expect(shopifyMetafieldReadBody(P1, [f('material'), f('material')])).toBeNull();
-    expect(shopifyMetafieldReadBody(P1, Array.from({ length: SHOPIFY_METAFIELD_PAIRS_MAX + 1 }, (_, i) => f(`key_${String(i)}`)))).toBeNull();
+    expect(body(shopifyMetafieldReadBody(P1, [f('weight_note'), f('material')], false))).toEqual({
+      query: SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS[1], variables: { id: P1, k0: 'material', k1: 'weight_note' },
+    });
+    for (const texts of [true, false]) {
+      expect(shopifyMetafieldReadBody('gid://shopify/MediaImage/1', [f('material')], texts)).toBeNull();
+      expect(shopifyMetafieldReadBody(P1, [], texts)).toBeNull();
+      expect(shopifyMetafieldReadBody(P1, ['title'], texts)).toBeNull();
+      expect(shopifyMetafieldReadBody(P1, [f('material'), f('material')], texts)).toBeNull();
+      expect(shopifyMetafieldReadBody(P1, Array.from({ length: SHOPIFY_METAFIELD_PAIRS_MAX + 1 }, (_, i) => f(`key_${String(i)}`)), texts)).toBeNull();
+    }
+  });
+
+  it('read without the texts only the id, title and handle beside the metafields', () => {
+    for (const [i, doc] of SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS.entries()) {
+      const product = /product\(id: \$id\) \{ (.*) \} \}$/.exec(doc)![1]!;
+      expect(product.replace(/m\d+: metafield\(namespace: "custom", key: \$k\d+\) \{ key value compareDigest \}/g, '').trim(), doc).toBe('id title handle');
+      expect(doc).toBe(SHOPIFY_METAFIELD_READ_DOCUMENTS[i]!.replace(' descriptionHtml productType vendor tags seo { title description }', ''));
+    }
   });
 });
 

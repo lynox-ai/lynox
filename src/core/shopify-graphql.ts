@@ -543,12 +543,19 @@ function metafieldDocuments(build: (n: number) => string): readonly string[] {
 /**
  * The reads of a product's metafields, one aliased field per key, the namespace a literal. A
  * metafield the product does not have answers `null`. With them the product's own texts, type,
- * vendor and tags, as `shopify_product_read` reads them: the context a judged run may read
- * (`shopifyContextOf`), never part of the before-image, so never compared or written. A run with
- * fixed values reads them too and drops them: one document for every metafield read.
+ * vendor and tags, as `shopify_product_read` reads them: the context a judged run's preview reads
+ * (`shopifyContextOf`), never part of the before-image, so never compared or written.
  */
 export const SHOPIFY_METAFIELD_READ_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
   `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id title handle descriptionHtml productType vendor tags seo { title description } ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
+
+/**
+ * The same reads without the product's texts: only the title and handle that name the product,
+ * and the metafields. Every read that needs no context takes these — a run with fixed values,
+ * and every apply and undo, which compare and write only the metafields.
+ */
+export const SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS: readonly string[] = metafieldDocuments((n) =>
+  `query($id: ID!, ${range(n).map((i) => `$k${String(i)}: String!`).join(', ')}) { product(id: $id) { id title handle ${range(n).map((i) => `m${String(i)}: metafield(namespace: "custom", key: $k${String(i)}) { key value compareDigest }`).join(' ')} } }`);
 
 /**
  * The writes of a product's metafields: one `metafieldsSet` with every field, the namespace a
@@ -588,14 +595,16 @@ export function shopifyMetafieldDefinitionReadBody(key: string): string | null {
   return JSON.stringify({ query: SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, variables: { k: key } });
 }
 
-/** The body that reads the metafields `fields` of the product `gid`, keys in sorted order; null when they do not fit. */
-export function shopifyMetafieldReadBody(gid: string, fields: readonly string[]): string | null {
+/** The body that reads the metafields `fields` of the product `gid`, keys in sorted order, with the
+ *  product's texts only when `texts` (a judged run's preview); null when they do not fit. */
+export function shopifyMetafieldReadBody(gid: string, fields: readonly string[], texts: boolean): string | null {
   if (productGidNumber(gid) === null) return null;
   const keys = metafieldKeysOf(fields);
   if (keys === null) return null;
   const variables: Record<string, string> = { id: gid };
   keys.forEach((k, i) => { variables[`k${String(i)}`] = k; });
-  return JSON.stringify({ query: SHOPIFY_METAFIELD_READ_DOCUMENTS[keys.length - 1], variables });
+  const documents = texts ? SHOPIFY_METAFIELD_READ_DOCUMENTS : SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS;
+  return JSON.stringify({ query: documents[keys.length - 1], variables });
 }
 
 /**
@@ -745,6 +754,7 @@ export type ShopifyRead =
   | { readonly form: 'shopify_media_list'; readonly afterId: number }
   | { readonly form: 'shopify_media_read'; readonly gid: string }
   | { readonly form: 'shopify_metafield_read'; readonly gid: string; readonly fields: readonly string[] }
+  | { readonly form: 'shopify_metafield_value_read'; readonly gid: string; readonly fields: readonly string[] }
   | { readonly form: 'shopify_metafield_definition'; readonly key: string }
   | { readonly form: 'shopify_catalog_list'; readonly afterId: number }
   | { readonly form: 'shopify_translation_read'; readonly gid: string; readonly locale: string }
@@ -801,7 +811,8 @@ export function shopifyReadRequest(read: ShopifyRead, room = SHOPIFY_READ_DETAIL
   switch (read.form) {
     case 'shopify_products_list': return sent(shopifyListBody(read.afterId, read.filters), shopifyListDetail(read.afterId, read.filters, room));
     case 'shopify_media_list': return sent(shopifyMediaListBody(read.afterId), `id:>${String(read.afterId)}`);
-    case 'shopify_metafield_read': return sent(shopifyMetafieldReadBody(read.gid, read.fields), read.gid);
+    case 'shopify_metafield_read': return sent(shopifyMetafieldReadBody(read.gid, read.fields, true), read.gid);
+    case 'shopify_metafield_value_read': return sent(shopifyMetafieldReadBody(read.gid, read.fields, false), read.gid);
     case 'shopify_metafield_definition': return sent(shopifyMetafieldDefinitionReadBody(read.key), `custom.${read.key}`);
     case 'shopify_product_read': return sent(shopifyProductReadBody(read.gid), read.gid);
     case 'shopify_media_read': return sent(shopifyMediaReadBody(read.gid), read.gid);
