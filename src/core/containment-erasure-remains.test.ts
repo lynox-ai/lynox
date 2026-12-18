@@ -178,10 +178,14 @@ function decide(id: string): GrantDecision {
 const contractOf = (id: string): CapabilityContract =>
   (JSON.parse((db().prepare('SELECT definition_json FROM workflows WHERE id = ?').get(id) as { definition_json: string }).definition_json) as PlannedPipeline).capabilityContract!;
 
-/** Whether `text` names `host` as a whole host: not `x<host>`, `sub.<host>` or `<host>.elsewhere`. */
+/**
+ * Whether `text` names `host` as a whole host: not `x<host>`, `sub.<host>` or `<host>.elsewhere`.
+ * Not before a `%` either (`<host>%2Eelsewhere` is another host); an encoded mention is read by
+ * the callers that decode first.
+ */
 function namesWholeHost(text: string, host: string): boolean {
   const h = host.replace(/\./g, '\\.');
-  return new RegExp(`(?<![a-z0-9.-])${h}(?!\\.?[a-z0-9-])`, 'i').test(text);
+  return new RegExp(`(?<![a-z0-9.-])${h}(?!\\.?[a-z0-9-]|%)`, 'i').test(text);
 }
 
 /** How many rows each swept column group holds that name `host` as a whole host. */
@@ -237,7 +241,18 @@ function seedPlaces(): void {
   plan.run('plan-watch-encoded', 'Watch a page', '', 'watch',
     watch({ url: 'https://example.org/r', interval_minutes: 60, selector: `a[href="https%3A%2F%2F${X_HOST}%2Fcart"]` }), null, null);
   plan.run('plan-hook-x', 'New orders', '', 'webhook',
-    JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { shop: `${X_HOST}`, order: '$.id' } } }), X, null);
+    JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { [X_HOST]: '$.a', shop: `${X_HOST}`, order: '$.id' } } }), X, null);
+  // A Shopify webhook trigger of X whose own settings do not name the shop.
+  plan.run('plan-hook-x-plain', 'Paid orders', '', 'webhook',
+    JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { order: '$.id' } } }), X, null);
+  // A watch on another page whose baseline names the shop after a line break, and a watch on the
+  // shop in fullwidth letters.
+  plan.run('plan-watch-summary', 'Watch a list', '', 'watch',
+    watch({ url: 'https://example.org/list', interval_minutes: 60, selector: null, last_hash: 'h3', last_summary: `Changes:\n${X_HOST} now lists 3 sofas` }), null, null);
+  plan.run('plan-watch-wide', 'Watch a wide page', '', 'watch',
+    watch({ url: 'https://\uff41\uff43\uff4d\uff45.myshopify.com/p', interval_minutes: 60, selector: null, last_hash: 'h4', last_summary: 'x' }), null, null);
+  // The owner's stamp on the plan that names the shop.
+  d.prepare("UPDATE triggers SET confirmed_at = '2026-12-01T00:00:00.000Z', confirmed_by = 'owner', stamp_connections = '{}', text_by = 'owner' WHERE id = 'plan-text-x'").run();
   plan.run('plan-text-y', `Prices on ${Y_HOST}`, `compare https://${Y_HOST}/admin and acme2.myshopify.com`, 'cron',
     JSON.stringify({ schedule_cron: '0 2 * * *', watch_config: null }), null, JSON.stringify({ kind: 'http', url: `https://${Y_HOST}/x` }));
   plan.run('plan-watch-y', 'Watch the other page', '', 'watch',
@@ -255,6 +270,10 @@ function seedPlaces(): void {
   keptAudit.run(`owner via ${X_HOST}`, 'http:read', 'GET https://example.org/s', 'run-kept', null);
   keptAudit.run(null, 'http:read', `GET https://${Y_HOST}/admin`, 'run-kept-y', null);
   keptAudit.run(null, 'http:read', 'GET https://acme2.myshopify.com/admin and xacme.myshopify.com', 'run-kept-y', null);
+  keptAudit.run(null, 'http:read', `GET https://example.org/r?next=https%3A%2F%2F${X_HOST}%2Fcart&note=20%`, 'run-kept', null);
+  keptAudit.run(null, 'http:read', JSON.stringify({ note: `x\n${X_HOST}` }), 'run-kept', null);
+  keptAudit.run(null, 'http:read', 'GET https://\uff41\uff43\uff4d\uff45.myshopify.com/admin', 'run-kept', null);
+  keptAudit.run(null, 'http:read', 'GET https://acme.myshopify.com.evil.example/a and https://acme.myshopify.com%2Eevil.example/b', 'run-kept-y', null);
   keptAudit.run(null, 'http:read', 'GET https://example.org/t', 'run-kept', null);
 
   const grant = d.prepare("INSERT INTO workflow_grants (id, workflow_id, contract_json, accepted_by, name, accepted_at, checksum, binding, trigger_id, cron, bound_params_json, after_untrusted) VALUES (?, ?, ?, 'owner', NULL, '2026-12-01T00:00:00.000Z', ?, 'keyed', 't', '0 3 * * *', '{}', 0)");
@@ -489,8 +508,10 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('(h) a kept plan whose title, description and cause name the shop: the host is replaced in its text, its cause cleared, and it is switched off; the other shop\'s plans stay as they were', async () => {
+  it('(h) a kept plan whose title, description and cause name the shop: the host is replaced in its text, its cause cleared, its stamp taken off, and it is switched off; the other shop\'s plans stay as they were', async () => {
     await eraseX();
+    expect(db().prepare("SELECT confirmed_at, confirmed_by, confirmed_hosts, stamp_connections, text_by FROM triggers WHERE id = 'plan-text-x'").get())
+      .toEqual({ confirmed_at: null, confirmed_by: null, confirmed_hosts: null, stamp_connections: null, text_by: 'lynox' });
     const p = db().prepare("SELECT title, description, condition_json, last_run_cause, enabled FROM triggers WHERE id = 'plan-text-x'").get() as Record<string, unknown>;
     expect(p).toEqual({
       title: `Prices on ${ERASED_STORE_TEXT}`,
@@ -502,7 +523,17 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('(h) a watch on a page of the shop loses its address and baseline and stops: the next check reads nothing and fails, so it is not due again', async () => {
+  it('(h) switched on again by the owner, the rewritten plan does not run on the old stamp: it waits for the owner to confirm what it now says', async () => {
+    const t = new TriggerStore(engine);
+    db().prepare("UPDATE triggers SET next_run_at = '2026-12-01T00:00:00.000Z' WHERE id = 'plan-text-x'").run();
+    const later = new Date(Date.now() + 86_400_000).toISOString();
+    expect(t.getDue(later).map((r) => r.id)).toContain('plan-text-x');
+    await eraseX();
+    expect(t.setEnabled('plan-text-x', true)).toBe(true);
+    expect(t.getDue(later).map((r) => r.id)).not.toContain('plan-text-x');
+  });
+
+  it('(h) a watch on a page of the shop loses its address and baseline and is switched off, so it is not due again', async () => {
     await eraseX();
     const t = new TriggerStore(engine);
     const w = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string; enabled: number };
@@ -513,6 +544,23 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(JSON.parse(JSON.parse(e.condition_json).watch_config as string)).toEqual({ url: 'https://example.org/r', interval_minutes: 60, selector: ERASED_STORE_TEXT });
     expect(e.enabled).toBe(0);
     expect(t.getDue(new Date(Date.now() + 86_400_000).toISOString()).map((r) => r.id)).not.toContain('plan-watch-x');
+    // Fullwidth letters are the same host to a URL: that watch loses its address too.
+    const wide = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-watch-wide'").get() as { condition_json: string; enabled: number };
+    expect(JSON.parse(JSON.parse(wide.condition_json).watch_config as string)).toEqual({ interval_minutes: 60, selector: null });
+    expect(wide.enabled).toBe(0);
+    // A baseline that names the shop after a line break, on a watch of another page: the page stays, the host goes.
+    const sum = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-watch-summary'").get() as { condition_json: string; enabled: number };
+    expect(JSON.parse(JSON.parse(sum.condition_json).watch_config as string)).toEqual({ url: 'https://example.org/list', interval_minutes: 60, selector: null, last_hash: 'h3', last_summary: `Changes:\n${ERASED_STORE_TEXT} now lists 3 sofas` });
+    expect(sum.enabled).toBe(0);
+  });
+
+  it('(h) a watch run that read its settings before the step does not write the shop back once the step switched it off', async () => {
+    const t = new TriggerStore(engine);
+    const inFlight = JSON.parse(JSON.parse((db().prepare("SELECT condition_json FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string }).condition_json).watch_config as string) as Record<string, unknown>;
+    await eraseX();
+    const after = (db().prepare("SELECT condition_json FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string }).condition_json;
+    t.updateWatchConfig('plan-watch-x', JSON.stringify({ ...inFlight, last_hash: 'h9', last_summary: 'Sale: 30% off' }));
+    expect((db().prepare("SELECT condition_json FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string }).condition_json).toBe(after);
   });
 
   it('(h) a webhook trigger that served the erased connection is switched off and accepts no delivery; its mapping no longer names the shop', async () => {
@@ -524,15 +572,19 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     await eraseX();
     expect(t.findWebhookReceiver('rt-x')).toBeUndefined();
     const h = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-hook-x'").get() as { condition_json: string; enabled: number };
+    // The entry whose key named the shop goes whole; a value that named it is replaced.
     expect(JSON.parse(h.condition_json).webhook.mapping).toEqual({ shop: ERASED_STORE_TEXT, order: '$.id' });
     expect(h.enabled).toBe(0);
+    // One whose settings never named the shop: its connection is gone, and it is switched off too.
+    const plain = db().prepare("SELECT source_connection_id, condition_json, enabled FROM triggers WHERE id = 'plan-hook-x-plain'").get() as { source_connection_id: string | null; condition_json: string; enabled: number };
+    expect(plain).toEqual({ source_connection_id: null, condition_json: JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { order: '$.id' } } }), enabled: 0 });
     expect(t.findWebhookReceiver('rt-y')).toBeDefined();
     expect(db().prepare("SELECT * FROM triggers WHERE id = 'plan-hook-y'").get()).toEqual(before2);
   });
 
   it('(i) every audit row of a kept run that names the shop in any column, in any spelling, is deleted; the other shop\'s and the neighbours\' rows stay byte for byte', async () => {
     const kept = all<{ id: number }>("SELECT id FROM audit_log WHERE run_id = 'run-kept' ORDER BY id").map((r) => r.id);
-    expect(kept).toHaveLength(6);
+    expect(kept).toHaveLength(9);
     await eraseX();
     expect(all<{ target: string }>("SELECT target FROM audit_log WHERE run_id = 'run-kept' ORDER BY id").map((r) => r.target)).toEqual(['GET https://example.org/t']);
     const everything = all<Record<string, unknown>>('SELECT * FROM audit_log');
@@ -540,7 +592,7 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
       for (const v of Object.values(r)) {
         if (typeof v !== 'string') continue;
         expect(namesWholeHost(v, X_HOST), v).toBe(false);
-        expect(namesWholeHost(decodeURIComponent(v), X_HOST), v).toBe(false);
+        expect(namesWholeHost(v.replace(/%([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))).replace(/\\n/g, ' ').normalize('NFKC'), X_HOST), v).toBe(false);
       }
     }
     expect(othersSnapshot()).toEqual(before);

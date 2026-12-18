@@ -29,10 +29,11 @@
  *    reason that names the shop is cleared on any delivery, in any state.
  *  - kept plans' own text and settings: where a plan's title, description or condition (a watch's
  *    settings, a webhook's mapping) names the shop's host, the host is replaced by
- *    {@link ERASED_STORE_TEXT}. A watch on a page of the shop loses its address and its baseline,
- *    and a last run's cause that names the shop is cleared. Such a plan, and a webhook trigger that
- *    served the erased connection, is switched off: a plan left without its target stops, it never
- *    goes looking for another one. The owner may switch it on again after reading it.
+ *    {@link ERASED_STORE_TEXT}. A watch whose address is on the shop, or names it, loses its address
+ *    and its baseline, and a last run's cause that names the shop is cleared. Such a plan, and a
+ *    Shopify webhook trigger left without its connection, is switched off, and a changed plan loses
+ *    the owner's stamp: a plan left without its target stops, it never goes looking for another
+ *    one, and switched on again it waits for the owner to confirm what it now says.
  *  - `audit_log`: every row in which any column names the shop's host is deleted. A row is never
  *    changed (`audit_log_no_update` stays as it is); a row with any other host stays as it was.
  *
@@ -112,42 +113,60 @@ function namesHost(text: string, hosts: ReadonlySet<string>): boolean {
   return false;
 }
 
-/** `text` with its percent-escapes read, twice at most; `text` itself where one is malformed. */
-function decoded(text: string): string {
-  let out = text;
-  for (let i = 0; i < 2 && out.includes('%'); i++) {
-    try { out = decodeURIComponent(out); } catch { break; }
-  }
-  return out;
+/** A JSON escape: `\uXXXX` is read as its character, every other one as a space. */
+const JSON_ESCAPE = /\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])/g;
+/** One percent-escape, read on its own: a malformed one elsewhere does not stop the others. */
+const PERCENT_ESCAPE = /%([0-9a-fA-F]{2})/g;
+
+/**
+ * `text` as a reader of it would see the host in it: JSON escapes read (a host stored after `\n`
+ * in serialized JSON stands after a line break, not after an `n`), percent-escapes read one by one,
+ * twice at most, then folded (NFKC, so fullwidth letters are ASCII) and without format characters
+ * (a soft hyphen or a zero-width space inside a label).
+ */
+function readable(text: string): string {
+  let out = text.replace(JSON_ESCAPE, (_, e: string) => (e.length === 5 ? String.fromCharCode(parseInt(e.slice(1), 16)) : ' '));
+  for (let i = 0; i < 2 && /%[0-9a-fA-F]{2}/.test(out); i++) out = out.replace(PERCENT_ESCAPE, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+  return out.normalize('NFKC').replace(/\p{Cf}/gu, '');
 }
 
-/** Whether `text` names one of `hosts` as {@link namesHost} reads it, or once its percent-escapes are read. */
+/**
+ * Whether `text` names one of `hosts` as {@link namesHost} reads it, once made {@link readable}.
+ * Only that form counts: `<host>%2Eelsewhere` is the host `<host>.elsewhere`, another shop.
+ */
 export function mentionsHost(text: string, hosts: ReadonlySet<string>): boolean {
-  return namesHost(text, hosts) || (text.includes('%') && namesHost(decoded(text), hosts));
+  return namesHost(readable(text), hosts);
 }
 
 /** What stands in a kept plan's text where the erased shop's host stood. */
 export const ERASED_STORE_TEXT = '[removed store]';
 
 /**
- * `text` with every whole-host mention of `hosts` (as {@link namesHost} reads one) replaced by
- * {@link ERASED_STORE_TEXT}. A mention left only in an encoded form replaces the whole text.
+ * `text` with every whole-host mention of `hosts` replaced by {@link ERASED_STORE_TEXT}; `text`
+ * itself when it names none ({@link mentionsHost}). A mention the replacement cannot reach (an
+ * escaped or encoded form) replaces the whole text.
  */
 function withoutHosts(text: string, hosts: ReadonlySet<string>): string {
+  if (!mentionsHost(text, hosts)) return text;
   let out = text;
   for (const host of hosts) {
     const h = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(`(?<![a-z0-9.-])${h}(?!\\.?[a-z0-9-])`, 'gi'), ERASED_STORE_TEXT);
+    out = out.replace(new RegExp(`(?<![a-z0-9.-])${h}(?!\\.?[a-z0-9-]|%)`, 'gi'), ERASED_STORE_TEXT);
   }
   return mentionsHost(out, hosts) ? ERASED_STORE_TEXT : out;
 }
 
-/** `value` with {@link withoutHosts} applied to every string in it, keys included, at any depth. */
+/**
+ * `value` with {@link withoutHosts} applied to every string in it at any depth. An entry whose key
+ * names the shop is dropped whole: two keys rewritten to one would silently lose one of them.
+ */
 function scrubbed(value: unknown, hosts: ReadonlySet<string>): unknown {
   if (typeof value === 'string') return withoutHosts(value, hosts);
   if (Array.isArray(value)) return value.map((v) => scrubbed(v, hosts));
   if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [withoutHosts(k, hosts), scrubbed(v, hosts)]));
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+      .filter(([k]) => !mentionsHost(k, hosts))
+      .map(([k, v]) => [k, scrubbed(v, hosts)]));
   }
   return value;
 }
@@ -274,11 +293,11 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
         }
       }
     }
-    if (r.last_run_result !== null && namesHost(r.last_run_result, hosts)) {
+    if (r.last_run_result !== null && mentionsHost(r.last_run_result, hosts)) {
       db.prepare('UPDATE triggers SET last_run_result = NULL WHERE id = ?').run(r.id);
       changed = true;
     }
-    if (r.last_run_member_notes !== null && namesHost(r.last_run_member_notes, hosts)) {
+    if (r.last_run_member_notes !== null && mentionsHost(r.last_run_member_notes, hosts)) {
       db.prepare('UPDATE triggers SET last_run_member_notes = NULL WHERE id = ?').run(r.id);
       changed = true;
     }
@@ -286,7 +305,7 @@ function clearTriggers(db: Database.Database, hosts: ReadonlySet<string>): numbe
     const params = parsed(r.params_json);
     if (typeof params === 'object' && params !== null && !Array.isArray(params)) {
       const entries = Object.entries(params as Record<string, unknown>);
-      const kept = entries.filter(([, v]) => !namesHost(JSON.stringify(v), hosts));
+      const kept = entries.filter(([, v]) => !mentionsHost(JSON.stringify(v), hosts));
       if (kept.length !== entries.length) {
         db.prepare('UPDATE triggers SET params_json = ? WHERE id = ?').run(JSON.stringify(Object.fromEntries(kept)), r.id);
         changed = true;
@@ -360,60 +379,82 @@ function clearInboundEvents(db: Database.Database, hosts: ReadonlySet<string>, n
   // shop goes, whatever the delivery and its state. Other reasons stay for the owner's report.
   const reasons = db.prepare('SELECT id, reason FROM inbound_events WHERE reason IS NOT NULL ORDER BY id').all() as Array<{ id: string; reason: string }>;
   for (const r of reasons) {
-    if (!namesHost(r.reason, hosts)) continue;
+    if (!mentionsHost(r.reason, hosts)) continue;
     db.prepare('UPDATE inbound_events SET reason = NULL, updated_at = ? WHERE id = ?').run(now, r.id);
     cleared.add(r.id);
   }
   return cleared.size;
 }
 
-/** A watch's settings without the shop: an address on it goes with the baseline read from it. */
-function watchWithoutHosts(watch: string, hosts: ReadonlySet<string>): string {
-  const config = parsed(watch);
-  // Settings that cannot be read are no watch: none is left, and the watch stops on a missing address.
-  if (typeof config !== 'object' || config === null || Array.isArray(config)) return '{}';
-  const own = { ...(config as Record<string, unknown>) };
+/** A watch's settings without the shop: an address on it, or naming it, goes with the baseline read from it. */
+function watchWithoutHosts(config: Record<string, unknown>, hosts: ReadonlySet<string>): Record<string, unknown> {
+  const own = { ...config };
   const url = own['url'];
   if (typeof url === 'string' && (onHost(url, hosts) || mentionsHost(url, hosts))) {
     delete own['url'];
     delete own['last_hash'];
     delete own['last_summary'];
   }
+  return scrubbed(own, hosts) as Record<string, unknown>;
+}
+
+/** A condition without the shop; null when it names none. A watch's address is read as a URL, whatever its text says. */
+function conditionWithoutHosts(conditionJson: string, hosts: ReadonlySet<string>): string | null {
+  const c = parsed(conditionJson);
+  if (typeof c !== 'object' || c === null || Array.isArray(c)) return mentionsHost(conditionJson, hosts) ? '{}' : null;
+  const own = { ...(c as Record<string, unknown>) };
+  const watchText = own['watch_config'];
+  let watchOnShop = false;
+  if (typeof watchText === 'string') {
+    const watch = parsed(watchText);
+    if (typeof watch === 'object' && watch !== null && !Array.isArray(watch)) {
+      const url = (watch as Record<string, unknown>)['url'];
+      watchOnShop = typeof url === 'string' && onHost(url, hosts);
+      if (watchOnShop || mentionsHost(watchText, hosts)) own['watch_config'] = JSON.stringify(watchWithoutHosts(watch as Record<string, unknown>, hosts));
+    } else if (mentionsHost(watchText, hosts)) {
+      // Settings that cannot be read are no watch: none is left, and the watch stops on a missing address.
+      own['watch_config'] = '{}';
+    }
+  }
+  if (!watchOnShop && own['watch_config'] === watchText && !mentionsHost(conditionJson, hosts)) return null;
   return JSON.stringify(scrubbed(own, hosts));
 }
 
 /**
- * Kept plans whose own text or settings name the shop's host, and webhook triggers that served the
- * erased connection: the host leaves their title, description and condition, a last cause that
- * names it is cleared, and each is switched off. Bulk runs' triggers are not here: those that
- * belong to the shop's runs are deleted with them ({@link clearRuns}).
+ * Kept plans whose own text or settings name the shop's host, and Shopify webhook triggers left
+ * without their connection: the host leaves their title, description and condition, a last cause
+ * that names it is cleared, and each is switched off. A plan whose text or settings changed also
+ * loses the owner's stamp, as any rewrite of its instruction does (`TriggerStore.updateTrigger`):
+ * switched on again, it waits for the owner to confirm what it now says, never runs on the old
+ * consent. Its new text is lynox's. Bulk runs' triggers are not here: those that belong to the
+ * shop's runs are deleted with them ({@link clearRuns}).
+ *
+ * The erasure removes the connection before this step, and `triggers.source_connection_id` then
+ * reads NULL (`ON DELETE SET NULL`): a `shopify-hmac` webhook trigger without a connection can
+ * accept no delivery, so switching it off changes nothing it could do and says so in the plan list.
  */
 function clearPlans(db: Database.Database, connectionId: string, hosts: ReadonlySet<string>): number {
   let n = 0;
-  const rows = db.prepare('SELECT id, title, description, condition_json, source_connection_id, last_run_cause, enabled FROM triggers ORDER BY id')
-    .all() as Array<{ id: string; title: string; description: string; condition_json: string; source_connection_id: string | null; last_run_cause: string | null; enabled: number }>;
+  const rows = db.prepare(`SELECT id, title, description, condition_json, source, source_connection_id, last_run_cause, enabled,
+      CASE WHEN json_valid(condition_json) THEN json_extract(condition_json, '$.webhook.verifier') = 'shopify-hmac' END AS shopify
+    FROM triggers ORDER BY id`)
+    .all() as Array<{ id: string; title: string; description: string; condition_json: string; source: string; source_connection_id: string | null; last_run_cause: string | null; enabled: number; shopify: number | null }>;
   for (const r of rows) {
-    const served = r.source_connection_id === connectionId;
-    if (hosts.size === 0 && !served) continue;
+    const orphaned = r.source === 'webhook' && r.shopify === 1 && (r.source_connection_id === null || r.source_connection_id === connectionId);
     const title = withoutHosts(r.title, hosts);
     const description = withoutHosts(r.description, hosts);
-    let condition = r.condition_json;
-    if (mentionsHost(condition, hosts)) {
-      const c = parsed(condition);
-      if (typeof c === 'object' && c !== null && !Array.isArray(c)) {
-        const own = { ...(c as Record<string, unknown>) };
-        const watch = own['watch_config'];
-        if (typeof watch === 'string' && mentionsHost(watch, hosts)) own['watch_config'] = watchWithoutHosts(watch, hosts);
-        condition = JSON.stringify(scrubbed(own, hosts));
-      } else {
-        condition = '{}';
-      }
-    }
+    const condition = conditionWithoutHosts(r.condition_json, hosts) ?? r.condition_json;
     const cause = r.last_run_cause !== null && mentionsHost(r.last_run_cause, hosts) ? null : r.last_run_cause;
     const named = title !== r.title || description !== r.description || condition !== r.condition_json;
-    if (!named && !served && cause === r.last_run_cause) continue;
+    const enabled = named || orphaned ? 0 : r.enabled;
+    // A second pass finds nothing to write: the text names the shop no more, the switch is off.
+    if (!named && cause === r.last_run_cause && enabled === r.enabled) continue;
     db.prepare("UPDATE triggers SET title = ?, description = ?, condition_json = ?, last_run_cause = ?, enabled = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(title, description, condition, cause, named || served ? 0 : r.enabled, r.id);
+      .run(title, description, condition, cause, enabled, r.id);
+    if (named) {
+      db.prepare(`UPDATE triggers SET confirmed_at = NULL, confirmed_by = NULL, confirmed_hosts = NULL, stamp_connections = NULL,
+          consent_reminded_at = NULL, text_by = 'lynox', text_by_mandate_id = NULL WHERE id = ?`).run(r.id);
+    }
     n++;
   }
   return n;
@@ -424,9 +465,15 @@ function clearPlans(db: Database.Database, connectionId: string, hosts: Readonly
  * table has is read, the ones added later included; a row is never changed.
  */
 function clearAudit(db: Database.Database, hosts: ReadonlySet<string>): number {
+  if (hosts.size === 0) return 0;
   const columns = (db.prepare("SELECT name FROM pragma_table_info('audit_log')").all() as Array<{ name: string }>).map((c) => c.name);
+  // Read in JS only the rows that can name the shop: one holding a host's first label, or a
+  // character that an encoded, escaped or folded spelling needs (`%`, `\\`, anything not ASCII).
+  const text = `(${columns.map((c) => `COALESCE(CAST("${c.replace(/"/g, '""')}" AS TEXT), '')`).join(" || char(10) || ")})`;
+  const labels = [...new Set([...hosts].map((h) => h.split('.')[0]!))];
+  const where = [...labels.map(() => `instr(lower(${text}), ?) > 0`), `instr(${text}, '%') > 0`, `instr(${text}, char(92)) > 0`, `${text} GLOB '*[^ -~]*'`].join(' OR ');
   const doomed: number[] = [];
-  for (const r of db.prepare('SELECT * FROM audit_log').iterate() as IterableIterator<Record<string, unknown>>) {
+  for (const r of db.prepare(`SELECT * FROM audit_log WHERE ${where}`).iterate(...labels) as IterableIterator<Record<string, unknown>>) {
     if (columns.some((c) => typeof r[c] === 'string' && mentionsHost(r[c], hosts))) doomed.push(r['id'] as number);
   }
   const del = db.prepare('DELETE FROM audit_log WHERE id = ?');
