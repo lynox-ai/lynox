@@ -1,10 +1,12 @@
 /**
  * `.github/workflows/ci-images.yml`: copies the CI test images to GHCR by digest.
  *
- * The job's `run:` block is executed for real with a stub `skopeo` on the PATH. The stub logs
- * every call (argv only), takes the token from stdin, and answers `copy` and `inspect --raw`
- * per case, so what is pinned is what the job does: it copies only by digest, falls back to
- * the mirror, and fails unless the copy on GHCR hashes to the digest it was given.
+ * The job's `run:` block is executed for real with a stub `skopeo` and a stub `curl` on the
+ * PATH. The skopeo stub logs every call (argv only), takes the token from stdin, and answers
+ * `copy` and `inspect --raw` per case; the curl stub answers the anonymous token request with
+ * the HTTP code a case chooses, so the test never reaches the network. What is pinned is what
+ * the job does: it copies only by digest, falls back to the mirror, fails unless the copy on
+ * GHCR hashes to the digest it was given, and fails unless GHCR refuses an anonymous token.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -38,8 +40,11 @@ const TOKEN = 'stub-token-value';
 let root: string;
 let counter = 0;
 
-/** A stub skopeo. `failFrom` lists source registries whose copy fails; `raw` is what inspect prints. */
-function stubSkopeo(failFrom: readonly string[], raw: string): { bin: string; log: string; stdin: string } {
+/**
+ * A stub skopeo and a stub curl. `failFrom` lists source registries whose copy fails; `raw` is
+ * what inspect prints; `http` is the code curl reports, and `'fail'` makes curl exit 7 with 000.
+ */
+function stubSkopeo(failFrom: readonly string[], raw: string, http = '401'): { bin: string; log: string; stdin: string; curlLog: string } {
   const bin = join(root, `bin-${counter++}`);
   mkdirSync(bin, { recursive: true });
   const log = join(bin, 'calls.log');
@@ -64,14 +69,25 @@ case "$1" in
 esac
 `);
   chmodSync(join(bin, 'skopeo'), 0o755);
-  return { bin, log, stdin };
+  const curlLog = join(bin, 'curl.log');
+  writeFileSync(join(bin, 'curl'), http === 'fail'
+    ? `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${curlLog}'\nprintf 000\nexit 7\n`
+    : `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${curlLog}'\nprintf '%s' '${http}'\n`);
+  chmodSync(join(bin, 'curl'), 0o755);
+  return { bin, log, stdin, curlLog };
 }
 
+/** The PATH a step runs with: the stubs first. */
+const pathFor = (sk: { bin: string }): string => `${sk.bin}:${process.env['PATH'] ?? ''}`;
+
 function runStep(sk: { bin: string }, env: Record<string, string>) {
+  // Without the stub, the host's curl would answer and the test would reach the network.
+  const which = spawnSync('bash', ['-c', 'command -v curl'], { encoding: 'utf8', env: { PATH: pathFor(sk) } });
+  if (which.stdout.trim() !== join(sk.bin, 'curl')) throw new Error(`curl resolves to ${which.stdout.trim() || 'nothing'}, not the stub`);
   const r = spawnSync('bash', ['-e', '-c', step.run!], {
     encoding: 'utf8',
     env: {
-      PATH: `${sk.bin}:${process.env['PATH'] ?? ''}`,
+      PATH: pathFor(sk),
       GHCR_TOKEN: TOKEN,
       ACTOR: 'actor',
       OWNER: 'Lynox-AI',
@@ -169,6 +185,44 @@ describe('ci-images workflow: the copy step', () => {
     const r = runStep(sk, {});
     expect(r.status).not.toBe(0);
     expect(r.out + r.err).toContain(`expected ${RAW_DIGEST}`);
+  });
+
+  it('asks GHCR anonymously, with a time limit, for a pull token on the copied package', () => {
+    const sk = stubSkopeo([], RAW);
+    const r = runStep(sk, {});
+    expect(r.status, r.err).toBe(0);
+    const asked = readFileSync(sk.curlLog, 'utf8').trim().split('\n');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('https://ghcr.io/token?scope=repository:lynox-ai/ci-thing:pull');
+    expect(asked[0]).toMatch(/--max-time \d+/);
+    expect(asked[0]).not.toContain(TOKEN);
+  });
+
+  for (const code of ['401', '403']) {
+    it(`passes when GHCR refuses the anonymous token with ${code}`, () => {
+      const r = runStep(stubSkopeo([], RAW, code), {});
+      expect(r.status, r.err).toBe(0);
+      expect(r.out).toContain(`anonymous pull token refused (HTTP ${code})`);
+    });
+  }
+
+  it('fails when GHCR hands out an anonymous token (200): the package is public', () => {
+    const r = runStep(stubSkopeo([], RAW, '200'), {});
+    expect(r.status).not.toBe(0);
+    expect(r.out + r.err).toContain('hands out an anonymous pull token (HTTP 200)');
+  });
+
+  it('fails, and says why, when GHCR cannot be asked (no answer, 000)', () => {
+    const r = runStep(stubSkopeo([], RAW, 'fail'), {});
+    expect(r.status).not.toBe(0);
+    expect(r.out + r.err).toContain('could not ask ghcr.io whether lynox-ai/ci-thing is private');
+  });
+
+  it('refuses to run the step at all when the curl stub is missing', () => {
+    const sk = stubSkopeo([], RAW);
+    rmSync(join(sk.bin, 'curl'));
+    expect(() => runStep(sk, {})).toThrow(/not the stub/);
+    expect(calls(sk)).toEqual([]);
   });
 
   it('refuses a digest that is not sha256:<64 hex> before copying anything', () => {

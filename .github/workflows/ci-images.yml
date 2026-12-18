@@ -84,7 +84,9 @@ jobs:
           fi
           skopeo logout ghcr.io
           # The package must stay private: an anonymous pull token must be refused.
-          code=$(curl -s -o /dev/null -w '%{http_code}' "https://ghcr.io/token?scope=repository:${OWNER,,}/${NAME}:pull")
+          code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 30 \
+                   "https://ghcr.io/token?scope=repository:${OWNER,,}/${NAME}:pull") \
+            || { echo "::error::could not ask ghcr.io whether ${OWNER,,}/${NAME} is private"; exit 1; }
           if [ "$code" != 401 ] && [ "$code" != 403 ]; then
             echo "::error::ghcr.io/${OWNER,,}/${NAME} hands out an anonymous pull token (HTTP ${code}): the package is public"
             exit 1

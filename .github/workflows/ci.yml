@@ -295,9 +295,13 @@ jobs:
       contents: read
       packages: read
     env:
-      CI_IMAGES_FROM_GHCR: ${{ github.event.pull_request.head.repo.fork != true }}
+      CI_IMAGES_FROM_GHCR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The job token reads packages; keep it out of .git/config, where the
+          # pull request's own code runs later.
+          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with: { node-version: '22' }
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
@@ -359,9 +363,13 @@ jobs:
       contents: read
       packages: read
     env:
-      CI_IMAGES_FROM_GHCR: ${{ github.event.pull_request.head.repo.fork != true }}
+      CI_IMAGES_FROM_GHCR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The job token reads packages; keep it out of .git/config, where the
+          # pull request's own code runs later.
+          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with: { node-version: '22' }
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6

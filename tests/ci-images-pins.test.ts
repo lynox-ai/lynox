@@ -18,7 +18,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
 
 interface Image { name: string; source: string; tag: string; digest: string }
-interface Step { name?: string; run?: string; if?: string }
+interface Step { name?: string; run?: string; if?: string; uses?: string; with?: Record<string, unknown> }
 interface Job { permissions?: unknown; env?: Record<string, string>; steps?: Step[] }
 
 const matrix = (parse(read('.github/workflows/ci-images.yml')) as {
@@ -49,10 +49,15 @@ describe('CI test images by digest', () => {
     expect(run).toContain(`${greenmail.source}@${greenmail.digest}`);
     expect(run).not.toMatch(/greenmail\/standalone:/);
     expect(run.match(/@sha256:[0-9a-f]{64}/g)?.every((d) => d === `@${greenmail.digest}`)).toBe(true);
+    // Upstream is the default; only a run that may read packages switches to the GHCR copy.
+    expect(run).toMatch(new RegExp(`^\\s*image=${greenmail.source}@${greenmail.digest}$`, 'm'));
+    expect(run).toContain(`if [ "$CI_IMAGES_FROM_GHCR" = true ]; then image=ghcr.io/lynox-ai/ci-greenmail@${greenmail.digest}; fi`);
+    expect(run).toMatch(/"\$image"\s*$/m);
   });
 
   it('points the smoke job at the GHCR copy of SearXNG by the listed digest', () => {
-    expect(runText('smoke')).toContain(`SMOKE_SEARXNG_IMAGE=ghcr.io/lynox-ai/ci-searxng@${searxng.digest}`);
+    expect(runText('smoke')).toMatch(new RegExp(
+      `if \\[ "\\$CI_IMAGES_FROM_GHCR" = true \\]; then\\s+export SMOKE_SEARXNG_IMAGE=ghcr\\.io/lynox-ai/ci-searxng@${searxng.digest}\\s+fi`));
   });
 
   it('defaults the smoke compose file to upstream SearXNG by the listed digest, never a tag', () => {
@@ -63,10 +68,14 @@ describe('CI test images by digest', () => {
 
 describe('who pulls from GHCR', () => {
   for (const job of ['greenmail', 'smoke']) {
-    it(`${job}: reads packages and nothing more, and logs in only when not on a fork`, () => {
+    it(`${job}: reads packages and nothing more, keeps the token out of .git/config, and logs in only when not on a fork`, () => {
       const j = ci.jobs[job];
       expect(j?.permissions).toEqual({ contents: 'read', packages: 'read' });
-      expect(j?.env?.['CI_IMAGES_FROM_GHCR']).toBe('${{ github.event.pull_request.head.repo.fork != true }}');
+      const checkouts = (j?.steps ?? []).filter((s) => (s.uses ?? '').startsWith('actions/checkout@'));
+      expect(checkouts).toHaveLength(1);
+      expect(checkouts[0]?.with?.['persist-credentials']).toBe(false);
+      expect(j?.env?.['CI_IMAGES_FROM_GHCR']).toBe(
+        "${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}");
       const login = (j?.steps ?? []).find((s) => (s.run ?? '').includes('docker login ghcr.io'));
       expect(login?.if).toBe("${{ env.CI_IMAGES_FROM_GHCR == 'true' }}");
       expect(runText(job)).toContain('if [ "$CI_IMAGES_FROM_GHCR" = true ]');
@@ -75,7 +84,7 @@ describe('who pulls from GHCR', () => {
 
   it('checks after each copy that the package refuses an anonymous pull token', () => {
     const copy = read('.github/workflows/ci-images.yml');
+    // What the check does when GHCR answers 200, 401, 403 or nothing is run in ci-images-workflow.test.ts.
     expect(copy).toContain('https://ghcr.io/token?scope=repository:${OWNER,,}/${NAME}:pull');
-    expect(copy).toMatch(/if \[ "\$code" != 401 \] && \[ "\$code" != 403 \]; then[\s\S]*?exit 1/);
   });
 });
