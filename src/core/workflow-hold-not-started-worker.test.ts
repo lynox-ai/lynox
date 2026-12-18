@@ -111,7 +111,9 @@ describe('a scheduled workflow the hold refused before its first step', () => {
     expect(Date.parse(nextRunAt(p) ?? '')).toBeGreaterThan(before);
   });
 
-  it('leaves a run started by hand on its schedule, and says so', async () => {
+  // The record of a run by hand takes the next time from the trigger's cron, as for an agent run:
+  // the stored time before it (far ahead here) is not kept, and no retry time is set.
+  it('leaves a run started by hand on its cron, and says so', async () => {
     // Not due yet, so only the start by hand runs it.
     const p = boot(undefined, LATER);
     runner.run = held;
@@ -120,10 +122,11 @@ describe('a scheduled workflow the hold refused before its first step', () => {
     await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
     const en = WORKER_NOTICES.en;
     expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.holdExhausted} ${en.notRunByHand}` });
-    // Still on its own schedule: the next Monday at nine.
-    const next = new Date(nextRunAt(p) ?? '');
-    expect(next.getTime()).toBeGreaterThan(Date.now());
-    expect([next.getUTCDay(), next.getUTCHours(), next.getUTCMinutes()]).toEqual([1, 9, 0]);
+    // The cron's next time: the first Monday at nine (UTC) after now, not a retry and not switched off.
+    const cronNext = new Date();
+    cronNext.setUTCHours(9, 0, 0, 0);
+    while (cronNext.getUTCDay() !== 1 || cronNext.getTime() <= Date.now()) cronNext.setUTCDate(cronNext.getUTCDate() + 1);
+    expect(nextRunAt(p)).toBe(cronNext.toISOString());
   });
 
   it('control: another refusal of the runner stays a failure', async () => {
