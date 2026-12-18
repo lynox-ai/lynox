@@ -131,6 +131,18 @@ describe('creating a table from a writer without a chat', () => {
     expect(ds.stampOf('fresh_list')).toBeNull();
   });
 
+  it('counts only the tables it can list against the table limit, so a stamped one does not show through it', () => {
+    // 99 clean tables and the stamped one: 100 in all, 99 the writer without a chat can list.
+    for (let i = 0; i < 98; i++) ds.createCollection({ name: `filler_${i}`, scope: SCOPE, columns: COLS }, OWNER);
+    expect(ds.listCollections(HEADLESS)).toHaveLength(99);
+    for (const writer of [OWNER, chat('clean-chat')]) {
+      expect(outcome(create('one_more', writer))).toMatch(/Maximum of 100 tables reached/);
+    }
+    expect(JSON.parse(outcome(create('one_more', HEADLESS)))).toHaveProperty('ok');
+    // Now 100 it can list: the limit holds for it as for anyone.
+    expect(outcome(create('one_too_many', HEADLESS))).toMatch(/Maximum of 100 tables reached/);
+  });
+
   it('still tells the owner and a chat that the name exists', () => {
     for (const writer of [OWNER, chat('clean-chat')]) {
       expect(outcome(create('clean_list', writer))).toBe(JSON.stringify({ refused: 'other', text: 'A table named "clean_list" already exists.' }));
