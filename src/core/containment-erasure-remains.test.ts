@@ -25,9 +25,7 @@ import { registerThreadContentSinks } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
 import { TaskManager } from './task-manager.js';
-import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
-import { WAIT_EXPIRED_RESULT } from './worker-notices.js';
-import { ERASED_PLAN_RESULT } from './erased-plans.js';
+import { LYNOX_END_SENTENCES, WAIT_EXPIRED_RESULT } from './worker-notices.js';
 import { setErasureOnDeleteForTests } from './connection-erasure.js';
 import { ERASED_STORE_TEXT, erasedStoreHosts } from './store-host-remains.js';
 import { BULK_LEASE_WAIT_MS, ContainmentErasure, E6_MAX_ATTEMPTS, REMAINS_WAIT, setContainmentErasureForTests, type ErasureApiStore, type ErasureBulkFence } from './containment-erasure.js';
@@ -868,12 +866,20 @@ describe('a run a store erasure overlapped books no result of its own', () => {
     expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
   });
 
+  it('(j) a question\'s wait that ran out in a run an erasure overlapped books its sentence without the parked run\'s cause or member lines', async () => {
+    leased('keep-y', new Date(Date.now() - 1_000).toISOString());
+    await eraseX();
+    taskManager().recordTaskRun('keep-y', WAIT_EXPIRED_RESULT, 'failed', { cause, memberNotes: [`profile of ${X_HOST}`] });
+    expect(resultOf('keep-y')).toMatchObject({ last_run_result: WAIT_EXPIRED_RESULT, last_run_cause: null, last_run_member_notes: null });
+  });
+
   it('(j) lynox\'s own sentence for a run\'s end is booked as it is, even when an erasure overlapped the run', async () => {
     leased('keep-y', new Date(Date.now() - 1_000).toISOString());
     await eraseX();
-    for (const own of [PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT, ERASED_PLAN_RESULT]) {
-      taskManager().recordTaskRun('keep-y', own, 'stopped', { keepSchedule: true });
-      expect(resultOf('keep-y').last_run_result).toBe(own);
+    for (const own of LYNOX_END_SENTENCES) {
+      taskManager().recordTaskRun('keep-y', own, 'stopped', { keepSchedule: true, cause, memberNotes: [`profile of ${X_HOST}`] });
+      // The sentence stays; the run's own cause and member lines still go: they can name the shop.
+      expect(resultOf('keep-y')).toMatchObject({ last_run_result: own, last_run_cause: null, last_run_member_notes: null });
     }
   });
 

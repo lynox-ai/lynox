@@ -1142,6 +1142,27 @@ describe('the webhook drain', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it('keeps lynox\'s own reason for the owner\'s stop when a store erasure overlapped the run, and tells nothing of it', async () => {
+    runner.run.mockImplementationOnce((...args: unknown[]) => {
+      const opts = args[3] as { stopSignal: AbortSignal };
+      return new Promise((resolve) => {
+        opts.stopSignal.addEventListener('abort', () => resolve({ ok: true, status: 'failed', error: WORKFLOW_STOPPED_ERROR, runId: 'run-s' }), { once: true });
+      });
+    });
+    const t = sharedTrigger();
+    const id = deliver(t);
+    await loop.tick();
+    await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+      VALUES ('e-1', 'store', 'shop-a', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date().toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+    expect(loop.stopTask(t)).toEqual({ kind: 'requested', via: 'signal' });
+    await settled(t, id, 'failed');
+    expect(eventOf(t, id).reason).toBe(EVENT_STOPPED);
+    await loop.tick();
+    await loop.tick();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('clears, on its pass, the values of an event that failed longer ago than the window', async () => {
     const t = sharedTrigger();
     ledger.record({ triggerId: t, dedupKey: 'k-old', headers: {}, state: 'received', values: { values: { a: 1 }, unread: {} }, now: '2020-01-01T00:00:00.000Z' });

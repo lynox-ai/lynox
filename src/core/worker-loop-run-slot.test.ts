@@ -200,7 +200,6 @@ describe('the end of a run a store erasure overlapped', () => {
       await vi.waitFor(() => expect(p.released()).toBe(1));
       expect(result(p)).toEqual({ last_run_result: STORE_ERASED_RESULT, last_run_status: status });
       expect(p.router.notify).not.toHaveBeenCalled();
-      expect(p.escalate).not.toHaveBeenCalled();
     });
   }
 

@@ -19,7 +19,8 @@ import type { WatchFetchCause } from './watch-fetch-cause.js';
 import { watchPolicyWordsDe, watchPolicyWordsEn, type WatchPolicyReason, type WatchPolicyWords } from './watch-policy-reason.js';
 import type { ShownMandate } from './request-principal.js';
 import { RUN_QUESTION_OPENER, RUN_REPORT_OPENER, type BudgetNoteRef } from './render-projection.js';
-import { ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from './erased-plans.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import { MAX_WAITING_EVENTS, QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { PUSH_BODY_MAX } from './escalation.js';
@@ -49,6 +50,17 @@ export const RESUMED_RUN_NOT_CONTAINED = 'This run\'s chat was marked as holding
 /** What a swept run's result reads as. It is a RESULT, not a status: the status
  *  the sweep writes is `failed`, and this is the line a human sees next to it. */
 export const WAIT_EXPIRED_RESULT = 'The run asked a question and the wait ran out before an answer arrived.';
+export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+/**
+ * lynox's own sentences for how a run ended, on the trigger and on a webhook event. They carry
+ * nothing the run read, and other paths compare with them (the drain's push, a plan's takeover,
+ * the once-only notice of an ended plan), so a run a store erasure overlapped keeps them where its
+ * own words give way to STORE_ERASED_RESULT (`TaskManager.recordTaskRun`, `WorkerLoop#settleEvent`).
+ */
+export const LYNOX_END_SENTENCES: ReadonlySet<string> = new Set([
+  PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT,
+  ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, EVENT_STOPPED,
+]);
 /** A run whose question was asked under a delegated access that ended before the answer. */
 export const MANDATE_ENDED_RESULT = 'The run asked a question under a delegated access, and that access ended before the run could continue.';
 /** What a run records that only an answer from another chat made due, and that does not take it (U-484). */

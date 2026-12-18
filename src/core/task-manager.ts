@@ -15,18 +15,15 @@ import { OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, mandateIdOf, ownedBy, 
 import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVerifierKind } from './webhook-verifiers.js';
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
-import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PAUSED_MODEL_TEXT, PLAN_ENDED_RESULT, isPaused } from './plan-pause.js';
+import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
 import { STORE_ERASED_RESULT } from './trigger-store.js';
-import { WAIT_EXPIRED_RESULT } from './worker-notices.js';
-import { ERASED_PLAN_RESULT } from './erased-plans.js';
+import { LYNOX_END_SENTENCES } from './worker-notices.js';
 import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
 import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
 
-/** lynox's own sentences for a run's end, booked as they are when a store erasure overlapped the run (`recordTaskRun`). */
-const OWN_END_RESULTS: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT, ERASED_PLAN_RESULT]);
 
 /**
  * The start of the title the engine gave a workflow scheduled without one, before it stored the
@@ -1261,11 +1258,11 @@ export class TaskManager {
     // them before this write is seen, and one that clears them after it clears what it wrote.
     // lynox's own sentences for a run's end carry nothing the run read, and other paths compare
     // the stored result with them (a plan's takeover, the once-only notice of an ended plan), so
-    // they are booked as they are.
+    // they are booked as they are; the run's cause and member lines go either way.
     return this.history.underRunErasureFence(id, (overlapped) => {
-      if (!overlapped || OWN_END_RESULTS.has(result)) return this.#bookTaskRun(id, result, status, opts);
+      if (!overlapped) return this.#bookTaskRun(id, result, status, opts);
       const { cause: _cause, memberNotes: _notes, ...rest } = opts ?? {};
-      return this.#bookTaskRun(id, STORE_ERASED_RESULT, status, rest);
+      return this.#bookTaskRun(id, LYNOX_END_SENTENCES.has(result) ? result : STORE_ERASED_RESULT, status, rest);
     });
   }
 

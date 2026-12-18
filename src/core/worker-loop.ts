@@ -20,12 +20,7 @@ import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnre
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import {
-  EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
-  MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED,
-  FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT,
-  WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices,
-} from './worker-notices.js';
+import { EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -260,7 +255,7 @@ export const CONTAINED_RESULT_PUSH = WORKER_NOTICES.en.containedResult;
 export const CONTAINED_QUESTION_PUSH = WORKER_NOTICES.en.containedQuestion;
 /** The question a mail lists under the body, which already gives the reason. */
 export const CONTAINED_QUESTION_INQUIRY = WORKER_NOTICES.en.containedQuestionInquiry;
-export const EVENT_STOPPED = 'An event\'s run was stopped on your instruction. It does not run again.';
+export { EVENT_STOPPED } from './worker-notices.js';
 
 /** The mapped values the ledger kept for an event, or none. */
 function eventValues(valuesJson: string | null): Record<string, string | number | boolean> {
@@ -293,6 +288,8 @@ const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_EN
  * drain's push carries the plan's title, which is among the words the erasure deletes.
  */
 const UNTOLD_ERASED: ReadonlySet<string> = new Set([ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT]);
+/** Marks a push that tells a run's end, held back for a run a store erasure overlapped (`#pushOut`). */
+const RUN_END = 'run-end' as const;
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -1234,11 +1231,11 @@ export class WorkerLoop {
     };
     // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
     // admission there is no run yet, so no mandate it was for: the owner alone.
-    void this.#notify({ ...notice, audience: 'owner' });
+    void this.#notify({ ...notice, audience: 'owner' }, RUN_END);
     const forMandate = runAs === null ? null : questionMandate(runAs);
     // That person reads the plan by the name it has for them (`#planNameFor`).
     if (runAs !== null && forMandate !== null) {
-      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(this.#planNameFor(task, runAs))}`, ...forMandate });
+      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(this.#planNameFor(task, runAs))}`, ...forMandate }, RUN_END);
     }
   }
 
@@ -3023,7 +3020,7 @@ export class WorkerLoop {
         // The run's title, error and task can name what the owner's mail holds: to the owner's
         // devices, and to the mandate the run is for, whose run it is. A push skips the access
         // trail and lands on a lock screen.
-        await this.#notify({ ...failure, audience: 'owner' });
+        await this.#notify({ ...failure, audience: 'owner' }, RUN_END);
         // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
         // mandate's answer may have made the run its own since it started (`starter`).
         const failedForWho = entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL;
@@ -3043,7 +3040,7 @@ export class WorkerLoop {
             : stopped
               ? (rawErrorMsg.length > 0 && rawErrorMsg !== runAbortedText() ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
               : notices.failedUnshared;
-          await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
+          await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor }, RUN_END);
         }
       }
     } finally {
@@ -3147,7 +3144,7 @@ export class WorkerLoop {
       taskId: task.id,
       priority: look.priority,
       audience: 'owner',
-    });
+    }, RUN_END);
   }
 
   /**
@@ -4381,13 +4378,13 @@ export class WorkerLoop {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
         // lands on a lock screen.
-        await this.#notify({ ...message, audience: 'owner' });
+        await this.#notify({ ...message, audience: 'owner' }, RUN_END);
         const endedFor = questionMandate(runAs);
         if (endedFor !== null) {
           // That person reads the plan by the name it has for them (`#planNameFor`); where that is
           // not its title, without the follow-ups, which carry its title and instruction.
           const { followUps: _followUps, ...withoutFollowUps } = message;
-          await this.#notify(!this.#planHiddenFrom(task, runAs) ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
+          await this.#notify(!this.#planHiddenFrom(task, runAs) ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor }, RUN_END);
         }
       }
     }
@@ -4815,7 +4812,7 @@ export class WorkerLoop {
         taskId: task.id,
         priority: 'high',
         ...failedFor,
-      }).catch(() => { /* best effort, as every push */ });
+      }, RUN_END).catch(() => { /* best effort, as every push */ });
     }
   }
 
@@ -5085,7 +5082,7 @@ export class WorkerLoop {
         if (withLines) return;
       } else {
         // Only the owner can take the way a reader's sentence names: no other device reads it.
-        void this.#notify({ ...message, audience: 'owner' });
+        void this.#notify({ ...message, audience: 'owner' }, RUN_END);
       }
       // A test run by hand: the push above leaves nowhere (`#notify`), so its end goes to the
       // starter, as a run's end and failure do on the standard path.
@@ -5093,7 +5090,7 @@ export class WorkerLoop {
       const forTester = tester === undefined ? null : questionMandate(tester);
       // The starter reads the plan by the name it has for them (`#planNameFor`).
       if (tester !== undefined && forTester !== null) {
-        void this.#notify({ ...message, ...forReader(tester), ...forTester });
+        void this.#notify({ ...message, ...forReader(tester), ...forTester }, RUN_END);
       }
       // Every live grant reads the same end in the mandates' sentence, not only the planning one:
       // a mandate gets the notices the owner gets, in the sentence that is true for it. It reads
@@ -5109,7 +5106,7 @@ export class WorkerLoop {
           taskId: task.id,
           priority: toldLook.priority,
           audience: 'all_mandates',
-        });
+        }, RUN_END);
       }
     }
   }
@@ -5121,20 +5118,22 @@ export class WorkerLoop {
    * text the owner never confirmed; under lynox's heading on the owner's lock screen, repeatable
    * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyTestRun`).
    */
-  #notify(msg: NotificationMessage): Promise<NotifyReport> {
+  #notify(msg: NotificationMessage, end?: typeof RUN_END): Promise<NotifyReport> {
     if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
-    return this.#pushOut(msg);
+    return this.#pushOut(msg, end);
   }
 
   /**
-   * The one place a push of this loop leaves: none for a trigger whose run a store erasure
-   * overlapped (`#erasedDuring`), read right before each push, so a second push after the first
-   * one's delivery reads it again. Its title and text can name the shop the erasure clears; the
-   * run's end is booked as STORE_ERASED_RESULT (`TaskManager.recordTaskRun`). A source guard pins
-   * that no other call reaches the router.
+   * The one place a push of this loop leaves. A push that tells a run's end ({@link RUN_END}) does
+   * not leave for a trigger whose run a store erasure overlapped (`#erasedDuring`), read right
+   * before each push, so a second push after the first one's delivery reads it again: its title and
+   * text can name the shop the erasure clears, and the run's end is booked as STORE_ERASED_RESULT
+   * (`TaskManager.recordTaskRun`). Every other push (a reminder, a question, a pause's notice) is
+   * not a run's end and leaves as before. A source guard pins that no other call reaches the router
+   * and that the run-end paths mark their pushes.
    */
-  #pushOut(msg: NotificationMessage): Promise<NotifyReport> {
-    if (msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) return Promise.resolve([]);
+  #pushOut(msg: NotificationMessage, end?: typeof RUN_END): Promise<NotifyReport> {
+    if (end === RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) return Promise.resolve([]);
     return this.notificationRouter.notify(msg);
   }
 
@@ -5151,11 +5150,13 @@ export class WorkerLoop {
   /**
    * An event's outcome, written in one transaction with the check {@link #pushOut} reads: a failed
    * run's reason is its own text, which can name the shop the erasure cleared from the event, so a
-   * run a store erasure overlapped writes STORE_ERASED_RESULT in its place.
+   * run a store erasure overlapped writes STORE_ERASED_RESULT in its place. lynox's own sentences
+   * stay ({@link LYNOX_END_SENTENCES}): the drain tells, or keeps quiet about, an event by them.
    */
   #settleEvent(taskId: string, event: SlotEvent, entry: ActiveTask): void {
     const settle = (overlapped: boolean): void => {
-      if (overlapped && entry.event?.outcome?.state === 'failed') entry.event.outcome = { ...entry.event.outcome, reason: STORE_ERASED_RESULT };
+      const outcome = entry.event?.outcome;
+      if (overlapped && outcome?.state === 'failed' && !LYNOX_END_SENTENCES.has(outcome.reason)) entry.event!.outcome = { ...outcome, reason: STORE_ERASED_RESULT };
       event.settle(entry);
     };
     const history = this.engine.getRunHistory?.();
@@ -5173,7 +5174,7 @@ export class WorkerLoop {
    * with the result.
    */
   async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string, grantsTitle: string): Promise<void> {
-    const owner = this.#notify({ ...message, audience: 'owner' });
+    const owner = this.#notify({ ...message, audience: 'owner' }, RUN_END);
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.
     void this.#notify({
@@ -5182,7 +5183,7 @@ export class WorkerLoop {
       taskId: message.taskId,
       priority: message.priority,
       audience: 'all_mandates',
-    });
+    }, RUN_END);
     await owner;
   }
 
@@ -5545,7 +5546,7 @@ export class WorkerLoop {
           taskId: task.id,
           priority: 'normal',
           ...forSetter,
-        }).catch(() => { /* best effort, as every push */ });
+        }, RUN_END).catch(() => { /* best effort, as every push */ });
       }
     }
   }

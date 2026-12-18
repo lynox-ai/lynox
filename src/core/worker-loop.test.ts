@@ -3089,6 +3089,18 @@ describe('WorkerLoop', () => {
     expect(writer('#escalateEnd')).toContain('#erasedDuring(');
     expect(writer('#settleEvent')).toContain('.settle(entry)');
     expect(writer('#settleEvent')).toContain('underRunErasureFence');
+    expect(writer('#pushOut')).toContain('end === RUN_END');
+    // Every push a run's end makes carries the mark; only a question asked while the run goes on
+    // does not, and leaves as before.
+    const body = (sig: string): string => { const at = src.indexOf(sig); return src.slice(at, src.indexOf('\n  }\n', at)); };
+    const ends = ['  #recordNotRun(', '  async #runFramed(', '  #endOperatorStop(', '  private async executeStandard(', '  private async executePipeline(', '  private recordAndNotify(', '  private async executeWatch(', '  async #notifyMemberEnd('];
+    for (const sig of ends) {
+      const b = body(sig);
+      const pushes = b.split('this.#notify(').length - 1;
+      const questions = b.split('this.#notify({ ...asked').length - 1 + (b.split('notify: (msg) => this.#notify(msg)').length - 1);
+      expect([sig, b.split('RUN_END)').length - 1]).toEqual([sig, pushes - questions]);
+      expect(pushes - questions).toBeGreaterThan(0);
+    }
   });
 
   it('pushes neither the end nor the failure of a run a store erasure overlapped, and books both', async () => {
