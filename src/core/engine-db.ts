@@ -2116,6 +2116,17 @@ const MIGRATIONS: string[] = [
               AND (t.read_connection_id = h.connection_id OR t.write_connection_id = h.connection_id)))
         AND NOT EXISTS (SELECT 1 FROM containment_erasures e
                          WHERE e.kind = h.kind AND e.connection_id = h.connection_id AND e.released_at IS NULL);`,
+  // v105: a keyword card's fan-out (`keyword-cards.ts`). `fanout_json` is the fan-out the owner
+  // decided with the card, bound by its checksum; `rounds_json` the rounds the run that used the
+  // card sent, so every term that went out can be shown; `candidates_json` the new terms those
+  // rounds brought back. The card's view shows the three to the owner only, and no tool result
+  // carries them. All three stay NULL on a card without a fan-out, so a card decided before this
+  // version reads and checks as it did. They live in the card's own row, so the card's erasure
+  // takes them with it and no other sink is needed.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (105);
+   ALTER TABLE keyword_cards ADD COLUMN fanout_json TEXT;
+   ALTER TABLE keyword_cards ADD COLUMN rounds_json TEXT;
+   ALTER TABLE keyword_cards ADD COLUMN candidates_json TEXT;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
