@@ -1,5 +1,165 @@
 # Changelog
 
+## 2.24.0 — 2026-12-18
+
+This release lets a chat that read a store connection do more of its own work
+and keeps more of it tied to that connection. Behind a new switch, such a chat
+can create tables and reports; the bulk runs planned from it show up in that
+chat, and it has a way back from the new chat it opened. Chats on Mistral are
+offered bulk-run planning again. A bulk run from before the upgrade that is
+tied to a store connection it never reached its targets through is held.
+Store erasure, workflow plans and mail confirmations are tightened further.
+
+### Added
+
+- Behind the new `LYNOX_FEATURE_CONTAINED_TOOLS` switch (off by default, set
+  by the operator), a chat that read data through a store connection can
+  create and use tables and reports. What it writes is stamped, so it is
+  erased with that connection once store erasure is switched on. With the
+  switch off these tools stay refused and the texts are the ones they were.
+  With it on, the model says what such a chat still does not do. (#3352)
+- The bulk runs planned from a chat that read store data show in that chat,
+  one card per run with its status and a "Show details" fold. In such a chat,
+  `bulk_status` without a run id lists only those runs. Above every button
+  that writes a run's values into a store, a short notice says what is
+  approved becomes public. (#3353)
+- A chat opened with "Plan in a new chat" can send its results back to the
+  shop chat: after its first answer, a strip above the input offers "Remember
+  the results for the shop chat". (#3355)
+- The "Plan in a new chat" button now also stands under a refused call to
+  another service or to a tool the chat may not call, not only under a refused
+  write or bulk plan. (#3346)
+- A judged Shopify bulk run can translate a product's texts into French or
+  Italian, one field per run. A source text over 4000 characters with its
+  markup is not translated, because a cut source would give a cut translation.
+  (#3344)
+- The rule a translated product description has to pass before it is written
+  is in the engine: the target may carry only the elements, attributes and
+  links its source carries. Nothing calls it yet. (#3372)
+- Keyword cards, behind the setting `keyword_cards_enabled`, off by default
+  and read at start: a store chat can propose search terms for a connected
+  store with `keyword_card_propose`. Only terms the catalog holds are kept, on
+  a card the owner decides on, term by term, above the input. Nothing is
+  ticked at first. Cards are stamped for erasure with the store connection and
+  are part of the data archive. Approving a card does not work yet. (#3356,
+  #3364, #3367, #3380, #3389)
+- A workflow plan whose last run failed without a known cause says "The run
+  shows the error." and links to that run. Only a reader who may read the run
+  gets the link. (#3361)
+
+### Changed
+
+- The Shopify prompt plans a change to many products first: on a request in
+  your own message, the model plans the bulk run in the same turn instead of
+  reading the store first, and asks back only when the request names neither
+  the field nor the products. (#3368)
+- Chats on the Mistral API are offered bulk-run planning again, which 2.23.0
+  had stopped. In measurement Mistral plans a run now that the Shopify prompt
+  plans first. (#3374)
+- A refusal in a store chat on a model that may not plan a bulk run names the
+  model switch first and then the new chat the user opens themselves. (#3342)
+- A bulk run halted for a cause meant for the owner alone reads a neutral
+  sentence for everyone else, on every route that answers with a run; what
+  such a reader sees of a run is a fixed list of fields. (#3375)
+- A bulk run halted by the store lock says so and says to plan it again in a
+  new chat; one halted while its connection is being erased says that. (#3363)
+- The mail confirmation and the approval card show the address and the account
+  name in "From", not the account's writing style. The body keeps its
+  paragraphs, and characters that cannot be seen or that reorder text are
+  printed as their code point. (#3350)
+- Mail follows the current Google credential: a new grant, a disconnect or a
+  change of account attaches or detaches the Google mailbox without a restart,
+  and a mailbox that is out of step is retried (5 s, 30 s, 2 min, then every
+  15 minutes). (#3381)
+- Plans and workflows that a run creates or reads from words a chat made carry
+  that chat's mark, also when the owner runs a saved workflow, so removing a
+  store connection will reach them once store erasure is switched on. (#3354,
+  #3365)
+
+### Fixed
+
+- A message with up to ten text uploads counts them all toward the inline
+  budget; past it, all of them go to the files area. Before, only an upload
+  past the limit on its own went there. (#3347)
+- After a 404 the chat is reopened for the turn's own thread, and it binds the
+  chat only while that thread is still open; a chat the user left is not taken
+  over. (#3382)
+- A product write that had landed was reported as failed when the read-back
+  held a `template` element in SVG or MathML. (#3378)
+- Catalog terms: ordinary Burmese words are no longer refused for their
+  spacing marks, and a soft hyphen or zero width joiner before a combining
+  mark no longer leaves the term decomposed. (#3379)
+- Every bulk halt now carries its reason to the worker, so the end of a run is
+  told by the reason and not by a row a resume may have cleared. (#3369)
+
+### Security
+
+- A call a store chat may not make is checked again right before the work is
+  done, and a question the user answered while the chat became contained
+  counts as no. (#3357)
+- A bulk run planned from data a store chat wrote is held to the stamps on
+  what it reads: it may write only to that store, and a stamp that cannot be
+  read plans no run. (#3332)
+- A bulk run from before the upgrade keeps a store host only where it read or
+  wrote one of its targets through that connection; see the upgrade notes.
+  (#3363)
+- Store erasure stays switched off in this release. The erasure run now
+  refuses every start of a plan the connection recorded (due time, event, "Run
+  now"), stops the plan's runs, the approval queue reads the record inside its
+  write lock, and the shop's host is removed from grants, workflow contracts,
+  trigger parameters and connection labels once the data is gone. (#3349,
+  #3366, #3370, #3384)
+- The HTML parser bounds the work it does while it reads a value, not only the
+  bytes, tags and nodes it returns. (#3348)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **101** to **104**.
+  `history.db` stays at **82**; `agent-memory.db`, `mail-state.db` and the
+  data store keep their schema. There is no down path. Version 102 adds the
+  table `planner_origin` (the shop chat a planner chat was opened from,
+  written once) and the column `planning_thread_id` on bulk runs; 103 adds the
+  table `keyword_cards`; 104 rewrites the store host of every contained bulk
+  run: where a run did not read or write a target through a connection, the
+  unknown host is added beside its host, so the connection counts twice.
+  (#3353, #3356, #3363)
+- After the upgrade, a contained bulk run planned before 2.24.0, also one
+  planned under 2.23.0, that did not read or write any of its targets through
+  its connection (such as one planned but not yet previewed) is held: it halts
+  when it is next previewed or written, its undo and a further approval are
+  refused, and its owner plans it again in a new chat. What it wrote stays. A
+  run that is writing during the upgrade stops part way. Going back to 2.23.0
+  does not release a held run. Finish or undo such runs before the upgrade.
+  (#3363)
+- An instance that goes back to 2.23.0 starts on the upgraded files. 2.23.0
+  does not read `planner_origin`, `keyword_cards` or `planning_thread_id`:
+  shop chats show no runs planned from them and keyword cards are not erased
+  with a connection. An archive export marks itself as possibly incomplete. A
+  Google mailbox the owner removed under 2.24.0 is attached again. The host
+  rows written by 104 stay, so a run held after the upgrade stays held.
+- A later 2.23.x patch, if one is released, changes no schema: a migration in
+  it would be skipped on an instance that already ran 2.24.0.
+- A translation run writes only through a store connection whose grant holds
+  `write_translations`, `read_translations` and `read_locales` and whose
+  confirmed customer text names translations. Without the read scope the
+  preview cannot read the translations; without the rest the run halts at its
+  first write after approval. Reconnect the store connection with the
+  translation scopes first. (#3344)
+- New environment flag `LYNOX_FEATURE_CONTAINED_TOOLS`, default off: the
+  tables and reports of a store chat stay refused until the operator sets it.
+  No default changes. (#3352)
+- New setting `keyword_cards_enabled` in `config.json`, default off and read
+  at start: `keyword_card_propose` is not registered until it is set. (#3389)
+- The Mistral line in the 2.23.0 notes no longer applies: `bulk_plan` is
+  offered on Mistral again, and the lock stays in the code with an empty list.
+  (#3374)
+- New routes: `GET /api/threads/:id/bulk-runs`,
+  `GET /api/threads/:id/keyword-cards`, `POST` on
+  `/api/threads/:id/keyword-cards/:cardId/decide` (owner only) and
+  `GET /api/keyword-settings`. The config route takes `keyword_settings`
+  and answers 400 for an unsupported country or language. (#3353, #3356,
+  #3380)
+
 ## 2.23.0 — 2026-12-16
 
 This release makes a connected store safe to read and to erase. Chats that
