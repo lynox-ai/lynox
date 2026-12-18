@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { WorkerLoop } from './worker-loop.js';
+import { EVENT_TRIGGER_NOT_LIVE, WorkerLoop } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
@@ -431,6 +431,18 @@ describe('an event', () => {
     expect(eventOf(p, t, id).state).toBe('received');
     expect(p.sent).toEqual([]);
     expect(pushedPlanWords(p)).toBe(false);
+    expect(runner.run).not.toHaveBeenCalled();
+  });
+
+  it('drops the events of a plan that is gone as not live while an erasure\'s plans are unknown, as without the mark', async () => {
+    const p = boot();
+    const t = webhookPlan(p);
+    const id = deliver(p, t);
+    recordCorrupt(p);
+    // The plan itself is gone: it has no title a report could carry, so the hold has nothing to protect.
+    p.db.prepare('DELETE FROM triggers WHERE id = ?').run(t);
+    await tick(p);
+    expect(eventOf(p, t, id)).toMatchObject({ state: 'dropped', reason: EVENT_TRIGGER_NOT_LIVE });
     expect(runner.run).not.toHaveBeenCalled();
   });
 
