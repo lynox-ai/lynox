@@ -157,8 +157,8 @@ describe('withShopifyApply — the metafield form', () => {
   const mf = withShopifyApply(base, HOST, { form: 'shopify_product_metafields', reads: [P1, P2], writes: [SET, DEL], metafields: { fields } });
 
   it('grants each target\'s metafield read, each field\'s definition read, and the bound set and delete', () => {
-    expect(post(mf, shopifyMetafieldReadBody(P1, fields))).toBe(true);
-    expect(post(mf, shopifyMetafieldReadBody(P2, fields))).toBe(true);
+    expect(post(mf, shopifyMetafieldReadBody(P1, fields, false))).toBe(true);
+    expect(post(mf, shopifyMetafieldReadBody(P2, fields, false))).toBe(true);
     expect(post(mf, shopifyMetafieldDefinitionReadBody('material'))).toBe(true);
     expect(post(mf, shopifyMetafieldDefinitionReadBody('weight_note'))).toBe(true);
     expect(post(mf, shopifyMetafieldSetBody(P1, { [M]: 'Oak' }, TYPES, { [M]: DIGEST }))).toBe(true);
@@ -180,8 +180,13 @@ describe('withShopifyApply — the metafield form', () => {
 
   it('reads no product\'s own fields and no other metafield under it', () => {
     expect(post(mf, shopifyProductReadBody(P1))).toBe(false);
-    expect(post(mf, shopifyMetafieldReadBody(P1, [M]))).toBe(false);
+    expect(post(mf, shopifyMetafieldReadBody(P1, [M], false))).toBe(false);
     expect(post(mf, shopifyMetafieldDefinitionReadBody('other_key'))).toBe(false);
+  });
+
+  it('reads no product\'s texts beside its metafields, judged run or not: an apply compares only the metafields', () => {
+    expect(post(mf, shopifyMetafieldReadBody(P1, fields, true))).toBe(false);
+    expect(post(mf, shopifyMetafieldReadBody(P2, fields, true))).toBe(false);
   });
 
   it('is never minted for a metafield write without its fields, nor for named fields with another form', () => {
@@ -196,8 +201,8 @@ describe('withShopifyRead — the metafield phases', () => {
   const M = shopifyMetafieldField('material');
 
   it('grants a target\'s metafield read and a field\'s definition read, and no write', () => {
-    const read = withShopifyRead(base, HOST, { phase: 'metafields', targets: [P1], fields: [M] });
-    expect(post(read, shopifyMetafieldReadBody(P1, [M]))).toBe(true);
+    const read = withShopifyRead(base, HOST, { phase: 'metafields', targets: [P1], fields: [M], texts: false });
+    expect(post(read, shopifyMetafieldReadBody(P1, [M], false))).toBe(true);
     expect(post(read, shopifyProductReadBody(P1))).toBe(false);
     const defs = withShopifyRead(base, HOST, { phase: 'definitions', fields: [M] });
     expect(post(defs, shopifyMetafieldDefinitionReadBody('material'))).toBe(true);
@@ -206,6 +211,14 @@ describe('withShopifyRead — the metafield phases', () => {
 
   it('is never minted for a field outside custom or a target that is not a product', () => {
     expect(() => withShopifyRead(base, HOST, { phase: 'definitions', fields: ['metafield:global.title_tag'] })).toThrow(/metafields of custom/);
-    expect(() => withShopifyRead(base, HOST, { phase: 'metafields', targets: ['gid://shopify/MediaImage/1'], fields: [M] })).toThrow(/metafields of custom/);
+    expect(() => withShopifyRead(base, HOST, { phase: 'metafields', targets: ['gid://shopify/MediaImage/1'], fields: [M], texts: false })).toThrow(/metafields of custom/);
+  });
+
+  it('grants the read with the product\'s texts only to a judged run\'s preview, and the one without only to a run with fixed values', () => {
+    const fixed = withShopifyRead(base, HOST, { phase: 'metafields', targets: [P1], fields: [M], texts: false });
+    expect(post(fixed, shopifyMetafieldReadBody(P1, [M], true))).toBe(false);
+    const judged = withShopifyRead(base, HOST, { phase: 'metafields', targets: [P1], fields: [M], texts: true });
+    expect(post(judged, shopifyMetafieldReadBody(P1, [M], true))).toBe(true);
+    expect(post(judged, shopifyMetafieldReadBody(P1, [M], false))).toBe(false);
   });
 });

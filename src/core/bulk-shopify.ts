@@ -537,7 +537,7 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   const read = async (key: string): Promise<ExternalRead> => {
     const unanswered = await definitionsHold();
     if (unanswered !== null) return unanswered;
-    const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_read', gid: key, fields: apply.fields });
+    const got = await client.graphqlRead(endpoint, { form: 'shopify_metafield_value_read', gid: key, fields: apply.fields });
     if (got.kind !== 'ok') return got;
     const image = shopifyMetafieldBeforeImage(got.value, key, apply.fields);
     if ('invalid' in image) return image.invalid === 'not_found' ? { kind: 'not_found' } : { kind: 'ok', value: null };

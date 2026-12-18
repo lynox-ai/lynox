@@ -26,7 +26,7 @@ import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
 import { shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf } from './bulk-shopify.js';
-import { SHOPIFY_METAFIELD_TYPES, SHOPIFY_METAFIELD_TYPES_SETTING, SHOPIFY_READ_DOCUMENTS, shopifyClaimAfter } from './shopify-graphql.js';
+import { SHOPIFY_METAFIELD_TYPES, SHOPIFY_METAFIELD_TYPES_SETTING, SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS, SHOPIFY_READ_DOCUMENTS, shopifyClaimAfter } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { mintStorePass } from './store-pass.js';
 import { withShopifyRead, type ListQueryConstraints, type ShopifyReadPhase } from '../tools/permission-guard.js';
@@ -265,7 +265,7 @@ describe('previewing a metafield run', () => {
     expect(minted).toEqual([
       { phase: 'definitions', fields: [DELIVERY, MATERIAL] },
       { phase: 'list', afterId: 0, filters: {} },
-      { phase: 'metafields', targets: [product(10), product(20)], fields: [DELIVERY, MATERIAL] },
+      { phase: 'metafields', targets: [product(10), product(20)], fields: [DELIVERY, MATERIAL], texts: false },
     ]);
     expect(s.requests.slice(0, 2).map((r) => [r.query, r.variables])).toEqual([
       [SHOPIFY_READ_DOCUMENTS.shopify_metafield_definition, { k: 'delivery_date' }],
@@ -404,6 +404,14 @@ describe('applying a metafield run, and taking it back', () => {
         expect(m.variables[`t${i}`]).toBe(bound[m.variables[`k${i}`] as string]);
       }
     }
+  });
+
+  it('reads, with fixed values, no product texts in its preview, its apply or its undo: only the metafields, the title and the handle', async () => {
+    const id = await written();
+    await undone(id);
+    const reads = s.requests.filter((r) => r.query.includes('metafield(namespace'));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const r of reads) expect(SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS).toContain(r.query);
   });
 
   it('reads every definition again before the first target of a pass', async () => {
