@@ -166,6 +166,7 @@ import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { isKeywordSettingsValue } from './dataforseo-endpoints.js';
 import { KeywordCardStore, keywordCardsSink, type KeywordCardParams, type KeywordCardSettings } from './keyword-cards.js';
 import { createKeywordLookupTool } from '../tools/builtin/keyword-lookup.js';
+import { createKeywordExpandTool } from '../tools/builtin/keyword-expand.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
@@ -2247,6 +2248,8 @@ export class Engine {
       // Sends a keyword list the owner approved on its card (`keyword-lookup.ts`), behind the same
       // switch: without the cards there is no list it could send.
       this.registry.register(createKeywordLookupTool({ cards: () => this.getKeywordCardStore() }));
+      // Runs the further search rounds the owner approved with a list (`keyword-expand.ts`).
+      this.registry.register(createKeywordExpandTool({ cards: () => this.getKeywordCardStore() }));
     }
 
     // Bulk runs' dry run, behind `bulkRunsOn` — registered conditionally for the

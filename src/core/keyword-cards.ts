@@ -36,6 +36,10 @@ import {
 
 export type KeywordCardState = 'proposed' | 'decided' | 'consumed';
 
+/** How many keyword cards one chat holds at most, in any state. A card removed with its store
+ *  connection frees its place. */
+export const KEYWORD_CARDS_PER_CHAT_MAX = 20;
+
 /** Where the decided terms go: one endpoint of the fixed list, with the owner's location and language. */
 export interface KeywordCardParams {
   readonly endpoint: DataForSeoEndpointId;
@@ -198,6 +202,20 @@ function usdCents(usd: number): number {
 /** The most one round of `sent` on `endpoint` can cost, from the fixed price table. */
 function roundMaxUsd(endpoint: KeywordFanoutEndpoint, sent: readonly string[]): number {
   return tasksPerRound(endpoint, sent.length) * maxDataForSeoTaskUsd(endpoint, sent);
+}
+
+/**
+ * The most one round of `sent` on `endpoint` can cost, in US cents, counted the way
+ * {@link KeywordCardStore.recordRound} counts it against the cap. A run asks this before it records
+ * and sends a round, so a round the cap does not hold is not sent.
+ */
+export function fanoutRoundCents(endpoint: KeywordFanoutEndpoint, sent: readonly string[]): number {
+  return usdCents(roundMaxUsd(endpoint, sent));
+}
+
+/** What the rounds a card holds can cost together at most, in US cents, counted as {@link fanoutRoundCents}. */
+export function fanoutSpentCents(rounds: readonly KeywordFanoutRound[]): number {
+  return rounds.reduce((sum, r) => sum + usdCents(r.maxUsd), 0);
 }
 
 function isFanoutEndpoint(v: unknown): v is KeywordFanoutEndpoint {
@@ -396,9 +414,10 @@ export class KeywordCardStore {
     return (this.db.prepare('SELECT * FROM keyword_cards WHERE thread_id = ? ORDER BY created_at, id').all(threadId) as CardRow[]).map(cardOf).filter((c): c is KeywordCard => c !== null);
   }
 
-  /** How many cards one chat holds, in any state. */
-  countForThread(threadId: string): number {
-    return (this.db.prepare('SELECT COUNT(*) AS n FROM keyword_cards WHERE thread_id = ?').get(threadId) as { n: number }).n;
+  /** How many cards one chat holds: in any state, or with `state` given, in that state alone. */
+  countForThread(threadId: string, state?: KeywordCardState): number {
+    if (state === undefined) return (this.db.prepare('SELECT COUNT(*) AS n FROM keyword_cards WHERE thread_id = ?').get(threadId) as { n: number }).n;
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM keyword_cards WHERE thread_id = ? AND state = ?').get(threadId, state) as { n: number }).n;
   }
 
   /**

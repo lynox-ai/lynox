@@ -12600,6 +12600,9 @@ export class LynoxHTTPApi {
         // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
         wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
+        // The run's HTML fields, as the engine knows them (never from a key's name): a value of one
+        // is markup, which a page may read as the words the shop shows.
+        htmlFields: ledger.htmlFieldsOf(params['id']!),
         // The page asks for the confirmation up front by this: at the approval, at the probe and
         // at writing on.
         writeFormAsks,

@@ -12,7 +12,10 @@ import { RunHistory } from './run-history.js';
 import { ThreadStore } from './thread-store.js';
 import { PromptStore } from './prompt-store.js';
 import { FALLBACK_MARKER } from './connection-erasure.js';
-import { CONTAINED_STORE_TOOLS, CONTAINED_TOOLS } from './containment.js';
+import { CONTAINED_KEYWORD_TOOLS, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS } from './containment.js';
+import { KEYWORD_CARDS_SINK, keywordCardsSink } from './keyword-cards.js';
+import ts from 'typescript';
+import { parseSource } from '../../tests/helpers/source-calls.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
 import {
@@ -673,6 +676,36 @@ describe('the registry', () => {
       datastoreStampedSink(() => null, () => join(dir, 'none.db')).name,
     ]);
     for (const [tool, sinks] of Object.entries(STORE_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
+  });
+
+  /**
+   * The same for keyword lists behind the switch: the card a chat proposes, and the card it uses
+   * up when it sends one, lie stamped in the card store and go with the store connection; the
+   * numbers that come back stay in the chat's run content.
+   */
+  const KEYWORD_SINK_OF_TOOL: Record<string, readonly string[]> = {
+    keyword_card_propose: [KEYWORD_CARDS_SINK, 'run-content'],
+    keyword_lookup: [KEYWORD_CARDS_SINK, 'run-content'],
+  };
+
+  it('names a sink for every keyword list tool behind the switch, and every sink named exists', () => {
+    expect(Object.keys(KEYWORD_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_KEYWORD_TOOLS].sort());
+    // The keyword card sink is registered by the engine, not with the chat's own sinks: it exists
+    // only if engine.ts registers it with its contained sink registry, read from the syntax tree.
+    const sf = parseSource(readFileSync(join(import.meta.dirname, 'engine.ts'), 'utf8'), 'engine.ts');
+    const registered: string[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'register'
+        && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+        && n.expression.expression.name.text === '_containedSinks'
+        && n.arguments.length === 1 && ts.isIdentifier(n.arguments[0]!)) registered.push(n.arguments[0].text);
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    expect(registered).toContain('keywordCardsSink');
+    expect(keywordCardsSink.name).toBe(KEYWORD_CARDS_SINK);
+    const names = new Set([...registry().names(), ...(registered.includes('keywordCardsSink') ? [keywordCardsSink.name] : [])]);
+    for (const [tool, sinks] of Object.entries(KEYWORD_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
   });
 
   it('no sink reads or writes the record that a container was contained', () => {
