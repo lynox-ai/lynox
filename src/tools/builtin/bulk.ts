@@ -160,6 +160,12 @@ export function formatStatus(s: BulkRunStatus): string {
   if (s.applied > 0 || s.failed > 0 || s.conflicts > 0 || s.undone > 0) {
     lines.push(`Applied ${String(s.applied)}${bulkFoundAsPlannedNote(s.foundAsPlanned)}, failed ${String(s.failed)}, conflicts ${String(s.conflicts)}, undone ${String(s.undone)}.`);
   }
+  // A finished undo leaves a target it could not send to as the run wrote it: said as not taken
+  // back, with the way to it, so no reply reads "undo done" as everything taken back.
+  if (s.kind === 'undo' && s.phase === 'done' && !s.atomic && s.failed > 0) {
+    lines.push(`Not taken back: ${String(s.failed)} ${s.failed === 1 ? 'target' : 'targets'} failed in this undo and still ${s.failed === 1 ? 'holds' : 'hold'} the values run ${s.sourceRunId ?? '(deleted)'} wrote. ` +
+      'A new undo of that run, started by the user from its page, reads each target first and takes back what is still there.');
+  }
   if (s.sentUnknown > 0) {
     lines.push(`Unclear: ${String(s.sentUnknown)} ${s.sentUnknown === 1 ? 'target' : 'targets'} got a send without a clear answer; ` +
       'the change may have arrived, so the run does not send to them again. Only the provider can tell; a new plan reads them afresh.');

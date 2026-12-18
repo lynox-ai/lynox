@@ -152,4 +152,16 @@ describe('the undo sentence against the undo it describes', () => {
     expect(undoScopeNote(after)).toBeNull();
     expect(ledger.planUndo(runId).ok).toBe(false);
   });
+
+  it('says a finished undo\'s failed targets are not taken back, and the way to them; nothing for a write, a halted, an atomic or a clean undo', async () => {
+    const { runId } = await appliedRun(2);
+    const s = ledger.getStatus(runId)!;
+    const undo = { ...s, kind: 'undo' as const, sourceRunId: 'run-src', phase: 'done' as const, atomic: false };
+    expect(formatStatus({ ...undo, failed: 1 })).toContain('Not taken back: 1 target failed in this undo and still holds the values run run-src wrote. A new undo of that run, started by the user from its page, reads each target first and takes back what is still there.');
+    expect(formatStatus({ ...undo, failed: 3 })).toContain('Not taken back: 3 targets failed in this undo and still hold the values run run-src wrote.');
+    expect(formatStatus({ ...undo, failed: 0 })).not.toContain('Not taken back');
+    expect(formatStatus({ ...undo, failed: 1, phase: 'writing' })).not.toContain('Not taken back');
+    expect(formatStatus({ ...undo, failed: 1, atomic: true })).not.toContain('Not taken back');
+    expect(formatStatus({ ...undo, failed: 1, kind: 'apply' })).not.toContain('Not taken back');
+  });
 });

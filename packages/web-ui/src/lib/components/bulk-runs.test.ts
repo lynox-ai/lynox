@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
-	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n,
+	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n, bulkUndoFailedParts,
 	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkResumeNoneShown, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
@@ -3576,5 +3576,42 @@ describe('the line over a list whose sample is due, and the row where the sample
 		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
 		expect(bulkSampleRefusedText(one, t)).toBe('<bulk.approve.refused.sample_unseen_single>');
 		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
+	});
+});
+
+describe('a finished undo with targets it could not take back', () => {
+	const source = readFileSync(fileURLToPath(new URL('../i18n.svelte.ts', import.meta.url)), 'utf8');
+	const ENTRY = /^\s*'([^']+)': \{ de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)' \},$/;
+	const de: Record<string, string> = {};
+	const en: Record<string, string> = {};
+	for (const l of source.split('\n')) {
+		const m = ENTRY.exec(l);
+		const read = (v: string): string => v.replace(/\\'/g, "'");
+		if (m) { de[m[1]!] = read(m[2]!); en[m[1]!] = read(m[3]!); }
+	}
+	const from = (table: Record<string, string>): BulkI18n => ({
+		t: (k) => table[k] ?? k,
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+	});
+	const DE = from(de);
+	const EN = from(en);
+	const undo = { kind: 'undo', phase: 'done', atomic: false, failed: 1, sourceRunId: 'src' } as const;
+	it('says they are not taken back and links the words to the run it undoes, in German and English, and for a mandate', () => {
+		expect(bulkUndoFailedParts(undo, DE)).toEqual({
+			before: 'Ein Ziel hat diese Rücknahme nicht zurückgenommen: Das Senden ist gescheitert, dort stehen weiter die Werte des Laufs. Starte eine neue Rücknahme auf der ',
+			link: 'Seite des Massenlaufs',
+			after: ', den sie zurücknimmt: lynox liest dann jedes Ziel zuerst und nimmt nur zurück, was der Lauf dort noch geschrieben hat.',
+		});
+		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, DE)?.before).toMatch(/^3 Ziele hat diese Rücknahme nicht zurückgenommen/);
+		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, EN)?.before).toBe('This undo did not take back 3 targets: sending failed, and they still hold the run\'s values. Start a new undo from the ');
+		expect(bulkUndoFailedParts(undo, bulkMandateI18n(DE))?.before).toMatch(/nur der Inhaber dieser Instanz starten, auf der $/);
+		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, bulkMandateI18n(EN))?.before).toMatch(/^This undo did not take back 3 targets: .* Only the owner of this instance can start a new undo, from the $/);
+	});
+	it('says nothing for a write, an undo not done, an atomic one, no failed target, or no run it undoes', () => {
+		expect(bulkUndoFailedParts({ ...undo, kind: 'apply' }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, phase: 'writing' }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, atomic: true }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, failed: 0 }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, sourceRunId: null }, DE)).toBeNull();
 	});
 });

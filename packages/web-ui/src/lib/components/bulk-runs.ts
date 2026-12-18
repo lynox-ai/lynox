@@ -22,6 +22,8 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.skipped.products', 'bulk.skipped.targets', 'bulk.skipped.both_products', 'bulk.skipped.both_targets', 'bulk.skipped.taken_out',
 	'bulk.halt.probeRequired', 'bulk.halt.shopifyWriteOff', 'bulk.halt.costCap', 'bulk.halt.superseded', 'bulk.halt.discarded',
 	'bulk.halt.mandateEnded', 'bulk.halt.checksum', 'bulk.markup.restores_note', 'bulk.markup.restores_note_active',
+	// Only the owner starts a new undo: a mandate reads that the owner can.
+	'bulk.undo_failed',
 	// Only the owner approves: a mandate reads that the owner can still approve the rest.
 	'bulk.invalid.html_too_long', 'bulk.invalid.html_too_long_woocommerce',
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more',
@@ -868,6 +870,20 @@ export function bulkSentUnknownParts(
 ): { before: string; link: string; after: string } | null {
 	if (run.kind !== 'undo' || run.sentUnknown <= 0 || run.sourceRunId === null || bulkEngineWorking(run)) return null;
 	const [before = '', after = ''] = i18n.tf(bulkSentUnknownKey(run), { count: String(run.sentUnknown) }).split('{link}');
+	return { before, link: i18n.t('bulk.resume.none_undo_link'), after };
+}
+
+/** A finished undo's sentence about the targets it could not take back, split around the words
+ *  the page links to the run it undoes: their sends failed, so they still hold that run's values,
+ *  and a new undo from that run's page reads each target first and takes back what is still there.
+ *  Null for a write, for an undo that is not done (a halted one is resumed, not planned anew), an
+ *  atomic one (it rolls back as a whole), and one without a failed target or a run it undoes. */
+export function bulkUndoFailedParts(
+	run: Pick<BulkRun, 'kind' | 'phase' | 'atomic' | 'failed' | 'sourceRunId'>,
+	i18n: BulkI18n,
+): { before: string; link: string; after: string } | null {
+	if (run.kind !== 'undo' || run.phase !== 'done' || run.atomic || run.failed <= 0 || run.sourceRunId === null) return null;
+	const [before = '', after = ''] = i18n.tf(bulkOne('bulk.undo_failed', run.failed), { count: String(run.failed) }).split('{link}');
 	return { before, link: i18n.t('bulk.resume.none_undo_link'), after };
 }
 
