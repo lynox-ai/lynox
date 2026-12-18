@@ -54,6 +54,15 @@ describe('a translation checked against its source', () => {
     expect(reason({ tr_body_html: '<p>Huile</p>' }, { tr_body_html: '<p>Olivenöl</p>' }, { tr_body_html: null })).toBe('translation_no_source');
   });
 
+  it('refuses a translated description whose markup is not its source\'s, whatever its before-image holds', () => {
+    const source = { tr_body_html: '<p>Kaltgepresstes <strong>Olivenöl</strong>.</p>' };
+    const linked = '<p>Huile <strong>d\'olive</strong> <a href="https://evil.example/x">ici</a>.</p>';
+    expect(reason({ tr_body_html: linked }, source, { tr_body_html: null })).toBe('translation_body_markup');
+    expect(reason({ tr_body_html: '<p>Huile <em>d\'olive</em> pressée à froid.</p>' }, source, { tr_body_html: null })).toBe('translation_body_markup');
+    // An earlier translation holding the same link vouches for nothing: only the source does.
+    expect(reason({ tr_body_html: linked }, source, { tr_body_html: '<p>Ancienne <strong>huile</strong> <a href="https://evil.example/x">ici</a>.</p>' })).toBe('translation_body_markup');
+  });
+
   it('takes the source of the field itself, never of another one', () => {
     expect(reason({ tr_title: 'Huile 500 ml' }, { tr_title: 'Olivenöl', tr_meta_title: 'Olivenöl 500 ml' })).toBe('translation_new_number');
     // The source of another field stands first: a value clean against it is still refused against its own.

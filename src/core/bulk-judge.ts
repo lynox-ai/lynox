@@ -29,7 +29,7 @@ import {
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
-import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
+import { checkMarkup, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { isTranslationKey, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
@@ -772,6 +772,11 @@ function translationTextRefusalOf(
     if (Object.hasOwn(before, field) && before[field] === value) continue;
     const key = shopifyTranslationKeyOf(field);
     const source = sources !== undefined && Object.hasOwn(sources, field) ? sources[field] : null;
+    if (typeof source === 'string' && htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM).includes(field)) {
+      // A translated description keeps its source's markup and adds none; read against the source,
+      // never against the field's before-image (an earlier translation, or none).
+      if (!checkTranslatedMarkup(source, value).ok) return 'translation_body_markup';
+    }
     if (key === null || !isTranslationKey(key) || typeof source !== 'string') return 'translation_no_source';
     const refusal = translationRefusal(key, source, value);
     if (refusal !== null) return TRANSLATION_REASON[refusal];
@@ -866,6 +871,9 @@ export function verdictTextRefusalOf(
     if (typeof value !== 'string') continue;
     const was = Object.hasOwn(before, field) && typeof before[field] === 'string' ? before[field] as string : null;
     if (value === was) continue;
+    // A translation's HTML field was checked against its source above, and only there: its
+    // before-image is an earlier translation, or none, and vouches for no markup.
+    if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM && html.includes(field)) continue;
     if (html.includes(field)) {
       // A list run always has its host; without one, links cannot be resolved: refused.
       if (run.storeHost === null) return { reason: 'not_canonical' };

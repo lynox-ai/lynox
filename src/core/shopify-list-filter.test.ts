@@ -416,7 +416,9 @@ describe('where the stored Shopify list form is read', () => {
   // takes `shopify` and `shopify_media`, never `shopify_filtered`. A new place fails here until
   // it is sorted into one of them.
   const READ = [
+    'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM && html.i',
     'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    'core/bulk-judge.ts | if (typeof source === \'string\' && htmlFieldsOfListForm(SHOPI',
     'core/bulk-judge.ts | import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescri',
     'core/bulk-list.ts | : isShopifyListForm(form) ? SHOPIFY_LIST_PAGE_SIZE',
     'core/bulk-list.ts | export const SHOPIFY_FILTERED_LIST_FORM = \'shopify_filtered\'',

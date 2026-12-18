@@ -240,6 +240,8 @@ export type BulkInvalidReason =
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */
   | 'translation_markup'
+  /** a translated description's markup is not its source's, or it writes what no translation may (`checkTranslatedMarkup`) */
+  | 'translation_body_markup'
   /** a translated meta title or meta description is longer than search results show */
   | 'translation_too_long'
   /** a translation is far shorter or far longer than its source */
