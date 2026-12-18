@@ -85,9 +85,11 @@ export interface UsageFlushResponse {
   overrun_hold?: boolean | undefined;
   /**
    * What is left of the setup pot after this batch, as on the status answer
-   * ({@link UsageStatusResponse.setup_pot_remaining_cents}). Unlike there, an
-   * absent value here keeps the engine's last statement: only the status answer
-   * closes the pot by leaving it out.
+   * ({@link UsageStatusResponse.setup_pot_remaining_cents}). A control plane that
+   * funds the pot states it on every answer, flush and status alike; an answer
+   * without it closes the pot in the engine (no call is admitted on it and its
+   * reports are held back), since it may come from a control plane that predates
+   * the pot and would book them on the customer's balance.
    */
   setup_pot_remaining_cents?: number | undefined;
 }

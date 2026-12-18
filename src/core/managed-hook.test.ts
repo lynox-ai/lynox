@@ -1668,6 +1668,8 @@ describe('managed-hook setup pot', () => {
   let flushBodies: unknown[];
   // When set, a flush request waits for this before it is answered (a batch in flight).
   let flushGate: Promise<void> | null;
+  // When true, a flush request is answered with 503 (the batch goes back to `pending`).
+  let flushFails: boolean;
 
   beforeEach(() => {
     process.env['LYNOX_MANAGED_CONTROL_PLANE_URL'] = 'https://cp.test';
@@ -1678,11 +1680,14 @@ describe('managed-hook setup pot', () => {
     flushAnswer = { accepted: 1, allowed: true, balance_cents: 0 };
     flushBodies = [];
     flushGate = null;
+    flushFails = false;
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: { body?: string }) => {
       if (String(url).endsWith('/status')) return { ok: true, json: async () => ({ ...statusBody }) };
       flushBodies.push(JSON.parse(String(init?.body)) as unknown);
       const answer = { ...flushAnswer }; // the answer as it stood when the request went out
+      const fails = flushFails;
       if (flushGate) await flushGate;
+      if (fails) return { ok: false, status: 503, json: async () => ({}) };
       return { ok: true, json: async () => answer };
     }));
   });
@@ -1843,6 +1848,7 @@ describe('managed-hook setup pot', () => {
     await expect(hook.onBeforeRun!('r2', potCtx(40))).resolves.toBeUndefined();
     open();
     await sending;
+    await hook.onShutdown?.(); // onInit above started the timers again
   });
 
   it('a flush answer re-anchors the pot minus the pot reports queued since the batch left', async () => {
@@ -1854,14 +1860,34 @@ describe('managed-hook setup pot', () => {
     await potCall(hook, 'p1', 0.1, 10);
     const sending = hook.onShutdown!();
     await vi.waitFor(() => { expect(flushes()).toBe(1); });
-    // The shutdown sends p2 after this; that answer states nothing, so the first one's re-anchor holds.
-    flushAnswer = { accepted: 1, allowed: true, balance_cents: 0 };
+    // The shutdown tries to send p2 after this; those requests fail, so the first answer's re-anchor holds.
+    flushFails = true;
     await potCall(hook, 'p2', 0.3, 30); // queued while the batch is out
     open();
     await sending;
     // The answer says 90c after p1; p2's 30c is not in it yet: 60c left.
     await expect(hook.onBeforeRun!('r1', potCtx(61))).rejects.toThrow(SETUP_POT_REFUSED);
     await expect(hook.onBeforeRun!('r2', potCtx(60))).resolves.toBeUndefined();
+  });
+
+  it('a flush answer without the pot closes it: no admission, and its reports wait', async () => {
+    // A control plane rolled back to before the pot answers a flush without the field; it would
+    // book the next pot report on the customer's balance. Kills: a flush answer that keeps the
+    // last statement.
+    flushAnswer = { accepted: 1, allowed: true, balance_cents: 0 }; // no pot stated
+    const hook = await ready();
+    hook.onAfterRun?.('b1', 0.02, CTX);
+    await hook.onBeforeRun!('p1', potCtx(10));
+    // A flush forced by a full batch: ten more balance reports.
+    for (let i = 2; i <= 10; i++) hook.onAfterRun?.(`b${i}`, 0.02, CTX);
+    await vi.waitFor(() => { expect(flushes()).toBe(1); });
+    await vi.waitFor(async () => { await expect(hook.onBeforeRun!('p2', potCtx(1))).rejects.toThrow(SETUP_POT_REFUSED); });
+    hook.onAfterRun?.('p1', 0.07, potCtx());
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    await hook.onShutdown?.();
+    stderr.mockRestore();
+    expect(reported().filter((r) => r['pot'] !== undefined), 'no pot report reached the answering control plane').toEqual([]);
+    expect(reported().map((r) => r['run_id'])).toContain('b10');
   });
 
   it('reports a pot call with `pot` and a balance call without, each with its own sub-cent carry', async () => {
@@ -1892,6 +1918,20 @@ describe('managed-hook setup pot', () => {
       { run_id: 'p1', model: 'balanced', cost_cents: 4, pot: 'setup' },
       { run_id: 'b1', model: 'balanced', cost_cents: 2 },
     ]);
+  });
+
+  it('a call still running keeps its binding however many calls report around it', async () => {
+    // Kills: a binding kept after its report (the FIFO cap would push out the call still running,
+    // and its report would no longer be booked on the pot).
+    const hook = await ready();
+    await hook.onBeforeRun!('long', potCtx(1));
+    for (let i = 0; i < 10_001; i++) {
+      await hook.onBeforeRun!(`s${String(i)}`, potCtx(0));
+      hook.onAfterRun?.(`s${String(i)}`, 0, potCtx());
+    }
+    hook.onAfterRun?.('long', 0.07, CTX); // even with the pot lost on the way
+    await hook.onShutdown?.();
+    expect(reported()).toEqual([{ run_id: 'long', model: 'balanced', cost_cents: 7, pot: 'setup' }]);
   });
 
   it('holds pot reports back while the control plane states no pot, and sends the balance ones', async () => {

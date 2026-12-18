@@ -265,7 +265,19 @@ export function createManagedHook(opts: {
           `[lynox] Managed setup-pot report DROP (${reason}): ${onPot.length} report(s), ${sumReportCents(onPot)}c of lynox's own cost unrecorded; ` +
           `lifetime ${droppedPotReports} report(s)/${droppedPotCents}c\n`,
         );
-      } catch { /* stderr unavailable */ }
+      } catch { /* stderr unavailable — the Bugsink capture below still fires */ }
+      const potDropCents = sumReportCents(onPot);
+      void import('./error-reporting.js')
+        .then(({ captureError }) => {
+          captureError(
+            new Error(
+              `Managed setup-pot report dropped (${reason}) on instance ${instanceId}: ` +
+              `${onPot.length} report(s) / ${potDropCents}c of lynox's own cost unrecorded this event; ` +
+              `${droppedPotReports} report(s) / ${droppedPotCents}c cumulative`,
+            ),
+          );
+        })
+        .catch(() => { /* monitoring is best-effort */ });
     }
     const dropped = all.filter((r) => r.pot === undefined);
     if (dropped.length === 0) return;
@@ -361,9 +373,11 @@ export function createManagedHook(opts: {
         const hold = readOverrunHold(raw);
         if (hold !== null) overrunHold = hold;
         // The pot as the control plane left it after this batch, minus what was queued since.
-        // No statement keeps the last one.
+        // A control plane that funds the pot states it on every answer, so an answer without it
+        // closes the pot, as on /status: it may come from one that predates the pot (after a
+        // rollback), which would book the next pot reports on the customer's balance.
         const potLeft = readSetupPotRemaining(raw);
-        if (potLeft !== null) potMirror = potLeft - potCents(pending);
+        potMirror = potLeft === null ? undefined : potLeft - potCents(pending);
         lastSyncedAtMs = Date.now();
       } else {
         requeueBatch(batch);
@@ -697,8 +711,13 @@ export function createManagedHook(opts: {
       }
 
       // The call's report gives back what its admission held on the pot, whatever it cost.
+      // The binding goes with it: the set holds only calls still running, so its FIFO cap never
+      // pushes out a call that has yet to report.
       const onPot = runId !== '' && potBound.has(runId);
-      if (onPot) potReservations.delete(runId);
+      if (onPot) {
+        potReservations.delete(runId);
+        potBound.delete(runId);
+      }
 
       if (!Number.isFinite(costUsd) || costUsd <= 0) return; // Skip zero/negative/NaN
 
