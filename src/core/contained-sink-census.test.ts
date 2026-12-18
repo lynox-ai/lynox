@@ -26,7 +26,7 @@ const KEYS_BY_VALUE: Record<string, { column: string; holds: string }> = {
   threads: { column: 'id', holds: 'the chat id' },
   bulk_runs: { column: 'id', holds: 'the bulk run id' },
   approval_entries: { column: 'origin_json', holds: 'the run, root run, chat and plan the entry came from' },
-  connection_records: { column: 'runs_active_json', holds: 'the runs still going when the record was written' },
+  connection_records: { column: 'runs_active_json', holds: 'the runs still going at the record\'s first sweep, or [] as a mark that it was reported' },
   containment_erasures: { column: 'containers_json', holds: 'the chat and bulk run ids the erasure covers' },
   onboarding_flags: { column: 'value', holds: 'the onboarding chat id under knowledge_done' },
 };

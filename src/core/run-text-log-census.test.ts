@@ -9,9 +9,10 @@
  * The census is by FORM: it sees an identifier, a property or a string-keyed read named in
  * `RUNISH`, also as the receiver of a method (`title.slice(0, 50)`), and the calls in `RUN_CALLS`;
  * nowhere else. A value under another name passes, and so does one joined in before the call
- * (`const line = path + …`). Of an error it skips only the fields that name its kind (`err.name`,
- * `err.code`). The wrappers in `SANCTIONED` decide themselves what they print and are not read
- * into; each carries its own judgement. A judgement holds while its marker matches exactly `count`
+ * (`const line = path + …`). Of an error it skips only the field that names its kind (`err.name`);
+ * an error is any receiver named in `ERRISH`, so an entry named `e` has its `.name` skipped too.
+ * The wrappers in `SANCTIONED` decide themselves what they print and are not read into; each
+ * carries its own judgement. A judgement holds while its marker matches exactly `count`
  * calls and those calls print exactly `forms`; it does NOT see a change in where the value comes
  * from, nor under which condition the line is printed.
  */
@@ -33,15 +34,15 @@ const RUN_CALLS = /^(renderDiffHunks|inspect|util\.inspect)$/;
  */
 const SANCTIONED: Record<string, string> = {
   errorText: "an error as class and status, or its text, as the caller's reduce flag says (`error-egress.ts`); `errorText(err, false)` is the error census's",
-  reducedErrorText: 'an error as class and status',
+  reducedErrorText: 'an error as class and status, or the fixed text lynox wrote into a FixedTextError',
   processErrorText: 'an error as class and status while the process holds an exact connection, else its text',
   scheduleInLog: "a schedule by its id while the process holds an exact connection, else its title and id: a title printed then can still name what a run read, and no erasure reaches the log",
-  tableInLog: 'a DataStore table by its id when the caller reduces, else its name',
-  hostForLog: 'a host the egress proxy saw, cut to at most two labels',
-  targetForLog: 'a host and port the egress proxy saw, cut like hostForLog',
+  tableInLog: "the literal 'a table' when the caller reduces, else the table's name",
+  hostForLog: 'a host the egress proxy saw: whole when the credential names it or it is an IPv4 literal, else its last two labels with long ones replaced',
+  targetForLog: 'the scheme and the host of a refused target, the host through hostForLog; never a user part, a port or a path',
 };
-/** Fields of an error that name its kind, not its text; any other run-text field of an error counts. */
-const ERROR_KIND_FIELD = /^(name|code)$/;
+/** The field of an error that names its kind, not its text; any other run-text field of an error counts. */
+const ERROR_KIND_FIELD = /^name$/;
 
 function isSink(call: ts.CallExpression): boolean {
   const callee = call.expression.getText();
@@ -241,11 +242,11 @@ describe('log lines that print run text without being an error', () => {
       'process.stderr.write(`j ${task.title.trim()}\\n`);',
       'process.stderr.write(`ok ${path.length}\\n`);',
       "process.stderr.write(`ok ${row['id']}\\n`);",
-      'process.stderr.write(`ok ${err.code}\\n`);',
+      'process.stderr.write(`k ${err.title}\\n`);',
     ].join('\n');
     expect(runSinks('probe.ts', src).map((s) => [s.line, s.forms])).toEqual([
       [1, ['path']], [2, ['.title']], [3, ['renderDiffHunks()']], [4, ['.content']], [5, ['name']], [6, ['body']], [7, ['payload']], [13, ['.path']],
-      [15, ['title']], [16, ["['title']"]], [17, ['.path']], [18, ['.title']],
+      [15, ['title']], [16, ["['title']"]], [17, ['.path']], [18, ['.title']], [21, ['.title']],
     ]);
   });
 
