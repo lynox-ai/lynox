@@ -57,8 +57,10 @@ const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   checksum: 'Error: this keyword list no longer matches what the owner approved. The owner can approve it again.',
   owner_absent: 'Error: an approved keyword list is sent only while the owner is in this chat. Ask the owner to send it from here.',
   too_many: 'Error: this keyword list holds more terms than one list may.',
-  fanout_invalid: 'Error: the further search rounds of this keyword list do not fit what the owner approved. The owner can approve it again.',
+  fanout_invalid: 'Error: the further search rounds of this keyword list do not fit what the owner approved.',
 };
+
+const FANOUT_NOT_HERE = 'Error: this keyword list was approved with further search rounds, which this tool does not run. It stays approved and is not used up.';
 
 const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requests to api.dataforseo.com. The owner can allow it; the keyword list stays approved.';
 
@@ -97,6 +99,9 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       if (card.state !== 'decided' || card.params === null || card.decided === null || card.checksum === null) {
         return card.state === 'proposed' ? 'Error: the owner has not approved this keyword list yet. It is sent once the owner approves it on its card.' : REFUSALS.stale;
       }
+      // This tool does not run further search rounds; sending the first list alone would use up a
+      // card decided with them. It stays decided.
+      if (card.fanout !== null) return FANOUT_NOT_HERE;
       // Planned and the key attached before the approval is used, so a setting or a credential that
       // is missing does not use it up.
       const pre = planKeywordLookup(card.params, card.decided);
