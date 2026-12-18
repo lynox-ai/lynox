@@ -18,7 +18,7 @@ export const BULK_RUN_MANDATE_SEES: ReadonlySet<string> = new Set([
   'unread', 'writeForm', 'writeMethod',
   // What the run page adds to it.
   'consentFields', 'hiddenAddsTargets', 'hiddenUncheckedTargets', 'judgeModel', 'judgeOutliers', 'judgeOwnKey',
-  'judgeServedBy', 'judgesHtml', 'listFilters', 'listFirstPage', 'listForm', 'listNote',
+  'htmlFields', 'judgeServedBy', 'judgesHtml', 'listFilters', 'listFirstPage', 'listForm', 'listNote',
   'listTitlesNotFound', 'plannedFromShopChat', 'probe', 'probeBlock', 'probeOwn', 'resumesAt',
   'retentionBlocked', 'undoOpen', 'undoUntil', 'undoable', 'undoableParts', 'undoneBy', 'unsourced',
   'valuesFromShopData',
