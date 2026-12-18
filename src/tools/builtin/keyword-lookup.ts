@@ -57,6 +57,7 @@ const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   checksum: 'Error: this keyword list no longer matches what the owner approved. The owner can approve it again.',
   owner_absent: 'Error: an approved keyword list is sent only while the owner is in this chat. Ask the owner to send it from here.',
   too_many: 'Error: this keyword list holds more terms than one list may.',
+  fanout_invalid: 'Error: the further search rounds of this keyword list do not fit what the owner approved. The owner can approve it again.',
 };
 
 const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requests to api.dataforseo.com. The owner can allow it; the keyword list stays approved.';
