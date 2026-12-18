@@ -192,6 +192,29 @@ describe('fireBeforeRunGate — a call lynox pays for from the setup pot', () =>
     expect(result.capReached).toBe('daily');
   });
 
+  it('a pot call keeps what its admission holds; any other call gives it back at once', async () => {
+    // Kills: a gate that releases the pot hold at admission (calls side by side would all be
+    // admitted on the same remainder), and one that keeps a balance call's hold.
+    const release = vi.fn();
+    const engine = makeEngine([{ ...funding(true), onBeforeRun: () => ({ release }) }]);
+    await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5, pot: 'setup' });
+    expect(release).not.toHaveBeenCalled();
+    await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5 });
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('a later hook refusing a pot call gives back what the pot admission held', async () => {
+    // Kills: a pot hold kept for a call that never runs.
+    const release = vi.fn();
+    const engine = makeEngine([
+      { ...funding(true), onBeforeRun: () => ({ release }) },
+      { onBeforeRun: () => { throw new Error('later refusal'); } },
+    ]);
+    const result = await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5, pot: 'setup' });
+    expect(result.blockedReason).toBe('later refusal');
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it('a hook refusing the pot call blocks it, and the result still names the pot', async () => {
     const engine = makeEngine([{ ...funding(true), onBeforeRun: () => { throw new Error('pot spent'); } }]);
     const result = await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5, pot: 'setup' });

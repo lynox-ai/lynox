@@ -99,8 +99,11 @@ export const SETUP_POT_REFUSED = 'The setup pot cannot cover this call: the cont
 // How long a pot admission holds its worst case against the pot when its call never reports
 // (it failed, or cost nothing): longer than any single model call may run.
 export const POT_RESERVATION_TTL_MS = 15 * 60_000;
-// How many run ids admitted on the pot are remembered, so their report is booked on the pot.
+// How many run ids admitted on the pot are remembered, so their report is booked on the pot,
+// and for how long: a call that fails or costs nothing never reports, and its binding goes
+// after this long. Longer than any single model call may run, as the reservation's TTL.
 const POT_BOUND_CAP = 10_000;
+export const POT_BINDING_TTL_MS = 60 * 60_000;
 // The pot's own queue: at most this many reports, none older than this. A control plane that
 // does not know the pot route (an older one) answers 404 and the reports wait; past either
 // bound they are dropped as lynox's own cost, never sent anywhere else.
@@ -241,7 +244,12 @@ export function createManagedHook(opts: {
   // Which run ids were admitted on the pot. A report goes to the pot because its run id is in
   // here, not because the caller says so: a caller that loses the pot on the way still books
   // on it, and one that names the pot without an admission books on neither side.
-  const potBound = new Set<string>();
+  const potBound = new Map<string, number>(); // run id → when it was admitted
+  // Set when the pot route did not take a batch (404, 5xx, network): no call is admitted on
+  // the pot, whatever a status answer states, until the route answers again or nothing is left
+  // to send. Otherwise reports dropped past the queue's bounds would give their cents back as
+  // room on the pot, and calls would go on while none of their cost is booked.
+  let potRouteDown = false;
   // Dropped pot reports: lynox's own cost left unrecorded, not money a customer owes.
   let droppedPotReports = 0;
   let droppedPotCents = 0;
@@ -327,6 +335,9 @@ export function createManagedHook(opts: {
     const over: UsageReportRun[] = [];
     while (potPending.length > MAX_POT_PENDING) over.push(potPending.shift()!.report);
     reportPotDrop(over, 'pot-queue-full');
+    // Nothing left to send: the pot opens again on the next statement, and the next batch
+    // tries the route again.
+    if (potPending.length === 0 && !potFlushing) potRouteDown = false;
   }
 
   /** Send the queued pot reports to the pot route. Never to the usage route. */
@@ -356,17 +367,24 @@ export function createManagedHook(opts: {
         // What is left after this batch, minus what was queued since. An answer without it is
         // no statement: no call is admitted on the pot until one comes.
         const potLeft = readSetupPotRemaining(await res.json() as unknown);
+        potRouteDown = false;
         potMirror = potLeft === null ? undefined : potLeft - potPendingCents();
       } else {
-        // A control plane that does not know the route (404) predates the pot: no call is
-        // admitted on it until a status answer states it again. The reports wait, bounded.
-        if (res.status === 404) potMirror = undefined;
+        // A control plane that does not know the route (404) predates the pot; one that answers
+        // 5xx cannot book it now. Either way no call is admitted on the pot until the route
+        // takes a batch again. The reports wait, bounded.
+        potRouteDown = true;
+        potMirror = undefined;
         potPending.unshift(...batch);
+        potFlushing = false;
         trimPotPending();
         process.stderr.write(`[lynox] Managed setup-pot report failed: ${res.status}\n`);
       }
     } catch (err: unknown) {
+      potRouteDown = true;
+      potMirror = undefined;
       potPending.unshift(...batch);
+      potFlushing = false;
       trimPotPending();
       const msg = err instanceof Error ? err.message : String(err);
       process.stderr.write(`[lynox] Managed setup-pot report error: ${msg}\n`);
@@ -512,7 +530,7 @@ export function createManagedHook(opts: {
         // The pot is stated on every answer that has one: no statement means no call is
         // admitted on it, until an answer states it again.
         const potLeft = readSetupPotRemaining(raw);
-        potMirror = potLeft === null ? undefined : potLeft - potPendingCents() - inflightPotCents;
+        potMirror = potLeft === null || potRouteDown ? undefined : potLeft - potPendingCents() - inflightPotCents;
         // Anything else keeps the current mirror, exactly as a failed sync does:
         // `'unfunded'`, an absent or unrecognised token (`'NONE'`, `'none '` —
         // strict equality is what makes that true), and a bare `null`. The
@@ -572,24 +590,35 @@ export function createManagedHook(opts: {
    * the control plane books it all, and the pot then shows less than nothing until it is
    * raised or the month turns.
    */
-  function admitOnPot(runId: string, context: RunContext): undefined {
+  function admitOnPot(runId: string, context: RunContext): RunAdmission {
     const now = Date.now();
     for (const [id, r] of potReservations) if (now - r.atMs > POT_RESERVATION_TTL_MS) potReservations.delete(id);
+    for (const [id, atMs] of potBound) {
+      if (now - atMs <= POT_BINDING_TTL_MS) break; // admitted in order: the rest are younger
+      potBound.delete(id);
+    }
     let reserved = 0;
     for (const r of potReservations.values()) reserved += r.cents;
     const available = potMirror === undefined ? undefined : potMirror - reserved;
     const requested = context.maxCostCents;
     if (context.pot !== 'setup' || available === undefined || !(available > 0) || !runId
-      || !(typeof requested === 'number' && requested >= 0 && requested <= available)) {
+      || !(typeof requested === 'number' && requested > 0 && requested <= available)) {
       throw new Error(SETUP_POT_REFUSED);
     }
     potReservations.set(runId, { cents: requested, atMs: now });
-    potBound.add(runId);
+    potBound.set(runId, now);
     if (potBound.size > POT_BOUND_CAP) {
-      const oldest = potBound.values().next().value; // FIFO evict, as seenRunIds
+      const oldest = potBound.keys().next().value; // FIFO evict, as seenRunIds
       if (oldest !== undefined) potBound.delete(oldest);
     }
-    return undefined;
+    // Called when a later hook refuses the call: it never runs, so it holds nothing. A call
+    // that is admitted keeps its hold until it reports (the gate does not release a pot call).
+    return {
+      release: () => {
+        potReservations.delete(runId);
+        potBound.delete(runId);
+      },
+    };
   }
 
   /** Queue a pot call's cost on the pot's own queue, with its own sub-cent carry. */
@@ -797,16 +826,15 @@ export function createManagedHook(opts: {
       }
 
       if (onPot) {
-        // Taken now: the binding goes once the report is in, so the set holds only calls still
-        // to report and its FIFO cap never pushes out one of them.
+        // Taken now: the binding goes once the report is in. Calls that never report (failed,
+        // cost nothing) age out after POT_BINDING_TTL_MS, so the FIFO cap meets them first.
         potBound.delete(runId);
         reportOnPot(runId, costUsd, context);
         return;
       }
       if (context.pot !== undefined) {
-        try {
-          process.stderr.write(`[lynox] Managed usage: a report named the pot without an admission on it; booked on neither side (run ${runId})\n`);
-        } catch { /* stderr unavailable */ }
+        // Booked on neither side, so counted and reported like any other pot drop.
+        reportPotDrop([{ run_id: runId, model: context.modelTier, cost_cents: Math.round(costUsd * 100) }], 'pot-named-without-admission');
         return;
       }
 

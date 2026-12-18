@@ -99,7 +99,8 @@ function buildRunContext(host: HookHost, runId: string, modelTier: ModelTier): R
  * A single call cannot be stopped part-way, so it is admitted on its worst case: the hooks
  * see it as `maxCostCents` (the caller's, or {@link SINGLE_CALL_WORST_CASE_CENTS}), and a hook
  * that admits only within the balance refuses the call unless that much is free. What a hook
- * sets aside for the check is given back at once; nothing is held while the call runs.
+ * sets aside for the check is given back at once; nothing is held while the call runs, except
+ * on the pot, where the hook gives its hold back when the call reports.
  */
 export async function fireBeforeRunGate(
   host: HookHost | null,
@@ -124,7 +125,10 @@ export async function fireBeforeRunGate(
     ...(pot !== null ? { pot } : {}),
   };
   try {
-    (await fireAdmissionHooks(host.getHooks(), runId, runContext)).release();
+    const admission = await fireAdmissionHooks(host.getHooks(), runId, runContext);
+    // A call on the pot keeps what its admission holds until it reports: calls running side by
+    // side must not all be admitted on the same remainder. Any other call holds nothing.
+    if (pot === null) admission.release();
   } catch (err: unknown) {
     return {
       runId,
