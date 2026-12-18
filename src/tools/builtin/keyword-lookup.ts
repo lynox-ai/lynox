@@ -223,7 +223,7 @@ function profileFits(toolContext: ToolContext | undefined): boolean {
   return auth?.type === 'basic' && auth.basic_format === 'user_pass_split';
 }
 
-const NOT_BOUND = 'Error: this keyword list cannot be sent from this chat now. It stays approved.';
+const NOT_BOUND = 'Error: this keyword list was not sent from this chat because lynox could not check which chats may send it. This is a fault of this instance. The list stays approved.';
 /** With the contained-tools switch on: the chat read another store since the card was made. A card is
  *  sent only from its own chat, so it is sent from none (U-748). */
 const BEYOND_CARD_TEXT =
