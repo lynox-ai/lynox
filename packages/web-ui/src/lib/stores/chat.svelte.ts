@@ -2388,6 +2388,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		}
 		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
 		sid = takeSession(opened);
+		// Defensive: the session opened again is the same thread today; were it another id, a stop
+		// there must still reach this turn.
 		_liveTurnEpochs.set(epoch, sid);
 		res = await sendRun();
 	}
@@ -2455,13 +2457,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			persistChat();
 			return;
 		}
-		// The thread was opened again or left before this answer, as in `failTurnStart`: the message
-		// is marked where it is kept now, the list shown again or the thread's saved copy. The
-		// streaming state and the error stay the other opening's.
+		// The thread was opened again or left before this answer: the message is marked where it is
+		// kept now, the list shown again or the thread's saved copy. The streaming state and the
+		// error stay the other opening's. In the list shown again only while no newer turn or
+		// re-attach holds the stream (`ownUserMsg`): a run attached there may be this very message's.
 		const sent = turn.userMsg;
 		if (!sent) return;
 		if (sessionId === sid) {
-			const shown = messages.find((m) => m.role === 'user' && m.turnKey === turnKey) ?? messages.find((m) => isSameTurn(m, sent));
+			const shown = ownUserMsg();
 			if (!shown) return;
 			shown.queued = false;
 			shown.failed = true;

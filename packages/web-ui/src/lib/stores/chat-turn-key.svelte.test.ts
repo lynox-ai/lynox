@@ -1349,6 +1349,7 @@ describe('where a message the key answers ends is saved', () => {
 		serve(() => undefined);
 		await store.resumeThread('t1');
 		await settle();
+		expect(users().find((m) => m.content === 'go')?.stoppedByUser, 'the reload shows it stopped').toBe(true);
 		expect(runPosts(), 'the reload sent nothing').toBe(1);
 	});
 
@@ -1396,6 +1397,47 @@ describe('where a message the key answers ends is saved', () => {
 		await settle();
 		expect(savedUsers().find((m) => m.content === 'go')?.stoppedByUser, 'and saved so').toBe(true);
 	});
+});
+
+describe('a key wait that runs out while its thread shows the message\'s run', () => {
+	it('a wait for the key that runs out after a reopen attached the message\'s run leaves that run\'s message alone, and the message settles when the run ends', async () => {
+		const live = openStream();
+		serve((url) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/run')) return json({ error: 'This message is already being started', code: 'turn_in_progress', retryAfterMs: 250 }, 409);
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		const key = users().find((m) => m.content === 'go')!.turnKey;
+		// The thread opened again while the key is being prepared: the server lists the message, its run is live.
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: key }], activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0 } };
+		await store.resumeThread('t1');
+		await settle();
+		expect(calls.some((u) => u.includes(`/runs/${RUN_ID}/stream`)), 'positive control: the run is attached').toBe(true);
+		// Every wait the key allows runs out.
+		await wait(9000);
+		await settle();
+		expect(runPosts(), 'positive control: the key was sent again until its waits ran out').toBeGreaterThan(20);
+		const posts = runPosts();
+		const shown = users().find((m) => m.content === 'go');
+		expect(shown?.failed, 'the attached run\'s message is not marked failed').toBeFalsy();
+		expect(shown?.sendUnconfirmed, 'nor unconfirmed').toBeFalsy();
+		// The run ends without an answer: the thread is loaded as the server has it, nothing hangs, nothing is sent.
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: key }], activeRun: null };
+		live.close();
+		await settle();
+		await wait(400);
+		await settle();
+		const settled = users().find((m) => m.content === 'go');
+		expect(settled, 'the message stays in the thread').toBeDefined();
+		expect(settled?.queued, 'not waiting to be sent').toBeFalsy();
+		expect(settled?.failed, 'not marked failed for a run the server has').toBeFalsy();
+		expect(store.getIsStreaming(), 'nothing streams').toBe(false);
+		expect(store.getChatError()).toBeNull();
+		expect(runPosts(), 'nothing sent after the run ended').toBe(posts);
+	}, 20_000);
+
 });
 
 describe('a stop reaches the sends still waiting in its own thread, and only those', () => {
