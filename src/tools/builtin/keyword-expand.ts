@@ -17,7 +17,7 @@
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import { CATALOG_TERMS_MAX } from '../../core/shop-catalog-terms.js';
 import { fanoutRoundCents, fanoutSpentCents, type KeywordCard, type KeywordCardParams, type KeywordCardStore, type KeywordFanout } from '../../core/keyword-cards.js';
-import { expandFoundIn, pickExpandRound } from '../../core/keyword-expand.js';
+import { expandFoundIn, KEYWORD_EXPAND_ROUND_READ_MAX, pickExpandRound } from '../../core/keyword-expand.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
 import { currentCallSignal, noteHeldByContainment } from '../../core/call-connection.js';
 import { containedCallRefusal } from '../../core/containment.js';
@@ -145,9 +145,13 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
         current = recorded.card;
         for (const f of forms) sent.add(f);
         rounds.push({ round, termsSent: forms.length, maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000 });
-        // Further terms of this round, each once, as many as a card can hold at most: a card takes no
-        // more candidates than that, so an answer with more is not read further.
+        // Further terms of this round. New ones (neither decided nor on the card yet) are taken up to
+        // as many as a card can hold, since a card takes no more candidates than that; terms already
+        // known do not use that room. Apart from that, the round reads at most
+        // KEYWORD_EXPAND_ROUND_READ_MAX terms from all its answers together, known ones included.
+        const known = new Set<string>([...decided, ...current.candidates]);
         const found = new Set<string>();
+        let read = 0;
         let halt: Stop | null = null;
         for (const post of plan.posts) {
           if (halt === null && containedBeyond()) halt = 'contained';
@@ -166,9 +170,13 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
           for (const row of parsed.rows) {
             if (decidedSet.has(row.term) && !rows.has(row.term)) rows.set(row.term, row);
           }
-          for (const f of expandFoundIn(fanout.endpoint, outcome.json, params)) {
-            if (!found.has(f.form) && found.size >= CATALOG_TERMS_MAX) continue;
-            found.add(f.form);
+          for (const f of read >= KEYWORD_EXPAND_ROUND_READ_MAX ? [] : expandFoundIn(fanout.endpoint, outcome.json, params)) {
+            if (read >= KEYWORD_EXPAND_ROUND_READ_MAX) break;
+            read += 1;
+            if (!known.has(f.form) && !found.has(f.form)) {
+              if (found.size >= CATALOG_TERMS_MAX) continue;
+              found.add(f.form);
+            }
             const before = volume.get(f.form);
             if (before === undefined || (f.searchVolume !== null && (before === null || f.searchVolume > before))) volume.set(f.form, f.searchVolume);
           }

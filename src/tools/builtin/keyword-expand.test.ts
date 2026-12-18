@@ -7,6 +7,7 @@ import { KeywordCardStore, type KeywordCard, type KeywordCardSettings, type Keyw
 import { DATAFORSEO_ENDPOINTS, DATAFORSEO_HOST } from '../../core/dataforseo-endpoints.js';
 import { CONTAINED_TOOLS, containedCallRefusal, type Stamp } from '../../core/containment.js';
 import type { IAgent } from '../../types/index.js';
+import { KEYWORD_EXPAND_MAX_ITEMS, KEYWORD_EXPAND_ROUND_READ_MAX } from '../../core/keyword-expand.js';
 import { createKeywordExpandTool, KEYWORD_EXPAND_TOOL } from './keyword-expand.js';
 import { createKeywordLookupTool } from './keyword-lookup.js';
 
@@ -157,6 +158,35 @@ describe('keyword_expand', () => {
     expect([...out.matchAll(/"reason":"(\w+)"/g)].map((m) => m[1])).toEqual(['redirect', 'redirect']);
     expect(out).toContain('"notSent":[]');
     expect(cards.get(card.id)!.sentRounds).toHaveLength(1);
+  });
+
+  it('takes new further terms up to what the card holds, however many approved terms an answer brings first', async () => {
+    // An idea list brings the approved terms themselves first, then 199 new ones. The card has room
+    // for all 199, and the approved terms do not use that room.
+    const approved = Array.from({ length: 60 }, (_, i) => `kerze ${String(i).padStart(4, '0')}`);
+    const fresh = Array.from({ length: 199 }, (_, i) => `neu ${String(i).padStart(4, '0')}`);
+    const card = decidedCard(approved, fan({ endpoint: 'keyword_ideas', rounds: 1, perRound: 60, capCents: 3 }));
+    const { entry } = tool(() => labs({ items: [...approved, ...fresh].map((keyword) => ({ keyword, keyword_info: { search_volume: 1 } })) }));
+    await entry.handler({ card_id: card.id }, agent());
+    expect(cards.get(card.id)!.candidates).toEqual(fresh);
+  });
+
+  it('reads at most a fixed number of further terms per round from all its answers together', async () => {
+    // Each of the first two answers brings the same terms, at 10 searches each; an answer is read up
+    // to its item limit, the seed at depth 0 among them. The third answer brings known terms up to
+    // what the round reads, then raises one of them far above the others: that one is past the
+    // bound and not read, so the next round is picked as if it had not come.
+    const many = Array.from({ length: KEYWORD_EXPAND_MAX_ITEMS }, (_, i) => `begriff ${String(i).padStart(4, '0')}`);
+    const readFromFirstTwo = 2 * (KEYWORD_EXPAND_MAX_ITEMS - 1);
+    const filler = many.slice(0, KEYWORD_EXPAND_ROUND_READ_MAX - readFromFirstTwo).map((f): [string, number] => [f, 10]);
+    const card = decidedCard(['kerze', 'lampe', 'rot'], fan({ perRound: 3, capCents: 15 }));
+    const { entry, fetch } = tool((term) => {
+      if (term === 'rot') return relatedAnswer('rot', [...filler, ['begriff 0150', 999_999]]);
+      if (term === 'kerze' || term === 'lampe') return relatedAnswer(String(term), many.map((f) => [f, 10]));
+      return relatedAnswer(String(term), []);
+    });
+    await entry.handler({ card_id: card.id }, agent());
+    expect(fetch.mock.calls.slice(3).map(([, init]) => sentTerm(init))).toEqual(['begriff 0000', 'begriff 0001', 'begriff 0002']);
   });
 
   it('names the approved terms no round sent', async () => {

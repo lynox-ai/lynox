@@ -19,6 +19,12 @@ import { buildCatalogForm, compareCatalogForms, sendableCatalogForm } from './sh
 /** Items read from one result; a longer list is read up to here. */
 export const KEYWORD_EXPAND_MAX_ITEMS = 1000;
 
+/**
+ * Further terms read from all answers of one round together, known ones included: a round of many
+ * requests reads its answers' terms up to here and takes only their numbers after that.
+ */
+export const KEYWORD_EXPAND_ROUND_READ_MAX = 2 * KEYWORD_EXPAND_MAX_ITEMS;
+
 /** A further term a response brought back, as the form a request may carry, with its monthly searches when the response gave a usable number. */
 export interface ExpandFound {
   readonly form: string;
