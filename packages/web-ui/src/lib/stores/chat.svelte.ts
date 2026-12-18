@@ -2144,9 +2144,9 @@ function turnKeyWaitMs(retryAfterMs: number | undefined): number {
 /** The form of a run's stream id: the engine makes it with `randomUUID()`. */
 const STREAM_RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The answer of `/run` to this message's key (`ChatRunConflictBody`): `turn_in_progress` or
- *  `turn_already_ran` on a 409, `turn_unknown` on a 503; null for any other answer. Reads the body
- *  once, through {@link errorBodyOf}. */
+/** The answer of `/run` to this message's key (`ChatRunConflictBody`): `turn_in_progress`,
+ *  `turn_already_ran` or `turn_stopped` on a 409, `turn_unknown` on a 503; null for any other
+ *  answer. Reads the body once, through {@link errorBodyOf}. */
 async function turnKeyAnswerIn(res: Response): Promise<{ code: ChatRunConflictCode; runId?: string; retryAfterMs?: number } | null> {
 	if (res.status !== 409 && res.status !== 503) return null;
 	let body: unknown;
@@ -2154,7 +2154,7 @@ async function turnKeyAnswerIn(res: Response): Promise<{ code: ChatRunConflictCo
 	if (typeof body !== 'object' || body === null) return null;
 	const { code, runId, retryAfterMs } = body as { code?: unknown; runId?: unknown; retryAfterMs?: unknown };
 	if (!isChatRunConflictCode(code)) return null;
-	const keyed = res.status === 409 ? code === 'turn_in_progress' || code === 'turn_already_ran' : code === 'turn_unknown';
+	const keyed = res.status === 409 ? code === 'turn_in_progress' || code === 'turn_already_ran' || code === 'turn_stopped' : code === 'turn_unknown';
 	if (!keyed) return null;
 	return {
 		code,
@@ -2476,6 +2476,12 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		for (;;) {
 			const answer = await turnKeyAnswerIn(res);
 			if (answer === null) return false;
+			if (answer.code === 'turn_stopped') {
+				// Stopped before it started, by this tab or from elsewhere: nothing ran, and nothing is
+				// sent again. It ends as a stopped message, without an error.
+				failKeyedTurn(null, false, true);
+				return true;
+			}
 			if (answer.code === 'turn_already_ran') {
 				// Run to its end already: the conversation is loaded, nothing is started.
 				settleKeyedBubble();
