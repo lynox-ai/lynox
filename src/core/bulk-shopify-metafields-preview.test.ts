@@ -480,16 +480,16 @@ describe('applying a metafield run, and taking it back', () => {
     expect(ledger.getStatus(id)).toMatchObject({ applied: 1, conflicts: 1 });
   });
 
-  it('takes back what it wrote: a field it set over a value gets that value back, a field it filled is removed first', async () => {
+  it('takes back what it wrote: a field it set over a value gets that value back first, then a field it filled is removed', async () => {
     const id = await written();
     await undone(id);
     expect(stored(10)).toEqual({ material: 'Cotton' });
     expect(stored(20)).toEqual({});
-    // Product 10: the removal of the date before the set of the material, the set against the run's own digest.
+    // Product 10: the set of the material, against the run's own digest, before the removal of the date.
     const ten = mutations().filter((m) => m.variables['o'] === product(10));
-    expect(ten.map((m) => m.query.includes('metafieldsDelete') ? 'delete' : 'set')).toEqual(['delete', 'set']);
-    expect(ten[0]!.variables).toEqual({ o: product(10), k0: 'delivery_date' });
-    expect(ten[1]!.variables).toEqual({ o: product(10), k0: 'material', t0: 'single_line_text_field', v0: 'Cotton', d0: digestOf('Beige') });
+    expect(ten.map((m) => m.query.includes('metafieldsDelete') ? 'delete' : 'set')).toEqual(['set', 'delete']);
+    expect(ten[0]!.variables).toEqual({ o: product(10), k0: 'material', t0: 'single_line_text_field', v0: 'Cotton', d0: digestOf('Beige') });
+    expect(ten[1]!.variables).toEqual({ o: product(10), k0: 'delivery_date' });
   });
 
   it('removes nothing whose digest is no longer the run\'s own, even with the same value', async () => {
@@ -592,8 +592,10 @@ describe('applying a metafield run, and taking it back', () => {
     expect(removalsOf20().some((r) => at(r) < at(removals10[0]))).toBe(true);
     expect(stored(20)).toEqual({});
     expect(removals10).toHaveLength(1);
-    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenRead, failed: 0, sentUnknown: 0 });
-    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    // The set went out before the removal: the material is back, the date not yet removed, and the
+    // target's send stays open for the owner.
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenRead, failed: 0, sentUnknown: 1 });
+    expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
   });
 
   it('waits out a rate-limited removal on a target it also sets back, then removes its field and sets the other back once', async () => {
@@ -809,25 +811,81 @@ describe('applying a metafield run, and taking it back', () => {
     expect(mutations()).toHaveLength(1);
   });
 
-  it('leaves a target whose set the store refused after its removal went through as one to check by hand, and a resume as a conflict', async () => {
+  it('counts a target whose set the store refuses as a conflict, and removes nothing of it', async () => {
     const id = await written();
     s.beforeWrite = (query, variables) => {
-      // Someone saves the material in the moment between the removal and the set.
+      // Someone saves the material in the moment before the set.
       if (query.includes('metafieldsSet') && variables['o'] === product(10)) s.products.get(10)!.metafields.set('material', { value: 'Beige', digest: digest('f') });
     };
     const undo = await undone(id);
-    expect(stored(10)).toEqual({ material: 'Beige' });
-    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, sentUnknown: 1, conflicts: 0 });
-    // A resume finds the removed field gone, not as the undo expects it: a conflict, left as it is,
-    // and no second set is sent.
-    s.beforeWrite = undefined;
-    s.requests.length = 0;
-    expect(ledger.getStatus(undo)!.phase).toBe('writing');
-    expect(ledger.resume(undo, { checksum: ledger.computeChecksum(undo)! })).toMatchObject({ ok: true });
-    await apply(undo, 'bulk_undo');
-    expect(mutations()).toEqual([]);
-    expect(ledger.getStatus(undo)).toMatchObject({ conflicts: 1 });
-    expect(stored(10)).toEqual({ material: 'Beige' });
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, sentUnknown: 0, conflicts: 1 });
+    expect(s.requests.filter((r) => r.query.includes('metafieldsDelete') && r.variables['o'] === product(10))).toEqual([]);
+  });
+
+  const setsOf10 = () => s.requests.filter((r) => r.query.includes('metafieldsSet') && r.variables['o'] === product(10));
+  const removalsOf10 = () => s.requests.filter((r) => r.query.includes('metafieldsDelete') && r.variables['o'] === product(10));
+
+  it('fails a target whose set the store answers with a server error, with every field as it was and nothing removed', async () => {
+    const id = await written();
+    s.answer = (query, variables) => query.includes('metafieldsSet') && variables['o'] === product(10) ? new Response('down', { status: 500 }) : null;
+    const undo = await undone(id);
+    expect(setsOf10()).toHaveLength(1);
+    expect(removalsOf10()).toEqual([]);
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0 });
+  });
+
+  it('fails a target alone on a forbidden set after another write of the pass went through, and removes nothing of it', async () => {
+    const id = await written();
+    // Product 20 is taken back first (a removal only); the set of product 10 is then refused.
+    s.answer = (query, variables) => query.includes('metafieldsSet') && variables['o'] === product(10) ? new Response('no', { status: 403 }) : null;
+    const undo = await undone(id);
+    expect(stored(20)).toEqual({});
+    expect(setsOf10()).toHaveLength(1);
+    expect(removalsOf10()).toEqual([]);
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 0 });
+  });
+
+  it('halts the pass as a refused write on a forbidden set before any write of the pass went through, and removes nothing', async () => {
+    const id = await written();
+    // Product 20, taken back first, was saved again since: a conflict, nothing sent to it.
+    s.products.get(20)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('e') });
+    s.answer = (query, variables) => query.includes('metafieldsSet') && variables['o'] === product(10) ? new Response('no', { status: 403 }) : null;
+    const undo = await undone(id);
+    expect(setsOf10()).toHaveLength(1);
+    expect(removalsOf10()).toEqual([]);
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: BULK_HALT_REASONS.forbiddenWrite, conflicts: 1 });
+  });
+
+  it('fails a target whose removal the store answers with a server error after its set went through, half written and its send open, with nothing removed', async () => {
+    const id = await written();
+    s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(10) ? new Response('down', { status: 500 }) : null;
+    const undo = await undone(id);
+    expect(setsOf10()).toHaveLength(1);
+    expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0 });
+  });
+
+  it('sends no second set when the removal after it is rate limited and sent again', async () => {
+    const id = await written();
+    limitFirstRemoval(() => {}, tooMany, 10);
+    const undo = await undone(id);
+    expect(setsOf10()).toHaveLength(1);
+    expect(removalsOf10()).toHaveLength(2);
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 0, sentUnknown: 0 });
+    expect(stored(10)).toEqual({ material: 'Cotton' });
+  });
+
+  it('fails, not conflicts, a target whose removed field was saved again during the wait after its set went through', async () => {
+    const id = await written();
+    limitFirstRemoval(() => { s.products.get(10)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('g') }); }, tooMany, 10);
+    const undo = await undone(id);
+    expect(removalsOf10()).toHaveLength(1);
+    expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0 });
   });
 });
 
