@@ -358,6 +358,22 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     expect(cards.get(card.id)!.state).toBe('decided');
   });
 
+  it('refuses as contained, not as owner absent, when the chat became contained during the key attach while the owner is away', async () => {
+    const card = decidedCard(['lampe']);
+    const { slot, contained } = containedSlot();
+    const fetch = vi.fn(async () => svAnswer([]));
+    const attach = vi.fn(async (_url: string, headers: Record<string, string>) => {
+      headers['Authorization'] = AUTH;
+      contained.now = true;
+      return { ok: true as const, slot: 'authorization' };
+    });
+    const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, attach: attach as never, callSignal: () => undefined });
+    await expect(runInCallSlot(slot, () => entry.handler({ card_id: card.id }, agent({ ownerWatching: false })))).rejects.toMatchObject({ agentVisibleResult: refusal.text, reason: refusal.text });
+    expect(slot.heldByContainment).toEqual(refusal);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
   it('sends nothing more once the chat became contained during a send, and gives the numbers already back', async () => {
     const card = decidedCard(['kerze', 'lampe', 'vase'], 'serp_organic');
     const { slot, contained, asked } = containedSlot();
@@ -374,9 +390,9 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     expect(note).toContain(' The chat became contained while the list was sent, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
     expect(note).not.toContain(';');
     expect(out).not.toContain(CANARY);
-    // Asked after the attach, before the first send and before the second; once contained, the
-    // third is not sent and not asked about.
-    expect(asked).toHaveLength(3);
+    // Asked after the attach, before the first send and before the second, each time with nothing
+    // of its own; once contained, the third is not sent and not asked about.
+    expect(asked).toEqual([[], [], []]);
     expect(slot.heldByContainment).toBeUndefined();
     expect(cards.get(card.id)!.state).toBe('consumed');
   });
@@ -389,8 +405,8 @@ describe('keyword_lookup when its chat becomes contained while the call runs', (
     expect(out).toContain('"unanswered":[]');
     expect(out).not.toContain('became contained');
     expect(fetch).toHaveBeenCalledTimes(2);
-    // Once after the attach and once before each send.
-    expect(asked).toHaveLength(3);
+    // Once after the attach and once before each send, each time with nothing of its own.
+    expect(asked).toEqual([[], [], []]);
     expect(slot.heldByContainment).toBeUndefined();
   });
 });

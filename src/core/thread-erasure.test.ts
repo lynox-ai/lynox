@@ -691,11 +691,13 @@ describe('the registry', () => {
   it('names a sink for every keyword list tool behind the switch, and every sink named exists', () => {
     expect(Object.keys(KEYWORD_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_KEYWORD_TOOLS].sort());
     // The keyword card sink is registered by the engine, not with the chat's own sinks: it exists
-    // only if engine.ts registers it, read from the syntax tree.
+    // only if engine.ts registers it with its contained sink registry, read from the syntax tree.
     const sf = parseSource(readFileSync(join(import.meta.dirname, 'engine.ts'), 'utf8'), 'engine.ts');
     const registered: string[] = [];
     const visit = (n: ts.Node): void => {
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'register'
+        && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+        && n.expression.expression.name.text === '_containedSinks'
         && n.arguments.length === 1 && ts.isIdentifier(n.arguments[0]!)) registered.push(n.arguments[0].text);
       ts.forEachChild(n, visit);
     };
