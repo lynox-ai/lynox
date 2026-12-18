@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { initSecrets, runsOnManagedBraveKey } from './engine-init.js';
+import { initSecrets, runsOnManagedBraveKey, braveKeySource } from './engine-init.js';
 import { SecretVault } from './secret-vault.js';
 import type { LynoxUserConfig } from '../types/index.js';
 
@@ -63,6 +63,7 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -76,6 +77,17 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     initSecrets({} as LynoxUserConfig);
     expect(process.env['BRAVE_SEARCH_API_KEY']).toBe(MANAGED);
     expect(runsOnManagedBraveKey()).toBe(true);
+    expect(braveKeySource()).toBe('managed');
+  });
+
+  it('runs on the managed key also when the vault does not open', () => {
+    // A directory where the vault file belongs: the vault cannot open, and the start goes on without it.
+    mkdirSync(join(dir, 'vault.db'));
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const { vault } = initSecrets({} as LynoxUserConfig);
+    expect(vault).toBeNull();
+    expect(process.env['BRAVE_SEARCH_API_KEY']).toBe(MANAGED);
+    expect(braveKeySource()).toBe('managed');
   });
 
   it('never shadows the owner\'s own key in the vault', () => {
@@ -83,6 +95,7 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     initSecrets({} as LynoxUserConfig);
     expect(process.env['BRAVE_SEARCH_API_KEY']).toBe('BSA-owner-own-key');
     expect(runsOnManagedBraveKey()).toBe(false);
+    expect(braveKeySource()).toBe('vault');
   });
 
   it('never shadows an operator\'s key in the environment', () => {
@@ -91,6 +104,7 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     initSecrets({} as LynoxUserConfig);
     expect(process.env['BRAVE_SEARCH_API_KEY']).toBe('BSA-operator-env-key');
     expect(runsOnManagedBraveKey()).toBe(false);
+    expect(braveKeySource()).toBe('env');
   });
 
   it('lets the owner\'s key replace the managed key an earlier start in this process copied', () => {
@@ -112,5 +126,6 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     initSecrets({} as LynoxUserConfig);
     expect(process.env['BRAVE_SEARCH_API_KEY']).toBe('');
     expect(runsOnManagedBraveKey()).toBe(false);
+    expect(braveKeySource()).toBeNull();
   });
 });

@@ -478,6 +478,12 @@ export interface BraveSearchOptions {
   /** Short language code, e.g. `de` or `pt-br`. Anything else is dropped. */
   searchLang?: string | undefined;
   safesearch?: 'off' | 'moderate' | 'strict' | undefined;
+  /**
+   * A daily bound on searches, set when the key is shared by many instances (lynox's managed
+   * key). A search past it is not sent; it fails, and the search falls back to the provider
+   * behind Brave.
+   */
+  quota?: { take(): boolean } | undefined;
 }
 
 /** The URL a Brave search sends to. The key travels in a header, never here. */
@@ -561,6 +567,7 @@ export class BraveSearchProvider implements SearchProvider {
   readonly #country: string | undefined;
   readonly #searchLang: string | undefined;
   readonly #safesearch: 'off' | 'moderate' | 'strict';
+  readonly #quota: { take(): boolean } | undefined;
 
   constructor(apiKey: string, opts?: BraveSearchOptions) {
     const key = apiKey.trim();
@@ -572,6 +579,7 @@ export class BraveSearchProvider implements SearchProvider {
     this.#country = normalizeCountry(opts?.country);
     this.#searchLang = normalizeSearchLang(opts?.searchLang);
     this.#safesearch = opts?.safesearch ?? 'strict';
+    this.#quota = opts?.quota;
   }
 
   async search(query: string, opts?: SearchOptions, ctx?: ToolContext | undefined): Promise<SearchResult[]> {
@@ -591,6 +599,9 @@ export class BraveSearchProvider implements SearchProvider {
 
     const url = braveSearchUrl(params);
     assertEgressAllowed(url, ctx);
+    if (this.#quota !== undefined && !this.#quota.take()) {
+      throw new Error('Brave Search daily limit for this instance reached');
+    }
     let response: Response;
     try {
       response = await fetch(url, {

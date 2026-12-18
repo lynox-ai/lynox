@@ -136,6 +136,14 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   // `spawn_agent` with the list of configured ones). The guard's `.lynox/` prefix also covers a
   // project's own `<project>/.lynox/config.json`, deliberately.
   { name: 'config.json', kind: 'file', secret: true, backup: true, migrate: true, export: INCLUDE, erase: STEP },
+  {
+    // Today's count of searches on lynox's shared search key (`integrations/search/daily-quota.ts`).
+    // Secret, so the agent's shell cannot reset it and search past the bound.
+    name: 'search-quota.json', kind: 'file', secret: true, backup: false, migrate: false,
+    export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: REMOVE,
+    why: 'a day\'s count of searches on a shared key: it starts again on a new instance, and restoring an old count would only change today\'s bound',
+  },
 
   // ── Carried by backup, deliberately NOT by migration ───────────────────────
   {

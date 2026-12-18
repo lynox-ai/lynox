@@ -709,6 +709,14 @@ function configFileApiKeyOnDisk(): string | undefined {
   }
 }
 
+/** Where the Brave key the search boot reads came from at the last start: the operator's
+ *  environment, the owner's vault, or lynox's managed key. `null`: no key. */
+export type BraveKeySource = 'env' | 'vault' | 'managed';
+let braveKeySourceAtStart: BraveKeySource | null = null;
+export function braveKeySource(): BraveKeySource | null {
+  return braveKeySourceAtStart;
+}
+
 /** True while web search runs on lynox's managed Brave key (the control plane's), not on a key of the instance's own. */
 export function runsOnManagedBraveKey(): boolean {
   const managed = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
@@ -734,6 +742,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   // choice for search: an operator's BRAVE_SEARCH_API_KEY and the owner's own key in the vault
   // both win over it.
   const managedBraveKey = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] || undefined;
+  let braveFromVault: string | undefined;
 
   try {
     try {
@@ -818,6 +827,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
         if (braveKey) {
           process.env['BRAVE_SEARCH_API_KEY'] = braveKey;
+          braveFromVault = braveKey;
         }
       }
 
@@ -845,11 +855,17 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
     }
     store = new SecretStore(userConfig, vault ?? undefined);
     store.maskAlso(configFileApiKey);
-    // lynox's key is masked like any secret, so no tool output carries it.
+    // Its registry row already masks lynox's key in tool output; this is a second hold on it.
     store.maskAlso(managedBraveKey);
+    // Also after a vault that does not open: the managed key needs no vault.
     if (managedBraveKey && !process.env['BRAVE_SEARCH_API_KEY']) {
       process.env['BRAVE_SEARCH_API_KEY'] = managedBraveKey;
     }
+    const braveNow = process.env['BRAVE_SEARCH_API_KEY'];
+    braveKeySourceAtStart = !braveNow ? null
+      : braveNow === braveFromVault ? 'vault'
+      : braveNow === managedBraveKey ? 'managed'
+      : 'env';
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic
