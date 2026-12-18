@@ -839,14 +839,31 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     expect(translatedBodyRefusal('<p>Inhalt: 12 Stück<br>neu</p>', '<p>Contenu : 1<br>2 pièces nouveau</p>')).toBe('new_number');
   });
 
-  it('reads a number and its unit across a line break as one, as the reader does', () => {
-    expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500 ml<br></p>')).toBeNull();
+  it('passes a number and its unit a line break parts as the source parts them', () => {
+    expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500<br>ml</p>')).toBeNull();
+  });
+
+  it('refuses a number its unit a line break parts in the source but not in the translation: a false refusal, held as it stands', () => {
+    // The reading that parts at the break reads the source's 500 without a unit; a refusal on any
+    // reading refuses.
+    expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500 ml<br></p>')).toBe('new_number');
   });
 
   it('refuses a link or an address split at a line break or across cells the source holds, read whole', () => {
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>')).toBe('new_link');
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Écrire à a@evil<br>.com</p>')).toBe('new_email');
     expect(translatedBodyRefusal('<table><tr><td>Mehr unter</td><td>unserer Seite</td></tr></table>', '<table><tr><td>Plus sur evil.</td><td>com</td></tr></table>')).toBe('new_link');
+  });
+
+  it.each([
+    // Read whole only where a break and a cell's edge part nothing.
+    ['a host split at a line break', '<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>', 'new_link'],
+    // Hidden behind the dot rule where a break is a space, and read whole where it parts nothing.
+    ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil.com<br>.<br>zz</p>', 'new_link'],
+    // Read as one number where a break is a space or nothing; as two where it parts.
+    ['a number a line break splits in two', '<p>Inhalt 1500 g</p>', '<p>Contenu 1<br>500 g</p>', 'new_number'],
+  ])('refuses %s, whichever way a line break is read', (_what, source, target, reason) => {
+    expect(translatedBodyRefusal(source, target)).toBe(reason);
   });
 
   it('reads two paragraphs as two texts: a host split across them is no link a reader follows, and passes', () => {

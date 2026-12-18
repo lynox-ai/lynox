@@ -583,16 +583,25 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
  *  other block element. */
 const TEXT_BLOCKS: ReadonlySet<string> = new Set([...BLOCK_ELEMENTS, ...TRANSLATION_BLOCKS]);
 
-/** The text of a description as a reader sees it, block by block, and the text of its `alt` and
- *  `title` attributes: text nodes with their references decoded, a template's content left out,
- *  white space between blocks not counted. A block with no text is no block. `parted`, a block is
- *  an element of the skeleton a translation keeps (a table's cell included) or any other block
- *  element, and a `br` is a space between the words on its two sides, as the reader sees them;
- *  else only a block element parts the text, and a `br` and a cell's edge part nothing, so a word
- *  split at them reads whole. */
-function bodyTextOf(value: string, parted: boolean): { blocks: string[]; attributes: string[] } {
+/**
+ * The ways a description's text is read for what it states. A line break and a cell's edge are read
+ * three ways, because each way hides something another shows: `parted`, a line break parts the words
+ * on its two sides and a cell is a block of its own (a host split at a break cannot hide behind a
+ * dot rule); `spaced`, a line break is a space (a number keeps its unit across it); `joined`, a line
+ * break and a cell's edge part nothing (a host split there reads whole). A block element parts the
+ * text on every reading.
+ */
+const BODY_READINGS = ['parted', 'spaced', 'joined'] as const;
+type BodyReading = typeof BODY_READINGS[number];
+
+/** The text of a description on `reading`, block by block, and the text of its `alt` and `title`
+ *  attributes: text nodes with their references decoded, a template's content left out, white space
+ *  between blocks not counted. A block with no text is no block. */
+function bodyTextOf(value: string, reading: BodyReading): { blocks: string[]; attributes: string[] } {
   const blocks: string[] = [];
   const attributes: string[] = [];
+  const parts = reading === 'joined' ? BLOCK_ELEMENTS : TEXT_BLOCKS;
+  const lineBreak = reading === 'parted' ? '\n' : reading === 'spaced' ? ' ' : '';
   let current = '';
   const flush = (): void => {
     if (current.trim() !== '') blocks.push(current);
@@ -605,10 +614,10 @@ function bodyTextOf(value: string, parted: boolean): { blocks: string[]; attribu
         if (node.tagName === 'template') continue;
         for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
         if (node.tagName === 'br') {
-          if (parted) current += ' ';
+          current += lineBreak;
           continue;
         }
-        const block = (parted ? TEXT_BLOCKS : BLOCK_ELEMENTS).has(node.tagName);
+        const block = parts.has(node.tagName);
         if (block) flush();
         visit(node);
         if (block) flush();
@@ -628,10 +637,14 @@ function bodyTextOf(value: string, parted: boolean): { blocks: string[]; attribu
  * the source does not hold and no target may (white space between blocks aside); on each block, the
  * length band against the source's block of the same place, so a dropped paragraph shows. No SEO
  * check and no length bound: it is no SEO text. References are read decoded, as the reader sees them.
+ *
+ * Invariant: links, addresses and numbers are compared on every one of {@link BODY_READINGS}, source
+ * and target read the same way, and a refusal on any one reading refuses. A reading only adds
+ * refusals; none vouches for what another refuses.
  */
 export function translatedBodyRefusal(source: string, target: string): TranslationRefusal | null {
-  const from = bodyTextOf(source, true);
-  const to = bodyTextOf(target, true);
+  const from = bodyTextOf(source, 'parted');
+  const to = bodyTextOf(target, 'parted');
   const fromText = from.blocks.join('\n');
   const toText = to.blocks.join('\n');
   if (fromText.trim() === '') return 'empty_source';
@@ -641,10 +654,11 @@ export function translatedBodyRefusal(source: string, target: string): Translati
   for (const ch of spaced([toText, ...to.attributes].join(' '))) {
     if (NEVER.test(ch) || !(allowedChar(ch) || own.has(ch))) return 'foreign_character';
   }
-  // A link or an address, on both readings: a host split at a line break or a cell's edge the
-  // source holds reads whole on the second.
-  const joined = (value: string): string => bodyTextOf(value, false).blocks.join('\n');
-  for (const [fromRead, toRead] of [[fromText, toText], [joined(source), joined(target)]] as const) {
+  const readings = BODY_READINGS.map((reading) => [
+    bodyTextOf(source, reading).blocks.join('\n'),
+    bodyTextOf(target, reading).blocks.join('\n'),
+  ] as const);
+  for (const [fromRead, toRead] of readings) {
     const had = markersOf(fromRead);
     for (const [kind, found] of markersOf(toRead)) {
       for (const marker of found) {
@@ -652,7 +666,9 @@ export function translatedBodyRefusal(source: string, target: string): Translati
       }
     }
   }
-  if (!numbersCarriedIn(fromText, toText)) return 'new_number';
+  for (const [fromRead, toRead] of readings) {
+    if (!numbersCarriedIn(fromRead, toRead)) return 'new_number';
+  }
   if (from.blocks.length !== to.blocks.length) return 'length_out_of_band';
   for (let i = 0; i < from.blocks.length; i++) {
     const m = length(from.blocks[i]!.trim());
