@@ -1666,6 +1666,11 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	productType: 'bulk.field.shopify.productType',
 	vendor: 'bulk.field.shopify.vendor',
 	tags: 'bulk.field.shopify.tags',
+	// A translation run's texts, each named as the text it translates (U-772).
+	tr_title: 'bulk.field.shopify.tr_title',
+	tr_meta_title: 'bulk.field.shopify.tr_meta_title',
+	tr_meta_description: 'bulk.field.shopify.tr_meta_description',
+	tr_body_html: 'bulk.field.shopify.tr_body_html',
 };
 
 /** The WooCommerce product fields a run can write or its judge reads (U-597), each with the i18n key

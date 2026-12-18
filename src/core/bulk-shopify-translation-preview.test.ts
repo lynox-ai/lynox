@@ -614,6 +614,13 @@ describe('a translated description, from its preview to its undo', () => {
     }]);
   });
 
+  it('shows the markup a description adds and drops against the translation the store holds, as a description\'s preview does', async () => {
+    store();
+    const { id } = await previewed({ tr_body_html: FRENCH });
+    const [target] = ledger.getPreview(id);
+    expect(target!.markupChanges?.map((c) => [c.field, c.added.map((i) => i.element), c.removed.map((i) => i.element)])).toEqual([['tr_body_html', ['a'], []]]);
+  });
+
   it('reads no description whose digest is not the SHA-256 of its text, and writes nothing for it', async () => {
     store(GERMAN, OLD, digest('f'));
     const { id } = await previewed({ tr_body_html: FRENCH });
