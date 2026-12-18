@@ -4931,17 +4931,19 @@ export class WorkerLoop {
       this.#unreadSaid.delete(id);
       return erased;
     } catch (err: unknown) {
-      // Said once per plan until a read goes through: the tick and the drain ask again each pass.
-      if (!this.#unreadSaid.has(id)) {
-        this.#unreadSaid.add(id);
-        process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it does not run until that can be read: ${processErrorText(err)}\n`);
+      // Said once per plan and cause until a read goes through: the tick and the drain ask again
+      // each pass. Another cause for the same plan is said again.
+      const why = processErrorText(err);
+      if (this.#unreadSaid.get(id) !== why) {
+        this.#unreadSaid.set(id, why);
+        process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it does not run until that can be read: ${why}\n`);
       }
       return 'unreadable';
     }
   }
 
-  /** The plans {@link WorkerLoop.#erasedNow} said it could not read for, since their last read went through. */
-  readonly #unreadSaid = new Set<string>();
+  /** What {@link WorkerLoop.#erasedNow} last said it could not read for, by plan, until that plan's read goes through. */
+  readonly #unreadSaid = new Map<string, string>();
 
   /**
    * Record the refusal of a plan an erasure recorded, or might have (`#erasedNow`), and push

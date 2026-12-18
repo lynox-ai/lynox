@@ -396,6 +396,34 @@ describe('the mails a contained chat\'s runs queued', () => {
     })).toEqual({ ok: false, reason: 'plan_erased' });
   });
 
+  it('a plan an older image put back recorded in the step alone is taken into the table on the next attempt: its approved mail is not claimed, and the list only grows', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const store = new ApprovalStore(engine);
+    const filed = store.file({
+      filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },
+      origin: { source: 'task', triggerId: 'plan-old', runId: 'run-old', rootRunId: 'run-old', threadId: 'plan-run-thread' }, createdBy: 'owner', mandateId: null,
+    });
+    if (!filed.ok) throw new Error('fixture: filing refused');
+    expect(store.decide(filed.id, { action: 'approve', checksum: store.get(filed.id)!.checksum }, 'owner')).toEqual({ ok: true });
+    // A send of plan-x's mail keeps every attempt waiting after it recorded the plans.
+    queuedMail({ runId: 'run-of-plan', threadId: 'plan-run-thread', triggerId: 'plan-x' }, 'executing', '2026-12-15T08:59:00.000Z');
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('running');
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
+    // An image from before the table, put back in between, recorded plan-old in the step alone and
+    // deleted its row; the image put forward again finds it nowhere else.
+    engine.getDb().prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?')
+      .run(JSON.stringify({ ...e.readSinks(id), [ERASED_PLANS]: { state: 'done', count: 2, held: ['plan-old', 'plan-x'] } }), id);
+    await e.runOnce(id);
+    expect(state(id)).toBe('running');
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-old', 'plan-x']);
+    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 2, held: ['plan-old', 'plan-x'] });
+    expect(store.claim(filed.id)).toEqual({ ok: false, reason: 'not_claimable' });
+    expect(store.get(filed.id)!.status).toBe('approved');
+  });
+
   it('stops the running runs of the plans it records before the sinks delete, and no run of another plan', async () => {
     containedChat('t-x', X);
     freeChat('t-free');

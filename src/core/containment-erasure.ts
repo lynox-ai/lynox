@@ -987,15 +987,17 @@ export class ContainmentErasure {
    * `ERASED_PLANS`, in one transaction. From then on the queue refuses a mail that names one of
    * them, filed or approved, and the sinks remove the ones queued, by this record. The record only
    * grows; a plan it holds is never released. It is not read from the progress record, so a
-   * progress record that does not read loses no plan. The step lists them too (`held`), written
-   * and never read here: an image from before the table reads them there, if one is put back.
+   * progress record that does not read loses no plan. The step lists them too (`held`): an image
+   * from before the table reads them there, if one is put back. What that list holds is taken into
+   * the table as well, and only ever added: an image put back may have recorded a plan there alone,
+   * and the list is then written anew from the table.
    */
   private recordErasedPlans(id: string, ids: ContainedSinkIds): void {
     const { planIds } = containedPlanRows(this.deps.db, ids.threads);
     this.deps.db.transaction(() => {
-      recordErasedPlanIds(this.deps.db, id, planIds);
-      const held = plansOfErasure(this.deps.db, id);
       const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+      recordErasedPlanIds(this.deps.db, id, [...planIds, ...before]);
+      const held = plansOfErasure(this.deps.db, id);
       if (held.length === before.length && held.every((p, i) => p === before[i])) return;
       this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
     })();
