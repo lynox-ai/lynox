@@ -101,6 +101,8 @@ export const MANDATE_WITHHELD_TOOLS: Readonly<Record<string, string>> = Object.f
   // It sends a keyword list only the owner decided, and only while the owner watches the run, so
   // a mandate's call would be refused anyway; withheld, it is not offered.
   keyword_lookup: 'sends a keyword list the owner approved, only while the owner is watching',
+  // The same for the further search rounds the owner approved with a list.
+  keyword_expand: 'runs the further search rounds of a keyword list the owner approved, only while the owner is watching',
 });
 
 /**

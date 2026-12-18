@@ -1489,6 +1489,9 @@ export class Agent implements IAgent {
     // `keyword_lookup` returns what DataForSEO answered: numbers only, but a third party's answer
     // all the same, read this turn.
     'keyword_lookup',
+    // `keyword_expand` returns DataForSEO's numbers for the approved terms over several rounds:
+    // the same third party's answer, read this turn.
+    'keyword_expand',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add

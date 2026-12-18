@@ -200,6 +200,20 @@ function roundMaxUsd(endpoint: KeywordFanoutEndpoint, sent: readonly string[]): 
   return tasksPerRound(endpoint, sent.length) * maxDataForSeoTaskUsd(endpoint, sent);
 }
 
+/**
+ * The most one round of `sent` on `endpoint` can cost, in US cents, counted the way
+ * {@link KeywordCardStore.recordRound} counts it against the cap. A run asks this before it records
+ * and sends a round, so a round the cap does not hold is not sent.
+ */
+export function fanoutRoundCents(endpoint: KeywordFanoutEndpoint, sent: readonly string[]): number {
+  return usdCents(roundMaxUsd(endpoint, sent));
+}
+
+/** What the rounds a card holds can cost together at most, in US cents, counted as {@link fanoutRoundCents}. */
+export function fanoutSpentCents(rounds: readonly KeywordFanoutRound[]): number {
+  return rounds.reduce((sum, r) => sum + usdCents(r.maxUsd), 0);
+}
+
 function isFanoutEndpoint(v: unknown): v is KeywordFanoutEndpoint {
   return typeof v === 'string' && (KEYWORD_FANOUT_ENDPOINTS as readonly string[]).includes(v);
 }
