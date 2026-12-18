@@ -681,7 +681,7 @@ describe('a bulk_plan in the translation form', () => {
     const row = engineDb.getDb().prepare('SELECT id FROM bulk_runs').get() as { id: string };
     expect(ledger.getListRun(row.id)?.source).toEqual(expect.objectContaining({ form: 'shopify_translation', locale: 'it', after: { tr_body_html: null }, filters: {} }));
     const refused = await plan({ source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_title: { type: 'string', maxLength: 255 }, tr_body_html: { type: 'string', maxLength: 20000 } }) });
-    expect(refused).toContain('tr_body_html is the description, HTML: the translation keeps every tag, link, image and {{ placeholder }} of the text it translates');
+    expect(refused).toContain('tr_body_html is the description, HTML: the translation adds no tag, link or image the text it translates does not hold, keeps its paragraphs and {{ placeholders }} in their order');
   });
 
   it('refuses a run of several fields and tells the planner to plan one run per field', async () => {
