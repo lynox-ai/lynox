@@ -20,6 +20,7 @@ import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
+import { RESTORE_STAMPED_REFUSAL, stampedDataInDbBytes } from './stamped-presence.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 
 /**
@@ -352,8 +353,9 @@ export interface RestoreResult {
    * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
    * `restore_lock_unchecked`: refused at once because the restore lock is held by a process this one cannot check; the error names the lock file.
    * `store_erasure_open`: refused because a store connection's data is being erased; the restore would replace that erasure's record.
+   * `stamped_without_isolation`: refused because the backup holds data a chat read through a store connection and the shell of this instance is not isolated.
    */
-  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | 'store_erasure_open' | undefined;
+  code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | 'store_erasure_open' | 'stamped_without_isolation' | undefined;
   provenance?: BackupProvenance | undefined;
   /**
    * Entries the restore did not write: a name outside the inventory, or one renamed since the
@@ -1295,6 +1297,33 @@ export class BackupManager {
     // plaintext DBs, silently corrupting them. Fail before touching anything.
     if (manifest.encrypted && !this.vaultKey) {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Backup is encrypted but no vault key is available — refusing to restore (would overwrite live data with ciphertext).' };
+    }
+
+    // A shell that does not run apart from lynox reaches the data dir, so stamped tables (what a
+    // chat read through a store connection) are not kept there. A backup that holds them is refused
+    // before anything is written: before the verify pass, which makes its check directory in the
+    // data dir, and before the safety backup. Read and decrypted in memory. Bytes that are not the
+    // ones the manifest names, or that do not decrypt, are left to the verify pass and the key
+    // probe below, which refuse them with their own reason; a database that cannot be read to tell
+    // is refused here.
+    if (shellIsolation().kind !== 'sidecar') {
+      const datastore = written.find(entry => entry.path === 'datastore.db');
+      let bytes: Buffer | null = null;
+      if (datastore !== undefined) {
+        try {
+          const raw = readEntryBytes(join(backupPath, datastore.path), datastore, manifest.encrypted);
+          bytes = manifest.encrypted && this.vaultKey ? decryptBuffer(raw, deriveBackupKey(this.vaultKey), datastore.path) : raw;
+        } catch {
+          bytes = null;
+        }
+      }
+      if (bytes !== null) {
+        const stamped = stampedDataInDbBytes(bytes);
+        if (manifest.encrypted) bytes.fill(0);
+        if (stamped) {
+          return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'stamped_without_isolation', error: RESTORE_STAMPED_REFUSAL };
+        }
+      }
     }
 
     // Verify the backup's own integrity (size + checksum + SQLite integrity)

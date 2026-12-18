@@ -28,7 +28,7 @@ export function stampedArtifactsDir(cleanDir?: string): string {
 }
 
 /** A text as names are compared: compatibility forms joined (NFKC), then lower case. */
-const fold = (text: string): string => text.normalize('NFKC').toLowerCase();
+export const fold = (text: string): string => text.normalize('NFKC').toLowerCase();
 
 /** Whether one path segment names a stamped directory, letter case ignored. */
 export function isStampedDirName(segment: string): boolean {
@@ -37,7 +37,7 @@ export function isStampedDirName(segment: string): boolean {
 }
 
 /** The path with its closest existing ancestor resolved through links, the rest kept as written. */
-function realOf(path: string): string {
+export function realOf(path: string): string {
   const abs = resolve(path);
   let probe = abs;
   while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);

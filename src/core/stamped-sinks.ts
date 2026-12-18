@@ -2,21 +2,10 @@
  * The erasure of a store connection reaches stamped tables and reports through these sinks
  * (`contained-sinks.ts`). Apart from the stores so that loading a sink loads neither store.
  */
-import { lstatSync } from 'node:fs';
-import Database from 'better-sqlite3';
+import { presentAt as present, stampsMayBeOnDisk } from './stamped-presence.js';
 import type { ArtifactStore } from './artifact-store.js';
 import type { DataStore } from './data-store.js';
 import type { ContainedOwnSink, ContainedSinkCtx } from './contained-sinks.js';
-
-/** Whether anything is at the path, a link included. An error other than "not there" counts as there. */
-function present(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (err: unknown) {
-    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
-  }
-}
 
 /**
  * Where the artifact sink looks when a store it needs is not open: the stamped report directory
@@ -64,27 +53,6 @@ export function artifactsStampedSink(
       });
     },
   };
-}
-
-/**
- * Whether the data store's database may hold stamped collections: it is there and has a stamp
- * record, or a drop of stamped collections whose freed pages are not yet wiped (`stamp_scrub_owed`,
- * {@link DataStore.dropStampedFor}), or it cannot be read to tell.
- */
-function stampsMayBeOnDisk(dbPath: string): boolean {
-  if (!present(dbPath)) return false;
-  let db: Database.Database | null = null;
-  try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
-    const has = (table: string): boolean =>
-      db!.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined
-      && db!.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get() !== undefined;
-    return has('collection_stamps') || has('stamp_scrub_owed');
-  } catch {
-    return true;
-  } finally {
-    db?.close();
-  }
 }
 
 /**

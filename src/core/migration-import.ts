@@ -38,6 +38,7 @@ import { exactHeldInFiles, writeExactMarkerInFile } from './history-markers.js';
 import { erasureOpenInFile, storeErasureImportRefusal } from './containment-erasure.js';
 import { shellIsolation } from './shell-isolation.js';
 import { importRefusal } from './sidecar-refusals.js';
+import { RESTORE_STAMPED_REFUSAL, stampedDataInDbBytes } from './stamped-presence.js';
 import { removeStaleStages, stageIn, statEntry, type StageEntry } from './workspace-fd.js';
 import { RESTORE_LOCK_FILE, releaseRestoreLock, restoreLockFile, restoreLockHolder, restoreLockRefusal, takeRestoreLock, type RestoreLockHolder } from './restore-lock.js';
 import type { ExportedSecret } from './migration-export.js';
@@ -836,6 +837,19 @@ export class MigrationImporter {
     // 5. Secrets (most sensitive — last, so we can abort without partial secret state)
 
     const chunksByType = this.groupChunksByType(manifest.chunks, receivedChunks);
+
+    // A shell that does not run apart from lynox reaches the data dir, so stamped tables (what a
+    // chat read through a store connection) are not kept there. A bundle whose data store holds
+    // them is refused here, read in memory, before anything is decoded, staged or replaced. A data
+    // store that cannot be read to tell is refused too.
+    if (shellIsolation().kind !== 'sidecar') {
+      const parts = chunksByType.sqlite_db
+        .filter(c => c.meta.name.split(':')[0] === 'datastore.db')
+        .sort((a, b) => partNumber(a.meta.name) - partNumber(b.meta.name));
+      if (parts.length > 0 && stampedDataInDbBytes(Buffer.concat(parts.map(p => p.data)))) {
+        throw new Error(RESTORE_STAMPED_REFUSAL);
+      }
+    }
 
     // Phase 1, before anything is replaced: every part after the databases is decoded and checked
     // (`prepareRest`), and so is what the destination holds where those parts go
