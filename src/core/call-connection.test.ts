@@ -6,7 +6,8 @@ import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
 import { ApiStore, type ApiProfile } from './api-store.js';
 import { RunHistory } from './run-history.js';
-import { joinCallSignal, noteCallConnection, runInCallSlot, type CallSlot } from './call-connection.js';
+import { joinCallSignal, noteCallConnection, noteHeldByContainment, runInCallSlot, type CallSlot } from './call-connection.js';
+import type { ContainedRefusal } from './containment.js';
 
 /**
  * The per-call connection stamp.
@@ -184,5 +185,33 @@ describe('joinCallSignal', () => {
     const joined2 = runInCallSlot({ abort: call2 }, () => joinCallSignal(own2.signal));
     own2.abort();
     expect(joined2.aborted, 'its own limit').toBe(true);
+  });
+});
+
+describe('noteHeldByContainment', () => {
+  const first: ContainedRefusal = { reason: 'contained_call', text: 'first refusal' };
+  const second: ContainedRefusal = { reason: 'contained_call', text: 'second refusal' };
+
+  it('marks a call that raised no question as held without one', () => {
+    const slot: CallSlot = {};
+    runInCallSlot(slot, () => noteHeldByContainment(first, { asked: false }));
+    expect(slot.heldByContainment).toEqual(first);
+    expect(slot.heldWithoutQuestion).toBe(true);
+  });
+
+  it('keeps the first mark, and a later mark without a question does not say the call asked none', () => {
+    // A call held when an answer to its question turned into a no did ask one: its refusal keeps
+    // the words about the question even if a handler marks it again without one.
+    const slot: CallSlot = {};
+    runInCallSlot(slot, () => {
+      noteHeldByContainment(first);
+      noteHeldByContainment(second, { asked: false });
+    });
+    expect(slot.heldByContainment).toEqual(first);
+    expect(slot.heldWithoutQuestion).toBeUndefined();
+  });
+
+  it('does not throw outside a call', () => {
+    expect(() => noteHeldByContainment(first, { asked: false })).not.toThrow();
   });
 });

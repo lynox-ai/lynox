@@ -18,7 +18,9 @@ import { DATAFORSEO_HOST } from '../../core/dataforseo-endpoints.js';
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import type { KeywordCardRefusal, KeywordCardStore } from '../../core/keyword-cards.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
-import { currentCallSignal, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
+import { currentCallContainedBeyondOwn, currentCallSignal, noteHeldByContainment, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
+import { containedCallRefusal, type ContainedConnection } from '../../core/containment.js';
+import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { assertHostPolicy, fetchPinned } from '../../core/network-guard.js';
 import { hostPolicyOf, type ToolContext } from '../../core/tool-context.js';
 import type { IAgent, ToolEntry } from '../../types/index.js';
@@ -64,7 +66,10 @@ const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requ
 const NO_ACCESS = 'Error: no DataForSEO access is set up in the form this search needs. It needs an API profile on api.dataforseo.com with basic sign-in, the login and the password stored as two separate secrets; a profile holding one pre-encoded secret is not used. The owner sets it up.';
 
 /** What a request that gave no numbers is reported as; never with the provider's own text. */
-type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'no_task' | 'failed' | 'time';
+type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'no_task' | 'failed' | 'time' | 'contained';
+
+/** What the note adds when the chat became contained after the list was used. */
+const CONTAINED_NOTE = ' The chat became contained while the list was sent, so the rest of it was not sent. The numbers that had come back are given. Tell the user in one sentence that for the terms not sent they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
 
 export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<KeywordLookupInput> {
   const send = deps.fetch ?? fetchPinned;
@@ -110,6 +115,9 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
+      // The chat may have become contained while the key was attached: refused before the card is
+      // used, so it stays approved.
+      refuseIfContained(input);
 
       const used = cards.consume(card.id, card.checksum, runId, agent.ownerWatching === true);
       if (!used.ok) return REFUSALS[used.refusal];
@@ -122,12 +130,16 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const rows: KeywordNumbers[] = [];
       const unanswered: Array<{ terms: number; reason: Unanswered; status: number | null }> = [];
       let stopped = false;
+      let contained = false;
       // A stop of this call or the end of the list's time sends nothing more; what came back so
       // far is still returned.
       const call = callSignal();
       const deadline = AbortSignal.timeout(KEYWORD_LOOKUP_DEADLINE_MS);
       const stop = call !== undefined ? AbortSignal.any([deadline, call]) : deadline;
       for (const post of plan.posts) {
+        // Asked again before each send: the chat may have become contained during the one before.
+        // The list is used by then, so nothing more is sent and the numbers already back are given.
+        if (contained || containedBeyond()) { contained = true; unanswered.push({ terms: post.forms.length, reason: 'contained', status: null }); continue; }
         if (stopped) { unanswered.push({ terms: post.forms.length, reason: 'redirect', status: null }); continue; }
         if (stop.aborted) { unanswered.push({ terms: post.forms.length, reason: 'time', status: null }); continue; }
         const outcome = await sendOne(post.url, JSON.stringify(post.body), headers, agent, policy, send, stop);
@@ -149,11 +161,31 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
         maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000,
         terms: rows,
         unanswered,
-        note: 'The list is now used. Numbers are null where the search had none. Suggested or related terms of the provider are not given.',
+        note: `The list is now used. Numbers are null where the search had none. Suggested or related terms of the provider are not given.${contained ? CONTAINED_NOTE : ''}`,
       };
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_LOOKUP_TOOL);
     },
   };
+}
+
+/** Whether the call's chat became contained while it ran, asked now. A containment on a connection
+ *  `ownStamp` names does not count; without it any containment does. False outside a call the
+ *  agent dispatched; the dispatch itself asks before the handler runs. */
+function containedBeyond(ownStamp: readonly ContainedConnection[] = []): boolean {
+  return currentCallContainedBeyondOwn(ownStamp) === true;
+}
+
+/**
+ * Refuse the call when its chat became contained while it waited, before the list is used, with the
+ * refusal the dispatch gives a contained chat for this tool (`containedCallRefusal`). The call is
+ * marked, so the agent answers it with that refusal alone (`noteHeldByContainment`).
+ */
+function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly ContainedConnection[] = []): void {
+  if (!containedBeyond(ownStamp)) return;
+  const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, input);
+  if (refusal === null) return;
+  noteHeldByContainment(refusal, { asked: false });
+  throw new ToolSoftFailure(refusal.text, refusal.text);
 }
 
 /** Whether the API profile on the fixed host signs in the one way this search takes: basic, with
