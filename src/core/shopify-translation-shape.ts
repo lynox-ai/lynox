@@ -11,9 +11,10 @@
 
 import { createHash } from 'node:crypto';
 
-/** The product texts a translation run writes. Never `handle` (it would change the address) and
- *  not `body_html` yet (its markup is not checked for this form). */
-export const SHOPIFY_TRANSLATION_KEYS: readonly string[] = Object.freeze(['title', 'meta_title', 'meta_description']);
+/** The product texts a translation run writes. Never `handle` (it would change the address).
+ *  `body_html` is HTML: its translation is written only once its markup matches the text it
+ *  translates (`checkTranslatedMarkup`). */
+export const SHOPIFY_TRANSLATION_KEYS: readonly string[] = Object.freeze(['title', 'meta_title', 'meta_description', 'body_html']);
 
 /** The key of a product's description, the one translated text that is HTML. */
 export const SHOPIFY_TRANSLATION_BODY_KEY = 'body_html';

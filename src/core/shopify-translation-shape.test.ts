@@ -23,10 +23,11 @@ const body = (b: string | null): { query: string; variables: Record<string, unkn
 const ALL_DOCUMENTS = [SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, SHOPIFY_TRANSLATION_REMOVE_DOCUMENT];
 
 describe('the assumptions', () => {
-  it('writes the title and the two SEO texts, never the handle and not the description', () => {
-    expect(SHOPIFY_TRANSLATION_KEYS).toEqual(['title', 'meta_title', 'meta_description']);
+  it('writes the title, the two SEO texts and the description, never the handle', () => {
+    expect(SHOPIFY_TRANSLATION_KEYS).toEqual(['title', 'meta_title', 'meta_description', 'body_html']);
     expect(Object.isFrozen(SHOPIFY_TRANSLATION_KEYS)).toBe(true);
-    expect(Object.keys(SHOPIFY_TRANSLATION_MAX_LENGTH).sort()).toEqual([...SHOPIFY_TRANSLATION_KEYS].sort());
+    // Every key but the description is bounded by characters; the description by its bytes.
+    expect(Object.keys(SHOPIFY_TRANSLATION_MAX_LENGTH).sort()).toEqual(SHOPIFY_TRANSLATION_KEYS.filter((k) => k !== 'body_html').sort());
   });
 
   it('takes a digest of 64 lower-case hex digits (measured) and no other shape', () => {
@@ -67,7 +68,8 @@ describe('the translation field', () => {
   it('names a key with its prefix and reads back only a key a run writes', () => {
     expect(shopifyTranslationField('title')).toBe('tr_title');
     expect(shopifyTranslationKeyOf('tr_meta_description')).toBe('meta_description');
-    for (const field of ['tr_handle', 'tr_body_html', 'tr_', 'title', 'tr_Title', 'xtr_title', 'dg_title']) expect(shopifyTranslationKeyOf(field), field).toBeNull();
+    expect(shopifyTranslationKeyOf('tr_body_html')).toBe('body_html');
+    for (const field of ['tr_handle', 'tr_', 'title', 'tr_Title', 'xtr_title', 'dg_title']) expect(shopifyTranslationKeyOf(field), field).toBeNull();
   });
 
   it('is no field of the product write, so a translation never becomes a product body', () => {
