@@ -111,6 +111,14 @@ describe('a scheduled workflow the hold refused before its first step', () => {
     expect(Date.parse(nextRunAt(p) ?? '')).toBeGreaterThan(before);
   });
 
+  /** The cron's next time after `at`: the first Monday at nine (UTC) after it. */
+  const mondayNineAfter = (at: number): string => {
+    const next = new Date(at);
+    next.setUTCHours(9, 0, 0, 0);
+    while (next.getUTCDay() !== 1 || next.getTime() <= at) next.setUTCDate(next.getUTCDate() + 1);
+    return next.toISOString();
+  };
+
   // The record of a run by hand takes the next time from the trigger's cron, as for an agent run:
   // the stored time before it (far ahead here) is not kept, and no retry time is set.
   it('leaves a run started by hand on its cron, and says so', async () => {
@@ -118,15 +126,32 @@ describe('a scheduled workflow the hold refused before its first step', () => {
     const p = boot(undefined, LATER);
     runner.run = held;
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const before = Date.now();
     expect((await p.loop.runTriggerNow('p')).ok).toBe(true);
     await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const after = Date.now();
     const en = WORKER_NOTICES.en;
     expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.holdExhausted} ${en.notRunByHand}` });
-    // The cron's next time: the first Monday at nine (UTC) after now, not a retry and not switched off.
-    const cronNext = new Date();
-    cronNext.setUTCHours(9, 0, 0, 0);
-    while (cronNext.getUTCDay() !== 1 || cronNext.getTime() <= Date.now()) cronNext.setUTCDate(cronNext.getUTCDate() + 1);
-    expect(nextRunAt(p)).toBe(cronNext.toISOString());
+    // The record's own clock lies between the two reads: the cron's next time from either, not a
+    // retry and not switched off.
+    expect([mondayNineAfter(before), mondayNineAfter(after)]).toContain(nextRunAt(p));
+  });
+
+  // Recorded a moment before the cron's time, the next time is that same time.
+  it('takes the cron\'s time a moment ahead as the next time of a run started by hand', async () => {
+    // The faked clock still moves on with real time, so half a minute is room for the run.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-04T08:59:30.000Z'));
+    try {
+      const p = boot(undefined, LATER);
+      runner.run = held;
+      vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      expect((await p.loop.runTriggerNow('p')).ok).toBe(true);
+      await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+      expect(nextRunAt(p)).toBe('2027-01-04T09:00:00.000Z');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('control: another refusal of the runner stays a failure', async () => {
