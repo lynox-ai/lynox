@@ -115,8 +115,15 @@ function namesHost(text: string, hosts: ReadonlySet<string>): boolean {
 
 /** A JSON escape: `\uXXXX` is read as its character, every other one as a space. */
 const JSON_ESCAPE = /\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])/g;
-/** One percent-escape, read on its own: a malformed one elsewhere does not stop the others. */
-const PERCENT_ESCAPE = /%([0-9a-fA-F]{2})/g;
+/** A run of percent-escapes, read on its own: a malformed one elsewhere does not stop the others. */
+const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/g;
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+
+/** A run of percent-escapes as UTF-8, as a browser reads it; byte by byte where it is no UTF-8. */
+function percentRun(run: string): string {
+  const bytes = Uint8Array.from(run.slice(1).split('%'), (h) => parseInt(h, 16));
+  try { return UTF8.decode(bytes); } catch { return String.fromCharCode(...bytes); }
+}
 
 /**
  * `text` as a reader of it would see the host in it: JSON escapes read (a host stored after `\n`
@@ -125,8 +132,9 @@ const PERCENT_ESCAPE = /%([0-9a-fA-F]{2})/g;
  * (a soft hyphen or a zero-width space inside a label).
  */
 function readable(text: string): string {
-  let out = text.replace(JSON_ESCAPE, (_, e: string) => (e.length === 5 ? String.fromCharCode(parseInt(e.slice(1), 16)) : ' '));
-  for (let i = 0; i < 2 && /%[0-9a-fA-F]{2}/.test(out); i++) out = out.replace(PERCENT_ESCAPE, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+  // NFKC first as well: a percent sign and hex digits written in fullwidth are a percent-escape once folded.
+  let out = text.replace(JSON_ESCAPE, (_, e: string) => (e.length === 5 ? String.fromCharCode(parseInt(e.slice(1), 16)) : ' ')).normalize('NFKC');
+  for (let i = 0; i < 2 && /%[0-9a-fA-F]{2}/.test(out); i++) out = out.replace(PERCENT_RUN, percentRun);
   return out.normalize('NFKC').replace(/\p{Cf}/gu, '');
 }
 
@@ -416,8 +424,10 @@ function conditionWithoutHosts(conditionJson: string, hosts: ReadonlySet<string>
       own['watch_config'] = '{}';
     }
   }
-  if (!watchOnShop && own['watch_config'] === watchText && !mentionsHost(conditionJson, hosts)) return null;
-  return JSON.stringify(scrubbed(own, hosts));
+  // Judged on the parsed values, as every other place is: in the serialized JSON a string's own
+  // escapes are doubled and would hide a spelling the parsed value shows.
+  const out = JSON.stringify(scrubbed(own, hosts));
+  return !watchOnShop && out === JSON.stringify(c) ? null : out;
 }
 
 /**
@@ -469,7 +479,8 @@ function clearAudit(db: Database.Database, hosts: ReadonlySet<string>): number {
   const columns = (db.prepare("SELECT name FROM pragma_table_info('audit_log')").all() as Array<{ name: string }>).map((c) => c.name);
   // Read in JS only the rows that can name the shop: one holding a host's first label, or a
   // character that an encoded, escaped or folded spelling needs (`%`, `\\`, anything not ASCII).
-  const text = `(${columns.map((c) => `COALESCE(CAST("${c.replace(/"/g, '""')}" AS TEXT), '')`).join(" || char(10) || ")})`;
+  // Joined with a space: a separator outside the printable range would match the GLOB on every row.
+  const text = `(${columns.map((c) => `COALESCE(CAST("${c.replace(/"/g, '""')}" AS TEXT), '')`).join(" || ' ' || ")})`;
   const labels = [...new Set([...hosts].map((h) => h.split('.')[0]!))];
   const where = [...labels.map(() => `instr(lower(${text}), ?) > 0`), `instr(${text}, '%') > 0`, `instr(${text}, char(92)) > 0`, `${text} GLOB '*[^ -~]*'`].join(' OR ');
   const doomed: number[] = [];

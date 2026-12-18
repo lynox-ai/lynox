@@ -1168,11 +1168,19 @@ export class TriggerStore {
    *  (stored as `condition_json.$.watch_config`), mirroring the legacy
    *  `updateTriggerWatchConfig`. Exact-id. */
   updateWatchConfig(id: string, watchConfig: string): void {
-    // Only while the watch is switched on: a run that read its settings before they were taken
-    // off (a store erasure switches the watch off as it clears them) does not write them back.
+    // Only on a trigger with no settings yet, or while the stored settings still watch the address
+    // this run read: a run that read its settings before they were taken off (a store erasure
+    // removes the address of a watch on the shop) does not write them back. A paused watch run by
+    // hand keeps its baseline.
     this.db.prepare(
-      "UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now') WHERE id = ? AND enabled != 0",
-    ).run(watchConfig, id);
+      `UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now')
+       WHERE id = ? AND CASE
+         WHEN NOT json_valid(condition_json) THEN 1
+         WHEN json_extract(condition_json, '$.watch_config') IS NULL THEN 1
+         WHEN NOT json_valid(json_extract(condition_json, '$.watch_config')) THEN 0
+         ELSE json_extract(json_extract(condition_json, '$.watch_config'), '$.url') IS json_extract(?, '$.url')
+       END = 1`,
+    ).run(watchConfig, id, watchConfig);
   }
 
   /** Read a single trigger by exact id (test-only helper). */
