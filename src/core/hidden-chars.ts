@@ -144,7 +144,9 @@ export function visibleText(text: string, opts: { inPlace?: boolean } = {}): str
  *  code point, `⟨U+XXXX⟩`, and every `⟨` too, wherever it stands. So every `⟨` that is left starts
  *  a mark, and typed text that spells one (`⟨U+202E⟩`) never reads as the real character, also with
  *  a character inside it that draws nothing and is not printed. Brackets of other scripts that look
- *  alike are not covered. The one printer of this form. */
+ *  alike are not covered. The one printer of this form. A question card keeps a `⟨` raw in a value set
+ *  apart from its frame (`promptValueShown` in the web ui), because the mail confirmation prints its
+ *  marks into the values it sends: there a `⟨` does not always start a mark. */
 export function printCodePoint(c: string, hidden: boolean): string {
   return hidden || c === OPEN ? `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩` : c;
 }

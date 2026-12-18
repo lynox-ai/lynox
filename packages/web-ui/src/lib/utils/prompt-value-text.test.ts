@@ -193,6 +193,10 @@ describe('a slot character in a value stands as its code point, on every place t
 		expect(card.querySelector('blockquote')?.textContent).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
 		expect(flattenPrompt(block)).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
 		expect(card.textContent).not.toContain('⟨U+27E8⟩U+');
+		// The head, the field and the bar box the value without the card markup: the same text there.
+		const segs = [frame('Body: '), value('x⟨U+202E⟩y'), frame('.')];
+		expect(boxedSegments(segs)[1]?.text).toBe('x⟨U+202E⟩y');
+		expect(promptBarSegments(segs).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['x⟨U+202E⟩y']);
 	});
 
 	it('with the one printer the engine\'s mail confirmation uses', () => {
