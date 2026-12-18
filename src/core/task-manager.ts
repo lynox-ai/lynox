@@ -1167,8 +1167,8 @@ export class TaskManager {
   }
 
   /** Update the watch_config JSON for a watch trigger (e.g. to store last_hash). */
-  updateWatchConfig(id: string, config: Record<string, unknown>): void {
-    this.history.updateTriggerWatchConfig(id, JSON.stringify(config));
+  updateWatchConfig(id: string, config: Record<string, unknown>, read?: string | null): void {
+    this.history.updateTriggerWatchConfig(id, JSON.stringify(config), read);
   }
 
   /** Record the result of a worker trigger execution. Updates last_run_at, result, status, and optionally next_run_at for recurring triggers. */

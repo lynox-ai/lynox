@@ -4359,8 +4359,8 @@ export class RunHistory {
   }
 
   /** Update the watch_config JSON for a watch trigger. */
-  updateTriggerWatchConfig(id: string, watchConfig: string): void {
-    this._requireTriggerStore().updateWatchConfig(id, watchConfig);
+  updateTriggerWatchConfig(id: string, watchConfig: string, read?: string | null): void {
+    this._requireTriggerStore().updateWatchConfig(id, watchConfig, read);
   }
 
   /**

@@ -122,7 +122,8 @@ const UTF8 = new TextDecoder('utf-8', { fatal: true });
 /** A run of percent-escapes as UTF-8, as a browser reads it; byte by byte where it is no UTF-8. */
 function percentRun(run: string): string {
   const bytes = Uint8Array.from(run.slice(1).split('%'), (h) => parseInt(h, 16));
-  try { return UTF8.decode(bytes); } catch { return String.fromCharCode(...bytes); }
+  // One byte at a time: spread as arguments, a long run would overflow the call.
+  try { return UTF8.decode(bytes); } catch { return Array.from(bytes, (b) => String.fromCharCode(b)).join(''); }
 }
 
 /**
@@ -418,7 +419,9 @@ function conditionWithoutHosts(conditionJson: string, hosts: ReadonlySet<string>
     if (typeof watch === 'object' && watch !== null && !Array.isArray(watch)) {
       const url = (watch as Record<string, unknown>)['url'];
       watchOnShop = typeof url === 'string' && onHost(url, hosts);
-      if (watchOnShop || mentionsHost(watchText, hosts)) own['watch_config'] = JSON.stringify(watchWithoutHosts(watch as Record<string, unknown>, hosts));
+      // Judged on the parsed settings, as the rest of the condition is.
+      const kept = watchWithoutHosts(watch as Record<string, unknown>, hosts);
+      if (JSON.stringify(kept) !== JSON.stringify(watch)) own['watch_config'] = JSON.stringify(kept);
     } else if (mentionsHost(watchText, hosts)) {
       // Settings that cannot be read are no watch: none is left, and the watch stops on a missing address.
       own['watch_config'] = '{}';
@@ -478,11 +481,12 @@ function clearAudit(db: Database.Database, hosts: ReadonlySet<string>): number {
   if (hosts.size === 0) return 0;
   const columns = (db.prepare("SELECT name FROM pragma_table_info('audit_log')").all() as Array<{ name: string }>).map((c) => c.name);
   // Read in JS only the rows that can name the shop: one holding a host's first label, or a
-  // character that an encoded, escaped or folded spelling needs (`%`, `\\`, anything not ASCII).
+  // character that an encoded, escaped or folded spelling needs (`%`, `\\`, anything not ASCII),
+  // or a NUL, at which SQLite's text functions and the GLOB stop reading (found as bytes).
   // Joined with a space: a separator outside the printable range would match the GLOB on every row.
   const text = `(${columns.map((c) => `COALESCE(CAST("${c.replace(/"/g, '""')}" AS TEXT), '')`).join(" || ' ' || ")})`;
   const labels = [...new Set([...hosts].map((h) => h.split('.')[0]!))];
-  const where = [...labels.map(() => `instr(lower(${text}), ?) > 0`), `instr(${text}, '%') > 0`, `instr(${text}, char(92)) > 0`, `${text} GLOB '*[^ -~]*'`].join(' OR ');
+  const where = [...labels.map(() => `instr(lower(${text}), ?) > 0`), `instr(${text}, '%') > 0`, `instr(${text}, char(92)) > 0`, `instr(CAST(${text} AS BLOB), x'00') > 0`, `${text} GLOB '*[^ -~]*'`].join(' OR ');
   const doomed: number[] = [];
   for (const r of db.prepare(`SELECT * FROM audit_log WHERE ${where}`).iterate(...labels) as IterableIterator<Record<string, unknown>>) {
     if (columns.some((c) => typeof r[c] === 'string' && mentionsHost(r[c], hosts))) doomed.push(r['id'] as number);

@@ -559,24 +559,57 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(sum.enabled).toBe(0);
   });
 
-  it('(h) a watch run that read its settings before the step does not write the shop back once the step switched it off', async () => {
+  it('(h) a watch write that comes after the step over settings read before it is refused: on the shop\'s page, and on another page whose settings named the shop', async () => {
     const t = new TriggerStore(engine);
-    const inFlight = JSON.parse(JSON.parse((db().prepare("SELECT condition_json FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string }).condition_json).watch_config as string) as Record<string, unknown>;
+    const readOf = (id: string): string => JSON.parse((db().prepare('SELECT condition_json FROM triggers WHERE id = ?').get(id) as { condition_json: string }).condition_json).watch_config as string;
+    const condOf = (id: string): string => (db().prepare('SELECT condition_json FROM triggers WHERE id = ?').get(id) as { condition_json: string }).condition_json;
+    const read = { onShop: readOf('plan-watch-x'), foreign: readOf('plan-watch-encoded') };
     await eraseX();
-    const after = (db().prepare("SELECT condition_json FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string }).condition_json;
-    t.updateWatchConfig('plan-watch-x', JSON.stringify({ ...inFlight, last_hash: 'h9', last_summary: 'Sale: 30% off' }));
-    expect((db().prepare("SELECT condition_json FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string }).condition_json).toBe(after);
+    const after = { onShop: condOf('plan-watch-x'), foreign: condOf('plan-watch-encoded') };
+    // The foreign page's address is kept: only the selector that named the shop changed.
+    expect(JSON.parse(JSON.parse(after.foreign).watch_config as string)).toMatchObject({ url: 'https://example.org/r' });
+    t.updateWatchConfig('plan-watch-x', JSON.stringify({ ...JSON.parse(read.onShop) as object, last_hash: 'h9', last_summary: 'Sale: 30% off' }), read.onShop);
+    t.updateWatchConfig('plan-watch-encoded', JSON.stringify({ ...JSON.parse(read.foreign) as object, last_hash: 'h9', last_summary: `Now on ${X_HOST}` }), read.foreign);
+    expect(condOf('plan-watch-x')).toBe(after.onShop);
+    expect(condOf('plan-watch-encoded')).toBe(after.foreign);
   });
 
-  it('(h) a paused watch run by hand still stores its baseline: only a run whose address the settings no longer hold is refused the write', () => {
+  it('(h) a paused watch whose settings did not change stores its baseline over what it read; settings read before a change are refused', () => {
     const t = new TriggerStore(engine);
+    const first = JSON.stringify({ url: 'https://example.org/p', interval_minutes: 60 });
     db().prepare('INSERT INTO triggers (id, title, source, condition_json, enabled) VALUES (?, ?, \'watch\', ?, 0)')
-      .run('watch-paused', 'Paused', JSON.stringify({ schedule_cron: null, watch_config: JSON.stringify({ url: 'https://example.org/p', interval_minutes: 60 }) }));
-    t.updateWatchConfig('watch-paused', JSON.stringify({ url: 'https://example.org/p', interval_minutes: 60, last_hash: 'h5', last_summary: 's' }));
-    const stored = JSON.parse(JSON.parse((db().prepare("SELECT condition_json FROM triggers WHERE id = 'watch-paused'").get() as { condition_json: string }).condition_json).watch_config as string) as Record<string, unknown>;
-    expect(stored).toMatchObject({ last_hash: 'h5', last_summary: 's' });
-    t.updateWatchConfig('watch-paused', JSON.stringify({ url: 'https://example.org/other', interval_minutes: 60, last_hash: 'h6' }));
-    expect((JSON.parse(JSON.parse((db().prepare("SELECT condition_json FROM triggers WHERE id = 'watch-paused'").get() as { condition_json: string }).condition_json).watch_config as string) as Record<string, unknown>)['last_hash']).toBe('h5');
+      .run('watch-paused', 'Paused', JSON.stringify({ schedule_cron: null, watch_config: first }));
+    const second = JSON.stringify({ url: 'https://example.org/p', interval_minutes: 60, last_hash: 'h5', last_summary: 's' });
+    t.updateWatchConfig('watch-paused', second, first);
+    const stored = (): Record<string, unknown> => JSON.parse(JSON.parse((db().prepare("SELECT condition_json FROM triggers WHERE id = 'watch-paused'").get() as { condition_json: string }).condition_json).watch_config as string) as Record<string, unknown>;
+    expect(stored()).toMatchObject({ last_hash: 'h5', last_summary: 's' });
+    // A second run that read the first settings, before the write above changed them.
+    t.updateWatchConfig('watch-paused', JSON.stringify({ url: 'https://example.org/p', interval_minutes: 60, last_hash: 'h6' }), first);
+    expect(stored()['last_hash']).toBe('h5');
+  });
+
+  it('(h) a watch on another page whose selector spells the shop with an escape in its own text loses that selector and is switched off', async () => {
+    db().prepare('INSERT INTO triggers (id, title, source, condition_json) VALUES (?, ?, \'watch\', ?)')
+      .run('watch-escaped', 'Escaped', JSON.stringify({ schedule_cron: null, watch_config: JSON.stringify({ url: 'https://example.org/e', interval_minutes: 60, selector: 'a[href*="\\u0061cme.myshopify.com"]' }) }));
+    await eraseX();
+    const w = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'watch-escaped'").get() as { condition_json: string; enabled: number };
+    expect(JSON.parse(JSON.parse(w.condition_json).watch_config as string)).toEqual({ url: 'https://example.org/e', interval_minutes: 60, selector: ERASED_STORE_TEXT });
+    expect(w.enabled).toBe(0);
+  });
+
+  it('(h) a very long percent-encoded run that is no UTF-8 in a plan\'s text does not stop the step: the erasure ends done and the host is gone', async () => {
+    db().prepare('INSERT INTO triggers (id, title, description) VALUES (?, ?, ?)').run('plan-long', 'Long', `${'%FF'.repeat(200_000)} ${X_HOST}`);
+    await eraseX();
+    const d = (db().prepare("SELECT description, enabled FROM triggers WHERE id = 'plan-long'").get() as { description: string; enabled: number });
+    expect(d.description.endsWith(` ${ERASED_STORE_TEXT}`)).toBe(true);
+    expect(d.enabled).toBe(0);
+  });
+
+  it('(i) an audit row with a NUL before a folded spelling of the shop is read and deleted', async () => {
+    db().prepare("INSERT INTO audit_log (ts, actor_kind, actor_display, action, target, phase, correlation_id, run_id) VALUES ('2026-12-02T00:00:00.000Z', 'agent', ?, 'http:read', 'GET https://example.org/n', 'ok', 'k', 'run-nul')")
+      .run('x\u0000 https://\uff41cme.myshopify.com/');
+    await eraseX();
+    expect(count("SELECT COUNT(*) AS n FROM audit_log WHERE run_id = 'run-nul'")).toBe(0);
   });
 
   it('(h) a mapping value that spells the shop with an escape in its own text is replaced, and that trigger is switched off', async () => {

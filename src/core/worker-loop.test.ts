@@ -794,8 +794,11 @@ describe('WorkerLoop', () => {
     const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
     // A change: its summary is kept with the hash it belongs to.
     mockFetchPinned.mockResolvedValueOnce(new Response('PRICE 12', { status: 200 }));
-    await fire(makeTask({ id: 't-sum', source: 'watch', effect: 'run_agent', last_run_result: 'Price is 10.', watch_config: JSON.stringify({ url: 'https://x.test/', interval_minutes: 60, last_hash: 'an-earlier-hash' }) }));
+    const read = JSON.stringify({ url: 'https://x.test/', interval_minutes: 60, last_hash: 'an-earlier-hash' });
+    await fire(makeTask({ id: 't-sum', source: 'watch', effect: 'run_agent', last_run_result: 'Price is 10.', watch_config: read }));
     const kept = vi.mocked(taskManager.updateWatchConfig).mock.calls[0]![1] as { last_hash: string; last_summary: string };
+    // Written only over the settings the run read: the store compares them before it writes.
+    expect(vi.mocked(taskManager.updateWatchConfig).mock.calls[0]![2]).toBe(read);
     expect(kept.last_summary).toBe(`Price is 12.${hidden}`);
     // A check that finds the same page records only that, and leaves the kept summary alone.
     mockFetchPinned.mockResolvedValueOnce(new Response('PRICE 12', { status: 200 }));
