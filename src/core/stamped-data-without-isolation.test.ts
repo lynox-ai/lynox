@@ -167,10 +167,10 @@ describe('stampedDataOnDisk', () => {
 describe('bash on an instance without shell isolation', () => {
   const localAgent = { toolContext: { shellIsolation: { kind: 'local' } } } as never;
 
-  async function refusal(call: Promise<string>): Promise<ToolSoftFailure> {
+  /** The command's output, or its refusal; the caller asserts which, so a run that was not refused fails in the test. */
+  async function outcome(call: Promise<string>): Promise<string | ToolSoftFailure> {
     try {
-      const r = await call;
-      throw new Error(`expected a refusal, got: ${r}`);
+      return await call;
     } catch (err: unknown) {
       if (!isToolSoftFailure(err)) throw err;
       return err;
@@ -182,8 +182,8 @@ describe('bash on an instance without shell isolation', () => {
     process.env['LYNOX_DATA_DIR'] = dir;
     const marker = join(tmp, 'ran');
     for (const command of ['true', 'echo hi', 'ls /']) {
-      const err = await refusal(bashTool.handler({ command: `${command}; touch ${marker}` }, localAgent));
-      expect(err.agentVisibleResult).toBe(SHELL_STAMPED_REFUSAL_SELF_HOST);
+      const err = await outcome(bashTool.handler({ command: `${command}; touch ${marker}` }, localAgent));
+      expect(err).toMatchObject({ agentVisibleResult: SHELL_STAMPED_REFUSAL_SELF_HOST });
     }
     expect(existsSync(marker)).toBe(false);
 
@@ -191,7 +191,7 @@ describe('bash on an instance without shell isolation', () => {
     const db = new Database(join(dir, 'datastore.db'));
     db.exec('DELETE FROM collection_stamps');
     db.close();
-    await refusal(bashTool.handler({ command: `touch ${marker}` }, localAgent));
+    expect(isToolSoftFailure(await outcome(bashTool.handler({ command: `touch ${marker}` }, localAgent)))).toBe(true);
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -226,7 +226,7 @@ describe('bash on an instance without shell isolation', () => {
       ds.insertRecords({ collection: 'shop_report', records: [{ sku: 'A-1' }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, shopChat);
       reports.save({ title: 'Report', content: '# Sales by product', type: 'markdown' }, shopChat);
       isolated = false;
-      await refusal(bashTool.handler({ command: `touch ${marker}` }, localAgent));
+      expect(isToolSoftFailure(await outcome(bashTool.handler({ command: `touch ${marker}` }, localAgent)))).toBe(true);
 
       // The tables go, with the scrub of their freed pages, which clears the owed scrub in the same call.
       expect(ds.dropStampedFor(X)).toBe(1);
@@ -234,7 +234,7 @@ describe('bash on an instance without shell isolation', () => {
       expect(check.prepare('SELECT count(*) AS n FROM stamp_scrub_owed').get()).toEqual({ n: 0 });
       expect(check.prepare('SELECT count(*) AS n FROM collection_stamps').get()).toEqual({ n: 0 });
       check.close();
-      await refusal(bashTool.handler({ command: `touch ${marker}` }, localAgent));
+      expect(isToolSoftFailure(await outcome(bashTool.handler({ command: `touch ${marker}` }, localAgent)))).toBe(true);
       expect(existsSync(marker)).toBe(false);
 
       // The reports go; the store keeps its empty index and versions/.
@@ -252,8 +252,8 @@ describe('bash on an instance without shell isolation', () => {
   it('refuses with the managed text when a tier is set', async () => {
     process.env['LYNOX_DATA_DIR'] = dataDir({ engine: CARD_ROW });
     process.env['LYNOX_BILLING_TIER'] = 'managed';
-    const err = await refusal(bashTool.handler({ command: 'true' }, localAgent));
-    expect(err.agentVisibleResult).toBe(SHELL_STAMPED_REFUSAL_MANAGED);
+    const err = await outcome(bashTool.handler({ command: 'true' }, localAgent));
+    expect(err).toMatchObject({ agentVisibleResult: SHELL_STAMPED_REFUSAL_MANAGED });
   });
 
   it('runs a command over a clean data dir', async () => {
