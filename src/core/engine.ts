@@ -158,6 +158,7 @@ import {
   setupMemoryStoreSubscription,
   knowledgeMask,
   runsOnManagedBraveKey,
+  braveSearchKey,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
@@ -2500,7 +2501,7 @@ export class Engine {
     // Provider priority: Brave Search API (key set) > SearXNG (sidecar or self-hosted URL)
     // > DDG HTML-scrape fallback. With a Brave key, a search Brave fails is retried on the
     // healthy SearXNG, else on DDG. Tavily was removed 2026-05-24.
-    const braveKey = process.env['BRAVE_SEARCH_API_KEY'];
+    const braveKey = braveSearchKey();
     const searxngUrl = process.env['SEARXNG_URL'] ?? this.userConfig.searxng_url;
     // Default to 'none' — flipped to 'configured' / 'fallback' below
     // depending on which provider lands in the registry. Session reads
