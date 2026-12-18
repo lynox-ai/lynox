@@ -185,4 +185,8 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     error: 'TEST-ERROR',
     code: 'turn_unknown',
   } satisfies ChatRunConflictBody,
+  'chat-run-conflict.turn-stopped.json': {
+    error: 'TEST-ERROR',
+    code: 'turn_stopped',
+  } satisfies ChatRunConflictBody,
 };
