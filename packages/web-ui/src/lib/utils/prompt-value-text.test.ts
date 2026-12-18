@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { renderPromptSegments, VALUE_SLOT, type RenderablePromptSegment } from './prompt-markdown.js';
-import { boxedSegments, shownValue } from './value-box.js';
+import { boxedSegments, promptValueShown } from './value-box.js';
 import { promptBarSegments } from './prompt-bar.js';
 import { printCodePoint } from '../hidden-chars.js';
 
@@ -78,8 +78,9 @@ describe('the model\'s own prose, a value that is the whole question', () => {
 		['soft hyphen', ['&#173;', '&#xAD;', '&shy;']],
 		['control character', ['&#27;', '&#x1B;', '&#133;', '&#x85;', '&Tab;', '&NewLine;']],
 		['line and paragraph separator', ['&#8232;', '&#x2029;']],
-		['white space that is no space', ['&#12;', '&#x3000;']],
-		['private use', ['&#xE000;', '&#57344;']],
+		['white space that is no space', ['&#12;', '&#x3000;', '&#160;', '&#xA0;', '&nbsp;']],
+		['private use, in every plane', ['&#xE000;', '&#57344;', '&#xF0000;', `&#x${(0x100000).toString(16)};`, `&#${0x10fffd};`]],
+		['the opener of a mark', ['&#x27E8;', '&#10216;']],
 		['no character at all', ['&#0;', '&#xD800;', '&#55296;', `&#x${(0x110000).toString(16)};`, `&#${9_999_999};`]],
 		['legacy name a browser reads before more letters', ['&shyx;', '&shy1;', '&shy_;', '&shy']],
 	])('shows an entity in the prose that would decode to a %s as written', (_name, entities) => {
@@ -87,8 +88,20 @@ describe('the model\'s own prose, a value that is the whole question', () => {
 			const shown = prose(`Pay moc${e}knab now?`);
 			expect(shown, e).toContain(`moc${e}knab`);
 			expect(shown, e).not.toMatch(UNSEEN);
-			expect(shown, e).not.toContain('\uE000');
+			expect(shown, e).not.toMatch(/[\p{Co}\u00A0]/u);
 		}
+	});
+
+	it('shows a direction mark as its code point also where real text could put one, before digits', () => {
+		const shown = prose('IBAN\u200F 1234 5678');
+		expect(shown).toContain(`IBAN${printCodePoint('\u200F', true)} 1234 5678`);
+		expect(shown).not.toMatch(UNSEEN);
+	});
+
+	it('cannot forge a mark of ours: an encoded or a typed opener stands as its code point', () => {
+		// The opener is refused; the closer alone makes no mark.
+		expect(prose('moc&#x27E8;U+202E&#x27E9;knab')).toContain('moc&#x27E8;U+202E⟩knab');
+		expect(prose('moc⟨U+202E⟩knab')).toContain(`moc${printCodePoint('⟨', true)}U+202E⟩knab`);
 	});
 
 	it('shows a raw character that draws nothing as its code point, not only an encoded one', () => {
@@ -125,8 +138,15 @@ describe('a value no reader would see says what it is', () => {
 		expect(boxedSegments([frame('Delete '), value(text), frame('?')]).find((s) => s.kind === 'value')?.text).toBe(shown);
 	});
 
+	it.each([
+		['a private-use character of plane 15', '\u{F0000}', '⟨U+F0000⟩'],
+		['a private-use character of plane 0 other than a slot', '\uF000', '⟨U+F000⟩'],
+	])('shows a value of only %s as its code point', (_name, text, shown) => {
+		expect(box([frame('Delete '), value(text), frame('?')])).toBe(shown);
+	});
+
 	it('leaves a value a reader sees as it is', () => {
-		expect(shownValue('a b')).toBe('a b');
+		expect(promptValueShown('a b')).toBe('a b');
 		expect(box([frame('Delete '), value('report.pdf'), frame('?')])).toBe('report.pdf');
 	});
 
@@ -157,6 +177,18 @@ describe('a slot character in a value stands as its code point, on every place t
 		expect(boxedSegments([frame('Body: '), value(`x${VALUE_SLOT}y`)])[1]?.text).toBe(`x${mark}y`);
 		expect(promptBarSegments([frame('**Body:** '), value(`x${VALUE_SLOT}y`)]).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual([`x${mark}y`]);
 		expect(promptBarSegments([value(`Pay moc\u202Eknab${VALUE_SLOT}?`)]).map((s) => s.text).join('')).toBe(`Pay moc${printCodePoint('\u202E', true)}knab${mark}?`);
+	});
+
+	it('marks every private-use character in a value, not only the slot', () => {
+		expect(box([frame('Body: '), value('a\uF000b\u{100000}c'), frame('.')])).toBe('a⟨U+F000⟩b⟨U+100000⟩c');
+	});
+
+	it('cannot be forged by a value that types a mark: its opener stands as its code point', () => {
+		const typed = box([frame('Body: '), value('x⟨U+E000⟩y'), frame('.')]);
+		expect(typed).toBe(`x${printCodePoint('⟨', true)}U+E000⟩y`);
+		expect(typed).not.toBe(box([frame('Body: '), value(`x${VALUE_SLOT}y`), frame('.')]));
+		expect(boxedSegments([frame('Body: '), value('x⟨y')])[1]?.text).toBe(`x${printCodePoint('⟨', true)}y`);
+		expect(promptBarSegments([frame('**Body:** '), value('x⟨y')]).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual([`x${printCodePoint('⟨', true)}y`]);
 	});
 
 	it('with the one printer the engine\'s mail confirmation uses', () => {
