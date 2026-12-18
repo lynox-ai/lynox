@@ -74,6 +74,11 @@ export const KEYWORD_LIST_FULL_REFUSAL =
   `Not run: this chat already holds ${KEYWORD_CARDS_PER_CHAT_MAX} search term lists, the most one chat holds. `
   + 'Tell the user in one sentence that for another search term list they start a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
 
+/** With the contained-tools switch on: the chat read another store connection, or its record cannot be read (U-748). */
+export const KEYWORD_LIST_OTHER_STORE_REFUSAL =
+  'Not run: a search term list is made only for the store a chat has read data from, and this chat has read through another store connection, or lynox cannot tell which one. '
+  + 'Tell the user in one sentence that for a search term list of this store they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).';
+
 /** A card is not stored for a chat that was deleted while its catalog was read. */
 export const KEYWORD_CARD_CHAT_DELETED = `Not run: this chat was deleted. ${NOTHING_STORED}`;
 
@@ -191,7 +196,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
   undo: 'compensatable',
   definition: {
     name: 'keyword_card_propose',
-    description: 'Propose search terms for a connected Shopify store: they are checked against its product catalog and shown to the owner as a keyword card to decide on. One per chat, in a chat that has not read the store.',
+    description: 'Propose search terms for a connected Shopify store: they are checked against its product catalog and shown to the owner as a keyword card to decide on. Use it in a chat that has not read a store. Where this instance allows it, you can also use it in a chat that has read only this store, once the owner has decided on any open card in that chat.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -233,7 +238,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     if (open) {
       // A contained chat proposes again only for the one connection it is contained for: anything
       // else would mix a second store into it. Asked again from the record after the read.
-      if (chatIsContained(agent) && !readsOnly(containment, threadId, connection)) return KEYWORD_LIST_CONTAINED_REFUSAL;
+      if (chatIsContained(agent) && !readsOnly(containment, threadId, connection)) return KEYWORD_LIST_OTHER_STORE_REFUSAL;
       // Asked before the read so a chat without a place reads nothing; asked again before the insert.
       const noPlace = noPlaceRefusal(cards, threadId);
       if (noPlace !== null) return noPlace;

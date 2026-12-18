@@ -45,7 +45,7 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { Agent } from '../../core/agent.js';
 import { CATALOG_READ_ACTION } from '../../core/shop-catalog-terms.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
-import { KEYWORD_CARD_CHAT_DELETED, KEYWORD_CARD_NO_ISOLATION, KEYWORD_LIST_FULL_REFUSAL, KEYWORD_LIST_OPEN_CARD_REFUSAL, keywordCardProposeTool } from './keyword-card-propose.js';
+import { KEYWORD_CARD_CHAT_DELETED, KEYWORD_CARD_NO_ISOLATION, KEYWORD_LIST_FULL_REFUSAL, KEYWORD_LIST_OPEN_CARD_REFUSAL, KEYWORD_LIST_OTHER_STORE_REFUSAL, keywordCardProposeTool } from './keyword-card-propose.js';
 import { attachChatReadCredential } from './http.js';
 
 const HOST = 'acme.myshopify.com';
@@ -475,6 +475,8 @@ describe('with the contained-tools switch on', () => {
   it('says what the owner does first, or that the chat is full, in its fixed words', () => {
     expect(KEYWORD_CARDS_PER_CHAT_MAX).toBe(20);
     expect(KEYWORD_LIST_OPEN_CARD_REFUSAL).toBe('Not run: this chat has a search term list that the owner of this instance has not approved yet. Tell the user in one sentence that the owner first approves that list on its card in this chat, after which you can propose another one, or that they start a new chat for another search term list, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(KEYWORD_LIST_OTHER_STORE_REFUSAL).toBe('Not run: a search term list is made only for the store a chat has read data from, and this chat has read through another store connection, or lynox cannot tell which one. Tell the user in one sentence that for a search term list of this store they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(keywordCardProposeTool.definition.description).toBe('Propose search terms for a connected Shopify store: they are checked against its product catalog and shown to the owner as a keyword card to decide on. Use it in a chat that has not read a store. Where this instance allows it, you can also use it in a chat that has read only this store, once the owner has decided on any open card in that chat.');
     expect(KEYWORD_LIST_FULL_REFUSAL).toBe('Not run: this chat already holds 20 search term lists, the most one chat holds. Tell the user in one sentence that for another search term list they start a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
   });
 
@@ -539,7 +541,7 @@ describe('with the contained-tools switch on', () => {
     decideAll('chat-1');
     vi.spyOn(containment, 'writerStamp').mockImplementation(stamp);
     received.length = 0;
-    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_OTHER_STORE_REFUSAL);
     expect(received).toEqual([]);
     expect(cards.listForThread('chat-1')).toHaveLength(1);
   });

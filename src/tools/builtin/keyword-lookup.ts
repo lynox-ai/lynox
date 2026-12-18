@@ -200,7 +200,7 @@ function containedBeyond(ownStamp: readonly ContainedConnection[] = []): boolean
  * refusal the dispatch gives a contained chat for this tool (`containedCallRefusal`). The call is
  * marked, so the agent answers it with that refusal alone (`noteHeldByContainment`). With the
  * contained-tools switch on the dispatch lets this tool through in a contained chat, so a
- * containment beyond the card's own connections is refused here with {@link NOT_BOUND}: the numbers
+ * containment beyond the card's own connections is refused here with {@link BEYOND_CARD}: the numbers
  * would land in a chat that holds another store's data.
  */
 function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly ContainedConnection[] = []): void {
@@ -218,7 +218,12 @@ function profileFits(toolContext: ToolContext | undefined): boolean {
 }
 
 const NOT_BOUND = 'Error: this keyword list cannot be sent from this chat now. It stays approved.';
-const BEYOND_CARD: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: NOT_BOUND });
+/** With the contained-tools switch on: the chat read another store since the card was made. A card is
+ *  sent only from its own chat, so it is sent from none (U-748). */
+const BEYOND_CARD_TEXT =
+  'Error: this chat has read data through another store connection since this search term list was made, so the list is not sent, from this chat or from any other. '
+  + 'Tell the user in one sentence that for search numbers they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
+const BEYOND_CARD: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: BEYOND_CARD_TEXT });
 const ERASING = 'Error: the store connection of this keyword list is being removed, so the list is not sent.';
 
 /**

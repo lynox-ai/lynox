@@ -418,7 +418,7 @@ describe('keyword_lookup in a chat contained for its card, with the contained-to
       return { ok: true as const, slot: 'authorization' };
     });
     const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, attach: attach as never, callSignal: () => undefined });
-    const text = 'Error: this keyword list cannot be sent from this chat now. It stays approved.';
+    const text = 'Error: this chat has read data through another store connection since this search term list was made, so the list is not sent, from this chat or from any other. Tell the user in one sentence that for search numbers they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
     await expect(runInCallSlot(slot, () => entry.handler({ card_id: card.id }, a))).rejects.toMatchObject({ agentVisibleResult: text, reason: text });
     expect(slot.heldByContainment).toEqual({ reason: 'contained_call', text });
     expect(fetch).not.toHaveBeenCalled();
