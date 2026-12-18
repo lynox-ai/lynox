@@ -407,11 +407,22 @@ describe('applying a metafield run, and taking it back', () => {
   });
 
   it('reads, with fixed values, no product texts in its preview, its apply or its undo: only the metafields, the title and the handle', async () => {
-    const id = await written();
-    await undone(id);
-    const reads = s.requests.filter((r) => r.query.includes('metafield(namespace'));
-    expect(reads.length).toBeGreaterThan(0);
-    for (const r of reads) expect(SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS).toContain(r.query);
+    const valueReads = (): void => {
+      const reads = s.requests.filter((r) => r.query.includes('metafield(namespace'));
+      expect(reads.length).toBeGreaterThan(0);
+      for (const r of reads) expect(SHOPIFY_METAFIELD_VALUE_READ_DOCUMENTS).toContain(r.query);
+    };
+    fill();
+    s.requests.length = 0;
+    const id = await previewed();
+    valueReads();
+    s.requests.length = 0;
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    await apply(id);
+    valueReads();
+    const written2 = await written();
+    await undone(written2);
+    valueReads();
   });
 
   it('reads every definition again before the first target of a pass', async () => {
@@ -873,6 +884,33 @@ describe('applying a metafield run, and taking it back', () => {
     s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(10) ? new Response('down', { status: 500 }) : null;
     const undo = await undone(id);
     expect(setsOf10()).toHaveLength(1);
+    expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0 });
+  });
+
+  it('reads the target again after a rate-limited set, and counts a removed field saved during the wait as a conflict with nothing written', async () => {
+    const id = await written();
+    let limited = false;
+    s.answer = (query, variables) => {
+      if (limited || !query.includes('metafieldsSet') || variables['o'] !== product(10)) return null;
+      limited = true;
+      s.products.get(10)!.metafields.set('delivery_date', { value: '2026-12-24', digest: digest('h') });
+      return tooMany();
+    };
+    const undo = await undone(id);
+    expect(limited).toBe(true);
+    expect(setsOf10()).toHaveLength(1);
+    expect(removalsOf10()).toEqual([]);
+    expect(stored(10)).toEqual({ material: 'Beige', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 0, conflicts: 1 });
+  });
+
+  it('fails, not conflicts, a target whose removal the store refuses as stale after its set went through', async () => {
+    const id = await written();
+    s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(10)
+      ? new Response(JSON.stringify({ data: { metafieldsDelete: { deletedMetafields: null, userErrors: [{ field: null, message: 'stale', code: 'STALE_OBJECT' }] } } }), { status: 200 })
+      : null;
+    const undo = await undone(id);
     expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
     expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0 });
   });

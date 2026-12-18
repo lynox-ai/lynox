@@ -561,50 +561,53 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
       // before the set went through. A retry of this write (after a 429) sends neither a set nor
       // a removal that went through again.
       const removalPending = at.removal !== undefined && !removedBy.has(key);
+      // Whether the set went through: from here a removal that cannot follow leaves the target
+      // half written, the set fields new and the removed ones as they were — a failure whose send
+      // stays open, so the owner checks it by hand; never a conflict, which reads as nothing written.
+      const half = (): boolean => at.set !== undefined && setBy.has(key);
       const removalHolds = (): boolean => {
         const now = digests.get(key);
         const own = at.removal!.digests;
         return now !== undefined && !Object.keys(at.removal!.after).some((f) => now[f] !== own[f]);
       };
-      // The removal's guard is checked before the set is sent too: a field someone changed since
-      // is a conflict while nothing of the target is written yet.
-      if (removalPending && !setBy.has(key) && !reread.has(key) && !removalHolds()) return { kind: 'stale' };
+      if (removalPending && reread.has(key)) {
+        // After a wait (a rate limit on the set or on the removal) only a fresh read vouches for the
+        // field. An answer that is not ok goes to the caller, which halts on it or fails the target
+        // (one limited again too: the caller waits only once). One that finds no image leaves no
+        // digest: a conflict, or a failure once the set went through. Nothing is removed in either
+        // case; a resume (where the pass halts) or a new undo reads it fresh.
+        reread.delete(key);
+        digests.delete(key);
+        const fresh = await read(key);
+        // A refusal halts as on any read (a 403 as a refused read): the caller would take a 403
+        // here as the write's own, about this target only.
+        if (fresh.kind === 'unauthorized') throw new BulkWriterHalt(fresh.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized);
+        if (fresh.kind !== 'ok') return fresh;
+      }
+      // The removal's guard is checked before the set is sent: a field someone changed since is a
+      // conflict while nothing of the target is written yet.
+      if (removalPending && !removalHolds()) return half() ? { kind: 'failed' } : { kind: 'stale' };
       if (at.set !== undefined && !setBy.has(key)) {
         const got = await client.graphqlWrite(endpoint, at.set, undefined, onSend, onRefused);
+        // A set held back by a rate limit is sent again after the wait, and the removal's field
+        // read afresh before it: the digests read before the wait no longer vouch for it.
+        if ((got.kind === 'retry_after' || got.kind === 'rate_limited') && removalPending) reread.add(key);
         if (got.kind !== 'ok') return got;
         setBy.add(key);
       }
       if (removalPending) {
-        // Past here the set (if any) went through: a removal that cannot follow leaves the target
-        // half written, the set fields new and the removed ones as they were — a failure whose
-        // send stays open, so the owner checks it by hand; never a conflict, which reads as
-        // nothing written.
-        const half = at.set !== undefined;
-        if (reread.has(key)) {
-          // Only a fresh read vouches for the field. An answer that is not ok goes to the caller,
-          // which halts on it or fails the target (one limited again too: the caller waits only
-          // once). One that finds no image leaves no digest: a conflict. Nothing is removed in
-          // either case; a resume (where the pass halts) or a new undo reads it fresh.
-          reread.delete(key);
-          digests.delete(key);
-          const fresh = await read(key);
-          // A refusal halts as on any read (a 403 as a refused read): the caller would take a 403
-          // here as the write's own, about this target only.
-          if (fresh.kind === 'unauthorized') throw new BulkWriterHalt(fresh.status === 403 ? BULK_HALT_REASONS.forbiddenRead : BULK_HALT_REASONS.unauthorized);
-          if (fresh.kind !== 'ok') return fresh;
-        }
-        if (!removalHolds()) return half ? { kind: 'failed' } : { kind: 'stale' };
         const got = await client.graphqlWrite(endpoint, at.removal!, undefined, onSend, onRefused);
         // A removal held back by a rate limit is waited out like any request, and sent again only
         // against a fresh read: the digests read before the wait no longer vouch for the field.
-        if (got.kind === 'retry_after' || got.kind === 'rate_limited') reread.add(key);
-        if (got.kind !== 'ok') return got;
+        const limited = got.kind === 'retry_after' || got.kind === 'rate_limited';
+        if (limited) reread.add(key);
+        if (got.kind !== 'ok') return half() && !limited ? { kind: 'failed' } : got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
         // One entry per removed field, in the order sent: that field, or null where it was already gone.
         const keys = Object.keys(at.removal!.after).map((f) => shopifyMetafieldKeyOf(f)).sort();
         if (!Array.isArray(deleted) || deleted.length !== keys.length || deleted.some((d, i) => d !== null && !(isPlainObject(d) && d['ownerId'] === key && d['namespace'] === 'custom' && d['key'] === keys[i]))) return { kind: 'graphql_error' };
-        if (deleted.every((d) => d === null) && !half) removedAlready.add(key);
+        if (deleted.every((d) => d === null) && !half()) removedAlready.add(key);
       }
       return { kind: 'ok', value: null };
     },

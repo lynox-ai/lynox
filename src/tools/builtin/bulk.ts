@@ -160,10 +160,13 @@ export function formatStatus(s: BulkRunStatus): string {
   if (s.applied > 0 || s.failed > 0 || s.conflicts > 0 || s.undone > 0) {
     lines.push(`Applied ${String(s.applied)}${bulkFoundAsPlannedNote(s.foundAsPlanned)}, failed ${String(s.failed)}, conflicts ${String(s.conflicts)}, undone ${String(s.undone)}.`);
   }
-  // A finished undo leaves a target it could not send to as the run wrote it: said as not taken
-  // back, with the way to it, so no reply reads "undo done" as everything taken back.
-  if (s.kind === 'undo' && s.phase === 'done' && !s.atomic && s.failed > 0) {
-    lines.push(`Not taken back: ${String(s.failed)} ${s.failed === 1 ? 'target' : 'targets'} failed in this undo and still ${s.failed === 1 ? 'holds' : 'hold'} the values run ${s.sourceRunId ?? '(deleted)'} wrote. ` +
+  // A finished undo leaves a target it could not send to with values of the run: said as not
+  // taken back, with the way to it, so no reply reads "undo done" as everything taken back. A
+  // failed target whose send is unclear is said below instead: in a finished run every unclear
+  // target is a failed one, so the rest are the failed ones with a clear answer.
+  const notTakenBack = s.kind === 'undo' && s.phase === 'done' && !s.atomic ? s.failed - s.sentUnknown : 0;
+  if (notTakenBack > 0) {
+    lines.push(`Not taken back: ${String(notTakenBack)} ${notTakenBack === 1 ? 'target' : 'targets'} failed in this undo and still ${notTakenBack === 1 ? 'holds' : 'hold'} values run ${s.sourceRunId ?? '(deleted)'} wrote. ` +
       'A new undo of that run, started by the user from its page, reads each target first and takes back what is still there.');
   }
   if (s.sentUnknown > 0) {
