@@ -3089,18 +3089,19 @@ describe('WorkerLoop', () => {
     expect(writer('#escalateEnd')).toContain('#erasedDuring(');
     expect(writer('#settleEvent')).toContain('.settle(entry)');
     expect(writer('#settleEvent')).toContain('underRunErasureFence');
-    expect(writer('#pushOut')).toContain('end === RUN_END');
-    // Every push a run's end makes carries the mark; only a question asked while the run goes on
-    // does not, and leaves as before.
-    const body = (sig: string): string => { const at = src.indexOf(sig); return src.slice(at, src.indexOf('\n  }\n', at)); };
-    const ends = ['  #recordNotRun(', '  async #runFramed(', '  #endOperatorStop(', '  private async executeStandard(', '  private async executePipeline(', '  private recordAndNotify(', '  private async executeWatch(', '  async #notifyMemberEnd('];
-    for (const sig of ends) {
-      const b = body(sig);
-      const pushes = b.split('this.#notify(').length - 1;
-      const questions = b.split('this.#notify({ ...asked').length - 1 + (b.split('notify: (msg) => this.#notify(msg)').length - 1);
-      expect([sig, b.split('RUN_END)').length - 1]).toEqual([sig, pushes - questions]);
-      expect(pushes - questions).toBeGreaterThan(0);
-    }
+    expect(writer('#pushOut')).toContain('kind !== NOT_RUN_END');
+    // Held back by default: only these calls, none a run's end, carry the mark that lets a push
+    // leave while an erasure overlaps the trigger's run. A new push is held back unless listed here.
+    const marked = src.split('\n').filter((l) => l.includes('NOT_RUN_END)') && !l.includes('typeof NOT_RUN_END')).map((l) => l.trim());
+    expect(marked).toEqual([
+      '}, NOT_RUN_END);',
+      expect.stringContaining("void this.#notify({ ...asked, audience: 'owner' }, NOT_RUN_END)"),
+      expect.stringContaining('...askedOf }, NOT_RUN_END)'),
+      'notify: (msg) => this.#notify(msg, NOT_RUN_END),',
+    ]);
+    const at = src.indexOf('  private async executeReminder(');
+    const reminder = src.slice(at, src.indexOf('\n  }\n', at));
+    expect(reminder).toContain('}, NOT_RUN_END);');
   });
 
   it('pushes neither the end nor the failure of a run a store erasure overlapped, and books both', async () => {

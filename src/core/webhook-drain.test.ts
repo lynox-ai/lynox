@@ -34,6 +34,11 @@ const runner = vi.hoisted(() => ({
   staleStamp: { value: false },
 }));
 const budget = vi.hoisted(() => ({ refuse: false, released: 0, releasedUSD: 0 }));
+const slots = vi.hoisted(() => ({ locked: [] as Array<{ tier: string }> }));
+vi.mock('./config.js', async (importActual) => ({
+  ...(await importActual<typeof import('./config.js')>()),
+  lockedTierSlots: () => slots.locked,
+}));
 vi.mock('./session-budget.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('./session-budget.js')>();
   return {
@@ -81,6 +86,7 @@ describe('the webhook drain', () => {
     runner.confirmedAt.value = '2026-10-01T00:00:00.000Z';
     runner.staleStamp.value = false;
     budget.refuse = false;
+    slots.locked = [];
     budget.released = 0;
     budget.releasedUSD = 0;
     dir = mkdtempSync(join(tmpdir(), 'lynox-webhook-drain-'));
@@ -469,6 +475,44 @@ describe('the webhook drain', () => {
     expect(eventOf(t, id).reason).toBe(STORE_ERASED_RESULT);
     expect(tm.getTrigger(t)!.last_run_result).toBe(STORE_ERASED_RESULT);
     expect(notify.mock.calls.filter((c) => JSON.stringify(c[0]).includes(SHOP))).toEqual([]);
+  });
+
+  describe('a scheduled workflow held back before it runs while a store erasure is under way', () => {
+    function duePlan(): string {
+      history.insertTrigger({
+        id: 'plan-held', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(), confirmedAt: '2026-10-01T00:00:00.000Z',
+      });
+      return 'plan-held';
+    }
+    const erasing = (): void => {
+      engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+        VALUES ('e-1', 'store', 'shop-a', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date(Date.now() - 120_000).toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+    };
+    const held = async (t: string): Promise<void> => {
+      await vi.waitFor(() => expect(tm.getTrigger(t)!.last_run_status).toBe('halted'), { timeout: 5_000 });
+      await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
+    };
+    const namedShop = (): number => notify.mock.calls.filter((c) => JSON.stringify(c[0]).includes(SHOP)).length;
+    for (const [why, arrange] of [
+      ['its model tier is locked', () => { slots.locked = [{ tier: 'balanced' }]; }],
+      ['its steps wait for the owner\'s stamp', () => { runner.staleStamp.value = true; }],
+    ] as const) {
+      it(`pushes nothing with the plan's title when ${why}; without the erasure it tells the owner`, async () => {
+        arrange();
+        erasing();
+        const t = duePlan();
+        await loop.tick();
+        await held(t);
+        expect(tm.getTrigger(t)!.last_run_result).toBe(STORE_ERASED_RESULT);
+        expect(namedShop()).toBe(0);
+        // CONTROL: the same hold with no erasure tells the owner under the plan's title.
+        engineDb.getDb().prepare('DELETE FROM containment_erasures').run();
+        engineDb.getDb().prepare('UPDATE triggers SET next_run_at = ? WHERE id = ?').run(new Date(Date.now() - 1_000).toISOString(), t);
+        await loop.tick();
+        await vi.waitFor(() => expect(namedShop()).toBeGreaterThan(0), { timeout: 5_000 });
+      });
+    }
   });
 
   // G2: a question in a webhook run would carry a third party's text to the owner for consent.

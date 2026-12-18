@@ -288,8 +288,12 @@ const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_EN
  * drain's push carries the plan's title, which is among the words the erasure deletes.
  */
 const UNTOLD_ERASED: ReadonlySet<string> = new Set([ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT]);
-/** Marks a push that tells a run's end, held back for a run a store erasure overlapped (`#pushOut`). */
-const RUN_END = 'run-end' as const;
+/**
+ * Marks a push that is not a run's end and so leaves while a store erasure overlaps the trigger's
+ * run (`#pushOut`): a reminder, a question asked while the run goes on. Every other push is held
+ * back by default; a source guard lists the calls that carry this mark.
+ */
+const NOT_RUN_END = 'not-run-end' as const;
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -1231,11 +1235,11 @@ export class WorkerLoop {
     };
     // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
     // admission there is no run yet, so no mandate it was for: the owner alone.
-    void this.#notify({ ...notice, audience: 'owner' }, RUN_END);
+    void this.#notify({ ...notice, audience: 'owner' });
     const forMandate = runAs === null ? null : questionMandate(runAs);
     // That person reads the plan by the name it has for them (`#planNameFor`).
     if (runAs !== null && forMandate !== null) {
-      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(this.#planNameFor(task, runAs))}`, ...forMandate }, RUN_END);
+      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(this.#planNameFor(task, runAs))}`, ...forMandate });
     }
   }
 
@@ -1302,6 +1306,9 @@ export class WorkerLoop {
       this.#recordRun(tm, task.id, notice, 'halted');
     }
     if (this.#slotLockedTold.get(task.id) === tier) return;
+    // Held back while a store erasure overlaps the run (`#pushOut`), and then not marked told:
+    // a later run tells it.
+    if (this.#erasedDuring(task.id)) return;
     if (this.#slotLockedTold.size >= 1024) this.#slotLockedTold.clear();
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
@@ -1317,6 +1324,9 @@ export class WorkerLoop {
   #tellAwaitsStampOnce(task: TriggerRecord, planned: PlannedPipeline): void {
     const key = this.engine.getRunHistory()?.workflowStampDigest(planned) ?? 'no-hash';
     if (this.#awaitsStampTold.get(task.id) === key) return;
+    // Held back while a store erasure overlaps the run (`#pushOut`), and then not marked told:
+    // a later run tells it.
+    if (this.#erasedDuring(task.id)) return;
     if (this.#awaitsStampTold.size >= 1024) this.#awaitsStampTold.clear();
     this.#awaitsStampTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
@@ -3020,7 +3030,7 @@ export class WorkerLoop {
         // The run's title, error and task can name what the owner's mail holds: to the owner's
         // devices, and to the mandate the run is for, whose run it is. A push skips the access
         // trail and lands on a lock screen.
-        await this.#notify({ ...failure, audience: 'owner' }, RUN_END);
+        await this.#notify({ ...failure, audience: 'owner' });
         // The captured ENTRY, not a lookup (above): a shutdown may have cleared the map, and a
         // mandate's answer may have made the run its own since it started (`starter`).
         const failedForWho = entry.planOf ?? entry.starter ?? OWNER_PRINCIPAL;
@@ -3040,7 +3050,7 @@ export class WorkerLoop {
             : stopped
               ? (rawErrorMsg.length > 0 && rawErrorMsg !== runAbortedText() ? `${notices.stoppedUnshared} ${notices.resultLeftOutUnshared}` : notices.stoppedUnshared)
               : notices.failedUnshared;
-          await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor }, RUN_END);
+          await this.#notify(!this.#planHiddenFrom(task, failedForWho) ? { ...failure, ...failedFor } : { ...withoutFollowUps, title: failedTitle(this.#planNameFor(task, failedForWho)), body: hiddenBody, ...failedFor });
         }
       }
     } finally {
@@ -3144,7 +3154,7 @@ export class WorkerLoop {
       taskId: task.id,
       priority: look.priority,
       audience: 'owner',
-    }, RUN_END);
+    });
   }
 
   /**
@@ -3588,7 +3598,7 @@ export class WorkerLoop {
       taskId: task.id,
       priority: 'normal',
       audience: 'owner',
-    });
+    }, NOT_RUN_END);
     const delivery = summarizeDelivery(report);
     const why = deliveryCase(report);
     // A record that cannot be written must not turn a reminder that was sent into a failed run.
@@ -3935,14 +3945,14 @@ export class WorkerLoop {
       // recorded, which on a managed instance would mail the owner that it reached nobody.
       if (active?.handRun !== true) {
         const recordDelivery = this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: session.sessionId, kind: 'question' }), 'question');
-        void this.#notify({ ...asked, audience: 'owner' }).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
+        void this.#notify({ ...asked, audience: 'owner' }, NOT_RUN_END).then((report) => { recordDelivery(summarizeDelivery(report), { case: deliveryCase(report) }); }).catch((err: unknown) => {
           process.stderr.write(`[lynox:worker] recording a task question's delivery failed: ${processErrorText(err)}\n`);
         });
       }
       // The principal the question's row was stored for: who can answer it is who it goes to.
       const askedOf = questionMandate(runAs);
       // That person reads the plan by the name it has for them (`#planNameFor`).
-      if (askedOf !== null) void this.#notify({ ...asked, title: `\u2753 ${this.#planNameFor(task, runAs)}`, ...askedOf }).catch(() => { /* best effort, as every push */ });
+      if (askedOf !== null) void this.#notify({ ...asked, title: `\u2753 ${this.#planNameFor(task, runAs)}`, ...askedOf }, NOT_RUN_END).catch(() => { /* best effort, as every push */ });
       try {
         const taskSignal = active?.controller.signal;
         const waitSignal = taskSignal && promptSignal ? AbortSignal.any([taskSignal, promptSignal]) : taskSignal ?? promptSignal;
@@ -4378,13 +4388,13 @@ export class WorkerLoop {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
         // lands on a lock screen.
-        await this.#notify({ ...message, audience: 'owner' }, RUN_END);
+        await this.#notify({ ...message, audience: 'owner' });
         const endedFor = questionMandate(runAs);
         if (endedFor !== null) {
           // That person reads the plan by the name it has for them (`#planNameFor`); where that is
           // not its title, without the follow-ups, which carry its title and instruction.
           const { followUps: _followUps, ...withoutFollowUps } = message;
-          await this.#notify(!this.#planHiddenFrom(task, runAs) ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor }, RUN_END);
+          await this.#notify(!this.#planHiddenFrom(task, runAs) ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }
     }
@@ -4812,7 +4822,7 @@ export class WorkerLoop {
         taskId: task.id,
         priority: 'high',
         ...failedFor,
-      }, RUN_END).catch(() => { /* best effort, as every push */ });
+      }).catch(() => { /* best effort, as every push */ });
     }
   }
 
@@ -4865,7 +4875,7 @@ export class WorkerLoop {
       // The vault's mask only, as on the task path: the generic pattern fallback mangles text a
       // human has to read and answer.
       maskOffBox: (text) => this.engine.getSecretStore()?.maskAll(text) ?? maskEngineEnvSecrets(text),
-      notify: (msg) => this.#notify(msg),
+      notify: (msg) => this.#notify(msg, NOT_RUN_END),
       // Through the engine, as an escalation's is, so the hooks hear of a question that reached nobody.
       recordDelivery: () => this.engine.escalationReporter(this.#recordEscalation(task.id, { threadId: runId, kind: 'question' }), 'question'),
       ownerStop,
@@ -5082,7 +5092,7 @@ export class WorkerLoop {
         if (withLines) return;
       } else {
         // Only the owner can take the way a reader's sentence names: no other device reads it.
-        void this.#notify({ ...message, audience: 'owner' }, RUN_END);
+        void this.#notify({ ...message, audience: 'owner' });
       }
       // A test run by hand: the push above leaves nowhere (`#notify`), so its end goes to the
       // starter, as a run's end and failure do on the standard path.
@@ -5090,7 +5100,7 @@ export class WorkerLoop {
       const forTester = tester === undefined ? null : questionMandate(tester);
       // The starter reads the plan by the name it has for them (`#planNameFor`).
       if (tester !== undefined && forTester !== null) {
-        void this.#notify({ ...message, ...forReader(tester), ...forTester }, RUN_END);
+        void this.#notify({ ...message, ...forReader(tester), ...forTester });
       }
       // Every live grant reads the same end in the mandates' sentence, not only the planning one:
       // a mandate gets the notices the owner gets, in the sentence that is true for it. It reads
@@ -5106,7 +5116,7 @@ export class WorkerLoop {
           taskId: task.id,
           priority: toldLook.priority,
           audience: 'all_mandates',
-        }, RUN_END);
+        });
       }
     }
   }
@@ -5118,22 +5128,22 @@ export class WorkerLoop {
    * text the owner never confirmed; under lynox's heading on the owner's lock screen, repeatable
    * by the test, it would read as lynox's own (hand-run-door.ts, `inAnyTestRun`).
    */
-  #notify(msg: NotificationMessage, end?: typeof RUN_END): Promise<NotifyReport> {
+  #notify(msg: NotificationMessage, kind?: typeof NOT_RUN_END): Promise<NotifyReport> {
     if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
-    return this.#pushOut(msg, end);
+    return this.#pushOut(msg, kind);
   }
 
   /**
-   * The one place a push of this loop leaves. A push that tells a run's end ({@link RUN_END}) does
-   * not leave for a trigger whose run a store erasure overlapped (`#erasedDuring`), read right
-   * before each push, so a second push after the first one's delivery reads it again: its title and
-   * text can name the shop the erasure clears, and the run's end is booked as STORE_ERASED_RESULT
-   * (`TaskManager.recordTaskRun`). Every other push (a reminder, a question, a pause's notice) is
-   * not a run's end and leaves as before. A source guard pins that no other call reaches the router
-   * and that the run-end paths mark their pushes.
+   * The one place a push of this loop leaves. A push for a trigger whose run a store erasure
+   * overlapped (`#erasedDuring`) does not leave, read right before each push, so a second push
+   * after the first one's delivery reads it again: its title and text can name the shop the
+   * erasure clears, and the run's end is booked as STORE_ERASED_RESULT (`TaskManager.recordTaskRun`).
+   * Held back by default; only a push marked {@link NOT_RUN_END} (a reminder, a question asked
+   * while the run goes on) leaves. A source guard pins that no other call reaches the router and
+   * lists every call that carries the mark.
    */
-  #pushOut(msg: NotificationMessage, end?: typeof RUN_END): Promise<NotifyReport> {
-    if (end === RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) return Promise.resolve([]);
+  #pushOut(msg: NotificationMessage, kind?: typeof NOT_RUN_END): Promise<NotifyReport> {
+    if (kind !== NOT_RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) return Promise.resolve([]);
     return this.notificationRouter.notify(msg);
   }
 
@@ -5174,7 +5184,7 @@ export class WorkerLoop {
    * with the result.
    */
   async #notifyMemberEnd(message: Omit<NotificationMessage, 'audience' | 'mandateId'>, forMandates: string, grantsTitle: string): Promise<void> {
-    const owner = this.#notify({ ...message, audience: 'owner' }, RUN_END);
+    const owner = this.#notify({ ...message, audience: 'owner' });
     // Only what names the end: no deep link into the run's thread and no follow-ups, which would
     // lead a mandate back to the reply this sentence stands in for.
     void this.#notify({
@@ -5183,7 +5193,7 @@ export class WorkerLoop {
       taskId: message.taskId,
       priority: message.priority,
       audience: 'all_mandates',
-    }, RUN_END);
+    });
     await owner;
   }
 
@@ -5546,7 +5556,7 @@ export class WorkerLoop {
           taskId: task.id,
           priority: 'normal',
           ...forSetter,
-        }, RUN_END).catch(() => { /* best effort, as every push */ });
+        }).catch(() => { /* best effort, as every push */ });
       }
     }
   }
