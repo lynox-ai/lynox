@@ -53,6 +53,11 @@ describe('CI test images by digest', () => {
     expect(run).toMatch(new RegExp(`^\\s*image=${greenmail.source}@${greenmail.digest}$`, 'm'));
     expect(run).toContain(`if [ "$CI_IMAGES_FROM_GHCR" = true ]; then image=ghcr.io/lynox-ai/ci-greenmail@${greenmail.digest}; fi`);
     expect(run).toMatch(/"\$image"\s*$/m);
+    // One step picks the image and runs it, and nothing else assigns it.
+    const start = (ci.jobs['greenmail']?.steps ?? []).filter((s) => (s.run ?? '').includes('docker run'));
+    expect(start).toHaveLength(1);
+    expect(start[0]?.run?.match(/^\s*(?:if .*then )?image=/gm)).toHaveLength(2);
+    expect(run.match(/\bimage=/g)).toHaveLength(2);
   });
 
   it('points the smoke job at the GHCR copy of SearXNG by the listed digest', () => {
@@ -82,7 +87,7 @@ describe('who pulls from GHCR', () => {
     });
   }
 
-  it('checks after each copy that the package refuses an anonymous pull token', () => {
+  it('asks GHCR for an anonymous pull token on the copied package', () => {
     const copy = read('.github/workflows/ci-images.yml');
     // What the check does when GHCR answers 200, 401, 403 or nothing is run in ci-images-workflow.test.ts.
     expect(copy).toContain('https://ghcr.io/token?scope=repository:${OWNER,,}/${NAME}:pull');

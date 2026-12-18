@@ -71,8 +71,8 @@ esac
   chmodSync(join(bin, 'skopeo'), 0o755);
   const curlLog = join(bin, 'curl.log');
   writeFileSync(join(bin, 'curl'), http === 'fail'
-    ? `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${curlLog}'\nprintf 000\nexit 7\n`
-    : `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${curlLog}'\nprintf '%s' '${http}'\n`);
+    ? `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${curlLog}'\nprintf 'curl %s\\n' "$*" >> '${log}'\nprintf 000\nexit 7\n`
+    : `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> '${curlLog}'\nprintf 'curl %s\\n' "$*" >> '${log}'\nprintf '%s' '${http}'\n`);
   chmodSync(join(bin, 'curl'), 0o755);
   return { bin, log, stdin, curlLog };
 }
@@ -178,6 +178,7 @@ describe('ci-images workflow: the copy step', () => {
     const r = runStep(sk, {});
     expect(r.status).not.toBe(0);
     expect(r.out + r.err).toContain('no source served');
+    expect(existsSync(sk.curlLog)).toBe(false);
   });
 
   it('fails when the copy on GHCR hashes to another digest', () => {
@@ -185,6 +186,7 @@ describe('ci-images workflow: the copy step', () => {
     const r = runStep(sk, {});
     expect(r.status).not.toBe(0);
     expect(r.out + r.err).toContain(`expected ${RAW_DIGEST}`);
+    expect(existsSync(sk.curlLog)).toBe(false);
   });
 
   it('asks GHCR anonymously, with a time limit, for a pull token on the copied package', () => {
@@ -196,6 +198,11 @@ describe('ci-images workflow: the copy step', () => {
     expect(asked[0]).toContain('https://ghcr.io/token?scope=repository:lynox-ai/ci-thing:pull');
     expect(asked[0]).toMatch(/--max-time \d+/);
     expect(asked[0]).not.toContain(TOKEN);
+    // Asked only once the copy is on GHCR and checked: before it, the package may not exist yet.
+    const order = calls(sk).map((c) => c.split(' ')[0]);
+    expect(order.indexOf('curl')).toBeGreaterThan(order.indexOf('inspect'));
+    expect(order.indexOf('curl')).toBeGreaterThan(order.indexOf('logout'));
+    expect(order.at(-1)).toBe('curl');
   });
 
   for (const code of ['401', '403']) {
