@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t } from '../i18n.svelte.js';
 import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
+import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -21,6 +22,7 @@ let stored: Record<string, unknown>;
 
 beforeEach(() => {
 	_resetManagedStatus();
+	resetSettingsViewer();
 	target = document.createElement('div');
 	document.body.appendChild(target);
 	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -35,6 +37,7 @@ afterEach(() => {
 	target.remove();
 	vi.unstubAllGlobals();
 	_resetManagedStatus();
+	resetSettingsViewer();
 });
 
 async function render(): Promise<void> {
@@ -74,5 +77,30 @@ describe('the retention on a hosted instance', () => {
 		stored = { backup_retention_days: 90, backup_encrypt: false, billing_tier_set: false };
 		await render();
 		expect(target.querySelector('#backup-retention')?.hasAttribute('aria-describedby')).toBe(false);
+	});
+});
+
+describe('the retention a mandate reads on a hosted instance', () => {
+	/** The value next to the retention label in the read-only rows a mandate's session gets. */
+	function shownRetention(): string | undefined {
+		const label = `${t('config.backup_retention')}:`;
+		const dt = [...target.querySelectorAll('dt')].find((d) => d.textContent?.trim() === label);
+		return dt?.nextElementSibling?.textContent?.trim();
+	}
+
+	it('reads the bound for a longer or switched-off retention, and a shorter one as set', async () => {
+		for (const [days, shown] of [[90, '30'], [0, '30'], [14, '14']] as const) {
+			stored = { backup_retention_days: days, backup_encrypt: false, managed: 'managed', billing_tier_set: true, viewer: 'mandate' };
+			await render();
+			expect(shownRetention(), `stored ${days}`).toBe(shown);
+			if (component) unmount(component);
+			component = undefined;
+		}
+	});
+
+	it('reads the stored value on a self-hosted instance', async () => {
+		stored = { backup_retention_days: 90, backup_encrypt: false, billing_tier_set: false, viewer: 'mandate' };
+		await render();
+		expect(shownRetention()).toBe('90');
 	});
 });
