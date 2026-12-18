@@ -38,8 +38,8 @@ const SANCTIONED: Record<string, string> = {
   processErrorText: 'an error as class and status while the process holds an exact connection, else its text',
   scheduleInLog: "a schedule by its id while the process holds an exact connection, else its title and id: a title printed then can still name what a run read, and no erasure reaches the log",
   tableInLog: "the literal 'a table' when the caller reduces, else the table's name",
-  hostForLog: 'a host the egress proxy saw: whole when the credential names it or it is an IPv4 literal, else its last two labels with long ones replaced',
-  targetForLog: 'the scheme and the host of a refused target, the host through hostForLog; never a user part, a port or a path',
+  hostForLog: 'a host the egress proxy saw: whole when the credential names it or it is an IPv4 literal, else its last two labels, long ones replaced, and the count of the rest',
+  targetForLog: 'the scheme (for an absolute URL) and the host of a refused target, the host through hostForLog, or that it could not be read; never a user part, a port or a path',
 };
 /** The field of an error that names its kind, not its text; any other run-text field of an error counts. */
 const ERROR_KIND_FIELD = /^name$/;
