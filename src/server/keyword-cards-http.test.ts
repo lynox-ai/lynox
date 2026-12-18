@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,8 @@ describe('the keyword card routes (real engine)', () => {
   const IDA = 'mandate:ida@example.invalid';
   const SHOP: Stamp = [{ kind: 'api', connectionId: 'shop-acme', host: 'acme.myshopify.com' }];
   const PARAMS: KeywordCardParams = { endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' };
+  /** What the owner was shown: the settings as set. */
+  const SHOWN = { locationCode: PARAMS.locationCode, languageCode: PARAMS.languageCode };
   type Inner = { engine: Engine; rateCounts: Map<string, unknown>; server: Server | null };
   let api: LynoxHTTPApi;
   let dir: string;
@@ -126,7 +128,7 @@ describe('the keyword card routes (real engine)', () => {
   describe('deciding a card', () => {
     it('is refused without keyword settings, and the card stays proposed', async () => {
       const c = propose('shop-owner', ['lampe']);
-      const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'] });
+      const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: SHOWN });
       expect(res.status).toBe(409);
       expect(((await res.json()) as { code?: string }).code).toBe('settings_missing');
       expect(cards().get(c.id)!.state).toBe('proposed');
@@ -135,12 +137,12 @@ describe('the keyword card routes (real engine)', () => {
     it('decides for the owner, once: the same click again is refused', async () => {
       const c = propose('shop-owner', ['lampe', 'besen']);
       await withSettings(async () => {
-        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'] });
+        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: SHOWN });
         const text = await res.text();
         expect(res.status, text).toBe(200);
         expect(JSON.parse(text)).toMatchObject({ card: { state: 'decided', decided: ['lampe'] } });
         expect(text).not.toContain('checksum');
-        const again = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['besen'] });
+        const again = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['besen'], shown: SHOWN });
         expect(again.status).toBe(409);
         expect(((await again.json()) as { code?: string }).code).toBe('stale');
       });
@@ -151,8 +153,8 @@ describe('the keyword card routes (real engine)', () => {
       const c = propose('shop-owner', ['lampe', 'besen']);
       await withSettings(async () => {
         const [a, b] = await Promise.all([
-          ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'] }),
-          ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['besen'] }),
+          ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: SHOWN }),
+          ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['besen'], shown: SHOWN }),
         ]);
         expect([a.status, b.status].sort()).toEqual([200, 409]);
       });
@@ -162,7 +164,7 @@ describe('the keyword card routes (real engine)', () => {
     it('is the owner\'s alone: a mandate is refused also in the chat it started, with settings, and the card stays proposed', async () => {
       const c = propose('shop-ida', ['besen']);
       await withSettings(async () => {
-        const res = await ask('POST', `/api/threads/shop-ida/keyword-cards/${c.id}/decide`, mandateCookie, { version: c.version, selected: ['besen'] });
+        const res = await ask('POST', `/api/threads/shop-ida/keyword-cards/${c.id}/decide`, mandateCookie, { version: c.version, selected: ['besen'], shown: SHOWN });
         const text = await res.text();
         expect(res.status, text).toBe(403);
         expect(text).toContain('approve a keyword list');
@@ -173,7 +175,7 @@ describe('the keyword card routes (real engine)', () => {
     it('answers a card of another chat as one that is not there, and decides nothing', async () => {
       const c = propose('shop-ida', ['besen']);
       await withSettings(async () => {
-        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['besen'] });
+        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['besen'], shown: SHOWN });
         expect(res.status).toBe(404);
       });
       expect(cards().get(c.id)!.state).toBe('proposed');
@@ -189,67 +191,122 @@ describe('the keyword card routes (real engine)', () => {
       expect(cards().get(c.id)!.state).toBe('proposed');
     });
 
+    it('binds only what the owner was shown: other values, or none, are refused and the card stays proposed', async () => {
+      const c = propose('shop-owner', ['lampe']);
+      await withSettings(async () => {
+        for (const shown of [undefined, { locationCode: 2276, languageCode: 'de' }, { locationCode: 2756, languageCode: 'fr' }, { locationCode: 2756, languageCode: 'DE' }]) {
+          const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], ...(shown === undefined ? {} : { shown }) });
+          expect(res.status, JSON.stringify(shown)).toBe(409);
+          expect(((await res.json()) as { code?: string }).code, JSON.stringify(shown)).toBe('settings_changed');
+        }
+      });
+      expect(cards().get(c.id)!.state).toBe('proposed');
+    });
+
+    it('refuses "shown" that is not a location number and a language', async () => {
+      const c = propose('shop-owner', ['lampe']);
+      await withSettings(async () => {
+        for (const shown of [null, 'x', { locationCode: '2756', languageCode: 'de' }, { locationCode: 2756.5, languageCode: 'de' }, { locationCode: 2756 }]) {
+          const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown });
+          expect(res.status, JSON.stringify(shown)).toBe(400);
+          expect(((await res.json()) as { code?: string }).code, JSON.stringify(shown)).toBe('bad_request');
+        }
+      });
+      expect(cards().get(c.id)!.state).toBe('proposed');
+    });
+
     it('refuses a term the card did not accept', async () => {
       const c = propose('shop-owner', ['lampe']);
       await withSettings(async () => {
-        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['nope'] });
+        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['nope'], shown: SHOWN });
         expect(res.status).toBe(400);
         expect(((await res.json()) as { code?: string }).code).toBe('not_accepted');
       });
     });
   });
 
-  describe('PUT /api/keyword-settings', () => {
-    const OK = { endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' };
+  describe('the keyword settings', () => {
+    const put = (body: unknown) => ask('PUT', '/api/config', ownerCookie, body);
+    const read = async (cookie: string) => { const res = await ask('GET', '/api/keyword-settings', cookie); return { status: res.status, body: (await res.json()) as { settings?: unknown } }; };
 
-    it('refuses a mandate and stores nothing', async () => {
-      const res = await ask('PUT', '/api/keyword-settings', mandateCookie, OK);
-      expect(res.status).toBe(403);
-      expect(engine().getKeywordSettingsStore()!.get()).toBeNull();
+    it('are read by the owner only, null until set', async () => {
+      expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: null } });
+      expect((await read(mandateCookie)).status).toBe(403);
+      expect(engine().getKeywordCardSettings()).toBeNull();
     });
 
-    it('stores the owner\'s settings, reads an empty or absent domain as none, and binds the next decision to them', async () => {
-      for (const ownDomain of [undefined, null, '']) {
-        const res = await ask('PUT', '/api/keyword-settings', ownerCookie, ownDomain === undefined ? OK : { ...OK, ownDomain });
-        expect(res.status, String(ownDomain)).toBe(200);
-        expect(((await res.json()) as { settings: { ownDomain: unknown } }).settings.ownDomain, String(ownDomain)).toBeNull();
+    it('are set by the owner through the config, read back, and bind a decision', async () => {
+      const res = await put({ keyword_settings: { location_code: 2040, language_code: 'it' } });
+      expect(res.status, await res.text()).toBe(200);
+      expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: { locationCode: 2040, languageCode: 'it' } } });
+      expect(engine().getKeywordCardSettings()!.params()).toEqual({ endpoint: 'search_volume', locationCode: 2040, languageCode: 'it' });
+      const c = propose('shop-owner', ['lampe']);
+      const stale = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: { locationCode: 2756, languageCode: 'de' } });
+      expect(((await stale.json()) as { code?: string }).code).toBe('settings_changed');
+      const ok = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: { locationCode: 2040, languageCode: 'it' } });
+      expect(ok.status, await ok.clone().text()).toBe(200);
+      expect(cards().get(c.id)!.params).toEqual({ endpoint: 'search_volume', locationCode: 2040, languageCode: 'it' });
+    });
+
+    it('refuse a country or language outside the lists, and keep what was set', async () => {
+      const set = await put({ keyword_settings: { location_code: 2528, language_code: 'nl' } });
+      expect(set.status, await set.text()).toBe(200);
+      const before = await read(ownerCookie);
+      expect(before).toEqual({ status: 200, body: { settings: { locationCode: 2528, languageCode: 'nl' } } });
+      for (const ks of [{ location_code: 2208, language_code: 'de' }, { location_code: 2756, language_code: 'pt' }, { location_code: 2756, language_code: 'DE' }, { location_code: 2756.0001, language_code: 'de' }, { location_code: 2756, language_code: 'de', endpoint: 'serp_organic' }, { location_code: 2756 }]) {
+        const res = await put({ keyword_settings: ks });
+        expect(res.status, JSON.stringify(ks)).toBe(400);
       }
-      const res = await ask('PUT', '/api/keyword-settings', ownerCookie, { ...OK, ownDomain: 'shop.example.ch' });
-      expect(((await res.json()) as { settings: unknown }).settings).toMatchObject({ ...OK, ownDomain: 'shop.example.ch' });
-      expect(engine().getKeywordCardSettings()!.params()).toEqual(OK);
-      const c = propose('shop-owner', ['vase']);
-      const decided = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['vase'] });
-      expect(decided.status).toBe(200);
-      expect(cards().get(c.id)!.params).toEqual(OK);
+      expect(await read(ownerCookie)).toEqual(before);
     });
 
-    it('refuses each field that does not fit, with its own code, and keeps what was stored', async () => {
-      await ask('PUT', '/api/keyword-settings', ownerCookie, { ...OK, ownDomain: 'shop.example.ch' });
-      const cases: Array<[Record<string, unknown>, string]> = [
-        [{ ...OK, endpoint: 'backlinks' }, 'endpoint'],
-        [{ ...OK, endpoint: undefined }, 'endpoint'],
-        [{ ...OK, locationCode: '2756' }, 'location'],
-        [{ ...OK, locationCode: 0 }, 'location'],
-        [{ ...OK, languageCode: 'DE' }, 'language'],
-        [{ ...OK, ownDomain: 'https://shop.example.ch' }, 'domain'],
-        [{ ...OK, ownDomain: 42 }, 'domain'],
-      ];
-      for (const [body, code] of cases) {
-        const res = await ask('PUT', '/api/keyword-settings', ownerCookie, body);
-        expect(res.status, JSON.stringify(body)).toBe(400);
-        expect(((await res.json()) as { code?: string }).code, JSON.stringify(body)).toBe(code);
-      }
-      expect(engine().getKeywordSettingsStore()!.get()).toMatchObject({ ...OK, ownDomain: 'shop.example.ch' });
-    });
-
-    it('answers without engine.db that the settings are not available', async () => {
-      const spy = vi.spyOn(engine(), 'getKeywordSettingsStore').mockReturnValue(null);
+    it('are set by the owner of a managed instance too, and refused there outside the lists', async () => {
+      process.env['LYNOX_BILLING_TIER'] = 'managed';
       try {
-        const res = await ask('PUT', '/api/keyword-settings', ownerCookie, OK);
-        expect(res.status).toBe(503);
+        const ok = await put({ keyword_settings: { location_code: 2250, language_code: 'fr' } });
+        expect(ok.status, await ok.text()).toBe(200);
+        expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: { locationCode: 2250, languageCode: 'fr' } } });
+        const off = await put({ keyword_settings: { location_code: 2208, language_code: 'fr' } });
+        expect(off.status).toBe(400);
+        expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: { locationCode: 2250, languageCode: 'fr' } } });
       } finally {
-        spy.mockRestore();
+        delete process.env['LYNOX_BILLING_TIER'];
       }
+    });
+
+    it('count as not set when the stored value is off the lists, the rest still loads, the value saves back unchanged and a change off the lists is refused', async () => {
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ display_name: 'Probe', keyword_settings: { location_code: 2208, language_code: 'pt' } }));
+      reloadConfig();
+      await engine().reloadUserConfig();
+      expect(engine().getUserConfig().display_name).toBe('Probe');
+      expect(engine().getKeywordCardSettings()).toBeNull();
+      expect(await read(ownerCookie)).toEqual({ status: 200, body: { settings: null } });
+      const c = propose('shop-owner', ['lampe']);
+      const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: { locationCode: 2208, languageCode: 'pt' } });
+      expect(((await res.json()) as { code?: string }).code).toBe('settings_missing');
+      // Saved back unchanged with another field, the stored value does not block the save.
+      const again = await put({ display_name: 'Probe 2', keyword_settings: { location_code: 2208, language_code: 'pt' } });
+      expect(again.status, await again.text()).toBe(200);
+      expect(engine().getUserConfig().display_name).toBe('Probe 2');
+      expect(engine().getUserConfig().keyword_settings).toEqual({ location_code: 2208, language_code: 'pt' });
+      expect(engine().getKeywordCardSettings()).toBeNull();
+      // The same value with its keys in the other order is still unchanged.
+      const reordered = await put({ display_name: 'Probe 3', keyword_settings: { language_code: 'pt', location_code: 2208 } });
+      expect(reordered.status, await reordered.text()).toBe(200);
+      expect(engine().getUserConfig().display_name).toBe('Probe 3');
+      // Changed to another value off the lists, or given a third key, it is refused and the stored value stays.
+      const changed = await put({ keyword_settings: { location_code: 2208, language_code: 'it' } });
+      expect(changed.status).toBe(400);
+      const extra = await put({ keyword_settings: { location_code: 2208, language_code: 'pt', x: 1 } });
+      expect(extra.status).toBe(400);
+      expect(engine().getUserConfig().keyword_settings).toEqual({ location_code: 2208, language_code: 'pt' });
+    });
+
+    it('are not written by a mandate', async () => {
+      const before = await read(ownerCookie);
+      const res = await ask('PUT', '/api/config', mandateCookie, { keyword_settings: { location_code: 2756, language_code: 'de' } });
+      expect(res.status).toBe(403);
+      expect(await read(ownerCookie)).toEqual(before);
     });
   });
 });

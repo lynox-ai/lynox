@@ -78,9 +78,8 @@ import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
-import type { KeywordCard, KeywordCardRefusal } from '../core/keyword-cards.js';
-import type { KeywordSettingsProblem } from '../core/keyword-settings.js';
-import type { DataForSeoEndpointId } from '../core/dataforseo-endpoints.js';
+import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
+import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
 import { getActiveProvider } from '../core/llm-client.js';
@@ -169,6 +168,8 @@ import { LynoxUserConfigSchema } from '../types/schemas.js';
 import { ALL_MEMORY_BLOCK_IDS } from '../types/memory.js';
 import type { KnowledgeStore } from '../core/knowledge-store.js';
 import { evaluateEndpointBootGate, describeDisclosure } from '../core/llm/endpoint-allowlist.js';
+import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN, bulkHaltOwnerOnly } from '../core/bulk-notices.js';
+import { bulkRunForReader } from './bulk-run-reader.js';
 import { BULK_PHASE_NOT_KEPT, BULK_PURGED_REFUSAL, BULK_HALT_REASONS, BULK_MAX_PREVIEWED_RUNS, BULK_START_DOMAINS_MAX, BULK_UNKEYED_CHECKSUM_NOTE, canonicalJson, externalHostOf, FIRST_JUDGED_RUN_MAX, JUDGED_SAMPLE_SIZE } from '../core/bulk-ledger.js';
 import { outlierView, spreadDigest, spreadHostPage, SPREAD_PAGE } from '../core/bulk-outliers.js';
 import { formattedContextOf, judgeRuleSourceChanged } from '../core/bulk-judge-rule.js';
@@ -289,17 +290,10 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   stale: [409, 'This keyword list has changed or was decided already. Reload it and decide again.'],
   not_accepted: [400, 'Choose at least one term, and only terms the list shows as found in your catalog.'],
   settings_missing: [409, 'Set the location and language for keyword searches first.'],
+  settings_changed: [409, 'The location or language for keyword searches changed. Reload and decide again.'],
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
-};
-
-/** The answer to a refused write of the keyword settings. */
-const KEYWORD_SETTINGS_PROBLEMS: Readonly<Record<KeywordSettingsProblem, string>> = {
-  endpoint: 'Choose one of the listed keyword searches.',
-  location: 'Choose a location for keyword searches.',
-  language: 'Choose a language for keyword searches (two letters, such as "de").',
-  domain: 'Enter the shop\'s domain as a host name only, such as "shop.example.ch", or leave it empty.',
 };
 
 /** Rows one page of the access trail reads at most. */
@@ -1287,6 +1281,11 @@ export const MANAGED_USER_WRITABLE_CONFIG: ReadonlySet<string> = new Set([
   'max_session_cost_usd',
   'max_daily_cost_usd',
   'max_monthly_cost_usd',
+  // The owner's country and language for keyword searches. The config route refuses a change off
+  // the closed lists (`isKeywordSettingsValue`, a 400 before this gate) and the engine reads a stored
+  // value off them as not set, and a decision binds them, so they only choose which of the supported
+  // markets the owner's own approved terms are looked up in.
+  'keyword_settings',
   // Not here: `background_model`. On a managed pool tier a tenant cannot set or change
   // it: it is not tenant-writable until the published description of the operator's
   // worker routing covers a tenant's own choice. Self-host and BYOK are not behind this
@@ -2697,6 +2696,13 @@ export class LynoxHTTPApi {
         error: 'Mail accounts are connected. Remove each one first (DELETE /api/mail/accounts/<id>), then erase.',
       };
     }
+    // A sync of the Google mailbox could still write its row; like a pending grant, it is waited for.
+    if (mail !== null && mail.googleSyncRunning) {
+      return {
+        code: 'mail_google_sync_running',
+        error: 'The Google mailbox is being updated to match the Google connection. Wait a moment, then erase.' + restart,
+      };
+    }
     if (google.some(g => g.grantPending)) {
       return {
         code: 'google_grant_pending',
@@ -2708,8 +2714,7 @@ export class LynoxHTTPApi {
     if (google.some(g => g.holdsGrant || g.tokenStored) || engine.googleTokenStored()) {
       return {
         code: 'google_connected',
-        error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.'
-          + ' If it still answers this after the revoke, an older connection is held in memory: restarting the instance clears it.',
+        error: 'Google is connected. Disconnect it first (POST /api/google/revoke with the JSON body {"delete_drive_backups": true}, which also deletes the backups lynox uploaded to Drive; then DELETE /api/mail/accounts/<id> for a connected Gmail account), then erase.',
       };
     }
     if (this.profileGrantsPending > 0) {
@@ -8312,10 +8317,23 @@ export class LynoxHTTPApi {
         errorResponse(res, 400, 'Send the card\'s "version" and the "selected" terms.', 'bad_request');
         return;
       }
+      // The location and language the owner saw; the decision binds only these. Absent: none shown.
+      const shownRaw = b['shown'];
+      let shown: KeywordSettingsShown | null = null;
+      if (shownRaw !== undefined) {
+        const s = (typeof shownRaw === 'object' && shownRaw !== null ? shownRaw : {}) as Record<string, unknown>;
+        const locationCode = s['locationCode'];
+        const languageCode = s['languageCode'];
+        if (typeof locationCode !== 'number' || !Number.isInteger(locationCode) || typeof languageCode !== 'string') {
+          errorResponse(res, 400, 'Send "shown" as the location and language you saw.', 'bad_request');
+          return;
+        }
+        shown = { locationCode, languageCode };
+      }
       const card = cards.get(params['cardId']!);
       // A card of another chat answers as one that is not there.
       if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
-      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings());
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown);
       if (!out.ok) {
         const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
         errorResponse(res, status, message, out.refusal);
@@ -8324,24 +8342,12 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, { card: keywordCardView(out.card) });
     }, ownerOnly('approve a keyword list')));
 
-    // The owner's keyword settings (`keyword-settings.ts`): the endpoint, location and language a
-    // keyword list is decided for, and the shop's own domain for a search position. Written only
-    // here; no tool and no API profile writes them. There is no read route yet: it comes with the
-    // owner's settings form, so until then the answer to this write is the only place they show.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'PUT', '/api/keyword-settings', async (_req, res, _params, body) => {
-      const store = engine.getKeywordSettingsStore();
-      if (!requireService(res, store, 'Keyword settings')) return;
-      const b = (body ?? {}) as Record<string, unknown>;
-      const ownDomain = b['ownDomain'] === undefined || b['ownDomain'] === null || b['ownDomain'] === '' ? null : b['ownDomain'];
-      const out = store.set({
-        endpoint: b['endpoint'] as DataForSeoEndpointId,
-        locationCode: b['locationCode'] as number,
-        languageCode: b['languageCode'] as string,
-        ownDomain: ownDomain as string | null,
-      });
-      if (!out.ok) { errorResponse(res, 400, KEYWORD_SETTINGS_PROBLEMS[out.problem], out.problem); return; }
-      jsonResponse(res, 200, { settings: out.settings });
-    }, ownerOnly('change the keyword settings')));
+    // The owner's location and language for keyword searches, as the keyword card shows them and a
+    // decision binds them. Owner only like the decision; a mandate reads them in the config.
+    this.addStatic('user', 'GET /api/keyword-settings', async (_req, res) => {
+      const params = engine.getKeywordCardSettings()?.params() ?? null;
+      jsonResponse(res, 200, { settings: params === null ? null : { locationCode: params.locationCode, languageCode: params.languageCode } });
+    }, ownerOnly('read the keyword search settings'));
 
     // Comprehensive thread DEBUG-EXPORT. The thin client export (AppShell
     // exportThreadJson) carries only the thread record + rendered messages;
@@ -9954,6 +9960,22 @@ export class LynoxHTTPApi {
       for (const cap of COST_CAP_NAMES) {
         const field = COST_CAP_FIELDS[cap];
         if (bodyObj[field] === null) { clearedCostCaps.push(field); delete bodyObj[field]; }
+      }
+      // Keyword settings: exactly a country and a language from the closed lists, checked on the raw
+      // value because the schema takes only their shape (so the loader never fails on a dropped code).
+      // Only a CHANGE is checked, like the caps below: a stored value a later version no longer lists
+      // (the engine reads it as not set) must not block saving it back with everything else.
+      // Unchanged = exactly the two fields, each equal to the stored one, in any key order.
+      const sentKeywords = bodyObj['keyword_settings'];
+      const storedKeywords = readUserConfig().keyword_settings;
+      const keywordsUnchanged = storedKeywords !== undefined
+        && typeof sentKeywords === 'object' && sentKeywords !== null && !Array.isArray(sentKeywords)
+        && Object.keys(sentKeywords).length === 2
+        && (sentKeywords as Record<string, unknown>)['location_code'] === storedKeywords.location_code
+        && (sentKeywords as Record<string, unknown>)['language_code'] === storedKeywords.language_code;
+      if ('keyword_settings' in bodyObj && !isKeywordSettingsValue(sentKeywords) && !keywordsUnchanged) {
+        errorResponse(res, 400, 'Invalid config: keyword_settings must name a supported country and language.');
+        return;
       }
       const parsed = LynoxUserConfigSchema.safeParse(body);
       if (!parsed.success) {
@@ -12234,9 +12256,17 @@ export class LynoxHTTPApi {
     };
     const bulkHaltKey = (haltReason: string | null): string | null =>
       haltReason === null ? null : (Object.entries(BULK_HALT_REASONS).find(([, text]) => text === haltReason)?.[0] ?? null);
-    const withBinding = <T extends { checksumBinding: 'keyed' | 'unkeyed'; haltReason: string | null }>(status: T): T & { checksumNote?: string; haltKey: string | null } => {
-      const named = { ...status, haltKey: bulkHaltKey(status.haltReason) };
-      return status.checksumBinding === 'unkeyed' ? { ...named, checksumNote: BULK_UNKEYED_CHECKSUM_NOTE } : named;
+    /** A run as the reader of `req` reads it, on every route that answers with one: a reader other
+     *  than the owner reads an owner-only halt (`bulkHaltOwnerOnly`, the set the chat side reads
+     *  too) under its neutral key and sentence, never its cause, and only the fields
+     *  `bulkRunForReader` lets through; the owner reads the run whole. */
+    const withBinding = <T extends { checksumBinding: 'keyed' | 'unkeyed'; haltReason: string | null }>(status: T, req: IncomingMessage): T & { checksumNote?: string; haltKey: string | null } => {
+      const owner = isOwnerPrincipal(this._principalOf(req));
+      const hidden = !owner && status.haltReason !== null && bulkHaltOwnerOnly().has(status.haltReason);
+      const named = hidden
+        ? { ...status, haltReason: BULK_HALT_OWNER_ONLY_SHOWN, haltKey: BULK_HALT_OWNER_ONLY_KEY }
+        : { ...status, haltKey: bulkHaltKey(status.haltReason) };
+      return bulkRunForReader(status.checksumBinding === 'unkeyed' ? { ...named, checksumNote: BULK_UNKEYED_CHECKSUM_NOTE } : named, owner);
     };
     /** When a run that stands still is picked up again, from the lease of the trigger it runs
      *  under (the read phase's, or the write phase's); null when nothing waits on a lease. */
@@ -12362,20 +12392,20 @@ export class LynoxHTTPApi {
       return true;
     };
 
-    this.addStatic('user', 'GET /api/bulk/runs', async (_req, res) => {
+    this.addStatic('user', 'GET /api/bulk/runs', async (req, res) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       // Why emptying idle runs does not take effect although it is on (no vault key), or null.
-      jsonResponse(res, 200, { runs: ledger.listRuns(50).map(withBinding), retentionBlocked: ledger.retentionBlocked() });
+      jsonResponse(res, 200, { runs: ledger.listRuns(50).map((r) => withBinding(r, req)), retentionBlocked: ledger.retentionBlocked() });
     }, READS);
 
     // The runs a chat shows: those planned in a chat the server recorded as opened from it
     // (`planner_origin`). Read as the chat is: a chat with shop data only by the owner and whoever
     // started it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/bulk-runs', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/bulk-runs', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
-      jsonResponse(res, 200, { runs: ledger.listRunsShownIn(params['id']!, 50).map(withBinding) });
+      jsonResponse(res, 200, { runs: ledger.listRunsShownIn(params['id']!, 50).map((r) => withBinding(r, req)) });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id', async (req, res, params) => {
@@ -12421,8 +12451,8 @@ export class LynoxHTTPApi {
       // one whose form became unmeasured after an approval that did not confirm it, and an undo
       // whose own approval and whose chain's apply run both lack the confirmation.
       const writeFormAsks = ledger.writeFormUnconfirmed(params['id']!);
-      jsonResponse(res, 200, {
-        ...withBinding(status),
+      jsonResponse(res, 200, withBinding({
+        ...status,
         checksum: actionable ? ledger.computeChecksum(params['id']!) : null,
         // Whether the values can come from shop data: the approval then says they become public,
         // may hold text from orders or customers, and stay after disconnecting the store.
@@ -12545,7 +12575,7 @@ export class LynoxHTTPApi {
         undoUntil: ledger.undoDeadline(status.id),
         // Emptying idle runs is on and has no effect: no vault key. The page says so.
         retentionBlocked: ledger.retentionBlocked(),
-      });
+      }, req));
     }, READS));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/bulk/runs/:id/targets', async (req, res, params) => {
@@ -12814,7 +12844,7 @@ export class LynoxHTTPApi {
         approvedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown', ...(unmeasuredConfirmed ? { unmeasuredConfirmed: true } : {}) }),
       });
       if (!out.ok) { refuseOut(res, out); return; }
-      jsonResponse(res, 200, withBinding(out.status));
+      jsonResponse(res, 200, withBinding(out.status, req));
     }, ownerOnly('approve a bulk run')));
 
     // The owner's page reports the verdict rows that came on screen, and, once they all have, the
@@ -12878,7 +12908,7 @@ export class LynoxHTTPApi {
 
     // Discarding a run before its approval: the owner's act, like the approval it forgoes. A
     // mandate asks the owner (U-324). Nothing was written, so nothing is told: the owner did it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/discard', async (_req, res, params) => {
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/discard', async (req, res, params) => {
       const ledger = bulkLedger(res);
       if (!ledger) return;
       const id = params['id']!;
@@ -12887,7 +12917,7 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'Only a run that is not yet approved can be discarded; an approved run is stopped instead.', 'not_discardable');
         return;
       }
-      jsonResponse(res, 200, withBinding(ledger.getStatus(id)!));
+      jsonResponse(res, 200, withBinding(ledger.getStatus(id)!, req));
     }, ownerOnly('discard a bulk run')));
 
     // Taking one target out of a previewed run before approving it, or putting it back (PRD
@@ -13017,7 +13047,7 @@ export class LynoxHTTPApi {
           return;
         }
         if (!read.ok) { refuse(res, read.reason); return; }
-        jsonResponse(res, 200, withBinding(read.status));
+        jsonResponse(res, 200, withBinding(read.status, req));
         return;
       }
       if ((body as Record<string, unknown> | null)?.['startDomains'] !== undefined) {
@@ -13050,7 +13080,7 @@ export class LynoxHTTPApi {
         confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }),
       });
       if (!out.ok) { refuseOut(res, out); return; }
-      jsonResponse(res, 200, withBinding(out.status));
+      jsonResponse(res, 200, withBinding(out.status, req));
     }, ownerOnly('resume a bulk run')));
 
     // The owner's statement that the one target an external run wrote kept every field the
@@ -13062,7 +13092,7 @@ export class LynoxHTTPApi {
       if (refusePurged(res, ledger, params['id']!)) return;
       const out = ledger.confirmProbe(params['id']!, { confirmedBy: JSON.stringify({ auth: this._authOrigin.get(req) ?? 'unknown' }) });
       if (!out.ok) { refuse(res, out.reason); return; }
-      jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!));
+      jsonResponse(res, 200, withBinding(ledger.getStatus(params['id']!)!, req));
     }, ownerOnly('confirm the probe of a bulk run')));
 
     this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/bulk/runs/:id/undo', async (req, res, params) => {
@@ -13077,7 +13107,7 @@ export class LynoxHTTPApi {
       // planning dropped to stay under the cap go along: deleted with their previews, they are
       // named nowhere else; the cap goes along so the page says it without a number of its own.
       jsonResponse(res, 201, {
-        ...withBinding(out.status), checksum: ledger.computeChecksum(out.status.id),
+        ...withBinding(out.status, req), checksum: ledger.computeChecksum(out.status.id),
         dropped: out.dropped, previewCap: BULK_MAX_PREVIEWED_RUNS,
       });
     }, ownerOnly('undo a bulk run')));
@@ -14310,6 +14340,9 @@ export class LynoxHTTPApi {
         ? await this._probeBrokerAvailable(engine)
         : false;
 
+      // The owner removed the Google mailbox; it comes back only with a new consent. A mark that
+      // could not be read is not reported as a removal: the owner did not remove anything.
+      const mailboxRemoved = engine.getMailStateDb()?.googleMailboxMark() === 'removed';
       if (!google) {
         jsonResponse(res, 200, {
           available: false,
@@ -14318,6 +14351,7 @@ export class LynoxHTTPApi {
           managed_broker: isBrokerMode(clientSource),
           broker_available: brokerAvailable,
           mode: null,
+          mailbox_removed: mailboxRemoved,
         });
         return;
       }
@@ -14339,6 +14373,7 @@ export class LynoxHTTPApi {
         // The token belongs to another Google client than the one configured: the connection is
         // intact, and the remedy is to connect again under the current client.
         foreign_grant: google.foreignGrant,
+        mailbox_removed: mailboxRemoved,
       });
     }, READS);
 

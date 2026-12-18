@@ -25,7 +25,7 @@ import {
   type Stamp, type StoreConnection,
 } from '../../core/containment.js';
 import {
-  CATALOG_READ_ACTION, CATALOG_TERMS_MAX, catalogPageReader, createCatalogMatcher,
+  CATALOG_READ_ACTION, CATALOG_TERMS_MAX, catalogPageReader, createCatalogMatcher, normalizeCatalogText,
   type CatalogMatch, type CatalogRefusal,
 } from '../../core/shop-catalog-terms.js';
 import type { KeywordCardStore } from '../../core/keyword-cards.js';
@@ -84,6 +84,8 @@ function termsRefusal(terms: unknown): string | null {
     if (CONTROL.test(t)) return 'Not run: a search term holds a control, format or invisible character or a line break. Nothing was read.';
     if (ONLY_MARKS.test(t.trim())) return 'Not run: a search term holds only combining marks. Nothing was read.';
   }
+  // The catalog is read for no term without a letter or digit; refused here, so the answer says why.
+  if (terms.every((t: string) => normalizeCatalogText(t, 'term') === '')) return 'Not run: no search term holds a letter or digit. Nothing was read.';
   return null;
 }
 

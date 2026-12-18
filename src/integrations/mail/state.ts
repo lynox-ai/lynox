@@ -24,6 +24,46 @@ function defaultDbPath(): string {
 }
 
 /**
+ * The owner's removal mark of the Google mailbox as read: set, not set, or not readable (a busy or
+ * unreadable database).
+ */
+export type GoogleMailboxMark = 'removed' | 'kept' | 'unknown';
+
+/** The `inbox_settings` key of the owner's removal of the Google mailbox. */
+export const GOOGLE_MAILBOX_REMOVED_KEY = 'google.mailbox_removed';
+
+/**
+ * Read the removal mark from a mail-state connection. Also used on a read-only connection by the
+ * migration export, so a database that has no `inbox_settings` table yet reads as not removed.
+ * Any other failure (a busy or unreadable database) throws: the caller decides what an unknown
+ * mark means.
+ */
+export function readGoogleMailboxRemoved(db: Database.Database): boolean {
+  let row: { value: string } | undefined;
+  try {
+    row = db
+      .prepare<[string], { value: string }>('SELECT value FROM inbox_settings WHERE key = ?')
+      .get(GOOGLE_MAILBOX_REMOVED_KEY);
+  } catch (err: unknown) {
+    if (err instanceof Error && /^no such table: inbox_settings$/.test(err.message)) return false;
+    throw err;
+  }
+  return row?.value === 'true';
+}
+
+/** Set or clear the removal mark. Cleared means the key is absent, not stored as false. */
+export function writeGoogleMailboxRemoved(db: Database.Database, removed: boolean): void {
+  if (removed) {
+    db.prepare<[string, string, number], unknown>(
+      `INSERT INTO inbox_settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(GOOGLE_MAILBOX_REMOVED_KEY, 'true', Date.now());
+  } else {
+    db.prepare<[string], unknown>('DELETE FROM inbox_settings WHERE key = ?').run(GOOGLE_MAILBOX_REMOVED_KEY);
+  }
+}
+
+/**
  * Reserved id prefixes that must not appear in `mail_accounts.id`. The
  * inbox tables (v9+) treat the same string as a polymorphic discriminator
  * (channel detection in `inbox/watcher-hook.ts`), so a mail account with
@@ -1798,6 +1838,25 @@ export class MailStateDb {
    */
   getConnection(): Database.Database {
     return this.db;
+  }
+
+  /**
+   * Whether the owner removed the mailbox of the Google connection. While set, nothing attaches
+   * that mailbox again by itself (not a token refresh, a reload or a restart); a new consent or a
+   * disconnect clears it. One key of `inbox_settings`, so it is erased with the mail state.
+   */
+  googleMailboxMark(): GoogleMailboxMark {
+    try {
+      return readGoogleMailboxRemoved(this.db) ? 'removed' : 'kept';
+    } catch {
+      // A busy or unreadable database: the mark is not known. Each caller decides what that means;
+      // only the attach door reads it as removed (`MailContext._googleAttachAllowed`).
+      return 'unknown';
+    }
+  }
+
+  setGoogleMailboxRemoved(removed: boolean): void {
+    writeGoogleMailboxRemoved(this.db, removed);
   }
 
   private _migrate(): void {

@@ -102,7 +102,8 @@ const DK1_SWAP_TOOL_NAMES = new Set(['remember', 'recall', 'memory_block_edit', 
 // `bulk_plan`/`bulk_status` are the same case behind `bulk_runs_enabled` (ships OFF): the dry
 // run lands before the approval and apply slices, so no default tenant is offered a tool that
 // can only ever preview.
-const FLAG_GATED_TOOL_NAMES = new Set(['calendar_read', 'bulk_plan', 'bulk_status']);
+// `keyword_card_propose` likewise, behind `keyword_cards_enabled` (ships OFF).
+const FLAG_GATED_TOOL_NAMES = new Set(['calendar_read', 'bulk_plan', 'bulk_status', 'keyword_card_propose']);
 
 /** All builtin `ToolEntry` objects exported from the builtin tools barrel (minus the DK.1
  *  swap tools and the flag-gated ones — see above; neither is on a default turn's wire). */
@@ -526,7 +527,9 @@ function measureStaticPrefixTokens(): number {
 // prefix change) — `keyword_card_propose`, registered wherever engine.db is: the model proposes
 // search terms for a connected store, the engine checks them against the catalog and the owner
 // decides on the card. Its description was cut to two sentences before the bump.
-const STATIC_PREFIX_BUDGET = 24114;
+// 2026-12-17: −140 (24114 → 23974, measured) — `keyword_card_propose` moved behind
+// `keyword_cards_enabled` (ships OFF), so a default tenant's prefix no longer carries it.
+const STATIC_PREFIX_BUDGET = 23974;
 
 /**
  * How far ABOVE the measurement the budget may sit before the ratchet is a

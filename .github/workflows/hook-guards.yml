@@ -29,6 +29,11 @@ env:
   # Skipping it removes a CDN dependency from every install.
   ONNXRUNTIME_NODE_INSTALL: skip
 
+# The token gets only what a job names. Jobs without their own block get this
+# read-only grant; tests/workflow-token-permissions.test.ts keeps it read-only.
+permissions:
+  contents: read
+
 jobs:
   security-scan:
     runs-on: ubuntu-latest

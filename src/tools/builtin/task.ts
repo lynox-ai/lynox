@@ -6,6 +6,7 @@ import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
 import { logErrorChain } from '../../core/utils.js';
 import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from '../../core/erased-plans.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { lastRunResultFor } from '../../core/member-connection-notes.js';
@@ -84,7 +85,7 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
  *  sentence is built here from the same parts, for each language and each stage it can end in. */
 const LYNOX_STOP_RESULTS: ReadonlySet<string> = new Set([
   PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT,
-  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, ERASED_PLAN_RESULT,
   ...Object.values(BULK_NOTICES).flatMap((say) => (['preview', 'judge'] as const).map((phase) => say.halted(phase, BULK_HALT_REASONS.mandateEnded))),
 ]);
 /** The label of a recorded run's end: a stop is lynox's when its stored sentence is lynox's own. */
@@ -370,6 +371,7 @@ export function engineRunResults(): ReadonlySet<string> {
     MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WEBHOOK_ASKS_RESULT,
     WAIT_EXPIRED_RESULT, MANDATE_ENDED_RESULT, WATCH_URL_MISSING_RESULT, WATCH_READ_UNRECORDED_RESULT,
     FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+    ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT,
   ]);
   return engineResults;
 }

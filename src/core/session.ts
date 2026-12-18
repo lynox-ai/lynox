@@ -1622,7 +1622,7 @@ export class Session {
     basePrompt += languageOverrideSuffix(this.engine.config.language);
     const mirrorBulkOn = this.engine.getBulkLedger() !== null;
     const mirrorPlanLocked = this.agent?.bulkPlanModelLocked === true;
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), mirrorPlanLocked, mirrorBulkOn);
     basePrompt += bulkRunsPromptSuffix(mirrorBulkOn, mirrorPlanLocked);
     // Mirror the prompt-assembly that _createAgent uses so the hash and the
     // recorded snapshot reflect what the Agent actually sees (Fix C, v1.5.2).
@@ -3536,15 +3536,15 @@ export class Session {
     if (engine.getGoogleAuth()?.isAuthenticated() === true) {
       basePrompt += GOOGLE_PROMPT_SUFFIX;
     }
-    // The endpoint the agent's client uses (passed as `apiBaseURL` below): on Mistral, bulk_plan is
-    // withheld (`bulk-plan-model-lock.ts`); the bulk suffix says so, and the Shopify preset leaves
-    // out its planning steps rather than contradict that.
+    // The endpoint the agent's client uses (passed as `apiBaseURL` below): on an endpoint on the lock
+    // list (`PLAN_LOCKED_ENDPOINTS`), bulk_plan is withheld; the bulk suffix says so, and the Shopify
+    // preset leaves out its planning steps rather than contradict that.
     const agentApiBaseURL = slotCfg.crossProviderSlot ? slotCfg.apiBaseURL : (this._profileOverride?.api_base_url ?? userConfig.api_base_url);
     const bulkRunsOn = engine.getBulkLedger() !== null;
     const bulkPlanLocked = bulkPlanLockedFor(bulkRunsOn, agentApiBaseURL);
     // The Shopify preset, named only while the token exchange is switched on. Read here, at
     // each agent build, not at import: the switch is the exchange's own predicate.
-    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked);
+    basePrompt += shopifyPresetSuffix(shopifyExchangeSwitchOn(), bulkPlanLocked, bulkRunsOn);
     // What a bulk run is, and whether it is off: the switch moves the registry's version, so the
     // agent is rebuilt with the other sentence on the next turn.
     basePrompt += bulkRunsPromptSuffix(bulkRunsOn, bulkPlanLocked);

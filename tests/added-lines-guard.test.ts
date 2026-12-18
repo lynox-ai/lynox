@@ -16,7 +16,12 @@ const GUARD = fileURLToPath(new URL('../scripts/added-lines-guard.mjs', import.m
 const ENTRY = fileURLToPath(new URL('../scripts/public-repo-guard.sh', import.meta.url));
 const HOOK = fileURLToPath(new URL('../.lefthook/pre-push/public-repo-guard-commits.sh', import.meta.url));
 const RANGES = fileURLToPath(new URL('../.lefthook/pre-push/pushed-ranges.sh', import.meta.url));
-const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+// Replace refs as git's default sees them: a runner that turned them off or moved them would
+// make the graft tests below pass without exercising the pins they name.
+const { GIT_NO_REPLACE_OBJECTS: _noReplace, GIT_REPLACE_REF_BASE: _replaceBase, ...INHERITED } = process.env;
+const GIT_ENV = { ...INHERITED, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+/** The parents git reports for a commit with replace refs honoured: proves a graft took effect. */
+const graftedParents = (c: string) => git('rev-list', '--parents', '-n', '1', c).split(' ').slice(1);
 
 /** An invented id, assembled so this file carries none. */
 const ID = ['DE', 'F-', 'example-invented-row'].join('');
@@ -142,6 +147,98 @@ describe('the commit scan reads what each commit adds, not what survives at HEAD
     const r = guard(mainTip, 'HEAD');
     expect(r.out).toContain('clean ✓');
     expect(r.code).toBe(0);
+  });
+
+  it('does not read a parent directory listing as the parent\'s lines', () => {
+    commit('notes', 'n\n', 'notes as a file');
+    git('checkout', '-qb', 'side');
+    git('rm', '-q', 'notes');
+    mkdirSync(join(dir, 'notes'));
+    commit(join('notes', ID), 'x\n', 'notes as a directory');
+    git('checkout', '-q', '-');
+    const mainTip = commit('notes', 'm\n', 'main');
+    git('checkout', '-q', 'side');
+    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'merge', '-q', mainTip], { cwd: dir, env: GIT_ENV });
+    // Resolved as a file: drop every unmerged path and what git left aside, then write it.
+    for (const f of git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)) git('rm', '-q', '--cached', '--', f);
+    rmSync(join(dir, 'notes'), { recursive: true, force: true });
+    git('clean', '-fdq');
+    writeFileSync(join(dir, 'notes'), `${ID}\n`);
+    git('add', '--', 'notes');
+    git('commit', '-qm', 'resolve');
+    const merge = git('rev-parse', 'HEAD');
+    expect(git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
+    // The side parent has a directory named notes whose entry carries the id; the resolution
+    // types it as a line of the file notes, which no parent has.
+    const r = guard(mainTip, 'HEAD');
+    expect(r.out).toContain(`commit ${merge.slice(0, 9)} notes:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
+  it('reads the real commits when a local replace ref grafts a parent that carries the line', () => {
+    const base = git('rev-parse', 'HEAD');
+    const adding = commit('note.md', `see ${ID}\n`, 'add');
+    git('checkout', '-qb', 'hidden', base);
+    const hidden = commit('note.md', `see ${ID}\n`, 'hidden');
+    git('checkout', '-q', '-');
+    // With replace refs honoured, the commit would read as a merge whose parent has the line.
+    git('replace', '--graft', adding, base, hidden);
+    expect(graftedParents(adding)).toEqual([base, hidden]);
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${adding.slice(0, 9)} note.md:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
+  it('does not take a replace graft as a merge: a repeated line stays found', () => {
+    // The base already holds the line; a commit adds it a second time. Grafted to look like a
+    // merge, the commit would get the parent-line filter, and its real parent has the line.
+    commit('note.md', `see ${ID}\n`, 'old line, below the base');
+    const base = git('rev-parse', 'HEAD');
+    const again = commit('note.md', `see ${ID}\nsee ${ID}\n`, 'again');
+    git('checkout', '-qb', 'other', base);
+    const other = commit('o.md', 'o\n', 'other');
+    git('checkout', '-q', '-');
+    git('replace', '--graft', again, base, other);
+    expect(graftedParents(again)).toEqual([base, other]);
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${again.slice(0, 9)} note.md:2: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
+  it('reads a real merge\'s own parents, not a replace graft\'s', () => {
+    const base = git('rev-parse', 'HEAD');
+    const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+    git('checkout', '-qb', 'side', base);
+    const side = commit('s.md', 's\n', 'side');
+    git('checkout', '-qb', 'hidden', base);
+    const hidden = commit('typed.md', `see ${ID}\n`, 'hidden');
+    git('checkout', '-q', branch);
+    commit('m.md', 'm\n', 'main');
+    git('merge', '-q', '--no-commit', side);
+    writeFileSync(join(dir, 'typed.md'), `see ${ID}\n`);
+    git('add', '--', 'typed.md');
+    git('commit', '-qm', 'merge');
+    const merge = git('rev-parse', 'HEAD');
+    // With replace refs honoured, the merge's parents would include hidden, which has the line.
+    git('replace', '--graft', merge, `${merge}^1`, hidden);
+    expect(graftedParents(merge)).toContain(hidden);
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${merge.slice(0, 9)} typed.md:1: internal register id`);
+    expect(r.code).toBe(1);
+  });
+
+  it('reads the root commit of a merged unrelated history under log.showRoot=false', () => {
+    const base = git('rev-parse', 'HEAD');
+    const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
+    git('checkout', '-q', '--orphan', 'other');
+    git('rm', '-rqf', '.');
+    const root = commit('o.md', `see ${ID}\n`, 'orphan root');
+    git('checkout', '-q', branch);
+    git('merge', '-q', '--allow-unrelated-histories', '--no-edit', 'other');
+    git('config', 'log.showRoot', 'false');
+    const r = guard(base, 'HEAD');
+    expect(r.out).toContain(`commit ${root.slice(0, 9)} o.md:1: internal register id`);
+    expect(r.code).toBe(1);
   });
 
   it('refuses an octopus merge, which git cannot show as typed', () => {

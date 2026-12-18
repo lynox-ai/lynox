@@ -83,7 +83,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt
     preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method
     oauth_grant connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
-    subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes
+    subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes mailbox_removed
   `],
   // What it cost: money, tokens, budgets.
   ['cost', `
@@ -448,6 +448,7 @@ const REFUSED: readonly string[] = [
   'GET /api/connections/records',
   'GET /api/connections/erasures/:id',
   'GET /api/google/oauth-url',
+  'GET /api/keyword-settings',
 ];
 
 /** A field as the walk found it: its path (`runs.task_text`), its own name (`task_text`) and its value. */

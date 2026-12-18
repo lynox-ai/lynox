@@ -775,7 +775,7 @@ let _queuePollController: AbortController | null = null;
 /** Held for the duration of the reconnect probe so a burst of `online` events
  *  cannot start two probes — and therefore two billed refires — for one turn. */
 let _offlineProbeInFlight = false;
-// streamEpoch of the run the user DELIBERATELY stopped (abortRun). Set
+// The streamEpochs of the runs the user DELIBERATELY stopped (abortRun). Set
 // SYNCHRONOUSLY, before the /abort round-trip: the server ends an aborted
 // run's stream cleanly WITHOUT a done/error terminal (RunAbortedError →
 // res.end(), http-api.ts), so if the stopped run's read loop unblocks
@@ -785,9 +785,20 @@ let _offlineProbeInFlight = false;
 // duplicate-run bug this store's guard tests pin). Per-run comparison: a
 // new run bumps streamEpoch, so a stale stop can never suppress a later
 // run's recovery.
-let _userStopEpoch = -1;
+/** Every stream the user stopped, not only the last: a turn still waiting to be sent again keeps
+ *  its stop when the user then sends and stops another. One number per stop, never pruned, so no
+ *  waiting turn loses its stop. Read only through `stoppedByUserStamp`. */
+const _userStoppedEpochs = new Set<number>();
+/** Whether the user stopped this turn: a stop stamps the stream it saw, and the turn claimed
+ *  that stream. Read at every end of a turn, so a stop is kept whichever way the turn ends. */
+function stoppedByUserStamp(epoch: number): boolean {
+	return epoch !== -1 && _userStoppedEpochs.has(epoch);
+}
+/** The wait of a turn before its one retry (a rate limit, a provider error), by the stream it
+ *  claimed: a stop of that turn ends the wait at once. */
+const _retryWaits = new Map<number, () => void>();
 /** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
- *  of the waiting turn (`_userStopEpoch`), marks the waiting message `stoppedByUser`: the same
+ *  of the waiting turn (`stoppedByUserStamp`), marks the waiting message `stoppedByUser`: the same
  *  controller is also cut by a review, or by a new send that finds a question open, which marks
  *  nothing. A thread switch leaves the loop without cutting it. A set, not the
  *  last one: a second stop before the loop has read the first must not unmark it. */
@@ -1005,6 +1016,22 @@ if (typeof window !== 'undefined') {
  */
 export async function ensureSession(resumeThreadId?: string | null): Promise<string> {
 	if (sessionId) return sessionId;
+	return takeSession(await requestSession(resumeThreadId));
+}
+
+/** A session the server opened, before the chat takes it as its own. */
+interface OpenedSession { readonly sessionId: string; readonly model?: string; readonly contextWindow?: number }
+
+/** Make an opened session the one this chat sends to. */
+function takeSession(opened: OpenedSession): string {
+	sessionId = opened.sessionId;
+	if (opened.model) { sessionModel = opened.model; sessionTier = opened.model; }
+	if (opened.contextWindow) contextWindow = opened.contextWindow;
+	return opened.sessionId;
+}
+
+/** Ask the server for a session (see {@link ensureSession}); writes nothing of the chat's state. */
+async function requestSession(resumeThreadId?: string | null): Promise<OpenedSession> {
 	// Fire the hosting-tier probe alongside session creation — by the time
 	// any LLM error surfaces, the tier is known and error copy branches
 	// correctly.
@@ -1033,10 +1060,11 @@ export async function ensureSession(resumeThreadId?: string | null): Promise<str
 	if (!res.ok) throw new SessionStartRefusedError(res.status);
 	const data = (await res.json()) as { sessionId?: unknown; model?: string; contextWindow?: number };
 	if (typeof data.sessionId !== 'string' || data.sessionId === '') throw new SessionStartRefusedError(res.status);
-	sessionId = data.sessionId;
-	if (data.model) { sessionModel = data.model; sessionTier = data.model; }
-	if (data.contextWindow) contextWindow = data.contextWindow;
-	return sessionId;
+	return {
+		sessionId: data.sessionId,
+		...(data.model ? { model: data.model } : {}),
+		...(data.contextWindow ? { contextWindow: data.contextWindow } : {}),
+	};
 }
 
 class SessionExpiredError extends Error {
@@ -1047,6 +1075,11 @@ class SessionExpiredError extends Error {
  *  started, so nothing ran; the message is kept, failed, for the user to send again. */
 class SessionStartRefusedError extends Error {
 	constructor(readonly status: number) { super(`session_refused_${status}`); this.name = 'SessionStartRefusedError'; }
+}
+
+/** The user stopped a turn before it was sent again. Whether a run started is not known. */
+class TurnStoppedBeforeSendError extends Error {
+	constructor() { super('turn_stopped_before_send'); this.name = 'TurnStoppedBeforeSendError'; }
 }
 
 /** The conversation was deleted (410). It is not opened again, so nothing retries it. */
@@ -1756,6 +1789,9 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 	// Unconfirmed only when no answer came. A refused session or a deleted thread is the server's
 	// answer: no run started, so the message is not sent.
 	const unconfirmed = !threadDeleted && refusedStatus === null;
+	// A turn the user stopped stays stopped however it ended: nothing sends it again by itself,
+	// and it is not told as an error.
+	const stopped = stoppedByUserStamp(turn.epoch);
 	if (sameThread) {
 		let userMsg: ChatMessage | undefined = ownMsg ?? undefined;
 		if (!userMsg && queueId !== undefined) userMsg = messages.find((m) => m.role === 'user' && m.queueId === queueId);
@@ -1772,6 +1808,7 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 			userMsg.sendUnconfirmed = unconfirmed;
 			// A send cut at its bound got no answer, and is shown as such.
 			userMsg.noResponse = noAnswer;
+			if (stopped) userMsg.stoppedByUser = true;
 		}
 		let aIdx = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 		// In a reloaded copy the empty reply is a new object too: the one right after the turn.
@@ -1780,8 +1817,6 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		if (a && a.role === 'assistant' && !a.content && !a.blocks?.length && !a.toolCalls?.length) {
 			messages.splice(aIdx, 1);
 		}
-		// The 404 path drops the session to re-create it; if that failed, keep the thread.
-		if (sessionId === null && turn.sid !== null) sessionId = turn.sid;
 	}
 	// Only what this turn claimed: a turn that failed before claiming the stream leaves alone
 	// whatever is streaming now.
@@ -1799,11 +1834,17 @@ function failTurnStart(turn: TurnStart, display: string, files: FileAttachment[]
 		// so going back shows it, can send it again, and is not replaced by the server's shorter
 		// transcript (which never got it). Not when the turn's thread is the one on screen: what
 		// is shown there is what gets saved.
-		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed);
+		if (turn.userMsg && turn.sid !== null && !inTurnThread) markFailedInSavedThread(turn.sid, turn.userMsg, noAnswer, unconfirmed, stopped);
 		return;
 	}
 	// Another turn is streaming in this thread by now: the screen and the queue are its.
 	if (isStreaming) {
+		persistChat();
+		return;
+	}
+	// Stopped: no error to tell, and the queue waits for the user, as after the other stops before
+	// a stream (the busy poll, a keyed wait).
+	if (stopped && !threadDeleted) {
 		persistChat();
 		return;
 	}
@@ -1843,7 +1884,7 @@ function isSameTurn(a: ChatMessage, b: ChatMessage): boolean {
 }
 
 /** Mark a turn failed in a thread's saved copy, adding it when the copy predates it. */
-function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true): void {
+function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = false, unconfirmed = true, stopped = false): void {
 	// A thread archived or deleted meanwhile stays gone.
 	if (_droppedThreads.has(threadId)) return;
 	const root = readPersistedRoot();
@@ -1859,6 +1900,7 @@ function markFailedInSavedThread(threadId: string, msg: ChatMessage, noAnswer = 
 	saved.sendUnconfirmed = unconfirmed;
 	// As on screen: a send cut at its bound got no answer, and is shown as such.
 	saved.noResponse = noAnswer;
+	if (stopped) saved.stoppedByUser = true;
 	const next = list[i + 1];
 	if (next && next.role === 'assistant' && !next.content && !next.blocks?.length && !next.toolCalls?.length) {
 		list.splice(i + 1, 1);
@@ -2263,17 +2305,28 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// send then fails as one without an answer (RunSendTimeoutError). The bound applies to the wait
 	// for the headers.
 	const headersMs = files !== undefined && files.length > 0 ? RUN_SEND_HEADERS_FILES_MS : RUN_SEND_HEADERS_MS;
+	/** The status of the last answer to a send of this turn, null before the first. */
+	let lastStatus: number | null = null;
 	const sendRun = async (): Promise<Response> => {
+		// A stop the user gave since the turn began ends it here: nothing is sent again. After a
+		// rate limit the server said that no run started, so the turn ends as refused; after a
+		// provider error it may have run, so it ends unconfirmed. Either way it is marked stopped,
+		// and nothing sends it again by itself.
+		if (stoppedByUserStamp(epoch)) {
+			throw lastStatus === 429 ? new SessionStartRefusedError(429) : new TurnStoppedBeforeSendError();
+		}
 		const own = new AbortController();
 		// run-group-starter: the bound on one send's wait for the headers of its answer.
 		const timer = setTimeout(() => own.abort(), headersMs);
 		try {
-			return await fetch(`${getApiBase()}/sessions/${sid}/run`, {
+			const answer = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(payload),
 				signal: own.signal,
 			});
+			lastStatus = answer.status;
+			return answer;
 		} catch (err) {
 			if (own.signal.aborted) throw new RunSendTimeoutError();
 			throw err;
@@ -2281,6 +2334,20 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			clearTimeout(timer);
 		}
 	};
+
+	/** The wait before the turn's one retry. A stop of this turn ends it at once; the send after
+	 *  it then ends the turn as stopped. */
+	const retryWait = (ms: number): Promise<void> => new Promise<void>((resolve) => {
+		if (stoppedByUserStamp(epoch)) { resolve(); return; }
+		const done = (): void => {
+			clearTimeout(timer);
+			if (_retryWaits.get(epoch) === done) _retryWaits.delete(epoch);
+			resolve();
+		};
+		// run-group-starter: the wait before a turn's one retry; a stop of the turn ends it early.
+		const timer = setTimeout(done, ms);
+		_retryWaits.set(epoch, done);
+	});
 
 	let res = await sendRun();
 
@@ -2290,26 +2357,41 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// history despite the UI showing all prior messages (2026-05-18 staging
 	// QA: F-404-Recovery from our own prod instance). Distinct from 401 which is a
 	// cookie-level auth failure handled below.
+	// The session is opened again for the turn's own thread, also when the user has left it: the
+	// request is how a deleted thread is learned of (410), and its saved copy then goes. What it
+	// opens becomes the chat's only while that thread is still the open one: a new chat or another
+	// thread opened meanwhile keeps its own session, and the turn ends there as one not run. A
+	// stop the user gave meanwhile ends it too: nothing is sent again.
 	if (res.status === 404) {
 		const previousThreadId = sid;
-		sessionId = null;
+		const threadLeft = (): boolean => sessionId !== previousThreadId || _resumeGeneration !== turnGen;
+		// Both end the turn through failTurnStart, which keeps a stop the user gave meanwhile.
+		if (stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
+		let opened: OpenedSession;
 		try {
-			sid = await ensureSession(previousThreadId);
+			opened = await requestSession(previousThreadId);
 		} catch (err) {
 			if (err instanceof SessionExpiredError) {
-				handleSessionExpired(assistantIdx, userMsgIdx);
+				// The positions name this turn's bubbles only in the list it started in.
+				if (threadLeft()) handleSessionExpired();
+				else handleSessionExpired(assistantIdx, userMsgIdx);
 				return;
 			}
 			throw err;
 		}
+		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
+		sid = takeSession(opened);
 		res = await sendRun();
 	}
 
 	// Rate limited — show feedback, wait (at most RUN_RETRY_AFTER_MAX_MS), and retry once
 	if (res.status === 429 && !retried) {
-		retryStatus = { attempt: 1, maxAttempts: 1 };
-		await new Promise(r => setTimeout(r, retryAfterWaitMs(res.headers.get('Retry-After'))));
-		retryStatus = null;
+		// A turn stopped before this answer shows no retry notice and clears none: the screen may be
+		// a newer turn's by now.
+		const notice = !stoppedByUserStamp(epoch);
+		if (notice) retryStatus = { attempt: 1, maxAttempts: 1 };
+		await retryWait(retryAfterWaitMs(res.headers.get('Retry-After')));
+		if (notice) retryStatus = null;
 		retried = true;
 		res = await sendRun();
 	}
@@ -2322,9 +2404,11 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// the wait the server names.
 	const keyUnchecked = res.status === 503 && bodyCode(await errorBodyOf(res)) === 'turn_unknown';
 	if ((res.status === 502 || res.status === 503) && !retried && !refusedUnrun && !keyUnchecked) {
-		retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
-		await new Promise(r => setTimeout(r, 2000));
-		retryStatus = null;
+		// As after a rate limit: a turn stopped before this answer shows no notice and clears none.
+		const notice = !stoppedByUserStamp(epoch);
+		if (notice) retryStatus = { attempt: 1, maxAttempts: 1, reason: 'retry' };
+		await retryWait(2000);
+		if (notice) retryStatus = null;
 		retried = true;
 		res = await sendRun();
 	}
@@ -2418,7 +2502,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			}
 			// A stop given while no wait was open (before this answer came, or between two waits) is
 			// this turn's too: no further wait, nothing sent again.
-			if (_userStopEpoch === epoch) {
+			if (stoppedByUserStamp(epoch)) {
 				failKeyedTurn(null, answer.code === 'turn_in_progress', true);
 				return true;
 			}
@@ -2431,8 +2515,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 					const timer = setTimeout(resolve, turnKeyWaitMs(answer.retryAfterMs));
 					controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 				});
-				if (controller.signal.aborted || sessionId !== sid || _userStopEpoch === epoch) {
-					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || _userStopEpoch === epoch);
+				if (controller.signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) {
+					failKeyedTurn(null, answer.code === 'turn_in_progress', _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch));
 					return true;
 				}
 				res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
@@ -2443,7 +2527,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				});
 			} catch (err) {
 				// Cut on its way: it may have reached the server.
-				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || _userStopEpoch === epoch); return true; }
+				if (controller.signal.aborted) { failKeyedTurn(null, true, _userStoppedPolls.has(controller) || stoppedByUserStamp(epoch)); return true; }
 				throw err;
 			} finally {
 				if (!shared && _queuePollController === controller) _queuePollController = null;
@@ -2461,6 +2545,9 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// answer to the review sends it. Read before the question fast-fail below and in every poll,
 	// since the review can be what answers there too.
 	const holdForReview = async (): Promise<void> => {
+		// Stopped meanwhile: the message is not put back to wait for the review, whose answer would
+		// send it. The server refused it, so it ends as refused, and stopped.
+		if (stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(409);
 		if (_queuePollController) {
 			_queuePollController.abort();
 			_queuePollController = null;
@@ -2598,14 +2685,14 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				// messages[] reactive store has been reassigned to the other thread
 				// by then, so we must not mutate userMsgIdx after this point.
 				// A stop given before this poll opened (before the first busy answer) is this turn's too.
-				if (signal.aborted || sessionId !== sid || _userStopEpoch === epoch) { bailedOut = true; break; }
+				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				retryStatus = { attempt, maxAttempts: MAX_POLLS, reason: 'busy' };
 				// Interruptible sleep — abort resolves immediately so stop feels instant.
 				await new Promise<void>((resolve) => {
 					const t = setTimeout(resolve, POLL_MS);
 					signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
 				});
-				if (signal.aborted || sessionId !== sid || _userStopEpoch === epoch) { bailedOut = true; break; }
+				if (signal.aborted || sessionId !== sid || stoppedByUserStamp(epoch)) { bailedOut = true; break; }
 				try {
 					res = await fetch(`${getApiBase()}/sessions/${sid}/run`, {
 						method: 'POST',
@@ -2652,7 +2739,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 				if (own) {
 					own.queued = false;
 					own.failed = true;
-					if (_userStoppedPolls.has(pollController) || _userStopEpoch === epoch) own.stoppedByUser = true;
+					if (_userStoppedPolls.has(pollController) || stoppedByUserStamp(epoch)) own.stoppedByUser = true;
 				}
 				const a = turn.assistantMsg ? messages.indexOf(turn.assistantMsg) : -1;
 				if (a >= 0 && !messages[a]!.content) messages.splice(a, 1);
@@ -2846,7 +2933,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		sawDone: sawTerminal,
 		sawErrorEvent,
 		isStreaming,
-		userStopped: _userStopEpoch === epoch,
+		userStopped: stoppedByUserStamp(epoch),
 	})) {
 		if (sessionId === sid) {
 			const reattachOutcome = await reattachToActiveRun(sid, assistantIdx);
@@ -4339,10 +4426,11 @@ export async function abortRun(): Promise<boolean> {
 	if (_queuePollController) _userStoppedPolls.add(_queuePollController);
 	_queuePollController?.abort();
 	_queuePollController = null;
-	// Stamp the stop BEFORE the round-trip — see _userStopEpoch. The server
+	// Stamp the stop BEFORE the round-trip — see _userStoppedEpochs. The server
 	// may end the stream (terminal-less) before this fetch resolves, and the
 	// run's own cleanup then reads this flag.
-	_userStopEpoch = streamEpoch;
+	_userStoppedEpochs.add(streamEpoch);
+	_retryWaits.get(streamEpoch)?.();
 	try {
 		await fetch(`${getApiBase()}/sessions/${sessionId}/abort`, { method: 'POST' });
 	} catch {

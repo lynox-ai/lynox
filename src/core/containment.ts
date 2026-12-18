@@ -57,13 +57,13 @@ export interface ContainedConnection {
 export const STORE_HOST_UNKNOWN = '?';
 
 /**
- * The host {@link Containment.scrubStoreHost} leaves behind for a store connection it erased (no
- * production path calls it yet: the erasure deletes the connection's runs and data through its sinks):
+ * The host the erasure leaves behind for a store connection it erased ({@link Containment.scrubStoreHost}):
  * the shop's address is gone, and the connection is closed for good in every container that held it.
  * No real host is spelled so, as with {@link STORE_HOST_UNKNOWN}. Unlike that host it never reads as
  * held, for a chat or a run, whatever other host rows the container gets later: a chat that held it
  * cannot be attached for the connection again (`other_host`), writes nothing stamped and feeds no run.
- * Written only while the connection's erasure mark is open (engine.db's trigger, v99).
+ * Written only while the connection's erasure mark is open (engine.db's trigger, v99): the erasure
+ * writes it before it releases the mark, and does not release it until the write is done.
  */
 export const STORE_HOST_ERASED = '!';
 
@@ -508,8 +508,9 @@ export class Containment {
   }
 
   /**
-   * Meant as the erasure's last step for a store connection, which does not call it yet (the erasure
-   * deletes the connection's runs and data through its sinks): every container that holds it — in engine.db,
+   * The erasure's step for a store connection once its sinks are done, before the profile goes and
+   * the mark is released (`ContainmentErasure`, which calls it on every attempt that reaches it,
+   * with `force`): every container that holds it — in engine.db,
    * at any host or none, and every chat history.db's copy holds it for — keeps it at
    * {@link STORE_HOST_ERASED} alone, so the shop's address does not outlive the shop's data and the
    * connection can never be attached for those containers again. In one engine.db transaction per
@@ -521,7 +522,8 @@ export class Containment {
    * a thread that holds the connection is live: without `force` such a run answers `agent_running`
    * and nothing is written; with `force` those runs are aborted first and waited for
    * ({@link SCRUB_WAIT_BOUND_MS}), and one still live after that throws. Without the engine's run
-   * stopper it cannot tell, so it answers `agent_running` (and throws with `force`).
+   * stopper it cannot tell, so it answers `agent_running` (and throws with `force`), unless
+   * `closeUnwatched` asks it to write the erased host all the same (the erasure does).
    *
    * The erased host closes the connection whatever still runs: a workflow step or a spawned agent
    * the run stopper does not see cannot be attached again, since the erased host never reads as
@@ -529,7 +531,7 @@ export class Containment {
    * a second call writes nothing and answers 0. The run check covers threads already closed at the erased host too: while
    * a chat runs in one, a second call answers `agent_running`, and with `force` it aborts that run.
    */
-  async scrubStoreHost(connection: ContainedConnection, opts: { readonly force?: boolean; readonly waitBoundMs?: number } = {}): Promise<ScrubStoreHostResult> {
+  async scrubStoreHost(connection: ContainedConnection, opts: { readonly force?: boolean; readonly waitBoundMs?: number; readonly closeUnwatched?: boolean } = {}): Promise<ScrubStoreHostResult> {
     if (connection.kind === '' || connection.connectionId === '') throw new Error('a store connection needs a kind and an id');
     const db = this.engine();
     if (!this.markOpen(db, connection)) throw new Error('the store host is scrubbed only while the connection is being erased');
@@ -541,7 +543,9 @@ export class Containment {
     const copyOnly = this.mirror === null ? [] : this.mirror.threadsFor(connection.kind, connection.connectionId).filter((id) => !threads.has(id));
     const threadIds = [...threads, ...copyOnly];
     const runs = this.runs?.() ?? null;
-    if (runs === null && threadIds.length > 0) {
+    // `closeUnwatched` (the erasure): without a run stopper no live chat run can be told or stopped,
+    // and the erased host is written all the same, since it closes the connection whatever still runs.
+    if (runs === null && threadIds.length > 0 && opts.closeUnwatched !== true) {
       if (opts.force === true) throw new Error('no run stopper to tell whether a chat run that holds the connection is live');
       return { scrubbed: false, reason: 'agent_running' };
     }

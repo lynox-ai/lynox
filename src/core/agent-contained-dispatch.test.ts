@@ -3,6 +3,14 @@
  * before any prompt, and is offered no provider-side tool (`_callAPI`). On a real `Agent`.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the endpoint locked before, stands in for one here so the locked path stays tested.
+vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -222,7 +230,7 @@ describe('dispatch in a contained chat', () => {
 
   it('refuses a keyword lookup at another service after the store was read, and runs it in a new chat', async () => {
     const http = tool('http_request');
-    const lookup = { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST', body: '[{"keywords":["wasserfilter"]}]' };
+    const lookup = { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST', body: '[{"keywords":["glaskaraffe"]}]' };
     const { agent, prompt } = agentWith([http], { current: 'chat-shop' });
     const events: Array<Record<string, unknown>> = [];
     agent.onStream = (e) => { events.push(e as unknown as Record<string, unknown>); };

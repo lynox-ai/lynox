@@ -1,10 +1,20 @@
 /**
- * A turn on Mistral is not offered bulk_plan (`bulk-plan-model-lock.ts`); bulk_status stays, so a
- * run planned before a switch is not cut off. Decided per agent from the endpoint its own client
- * uses, so a session that rebuilds its agent for another model gets the other answer.
+ * A turn on an endpoint on the lock list is not offered bulk_plan (`bulk-plan-model-lock.ts`);
+ * bulk_status stays, so a run planned before a switch is not cut off. The list is empty in
+ * production; the Mistral API stands in for an entry here (the mock below). Decided per agent
+ * from the endpoint its own client uses, so a session that rebuilds its agent for another model
+ * gets the other answer.
  */
 
 import { describe, it, expect, vi } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the endpoint locked before, stands in for one here so the locked path stays tested.
+vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { createHash } from 'node:crypto';
 
 vi.mock('@anthropic-ai/sdk', () => {
@@ -53,8 +63,8 @@ const call = (agent: Agent, name: string): Promise<{ content: unknown; is_error?
   (agent as unknown as { _executeOneInner(tc: unknown): Promise<{ content: unknown; is_error?: boolean }> })
     ._executeOneInner({ type: 'tool_use', id: 'tu_1', name, input: {} });
 
-describe('bulkPlanLocked', () => {
-  it('locks the Mistral API, EU and global, while bulk runs are on', () => {
+describe('bulkPlanLocked with an endpoint on the list (the stand-in above)', () => {
+  it('locks that endpoint, EU and global, while bulk runs are on', () => {
     expect(bulkPlanLocked(true, MISTRAL_EU)).toBe(true);
     expect(bulkPlanLocked(true, MISTRAL_GLOBAL)).toBe(true);
   });
@@ -205,7 +215,10 @@ describe('planWayFor: no source names a planned bulk run as the way when the mod
     // Open, each text is the one it was before the lock existed: frozen as hashes taken from the
     // texts on the base this branch started from, not from anything this branch builds.
     const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
-    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('dc9ad4b791ffe7a8a7768364c21073b31c088f8ac60f1f0a343a835aa356de62');
+    // The Shopify suffix's hash moves on purpose with the bullet for changing many products
+    // (plan first, ask back and read only by exception, a notice of its own with bulk runs
+    // off); prompts.test.ts says what the bullet reads.
+    expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a621189a5dc647b7c0a2267aa42b116bf8525f4d924c33067d45c71a4182fa43');
     expect(sha(CONTAINED_ORIGIN_CONTEXT)).toBe('7b4801a0a4f175fe09b735673f67a570566fc68bd4dd716603b581d6dcf35964');
     expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
     expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');

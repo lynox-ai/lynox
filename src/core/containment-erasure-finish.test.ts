@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { EngineDb } from './engine-db.js';
 import { ApiStore, type ApiProfile } from './api-store.js';
 import { ConnectionStore } from './connection-store.js';
-import { Containment } from './containment.js';
+import { Containment, type ScrubRunStopper } from './containment.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
 import { RunHistory } from './run-history.js';
 import { ThreadStore } from './thread-store.js';
@@ -24,6 +24,8 @@ import { STORE_ERASURE_SINKS, bulkTriggerIds, registerStoreErasureSinks } from '
 import { TriggerStore } from './trigger-store.js';
 import { ContainmentErasure, E6_MAX_ATTEMPTS, setContainmentErasureForTests, type ErasureApiStore } from './containment-erasure.js';
 import type { SecretStoreLike } from '../types/index.js';
+
+const NO_LIVE_RUNS: ScrubRunStopper = { activeIn: () => [], abortThreads: () => [], isActive: () => false };
 
 const X = 'shop-acme';
 const Y = 'shop-other';
@@ -155,7 +157,8 @@ beforeEach(() => {
   threads = new ThreadStore(history.getDb());
   prompts = new PromptStore(history.getDb());
   mirror = new ContainmentMirror(history.getDb());
-  containment = new Containment(engine.getDb(), mirror);
+  // No chat run is live, so the erasure's host step closes the connection's hosts before the release.
+  containment = new Containment(engine.getDb(), mirror, () => NO_LIVE_RUNS);
   store = new ApiStore();
   store.setConnectionStore(new ConnectionStore(engine));
   expect(store.save(storeProfile(X, 'acme', [{ name: xAccess, fp: tokenFingerprint(X_TOKEN) }]))).toMatchObject({ ok: true });

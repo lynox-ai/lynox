@@ -7,6 +7,14 @@
  * check right before the request goes out holds alone.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// No endpoint is on the lock list in production (bulk-plan-unlocked.test.ts holds that); the
+// Mistral API, the endpoint locked before, stands in for one here so the locked path stays tested.
+vi.mock('./bulk-plan-model-lock.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./bulk-plan-model-lock.js')>();
+  const { isMistralHost } = await import('../types/models.js');
+  return { ...real, bulkPlanLocked: (on: boolean, url: string | undefined): boolean => on && isMistralHost(url) };
+});
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -60,8 +68,7 @@ import { createSheetsTool } from '../integrations/google/google-sheets.js';
 import { FULL_SCOPES, type GoogleAuth } from '../integrations/google/google-auth.js';
 import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
-import { KeywordCardStore } from './keyword-cards.js';
-import { KeywordSettingsStore } from './keyword-settings.js';
+import { KeywordCardStore, type KeywordCardSettings } from './keyword-cards.js';
 import { createKeywordLookupTool, KEYWORD_LOOKUP_TOOL } from '../tools/builtin/keyword-lookup.js';
 
 const CHAT = 'chat-late';
@@ -643,15 +650,13 @@ describe('keyword_lookup: the chat is contained while its key is attached', () =
   /** A real agent in `CHAT`, watched by the owner, with one approved keyword list of that chat. */
   function keywordSetup(attachContains: boolean): { agent: Agent; events: Array<Record<string, unknown>>; cards: KeywordCardStore; cardId: string } {
     const cards = new KeywordCardStore(engineDb.getDb());
-    const settings = new KeywordSettingsStore(engineDb.getDb());
-    settings.set({ endpoint: 'search_volume', locationCode: 2756, languageCode: 'de', ownDomain: null });
+    const settings: KeywordCardSettings = { params: () => ({ endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' }) };
     const proposed = cards.propose(CHAT, [{ kind: 'api', connectionId: 'shop-a', host: STORE_HOST }], { accepted: [{ input: 'lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
     if (!proposed.ok) throw new Error('propose');
-    const decided = cards.decide(proposed.card.id, proposed.card.version, ['lampe'], settings);
+    const decided = cards.decide(proposed.card.id, proposed.card.version, ['lampe'], settings, { locationCode: 2756, languageCode: 'de' });
     if (!decided.ok) throw new Error('decide');
     const entry = createKeywordLookupTool({
       cards: () => cards,
-      settings: () => settings,
       fetch: (async () => new Response('{}', { status: 200 })) as never,
       attach: (async (_url: string, headers: Record<string, string>) => {
         headers['Authorization'] = 'Basic eDp5';

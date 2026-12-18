@@ -348,17 +348,20 @@ describe('bulk_plan over data-store rows', () => {
     seed();
     // Put together here, so no scanner of this repository reads a token in the file.
     const token = ['ghp', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'].join('_');
-    writeFileSync(join(ws, 'prices.csv'), ['target,price', 'S0,abc', `S1,${token}`, 'S2,12'].join('\n'));
+    // The refused value is a word no run id can hold: a hex-only one such as 'abc' turned up inside
+    // a random run id now and then, and the check that the model is not told it failed.
+    const refused = 'REFUSED_SENTINEL_q7';
+    writeFileSync(join(ws, 'prices.csv'), ['target,price', `S0,${refused}`, `S1,${token}`, 'S2,12'].join('\n'));
 
     const result = await bulkPlanAnswer(
       { target_system: 'data_store', target_collection: 'products', source_file: 'prices.csv' }, agent(),
     );
 
     expect(result).toContain('invalid 2');
-    for (const shown of [MARK, 'abc', token]) expect(result).not.toContain(shown);
+    for (const shown of [MARK, refused, token]) expect(result).not.toContain(shown);
     const preview = ledger.getPreview(runIdOf(result));
     const s0 = preview.find((t) => t.key === 'S0')!;
-    expect(s0).toMatchObject({ change: 'invalid', error: 'bad_value', title: `${MARK}-0`, rejected: { field: 'price', value: 'abc' } });
+    expect(s0).toMatchObject({ change: 'invalid', error: 'bad_value', title: `${MARK}-0`, rejected: { field: 'price', value: refused } });
     expect(s0.before).toEqual({ absent: false, value: { sku: 'S0', price: 10, note: `${MARK}-0` } });
     // Refused, so no change: no after-state, no diff, and no field changed (null would read as a
     // judged target still without its verdict).

@@ -692,10 +692,8 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
-      // +1 `keyword_card_propose` since 2026-12-16: registered wherever engine.db opens.
-      // +1 `keyword_lookup` whenever engine.db opens: it sends only a keyword list the owner
-      // approved on its card, so it is offered with the cards' store.
-      expect([47, 52]).toContain(mockRegister.mock.calls.length);
+      // `keyword_card_propose` is NOT here: it ships behind `keyword_cards_enabled`, default off.
+      expect([45, 50]).toContain(mockRegister.mock.calls.length);
 
       // Agent should have been created by Session
       expect(Agent).toHaveBeenCalled();
@@ -2021,10 +2019,8 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
-      // +1 `keyword_card_propose` since 2026-12-16: registered wherever engine.db opens.
-      // +1 `keyword_lookup` whenever engine.db opens: it sends only a keyword list the owner
-      // approved on its card, so it is offered with the cards' store.
-      expect([47, 52]).toContain(mockRegister.mock.calls.length);
+      // `keyword_card_propose` is NOT here: it ships behind `keyword_cards_enabled`, default off.
+      expect([45, 50]).toContain(mockRegister.mock.calls.length);
     });
 
     it('does NOT register calendar_read while the flag is off', async () => {
@@ -2050,6 +2046,33 @@ describe('Engine + Session (Orchestrator)', () => {
       } finally {
         // loadConfig() memoises a singleton — reset so the flag does not leak into later tests.
         delete engine.getUserConfig().calendar_enabled;
+      }
+    });
+
+    it('does NOT register keyword_card_propose or keyword_lookup while keyword_cards_enabled is off', async () => {
+      // Off must be byte-identical: absent from the decision space, so no chat model can call it,
+      // and no store handle on the tool context either.
+      const { engine } = await createEngineAndSession();
+      const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
+      expect(names).not.toContain('keyword_card_propose');
+      expect(names).not.toContain('keyword_lookup');
+      expect(engine.getToolContext().keywordCards ?? null).toBeNull();
+    });
+
+    it('registers keyword_card_propose with its store, and keyword_lookup, when keyword_cards_enabled is on', async () => {
+      // Driven through the user config the engine reads at init, like the calendar test above.
+      const engine = new Engine({} as import('../types/index.js').LynoxConfig);
+      engine.getUserConfig().keyword_cards_enabled = true;
+      try {
+        await engine.init();
+        const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
+        expect(names).toContain('keyword_card_propose');
+        expect(names).toContain('keyword_lookup');
+        expect(engine.getToolContext().keywordCards).not.toBeNull();
+        expect(engine.getToolContext().keywordCards).toBe(engine.getKeywordCardStore());
+      } finally {
+        // loadConfig() memoises a singleton — reset so the flag does not leak into later tests.
+        delete engine.getUserConfig().keyword_cards_enabled;
       }
     });
 

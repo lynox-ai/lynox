@@ -33,6 +33,7 @@
 import type { SendTarget } from './send-target.js';
 import { normalizeMailTarget } from './send-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import type { AuditLog } from './audit-log.js';
 import type { RequestPrincipal } from './request-principal.js';
 import type { ContainedConnection, ContainedRefusal } from './containment.js';
@@ -223,6 +224,7 @@ export interface GrantLift {
 }
 
 const slotStorage = new AsyncLocalStorage<CallSlot>();
+registerRunScope(slotStorage);
 
 /** Run `fn` — one tool handler invocation — inside `slot`. Synchronous wrapper:
  *  it adds no microtask between the caller and `fn`. */

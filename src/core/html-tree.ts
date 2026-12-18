@@ -49,6 +49,14 @@ export function parseHtmlFragment(value: string): HtmlFragment {
   return fragmentOf(parser);
 }
 
+/** {@link parseHtmlFragment} with each node's place in `value`, as `parseFragment` gives it with
+ *  `sourceCodeLocationInfo`. */
+export function parseHtmlFragmentWithLocations(value: string): HtmlFragment {
+  const parser = Parser.getFragmentParser(divContext(), { scriptingEnabled: true, sourceCodeLocationInfo: true, treeAdapter: defaultTreeAdapter });
+  parser.tokenizer.write(value, true);
+  return fragmentOf(parser);
+}
+
 /**
  * `parse5`'s serialisation of the tree of `value`, with nothing normalised. It is meant as the form
  * an HTML field's after-state is stored and sent in, so that the bytes sent are the bytes a check
