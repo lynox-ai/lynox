@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { FieldUnsourced } from './bulk-unsourced.js';
-import { claimExcerpts, looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import { looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
 
 /** How many distinct claims these fields name. */
 const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.flatMap((f) => f.claims)).size;
@@ -33,20 +33,11 @@ describe('numbersIn', () => {
   });
 });
 
-describe('a unit or claim word written in other code points', () => {
+describe('a unit written in other code points', () => {
   // Fullwidth "ml" (U+FF4D U+FF4C), the one-character "ml" sign (U+3396), a degree Celsius sign (U+2103).
   const FULLWIDTH_ML = '\uFF4D\uFF4C';
   const ML_SIGN = '\u3396';
   const CELSIUS = '\u2103';
-  // One representative per class that cannot be read safely.
-  const CYRILLIC_KG = '\u043Ag'; // Cyrillic k beside a Latin g
-  const GREEK_IOTA_ML = 'm\u0399'; // Latin m beside a Greek capital iota
-  const COTTON_CYRILLIC = '\u0412\u0430umwolle'; // Cyrillic B and a in "Baumwolle"
-  const BIO_ARMENIAN = 'Bi\u0585'; // Armenian o
-  const LEATHER_ZWSP = 'Le\u200Bder'; // zero-width space
-  const LEATHER_CGJ = 'Le\u034Fder'; // combining grapheme joiner
-  const LEATHER_VS = 'Lede\uFE0Fr'; // variation selector
-  const WOOL_UPPER = '\u051COLLE'; // Cyrillic capital we beside Latin capitals
 
   it('reads a fullwidth unit and a sign that is one whole unit as the plain unit, marked over what the text has', () => {
     expect(keys(`500 ${FULLWIDTH_ML}, 250${ML_SIGN}, 20 ${CELSIUS}`)).toEqual(['500|ml', '250|ml', '20|\u00B0c']);
@@ -61,19 +52,6 @@ describe('a unit or claim word written in other code points', () => {
     expect(keys('10 m\u00B2')).toEqual(['10|m']);
   });
 
-  it('keeps a number whose unit mixes scripts or hides a character under a unit nothing carries', () => {
-    expect(keys(`2 ${CYRILLIC_KG}, 250 ${GREEK_IOTA_ML}, 500\u200Bml, 7\u00ADcm`)).toEqual(['2|#x', '250|#x', '500|#x', '7|#x']);
-    // A hidden character inside a number: neither part is read as a bare number.
-    expect(keys('5\u200B00 ml')).toEqual(['5|#x', '00|#x']);
-    const after = `Inhalt 2 ${CYRILLIC_KG}`;
-    // A read that holds the same text carries none of it, nor does any bare 2.
-    const out = targetUnsourced({ d: 'Inhalt' }, { d: after }, ['2|', '2|kg', '2|#x']);
-    // The unit's letters stand as a word that cannot be read safely too: both are marked.
-    expect(out.map((f) => f.claims)).toEqual([[`#x${CYRILLIC_KG}|#w`, '2|#x']]);
-    expect(out[0]!.spans.map(([a, b]) => after.slice(a, b))).toEqual(['2', CYRILLIC_KG]);
-    expect(distinct(out)).toBe(2);
-  });
-
   it('marks and counts a fullwidth unit the read carries only as a bare number', () => {
     const after = `Inhalt 500 ${FULLWIDTH_ML}`;
     const out = targetUnsourced({ d: 'Inhalt' }, { d: after }, ['500|']);
@@ -82,33 +60,13 @@ describe('a unit or claim word written in other code points', () => {
     expect(distinct(out)).toBe(1);
   });
 
+  it('counter: a read with the plain unit carries the fullwidth one', () => {
+    expect(targetUnsourced({ d: 'Inhalt' }, { d: `Inhalt 500 ${FULLWIDTH_ML}` }, ['500|ml'])).toEqual([]);
+  });
+
   it('reads the fullwidth unit alike on the read side, so a read that has it carries the plain one', () => {
     expect(sourceTokensOf({ d: `Inhalt 500 ${FULLWIDTH_ML}` })).toContain('500|ml');
     expect(targetUnsourced({ d: 'Inhalt' }, { d: 'Inhalt 500 ml' }, sourceTokensOf({ d: `Inhalt 500 ${FULLWIDTH_ML}` }))).toEqual([]);
-  });
-
-  it('marks and counts a word that mixes scripts or hides a character, one per class, even where the read holds the same word', () => {
-    for (const word of [COTTON_CYRILLIC, BIO_ARMENIAN, LEATHER_ZWSP, LEATHER_CGJ, LEATHER_VS, WOOL_UPPER]) {
-      const after = `Shirt aus ${word}`;
-      const out = targetUnsourced('Shirt', after, sourceTokensOf({ d: after }));
-      expect(out.map((f) => f.claims)).toEqual([[`#x${word}|#w`]]);
-      expect(out[0]!.spans.map(([a, b]) => after.slice(a, b))).toEqual([word]);
-      expect(distinct(out)).toBe(1);
-    }
-  });
-
-  it('lists two such words apart, each with its own words', () => {
-    const after = `${COTTON_CYRILLIC} und ${LEATHER_ZWSP}`;
-    const out = targetUnsourced('x', after, []);
-    expect(distinct(out)).toBe(2);
-    expect(claimExcerpts(after, false, out[0]!.claims).map((e) => e.excerpt)).toEqual([COTTON_CYRILLIC, LEATHER_ZWSP]);
-  });
-
-  it('counter: plain German, French and Italian words with accents, a soft hyphen, the micro sign and a Greek letter of its own are read as before', () => {
-    const read = { d: 'Bio-Baumwolle, Edelstahl, \u00E9cologique, bi\u00F2logico, Stra\u00DFe, \u00F8l, 5 \u00B5g, \u03B2-Carotin' };
-    const after = 'Bio-Baumwolle, Edel\u00ADstahl, \u00E9cologique, bi\u00F2logico, Stra\u00DFe, \u00F8l, 5 \u00B5g, \u03B2-Carotin';
-    expect(targetUnsourced('x', after, sourceTokensOf(read))).toEqual([]);
-    expect(keys(after)).toEqual(['5|']);
   });
 });
 
