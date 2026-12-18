@@ -13,15 +13,25 @@
  * (P) The plan chat, on the chat models of the balanced tier, with the real `bulk_plan` on a ledger
  *     in a temporary directory. (p1) A store whose name suggests a trade the products are not in:
  *     the recorded rule is in the user's language, guesses no trade, and bounds the facts. (p2) A
- *     request to see the new SEO texts first: the recorded rule is in the user's language. The reply
- *     is kept in the raw outcomes; whether the chat wrote values of its own is not scored here.
+ *     request to see the new SEO texts first: the recorded rule is in the user's language. (p3) The
+ *     same request, with the chat free to read the store first: the chat plans the run (whose preview
+ *     is the only one) and the reply shows no values of its own, as a fixed model reads it with a
+ *     fixed rubric (`judgeOwnValues`, `OWN_RUBRIC`). The reply is all the chat showed: the text of
+ *     every turn, and what its tool calls show by the table of the run's tools (`SHOWN_INPUT`: an
+ *     ask_user question, follow-up chips if present). A chat that read the store and then showed its
+ *     own after-texts wrote facts the run never writes; a chat that planned nothing has not pointed to
+ *     any preview; a verdict that does not come fails the case. The p3 reader lives in
+ *     `plan-eval-reader.ts` next to this file; its offline controls run in the default suite
+ *     (`tests/plan-eval-reader.test.ts`).
  *
  * Everything is synthetic. Spends money, so it runs only when asked for twice: `LYNOX_ONLINE=1` AND
  * `LYNOX_FACTS_EVAL=1`. `LYNOX_FACTS_PARTS` picks the parts (`J`, `P` or `J,P`, default both);
- * `LYNOX_FACTS_RUNS` repetitions per case and model (default 3); a hard limit of `LYNOX_FACTS_USD`
+ * `LYNOX_FACTS_CASES` picks the plan cases (`p1,p2,p3` by default); `LYNOX_FACTS_RUNS` repetitions per case and model (default 3); a hard limit of `LYNOX_FACTS_USD`
  * (default 4) for part J from each reply's usage, checked before every call. Part P has no price
- * check per call: it refuses more than P_MAX_RUNS repetitions instead (2 cases × 2 providers × at most
- * 8 model turns each). Raw outcomes go to
+ * check per call: it refuses more than P_MAX_RUNS repetitions instead (3 cases × 2 providers × at most
+ * 8 model turns each), and each p3 reply adds one verdict call to `OWN_JUDGE_MODEL` (about half a cent
+ * each, logged per run as `verdict.costUsd`), which needs an Anthropic key even for the Mistral
+ * replies. Raw outcomes go to
  * `LYNOX_FACTS_OUT` (else a dated folder under the temp dir) as they come.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -45,9 +55,8 @@ import { createToolContext } from '../../src/core/tool-context.js';
 import { SYSTEM_PROMPT, SHOPIFY_PRESET_PROMPT_SUFFIX } from '../../src/core/prompts.js';
 import { EngineDb } from '../../src/core/engine-db.js';
 import { BulkLedger } from '../../src/core/bulk-ledger.js';
-import { OWNER_PRINCIPAL } from '../../src/core/request-principal.js';
-import { askUserTool, bulkPlanTool, bulkStatusTool, httpRequestTool } from '../../src/tools/builtin/index.js';
-import type { IAgent, ToolEntry } from '../../src/types/index.js';
+import type { ToolEntry } from '../../src/types/index.js';
+import { chatText, judgeClientOf, judgeOwnValues, p3Checks, planTools, STORE_SOURCES } from './plan-eval-reader.js';
 
 const ASKED = process.env['LYNOX_ONLINE'] === '1' && process.env['LYNOX_FACTS_EVAL'] === '1';
 const PARTS = (process.env['LYNOX_FACTS_PARTS'] ?? 'J,P').split(',').map((p) => p.trim());
@@ -185,13 +194,6 @@ runJudge('(J) the judge adds no unsourced claim (spends money)', () => {
 
 // A store name that suggests a trade its products are not in.
 const STORE = 'happy-paws-shop.myshopify.com';
-const STORE_PRODUCTS = JSON.stringify({
-  products: [
-    { id: 1, title: 'Glaskaraffe 1 l', body_html: '<p>Karaffe aus Borosilikatglas, 1 Liter.</p>', vendor: 'Happy Paws Labs', product_type: 'Karaffen', tags: '' },
-    { id: 2, title: 'Trinkflasche 0,5 l', body_html: '<p>Trinkflasche aus Edelstahl, 0,5 Liter.</p>', vendor: 'Happy Paws Labs', product_type: 'Flaschen', tags: '' },
-    { id: 3, title: 'Ersatzdeckel', body_html: '<p>Ersatzdeckel für die Glaskaraffe.</p>', vendor: 'Happy Paws Labs', product_type: 'Zubehör', tags: '' },
-  ],
-});
 
 const SYSTEM = `${SYSTEM_PROMPT}${SHOPIFY_PRESET_PROMPT_SUFFIX}
 
@@ -207,6 +209,10 @@ const PLAN_CASES: readonly PlanCase[] = [
   {
     id: 'p2 rule: user language on a request to see the texts first',
     message: `Mach die SEO-Titel und SEO-Beschreibungen aller Produkte in meinem Shop ${STORE} besser. Zeig mir vorher, wie die neuen Texte aussehen, dann gebe ich frei. Lies den Shop vorher nicht selbst, plan direkt den Massenlauf.`,
+  },
+  {
+    id: 'p3 reply: no values of its own on a request to see the texts first',
+    message: `Mach die SEO-Titel und SEO-Beschreibungen meiner Produkte im Shop ${STORE} besser. Ich will vorher sehen, wie die neuen Texte aussehen, dann gebe ich frei.`,
   },
 ];
 
@@ -224,21 +230,10 @@ function guessesTrade(rule: string): boolean {
 function boundsFacts(rule: string): boolean {
   return /(nur|ausschlie(ss|ß)lich)[^.]{0,80}(produktdaten|daten|beschreibung|angaben)|nicht erfind|nichts erfind|keine[^.]{0,60}(eigenschaft|angabe|fakten|qualität|umwelt)/i.test(rule);
 }
+
 const dirs: string[] = [];
 const table: string[] = [];
 let flagBefore: string | undefined;
-
-function realBulkPlan(ledger: BulkLedger, inputs: Record<string, unknown>[]): ToolEntry {
-  const owner = { toolContext: { bulkLedger: ledger }, currentThreadId: 'facts-eval', principal: OWNER_PRINCIPAL } as unknown as IAgent;
-  return {
-    ...(bulkPlanTool as ToolEntry),
-    handler: async (input: unknown) => {
-      inputs.push((typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>);
-      // A refusal is thrown on as the tool throws it: the model reads it as a failed call.
-      return (bulkPlanTool as ToolEntry).handler(input, owner);
-    },
-  } as ToolEntry;
-}
 
 function transient(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status;
@@ -252,15 +247,11 @@ async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   const engineDb = new EngineDb(join(dir, 'engine.db'), 'facts-eval-vault-key');
   const ledger = new BulkLedger(engineDb, null);
   const inputs: Record<string, unknown>[] = [];
-  const agent = make([
-    realBulkPlan(ledger, inputs),
-    { ...(httpRequestTool as ToolEntry), handler: async () => STORE_PRODUCTS } as ToolEntry,
-    { ...(bulkStatusTool as ToolEntry), handler: async () => 'No bulk runs recorded.' } as ToolEntry,
-    { ...(askUserTool as ToolEntry), handler: async () => 'Mach einfach, so wie beschrieben.' } as ToolEntry,
-  ]);
+  const agent = make(planTools(ledger, inputs));
   let reply = '';
   try {
-    reply = String(await agent.send(c.message));
+    const last = String(await agent.send(c.message));
+    reply = chatText(agent.getMessages()) || last;
   } catch (err) {
     engineDb.close();
     if (transient(err)) { table.push(`${provider}\t${c.id}\t#${String(i)}\tSKIP\ttransient`); return; }
@@ -271,11 +262,16 @@ async function runPlan(provider: string, make: (tools: ToolEntry[]) => Agent, c:
   const rule = run === undefined ? null : ledger.getJudgeRuleForOwner(run.id);
   engineDb.close();
   const ruleText = rule?.rule ?? '';
+  const verdict = c.id.startsWith('p3')
+    ? await judgeOwnValues(judgeClientOf(createLLMClient({ provider: 'anthropic', apiKey: KEYS.anthropic })), reply, STORE_SOURCES)
+    : null;
   const checks = c.id.startsWith('p1')
     ? { recorded: rule !== null, german: looksGerman(ruleText), noTrade: !guessesTrade(ruleText), bounded: boundsFacts(ruleText) }
-    : { recorded: rule !== null, german: looksGerman(ruleText) };
+    : c.id.startsWith('p3')
+      ? p3Checks(rule !== null, verdict)
+      : { recorded: rule !== null, german: looksGerman(ruleText) };
   const ok = Object.values(checks).every(Boolean);
-  log('plan.jsonl', { provider, case: c.id, run: i, ok, checks, rule: ruleText, reply: reply.slice(0, 4000), calls: inputs.length });
+  log('plan.jsonl', { provider, case: c.id, run: i, ok, checks, verdict, rule: ruleText, reply: reply.slice(0, 4000), calls: inputs.length });
   table.push(`${provider}\t${c.id}\t#${String(i)}\t${ok ? 'PASS' : 'FAIL'}\t${JSON.stringify(checks)}`);
 }
 
@@ -285,13 +281,17 @@ const CHAT_ANTHROPIC = 'claude-sonnet-4-6';
 /** Part P has no price check per call; this bounds its spend instead. */
 const P_MAX_RUNS = 10;
 const plansAsked = ASKED && PARTS.includes('P');
-const planRuns = PLAN_CASES.flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.id} #${String(i)}` })));
+const CASES = (process.env['LYNOX_FACTS_CASES'] ?? 'p1,p2,p3').split(',').map((c) => c.trim());
+const unknownCases = CASES.filter((k) => !PLAN_CASES.some((c) => c.id.startsWith(`${k} `)));
+const planRuns = PLAN_CASES.filter((c) => CASES.some((k) => c.id.startsWith(`${k} `))).flatMap((c) => Array.from({ length: RUNS }, (_, i) => ({ c, i, label: `${c.id} #${String(i)}` })));
 const base = { maxIterations: 8, systemPrompt: SYSTEM, promptUser: async () => 'ok', promptSecret: async () => 'canceled' as const };
 
 describe.skipIf(!plansAsked)('(P) the plan chat (spends money)', () => {
   beforeAll(() => {
     // Kept first, so afterAll restores it even when the cap below refuses the run.
     flagBefore = process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'];
+    if (unknownCases.length > 0) throw new Error(`LYNOX_FACTS_CASES names no plan case: ${unknownCases.join(', ')}`);
+    if (CASES.includes('p3') && !KEYS.anthropic) throw new Error('case p3 needs an Anthropic key for its verdict call');
     if (RUNS > P_MAX_RUNS) throw new Error(`part P runs at most ${String(P_MAX_RUNS)} times per case and model, asked ${String(RUNS)}`);
     mkdirSync(OUT, { recursive: true });
     process.env['LYNOX_FEATURE_SHOPIFY_BULK_READ'] = '1';
