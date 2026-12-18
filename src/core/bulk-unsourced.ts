@@ -46,30 +46,18 @@ function fold(digits: string): string {
   return digits.normalize('NFKC').replace(/'/g, '').replace(/,/g, '.');
 }
 
-/** The units' compared forms, for a sign that folds to one whole ("ml" as one character). */
-const UNIT_FORMS = new Set(UNITS.map(([u]) => u));
-
-/** Whether `c`, a symbol, folds to one whole unit that is no single letter (the one-character "ml",
- *  a degree Celsius sign): a roman numeral or a circled letter is none. */
-function isUnitSign(c: string, f: string): boolean {
-  return /^\p{So}$/u.test(c) && UNIT_FORMS.has(f.toLowerCase()) && !/^\p{L}$/u.test(f);
-}
-
-/** `text` with a character folded to its compatibility form (NFKC) where it is a letter that folds
- *  to plain Latin letters (a fullwidth "ml"), or a unit sign ({@link isUnitSign}) that no letter or
- *  digit follows, so that folding it into letters cannot join it to a word or a number the raw text
- *  keeps apart; any other character as it stands, so a trade mark sign after a unit stays no letter
- *  and a superscript "2" no digit. Each folded UTF-16 unit keeps the raw place it came from. */
+/** `text` with each letter that folds (NFKC) to plain Latin letters folded to them (a fullwidth or a
+ *  mathematical "ml"); every other character as it stands, so that a letter stays a letter and a
+ *  sign stays no letter, and the bounds of words and numbers are those of the raw text. Each folded
+ *  UTF-16 unit keeps the raw place it came from. */
 function unitsFolded(text: string): { folded: string; from: number[]; to: number[] } {
   let folded = '';
   const from: number[] = [];
   const to: number[] = [];
-  const chars = [...text];
   let i = 0;
-  for (const [n, c] of chars.entries()) {
+  for (const c of text) {
     const f = c.normalize('NFKC');
-    const r = f !== c && ((/^\p{L}$/u.test(c) && /^[A-Za-z]+$/.test(f))
-      || (isUnitSign(c, f) && !/^[\p{L}\p{Nd}]/u.test(chars[n + 1] ?? ''))) ? f : c;
+    const r = f !== c && /^\p{L}$/u.test(c) && /^[A-Za-z]+$/.test(f) ? f : c;
     folded += r;
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     i += c.length;

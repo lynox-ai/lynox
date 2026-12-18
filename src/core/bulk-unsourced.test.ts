@@ -33,36 +33,43 @@ describe('numbersIn', () => {
   });
 });
 
-describe('a unit written in other code points', () => {
-  // Fullwidth "ml" (U+FF4D U+FF4C), the one-character "ml" sign (U+3396), a degree Celsius sign (U+2103).
+describe('a unit written in fullwidth or mathematical letters', () => {
+  // Fullwidth "ml" (U+FF4D U+FF4C) and mathematical bold "ml" (U+1D426 U+1D425, two UTF-16 units each).
   const FULLWIDTH_ML = '\uFF4D\uFF4C';
-  const ML_SIGN = '\u3396';
-  const CELSIUS = '\u2103';
+  const BOLD_ML = '\u{1D426}\u{1D425}';
 
-  it('reads a fullwidth unit and a sign that is one whole unit as the plain unit, marked over what the text has', () => {
-    expect(keys(`500 ${FULLWIDTH_ML}, 250${ML_SIGN}, 20 ${CELSIUS}`)).toEqual(['500|ml', '250|ml', '20|\u00B0c']);
-    const text = `ab 250${ML_SIGN} hier`;
-    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`250${ML_SIGN}`]);
+  it('reads the letters as the plain unit, marked over the raw characters', () => {
+    const text = `500 ${FULLWIDTH_ML}, 5 ${BOLD_ML}`;
+    expect(keys(text)).toEqual(['500|ml', '5|ml']);
+    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`500 ${FULLWIDTH_ML}`, `5 ${BOLD_ML}`]);
   });
 
-  it('counter: a sign that folds to letters but is no unit stays no letter, so the number and unit beside it are read', () => {
-    expect(keys('Kanne 250 ml\u2122')).toEqual(['250|ml']);
-    expect(keys('\u2116500 ml')).toEqual(['500|ml']);
-    expect(keys('Inhalt\u2122250 ml')).toEqual(['250|ml']);
-    expect(keys('10 m\u00B2')).toEqual(['10|m']);
-  });
-
-  it('counter: a unit sign glued to a word or number, a roman numeral and a circled letter are read as before', () => {
-    expect(keys(`500${ML_SIGN}Flasche`)).toEqual(['500|']);
-    expect(keys(`${ML_SIGN}500`)).toEqual(['500|']);
-    expect(keys('Teil 5 \u2164, 5 \u24C2')).toEqual(['5|', '5|']);
-    expect(keys('\u216F500 ml')).toEqual(['500|ml']);
-  });
-
-  it('marks a sign and an astral letter over the raw characters they stand for', () => {
-    const text = `20 ${CELSIUS} und 5 \u{1D426}\u{1D425}`;
-    expect(keys(text)).toEqual(['20|\u00B0c', '5|ml']);
-    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`20 ${CELSIUS}`, '5 \u{1D426}\u{1D425}']);
+  it('counter: every other character is read as before, signs included, so no number or bound changes', () => {
+    // What the reading gave before letters were folded, place by place.
+    const before: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ['5 \u03BCg Vitamin D', ['5|@0-1']],
+      ['5 \u00B5g', ['5|@0-1']],
+      ['10 k\u03A9', ['10|@0-2']],
+      ['10 k\u2126', ['10|@0-2']],
+      ['2 Was\u00ADser\u00ADfla\u00ADschen', ['2|@0-1']],
+      ['500 ml Was\u00ADser', ['500|ml@0-6']],
+      ['Hallo\u200B Welt Bio', []],
+      ['Le\u200Bder 7\u00ADcm', ['7|@7-8']],
+      ['Bio-Baumwolle \u00E9cologique Stra\u00DFe \u03B2-Carotin 250 ml', ['250|ml@42-48']],
+      ['Kanne 250 ml\u2122', ['250|ml@6-12']],
+      ['\u2116500 ml', ['500|ml@1-7']],
+      ['5\u3396\u3396', ['5|@0-1']],
+      ['250 ml\u3396', ['250|ml@0-6']],
+      ['5m\u3396', ['5|m@0-2']],
+      ['5%\u3396', ['5|%@0-2']],
+      ['Teil 5 \u2164, 5 \u24C2', ['5|@5-6', '5|@10-11']],
+      ['\u216F500 ml', ['500|ml@1-7']],
+      ['500\u3396Flasche', ['500|@0-3']],
+      ['\u3396500', ['500|@1-4']],
+      ['20 \u2103', ['20|@0-2']],
+      ['ab 250\u3396 hier', ['250|@3-6']],
+    ];
+    for (const [text, want] of before) expect(numbersIn(text).map((t) => `${t.value}|${t.unit}@${String(t.start)}-${String(t.end)}`), text).toEqual(want);
   });
 
   it('marks and counts a fullwidth unit the read carries only as a bare number', () => {
