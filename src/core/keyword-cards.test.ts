@@ -605,6 +605,10 @@ describe('KeywordCardStore', () => {
       const offer = (id: string, forms: string[]): void => {
         if (!store.addCandidates(id, 'run-1', forms).ok) throw new Error('fixture');
       };
+      /** The first round, of the decided form only: candidates can come back only after it. */
+      const firstRound = (id: string, endpoint: string = FANOUT.endpoint): void => {
+        if (!store.recordRound(id, 'run-1', round(['lampe'], endpoint)).ok) throw new Error('fixture');
+      };
       /** One task of a Labs endpoint, from the price table: 2.4 cents. */
       const TASK_USD = maxDataForSeoTaskUsd('related_keywords', []);
 
@@ -633,9 +637,10 @@ describe('KeywordCardStore', () => {
       it('prices a round of an endpoint that takes a list as one task per list', () => {
         const d = decidedWith({ endpoint: 'keyword_ideas', rounds: 2, perRound: 3, capCents: 5, rule: 'top_volume' });
         if (!store.consume(d.id, d.checksum!, 'run-1', true).ok) throw new Error('fixture');
+        firstRound(d.id, 'keyword_ideas');
         offer(d.id, ['stehlampe', 'lampen']);
         expect(store.recordRound(d.id, 'run-1', round(['lampe', 'stehlampe', 'lampen'], 'keyword_ideas')).ok).toBe(true);
-        expect(store.get(d.id)!.sentRounds[0]!.maxUsd).toBeCloseTo(TASK_USD, 10);
+        expect(store.get(d.id)!.sentRounds[1]!.maxUsd).toBeCloseTo(TASK_USD, 10);
       });
 
       it('is refused as stale for another run and for a card not yet used, and records nothing', () => {
@@ -701,27 +706,30 @@ describe('KeywordCardStore', () => {
 
       it('takes exactly the decided terms per round, and refuses one more', () => {
         const c = consumedWith(FANOUT);
+        firstRound(c.id);
         offer(c.id, ['a', 'b', 'c', 'd']);
         expect(store.recordRound(c.id, 'run-1', round(['a', 'b', 'c', 'd']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
         expect(store.recordRound(c.id, 'run-1', round(['a', 'b', 'c'])).ok).toBe(true);
       });
 
       it('refuses a round that would carry the total past the cap, records nothing of it, and takes a smaller one', () => {
-        const c = consumedWith(FANOUT);
-        offer(c.id, ['a', 'b', 'c']);
-        // 7.2 cents, then 4.8 more would be 12 against a cap of 10; 2.4 more is 9.6.
-        expect(store.recordRound(c.id, 'run-1', round(['a', 'b', 'c'])).ok).toBe(true);
-        expect(store.recordRound(c.id, 'run-1', round(['lampe', 'a']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
-        expect(store.get(c.id)!.sentRounds).toHaveLength(1);
-        expect(store.recordRound(c.id, 'run-1', round(['lampe'])).ok).toBe(true);
+        const d = decidedWith({ ...FANOUT, capCents: 9 });
+        if (!store.consume(d.id, d.checksum!, 'run-1', true).ok) throw new Error('fixture');
+        firstRound(d.id);
+        offer(d.id, ['a', 'b', 'c']);
+        // 2.4 cents, then 7.2 more would be 9.6 against a cap of 9; 4.8 more is 7.2.
+        expect(store.recordRound(d.id, 'run-1', round(['a', 'b', 'c']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(store.get(d.id)!.sentRounds).toHaveLength(1);
+        expect(store.recordRound(d.id, 'run-1', round(['a', 'b'])).ok).toBe(true);
       });
 
       it('takes a round that brings the total exactly to the cap, and refuses any round after it', () => {
-        const d = decidedWith({ ...FANOUT, perRound: 5, capCents: 12 });
+        const d = decidedWith({ ...FANOUT, rounds: 3, perRound: 5, capCents: 12 });
         if (!store.consume(d.id, d.checksum!, 'run-1', true).ok) throw new Error('fixture');
+        firstRound(d.id);
         offer(d.id, ['a', 'b', 'c', 'd']);
-        // Five tasks at 2.4 cents are exactly 12.
-        expect(store.recordRound(d.id, 'run-1', round(['lampe', 'a', 'b', 'c', 'd'])).ok).toBe(true);
+        // One task, then four more, at 2.4 cents are exactly 12; a third round is still allowed by the count.
+        expect(store.recordRound(d.id, 'run-1', round(['a', 'b', 'c', 'd'])).ok).toBe(true);
         expect(store.recordRound(d.id, 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
       });
 
@@ -737,8 +745,28 @@ describe('KeywordCardStore', () => {
         expect(store.recordRound(c.id, 'run-1', round(['glas']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
         expect(store.recordRound(c.id, 'run-1', round(['lampe', 'stehlampe']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
         expect(store.get(c.id)!.sentRounds).toEqual([]);
+        firstRound(c.id);
         offer(c.id, ['stehlampe']);
         expect(store.recordRound(c.id, 'run-1', round(['lampe', 'stehlampe'])).ok).toBe(true);
+      });
+
+      it('refuses a candidate in the first round as fanout_invalid, even one the card holds, and records nothing', () => {
+        const c = consumedWith(FANOUT);
+        // Written past the store: the store itself takes no candidate before a round.
+        engine.getDb().prepare('UPDATE keyword_cards SET candidates_json = ?, version = version + 1 WHERE id = ?').run('["stehlampe"]', c.id);
+        expect(store.recordRound(c.id, 'run-1', round(['stehlampe']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(store.recordRound(c.id, 'run-1', round(['lampe', 'stehlampe']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(store.get(c.id)!.sentRounds).toEqual([]);
+      });
+
+      it('refuses to record a round or add candidates as checksum when the stored fan-out no longer matches the decision, and writes nothing', () => {
+        const c = consumedWith(FANOUT);
+        firstRound(c.id);
+        const before = store.get(c.id)!;
+        engine.getDb().prepare('UPDATE keyword_cards SET fanout_json = ? WHERE id = ?').run(JSON.stringify({ ...FANOUT, capCents: 1000 }), c.id);
+        expect(store.recordRound(c.id, 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'checksum' });
+        expect(store.addCandidates(c.id, 'run-1', ['stehlampe'])).toEqual({ ok: false, refusal: 'checksum' });
+        expect(store.get(c.id)).toMatchObject({ sentRounds: before.sentRounds, candidates: [] });
       });
 
       for (const [what, r] of [
@@ -756,8 +784,15 @@ describe('KeywordCardStore', () => {
     });
 
     describe('adding candidates', () => {
-      it('keeps built forms the run that used the card offers, in the order offered', () => {
+      /** A used card that has recorded its first round, so candidates may come back. */
+      const usedOnce = (): KeywordCard => {
         const c = consumedWith(FANOUT);
+        if (!store.recordRound(c.id, 'run-1', { endpoint: FANOUT.endpoint, sent: ['lampe'] }).ok) throw new Error('fixture');
+        return c;
+      };
+
+      it('keeps built forms the run that used the card offers, in the order offered', () => {
+        const c = usedOnce();
         const out = store.addCandidates(c.id, 'run-1', ['stehlampe', 'lampenschirm']);
         if (!out.ok) throw new Error(out.refusal);
         expect(out.card.candidates).toEqual(['stehlampe', 'lampenschirm']);
@@ -781,8 +816,14 @@ describe('KeywordCardStore', () => {
         expect(column(c.id, 'candidates_json')).toBeNull();
       });
 
-      it('drops a decided form, a duplicate in one call and across calls, and a form the catalog match does not build', () => {
+      it('is refused as fanout_invalid before the run has recorded a round, and keeps nothing', () => {
         const c = consumedWith(FANOUT);
+        expect(store.addCandidates(c.id, 'run-1', ['stehlampe'])).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(column(c.id, 'candidates_json')).toBeNull();
+      });
+
+      it('drops a decided form, a duplicate in one call and across calls, and a form the catalog match does not build', () => {
+        const c = usedOnce();
         // `lampe` is the decided form; `glas` was accepted but not chosen, so it may come back.
         expect(store.addCandidates(c.id, 'run-1', ['lampe', 'stehlampe', 'stehlampe', 'Stehlampe', 'steh\u200Blampe', '', 'glas']).ok).toBe(true);
         expect(store.addCandidates(c.id, 'run-1', ['stehlampe', 'lampenschirm']).ok).toBe(true);
@@ -790,7 +831,7 @@ describe('KeywordCardStore', () => {
       });
 
       it('holds at most the card maximum, the first ones offered, and takes no more once full', () => {
-        const c = consumedWith(FANOUT);
+        const c = usedOnce();
         const offered = Array.from({ length: CATALOG_TERMS_MAX + 5 }, (_, i) => `k${String(i)}`);
         expect(store.addCandidates(c.id, 'run-1', offered).ok).toBe(true);
         expect(store.get(c.id)!.candidates).toEqual(offered.slice(0, CATALOG_TERMS_MAX));

@@ -504,13 +504,15 @@ export class KeywordCardStore {
   /**
    * The card as the run that used it may write to it: consumed, by `runId`, with a fan-out. Any
    * other run, and a card not yet used, is refused as `stale`; a card without a fan-out has no
-   * rounds to record and is refused as `fanout_invalid`.
+   * rounds to record and is refused as `fanout_invalid`. What the card holds must still be what the
+   * owner's checksum binds, as at the use itself; otherwise it is refused as `checksum`.
    */
   private usedBy(id: string, runId: string): { ok: true; card: KeywordCard & { fanout: KeywordFanout } } | { ok: false; refusal: KeywordCardRefusal } {
     const card = this.get(id);
     if (card === null) return { ok: false, refusal: 'not_found' };
     if (card.state !== 'consumed' || card.consumedBy !== runId) return { ok: false, refusal: 'stale' };
     if (card.fanout === null) return { ok: false, refusal: 'fanout_invalid' };
+    if (card.params === null || card.decided === null || keywordCardChecksum(card.params, card.decided, card.fanout) !== card.checksum) return { ok: false, refusal: 'checksum' };
     return { ok: true, card: card as KeywordCard & { fanout: KeywordFanout } };
   }
 
@@ -518,7 +520,8 @@ export class KeywordCardStore {
    * Records one round the run sent, so the owner can see every term that went out. Only by the
    * run that used the card, and only a round that fits the decided fan-out: its endpoint, at most
    * its number of rounds, between one term and its terms per round, no form twice, and each form a
-   * decided one or a candidate this card already holds. The round's worst case is computed here
+   * decided one or a candidate this card already holds. The first round sends decided forms only,
+   * since no round has brought a candidate back yet. The round's worst case is computed here
    * from the price table, not taken from the caller, and the round is refused when it would carry
    * the rounds' total past the cap. The run checks the same before it sends; this is the second
    * line, so that what the card records can never show more than the owner allowed.
@@ -529,7 +532,7 @@ export class KeywordCardStore {
     const { card } = used;
     const { fanout } = card;
     const sent = Array.isArray(round.sent) ? [...round.sent] : [];
-    const known = new Set<string>([...(card.decided ?? []), ...card.candidates]);
+    const known = new Set<string>([...(card.decided ?? []), ...(card.sentRounds.length === 0 ? [] : card.candidates)]);
     if (round.endpoint !== fanout.endpoint || card.sentRounds.length >= fanout.rounds
       || sent.length === 0 || sent.length > fanout.perRound || new Set(sent).size !== sent.length
       || !sent.every((f) => isBuiltForm(f) && known.has(f))) {
@@ -544,7 +547,8 @@ export class KeywordCardStore {
 
   /**
    * Adds catalog forms a round brought back as candidates for the owner. Only by the run that used
-   * the card. A form is taken only if it is one the catalog match would build and a request may
+   * the card, and only once it has recorded a round: before that, nothing has come back, and a
+   * candidate added then could go out in the first round without the owner's decision. A form is taken only if it is one the catalog match would build and a request may
    * carry, is not one of the decided forms and is not a candidate already; the card holds at most
    * {@link CATALOG_TERMS_MAX} candidates, the first ones offered, since a card cannot take more
    * terms than that later anyway. Forms that are not taken are dropped without a refusal.
@@ -553,6 +557,7 @@ export class KeywordCardStore {
     const used = this.usedBy(id, runId);
     if (!used.ok) return used;
     const { card } = used;
+    if (card.sentRounds.length === 0) return { ok: false, refusal: 'fanout_invalid' };
     const seen = new Set<string>([...(card.decided ?? []), ...card.candidates]);
     const candidates = [...card.candidates];
     for (const f of forms) {
