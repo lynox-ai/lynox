@@ -647,9 +647,20 @@ describe('the webhook drain', () => {
 
   // The runner's own admission refused the workflow for nothing of the AI budget free
   // (`runGuardedSavedWorkflow`, the managed hold): no step ran, so the owner is not told to look
-  // for a missing change.
-  it('records an event whose workflow the hold refused as not started, and tells it once as that', async () => {
+  // for a missing change. Each event is told, in the frame of events not run.
+  const holdRefuses = (): void => {
     runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: held', refusal: { code: 'hold_exhausted', cap: '$5.00' } } as never);
+  };
+  /** Ended as the hold ends an event, before any drain told it: so one pass finds them together. */
+  const endedByHold = (t: string, ...ids: string[]): void => {
+    for (const id of ids) {
+      engineDb.getDb().prepare("UPDATE inbound_events SET state = 'failed', reason = ? WHERE id = ?").run(EVENT_HOLD_NOT_STARTED, id);
+    }
+    expect(ledger.listByTrigger(t).filter((e) => e.state === 'failed')).toHaveLength(ids.length);
+  };
+
+  it('records an event whose workflow the hold refused as not started, and tells every such event', async () => {
+    holdRefuses();
     const t = sharedTrigger();
     const first = deliver(t);
     const second = deliver(t);
@@ -659,15 +670,45 @@ describe('the webhook drain', () => {
     await loop.tick();
     await settled(t, second, 'failed');
     await loop.tick();
-    expect(stderr.mock.calls.some((c) => String(c[0]).includes('Did not run') && String(c[0]).includes('stopped by hold'))).toBe(true);
+    // One log line, however many events the hold stops.
+    expect(stderr.mock.calls.filter((c) => String(c[0]).includes('Did not run') && String(c[0]).includes('stopped by hold'))).toHaveLength(1);
     expect(eventOf(t, first).reason).toBe(EVENT_HOLD_NOT_STARTED);
-    expect(tm.getTrigger(t)!.last_run_status).toBe('not_run');
+    expect(eventOf(t, second).reason).toBe(EVENT_HOLD_NOT_STARTED);
     const en = WORKER_NOTICES.en;
-    expect(pushes(`${en.holdExhausted} ${en.notRunEventNotAgain}`), 'told once as a run that did not start').toBe(1);
-    expect(notRunPushes()).toBe(1);
+    expect(tm.getTrigger(t)!.last_run_status).toBe('not_run');
+    expect(tm.getTrigger(t)!.last_run_result).toBe(`${en.holdExhausted} ${en.notRunEventNotAgain}`);
+    // Not its not-run notice, which is told once a day: the second event would go untold.
+    expect(notRunPushes()).toBe(0);
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([
+      en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED),
+      en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED),
+    ]);
     expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
-    expect(notify).toHaveBeenCalledTimes(1);
     expect(engine.escalateToUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['en', 1, 'An event was not run: none of the AI budget was free. lynox does not make up for it. Make any change by hand or in a chat. Budget frees up when another task ends, with a credit pack or in the next billing period.'],
+    ['en', 2, '2 events were not run: none of the AI budget was free. lynox does not make up for it. Make any change by hand or in a chat. Budget frees up when another task ends, with a credit pack or in the next billing period.'],
+    ['de', 1, 'Ein Ereignis wurde nicht ausgeführt: Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.'],
+    ['de', 2, '2 Ereignisse wurden nicht ausgeführt: Kein KI-Budget war frei. lynox holt nichts nach. Ändere Nötiges selbst oder im Chat. Budget wird frei, wenn eine andere Aufgabe endet, mit einem Credit-Pack oder ab der nächsten Abrechnungsperiode.'],
+  ] as const)('tells events the hold stopped in %s, %i together in one push', async (language, count, body) => {
+    (engine as unknown as { config: { language: string } }).config = { language };
+    const t = sharedTrigger();
+    const ids = Array.from({ length: count }, () => deliver(t));
+    endedByHold(t, ...ids);
+    // Nothing left to run: the pass only tells.
+    await loop.tick();
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(notify.mock.calls.map((c) => (c[0] as { body: string }).body)).toEqual([body]);
+  });
+
+  it('tells the owner, and the mandate that set the trigger up, of an event the hold stopped', async () => {
+    const t = mandateTrigger();
+    endedByHold(t, deliver(t));
+    await loop.tick();
+    expect(pushes(WORKER_NOTICES.en.eventsNotRun(1, EVENT_HOLD_NOT_STARTED))).toBe(2);
+    expect(sentTo()).toEqual([['owner', undefined, '\u26a0 Theirs'], ['mandates', 'TEST-GRANT-EVA', '\u26a0 Theirs']]);
   });
 
   it('says nothing of a run that did not start when only a lost run\'s report waits', async () => {

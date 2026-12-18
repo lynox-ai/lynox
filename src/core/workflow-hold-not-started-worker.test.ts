@@ -25,6 +25,7 @@ vi.mock('../tools/builtin/pipeline.js', async (importOriginal) => ({
 }));
 
 const DUE = '2026-01-05T09:00:00.000Z';
+const LATER = '2099-01-05T09:00:00.000Z';
 const dirs: string[] = [];
 const closers: Array<() => void> = [];
 
@@ -35,7 +36,7 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function boot(): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: ReturnType<typeof vi.fn> } {
+function boot(schedule: { scheduleCron?: string } = { scheduleCron: '0 9 * * 1' }, due = DUE): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: ReturnType<typeof vi.fn> } {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-hold-w-'));
   dirs.push(dir);
   const history = new RunHistory(join(dir, 'history.db'));
@@ -67,7 +68,7 @@ function boot(): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: 
   engineDb.getDb().prepare("INSERT INTO workflows (id, name, definition_json, created_by, created_at) VALUES ('wf', 'Report', ?, 'owner', '2026-01-01 00:00:00')")
     .run(JSON.stringify({ id: 'wf', name: 'Report', steps: [] }));
   history.insertTrigger({
-    id: 'p', title: 'Weekly report', source: 'cron', effect: 'run_workflow', pipelineId: 'wf', scheduleCron: '0 9 * * 1', nextRunAt: DUE,
+    id: 'p', title: 'Weekly report', source: 'cron', effect: 'run_workflow', pipelineId: 'wf', ...schedule, nextRunAt: due,
     confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner', createdBy: 'owner',
   });
   vi.spyOn(history, 'workflowStampState').mockReturnValue('holds');
@@ -77,6 +78,12 @@ function boot(): { loop: WorkerLoop; db: ReturnType<EngineDb['getDb']>; notify: 
 function row(p: ReturnType<typeof boot>): { last_run_status: string | null; last_run_result: string | null } {
   return p.db.prepare('SELECT last_run_status, last_run_result FROM triggers WHERE id = ?').get('p') as never;
 }
+
+function nextRunAt(p: ReturnType<typeof boot>): string | null {
+  return (p.db.prepare('SELECT next_run_at FROM triggers WHERE id = ?').get('p') as { next_run_at: string | null }).next_run_at;
+}
+
+const held = (): Promise<unknown> => Promise.resolve({ ok: false, error: 'Run blocked: held', refusal: { code: 'hold_exhausted', cap: '$5.00' } });
 
 describe('a scheduled workflow the hold refused before its first step', () => {
   it('is recorded and told as a run that did not start, not as a failure', async () => {
@@ -89,6 +96,34 @@ describe('a scheduled workflow the hold refused before its first step', () => {
     expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.holdExhausted} ${en.notRunSkipped}` });
     expect(p.notify).toHaveBeenCalledTimes(1);
     expect(p.notify).toHaveBeenCalledWith(expect.objectContaining({ title: `\u26A0 ${en.notRunTitle('Weekly report')}`, body: `${en.holdExhausted} ${en.notRunSkipped}` }));
+  });
+
+  it('is due again later as a one-shot, and says when', async () => {
+    const p = boot({});
+    runner.run = held;
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const before = Date.now();
+    await p.loop.tick();
+    await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const en = WORKER_NOTICES.en;
+    expect(row(p).last_run_status).toBe('not_run');
+    expect(row(p).last_run_result?.startsWith(`${en.holdExhausted} ${en.notRunRetryAt('').slice(0, -1)}`)).toBe(true);
+    expect(Date.parse(nextRunAt(p) ?? '')).toBeGreaterThan(before);
+  });
+
+  it('leaves a run started by hand on its schedule, and says so', async () => {
+    // Not due yet, so only the start by hand runs it.
+    const p = boot(undefined, LATER);
+    runner.run = held;
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    expect((await p.loop.runTriggerNow('p')).ok).toBe(true);
+    await vi.waitFor(() => { expect(row(p).last_run_status).not.toBeNull(); }, { timeout: 5000 });
+    const en = WORKER_NOTICES.en;
+    expect(row(p)).toEqual({ last_run_status: 'not_run', last_run_result: `${en.holdExhausted} ${en.notRunByHand}` });
+    // Still on its own schedule: the next Monday at nine.
+    const next = new Date(nextRunAt(p) ?? '');
+    expect(next.getTime()).toBeGreaterThan(Date.now());
+    expect([next.getUTCDay(), next.getUTCHours(), next.getUTCMinutes()]).toEqual([1, 9, 0]);
   });
 
   it('control: another refusal of the runner stays a failure', async () => {

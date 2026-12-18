@@ -293,11 +293,6 @@ const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_EN
  * drain's push carries the plan's title, which is among the words the erasure deletes.
  */
 const UNTOLD_ERASED: ReadonlySet<string> = new Set([ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT]);
-/**
- * A failed event's reasons the owner already heard of from the run's not-run notice
- * (`#recordNotRun`, told once per cause and day), so the drain does not tell it a second time.
- */
-const TOLD_AS_NOT_RUN: ReadonlySet<string> = new Set([EVENT_HOLD_NOT_STARTED]);
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -1158,25 +1153,28 @@ export class WorkerLoop {
    * A run that never started, recorded `not_run` and told to the owner: the spending cap refused
    * it at admission (`at: 'admission'`), or the cap or a check before the run (`'hook'`) stopped
    * it inside `Session.run` before the model was called, or the content check refused its task
-   * there (`at: 'run'`).
+   * there, or nothing of the AI budget was free for a workflow's run at the runner's admission
+   * (`at: 'run'`).
    *
    * Told at most once per trigger, cause and period — the cap's day or month, else the day —
    * because the admission refuses again at every tick. The admission's refusal is recorded only
    * when it is told, so its time stays the first refusal's; a refusal inside a run is recorded
    * each time, since the run was started and its schedule moves on (`recordTaskRun`).
    *
-   * A one-shot stopped inside its run does not come here: `executeStandard` records it as a
-   * success that ends it ({@link #isOneShot}). The retry time below is kept for such a record
-   * should one arrive: due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}. A run
-   * started by hand keeps its schedule as it was.
+   * A one-shot agent run stopped inside its run does not come here: `executeStandard` records it
+   * as a success that ends it ({@link #isOneShot}). A one-shot workflow the hold refused does, and
+   * is due again when the cap opens, or after {@link NOT_RUN_RETRY_MS}. A run started by hand
+   * keeps its schedule as it was.
    *
    * The notice names no thread (the run wrote none) and offers no follow-up: there is nothing to
    * show in detail and nothing to run again by hand while the cause holds.
    *
    * @param runAs Whom the run was for, inside a run; `null` at admission, where there is no run yet.
    * @param firstCheck A watch without a baseline yet: there is no last check to compare against.
+   * @param byDrain Recorded only: the webhook drain tells the event's end, together with the other
+   *   events of the trigger that ended the same way, so a hold that lasts is told for every event.
    */
-  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false): void {
+  #recordNotRun(task: TriggerRecord, cause: NotRunCause, at: 'admission' | 'run', runAs: RequestPrincipal | null, firstCheck = false, byDrain = false): void {
     const now = new Date();
     const cap = cause.kind === 'cap' ? cause.ref.cap : cause.kind === 'too_small' ? cause.cap : undefined;
     const period = now.toISOString().slice(0, cap === 'monthly' ? 7 : 10);
@@ -1191,8 +1189,7 @@ export class WorkerLoop {
     // Stored with the run, so the Triggers view says the same reason (`blocked_reason`).
     const runCause = storedNotRunCause(cause, { ...ctx, resetAt: (c) => capResetAt(c, now) });
     const byHand = at === 'run' && (isHandRunOf(task.id) || isStartedByHand(task.id));
-    // A webhook trigger always runs a workflow, which never ends here: the store makes no other.
-    // Kept so that such a record, made by hand, is not given a one-shot's retry time.
+    // A webhook trigger's run is for one event, which has ended: it is not given a one-shot's retry time.
     const oneShot = !task.schedule_cron && !task.watch_config && task.source !== 'webhook';
     const retryAt = at === 'run' && oneShot && !byHand
       ? (cap === 'daily' || cap === 'monthly' ? capResetAt(cap, now) : new Date(now.getTime() + NOT_RUN_RETRY_MS))
@@ -1224,7 +1221,7 @@ export class WorkerLoop {
         process.stderr.write(`[lynox:worker] recording the refused run of ${task.id} failed: ${processErrorText(err)}\n`);
       }
     }
-    if (told) return;
+    if (told || byDrain) return;
     // Bounded, and only a new trigger can grow it: a trigger told again replaces its own key.
     if (!this.#notRunTold.has(task.id) && this.#notRunTold.size >= NOT_RUN_KEYS_MAX) this.#notRunTold.clear();
     // Not marked told from inside a test run by hand: its push to the owner is dropped there
@@ -1276,17 +1273,21 @@ export class WorkerLoop {
     const cause: NotRunCause = session.getLastRunNotice?.() === CONTENT_REFUSED_NOTE ? { kind: 'content' }
       : session.getLastRunHoldExhausted?.() === true ? { kind: 'hold' }
       : budget !== undefined ? { kind: 'cap', ref: budget } : { kind: 'hook' };
-    // Throttled like `sayBudgetDeferred`: a watch or a cron the same cause stops at every run
-    // would otherwise write the same line each time.
+    this.#logDidNotRun(task, isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said);
+    this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
+  }
+
+  /**
+   * The log line of a run that did not start. Throttled like `sayBudgetDeferred`: a watch, a cron
+   * or a webhook trigger the same cause stops at every run would otherwise write it each time.
+   */
+  #logDidNotRun(task: TriggerRecord, why: string): void {
     const now = Date.now();
     const saidAt = this.#blockedSaidAt.get(task.id);
-    if (saidAt === undefined || now - saidAt >= DEFER_RELOG_MS) {
-      if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
-      this.#blockedSaidAt.set(task.id, now);
-      const why = isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said;
-      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${why}\n`);
-    }
-    this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
+    if (saidAt !== undefined && now - saidAt < DEFER_RELOG_MS) return;
+    if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
+    this.#blockedSaidAt.set(task.id, now);
+    process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${why}\n`);
   }
 
   /**
@@ -2264,14 +2265,15 @@ export class WorkerLoop {
         // A report for each event that did not end done; a done one is not told. Dropped
         // events are told together per reason, with their number: a trigger switched off with a
         // queue, or a sender with the route token and many signed bodies, would otherwise push
-        // once per event. A failed one is told on its own.
+        // once per event. So are events whose run nothing of the AI budget was free for: a hold
+        // that lasts stops every event that comes. Any other failed one is told on its own.
         const dropped = new Map<string, number>();
         // The summaries go out even when a later claim throws: a dropped event already marked
         // reported is told by nothing else.
         try {
           for (const ended of ledger.unreportedEnds(triggerId)) {
             if (!ledger.markReported(ended.id)) continue;
-            if (ended.state === 'dropped') {
+            if (ended.state === 'dropped' || ended.reason === EVENT_HOLD_NOT_STARTED) {
               const why = ended.reason ?? NO_REASON_RECORDED;
               dropped.set(why, (dropped.get(why) ?? 0) + 1);
               continue;
@@ -2286,10 +2288,8 @@ export class WorkerLoop {
               : ended.reason.startsWith(EVENT_MAPPING_REFUSED) ? EVENT_MAPPING_REFUSED
               : EVENT_RUN_FAILED;
             // The owner who stopped the run asked for it, and is not told of it again; nor of a run
-            // its paused plan ended, which the pause's notice tells; nor of a run that did not start,
-            // which its not-run notice tells. The reason stays on the event.
-            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')
-              || TOLD_AS_NOT_RUN.has(ended.reason ?? '')) continue;
+            // its paused plan ended, which the pause's notice tells. The reason stays on the event.
+            if (said === EVENT_STOPPED || TOLD_BY_PAUSE.has(ended.reason ?? '') || UNTOLD_ERASED.has(ended.reason ?? '')) continue;
             // Stored in English, said in the owner's language (ux Rest-P rule 1).
             this.#sayEvent(triggerId, title, this.#notices().eventReason(said), record);
           }
@@ -4699,11 +4699,11 @@ export class WorkerLoop {
     // Nothing of the AI budget was free for the run (`hold_exhausted`, the runner's admission): no
     // step ran. Recorded and told as a run that did not start, as an agent run's refusal is
     // (`#runBlocked`), not as a failure whose owner should check for a missing change. A webhook
-    // event ends with it; its not-run notice tells the owner, so the drain does not tell it again.
+    // event ends with it, and the drain tells it with the trigger's other events that ended so.
     if (!result.ok && result.refusal?.code === 'hold_exhausted') {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: EVENT_HOLD_NOT_STARTED, runId: result.runId });
-      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — stopped by hold\n`);
-      this.#recordNotRun(task, { kind: 'hold' }, 'run', runAs);
+      this.#logDidNotRun(task, 'stopped by hold');
+      this.#recordNotRun(task, { kind: 'hold' }, 'run', runAs, false, task.source === 'webhook');
       return;
     }
 
