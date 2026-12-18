@@ -781,7 +781,7 @@ export class ContainmentErasure {
       const runs = uncontainedRunsOn(db, hosts);
       if (this.disarmUncontained(id, runs)) return { kind: 'waiting', step: SCRUB_STEP };
       const cleared = clearStoreHostRemains(db, row.connectionId, hosts, runs, this.nowIso().at);
-      if (cleared.bulkRuns + cleared.grantHosts + cleared.bindings + cleared.triggers + cleared.workflows + cleared.workflowGrants + cleared.inboundEvents > 0) {
+      if (cleared.bulkRuns + cleared.grantHosts + cleared.bindings + cleared.triggers + cleared.workflows + cleared.workflowGrants + cleared.inboundEvents + cleared.plans + cleared.auditRows > 0) {
         process.stderr.write(`[lynox] containment erasure ${id}: cleared what engine.db still said about the shop\n`);
       }
       return null;

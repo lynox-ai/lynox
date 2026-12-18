@@ -1167,10 +1167,21 @@ export class TriggerStore {
   /** S3f write-cutover: update a watch trigger's config DIRECTLY on engine.db
    *  (stored as `condition_json.$.watch_config`), mirroring the legacy
    *  `updateTriggerWatchConfig`. Exact-id. */
-  updateWatchConfig(id: string, watchConfig: string): void {
+  updateWatchConfig(id: string, watchConfig: string, read?: string | null): void {
+    // With `read`, the settings the run read (null: none): written only while the stored settings
+    // are still exactly those. A run that read its settings before they changed (a store erasure
+    // takes the shop out of them) does not write them back; a paused watch run by hand, whose
+    // settings did not change, keeps its baseline. Without it, as before.
+    if (read === undefined) {
+      this.db.prepare(
+        "UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now') WHERE id = ?",
+      ).run(watchConfig, id);
+      return;
+    }
     this.db.prepare(
-      "UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now') WHERE id = ?",
-    ).run(watchConfig, id);
+      `UPDATE triggers SET condition_json = json_set(condition_json, '$.watch_config', ?), updated_at = datetime('now')
+       WHERE id = ? AND CASE WHEN json_valid(condition_json) THEN json_extract(condition_json, '$.watch_config') END IS ?`,
+    ).run(watchConfig, id, read);
   }
 
   /** Read a single trigger by exact id (test-only helper). */
