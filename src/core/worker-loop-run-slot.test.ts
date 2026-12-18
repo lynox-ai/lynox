@@ -203,6 +203,20 @@ describe('the end of a run a store erasure overlapped', () => {
     });
   }
 
+  it('still pushes what is not a run\'s end: a reminder due while an erasure runs reaches the owner', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+    const p = boot(true);
+    p.history.insertTrigger({
+      id: 'trg-1', title: 'Call the bank', source: 'cron', effect: 'notify',
+      scheduleCron: '0 9 * * *', nextRunAt: '2026-01-01T09:00:00.000Z', confirmedAt: '2026-01-01T00:00:00.000Z',
+    });
+    erasureUnderWay(p);
+    await p.loop.tick();
+    await vi.waitFor(() => expect(p.router.notify).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify((p.router.notify as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]![0])).toContain('Call the bank');
+  });
+
   it('CONTROL: without an erasure the same ends book their own words and push', async () => {
     for (const [, end] of ends) {
       const p = await started(true);
