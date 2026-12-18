@@ -109,7 +109,8 @@ export async function fireBeforeRunGate(
 ): Promise<MeteredGateResult> {
   const runId = randomUUID();
   // A call lynox pays for is not the customer's spend: it is admitted on the pot alone, and
-  // the instance's own daily and monthly caps neither refuse it nor count it. Only a hook that
+  // the instance's own daily and monthly caps do not refuse it. (That they do not count it
+  // either is the caller's part: the caps add up what is written to the run history.) Only a hook that
   // states it funds the pot makes it one; on any other instance (self-hosted, own key) the
   // call is the customer's own money and goes through the caps like any other.
   const pot = opts.pot !== undefined && host !== null && fundsPot(host, opts.pot) ? opts.pot : null;

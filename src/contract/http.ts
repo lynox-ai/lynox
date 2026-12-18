@@ -83,7 +83,12 @@ export interface UsageFlushResponse {
    * the control plane made none.
    */
   overrun_hold?: boolean | undefined;
-  /** As on the status answer ({@link UsageStatusResponse.setup_pot_remaining_cents}), after this batch. */
+  /**
+   * What is left of the setup pot after this batch, as on the status answer
+   * ({@link UsageStatusResponse.setup_pot_remaining_cents}). Unlike there, an
+   * absent value here keeps the engine's last statement: only the status answer
+   * closes the pot by leaving it out.
+   */
   setup_pot_remaining_cents?: number | undefined;
 }
 

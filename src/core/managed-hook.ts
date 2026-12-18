@@ -96,6 +96,11 @@ const REFUSE_RESYNC_COALESCE_MS = 30_000;
  * for the pot stops with a reason of its own, so this text only reaches logs.
  */
 export const SETUP_POT_REFUSED = 'The setup pot cannot cover this call: the control plane states no amount left, or less than the call may cost.';
+// How long a pot admission holds its worst case against the pot when its call never reports
+// (it failed, or cost nothing): longer than any single model call may run.
+export const POT_RESERVATION_TTL_MS = 15 * 60_000;
+// How many run ids admitted on the pot are remembered, so their report is booked on the pot.
+const POT_BOUND_CAP = 10_000;
 
 /** Parse a positive integer env var with fallback; rejects 0/NaN/negative.
  *  Clamps to [min, max] so an out-of-range env value can't disable safety. */
@@ -220,6 +225,17 @@ export function createManagedHook(opts: {
   let potMirror: number | undefined = undefined;
   let potMicroCentsCarry = 0;
   let inflightPotCents = 0;
+  // The calls admitted on the pot whose report has not come in yet: each holds its stated
+  // worst case against what is left, so calls running side by side cannot all be admitted on
+  // the same remainder. Given back by the call's report, or after POT_RESERVATION_TTL_MS.
+  const potReservations = new Map<string, { cents: number; atMs: number }>();
+  // Which run ids were admitted on the pot. A report is booked on the pot because its run id
+  // is in here, not because the caller says so: a caller that loses the pot on the way still
+  // books on it, and one that names the pot without an admission books on neither side.
+  const potBound = new Set<string>();
+  // Dropped reports of the pot: lynox's own cost left unrecorded, not money a customer owes.
+  let droppedPotReports = 0;
+  let droppedPotCents = 0;
   // Run-level idempotency for the carry. Session.run() can fire onAfterRun a
   // SECOND time with the SAME run_id — the success path reports, then a throw in
   // the post-hook window re-fires from the catch (session.ts). The CP dedups
@@ -239,7 +255,19 @@ export function createManagedHook(opts: {
    * Bugsink so the loss shows up in monitoring instead of silently eroding
    * margin. Best-effort itself — monitoring must never throw into the caller.
    */
-  function reportDrop(dropped: UsageReportRun[], reason: string): void {
+  function reportDrop(all: UsageReportRun[], reason: string): void {
+    const onPot = all.filter((r) => r.pot !== undefined);
+    if (onPot.length > 0) {
+      droppedPotReports += onPot.length;
+      droppedPotCents += sumReportCents(onPot);
+      try {
+        process.stderr.write(
+          `[lynox] Managed setup-pot report DROP (${reason}): ${onPot.length} report(s), ${sumReportCents(onPot)}c of lynox's own cost unrecorded; ` +
+          `lifetime ${droppedPotReports} report(s)/${droppedPotCents}c\n`,
+        );
+      } catch { /* stderr unavailable */ }
+    }
+    const dropped = all.filter((r) => r.pot === undefined);
     if (dropped.length === 0) return;
     const cents = dropped.reduce((n, r) => n + (Number.isFinite(r.cost_cents) ? r.cost_cents : 0), 0);
     droppedReports += dropped.length;
@@ -284,9 +312,20 @@ export function createManagedHook(opts: {
   let inFlight: { batch: UsageReportRun[]; done: Promise<void> } | null = null;
 
   function flush(timeoutMs: number = FLUSH_TIMEOUT_MS): Promise<void> {
-    if (flushing || pending.length === 0) return Promise.resolve();
+    // Reports on the pot go out only while the control plane states the pot: one that does not
+    // (an older one, after a rollback) would book them on the customer's balance. They wait in
+    // `pending` until a statement comes back, or are dropped as lynox's own cost.
+    const sendable = potMirror === undefined ? pending.filter((r) => r.pot === undefined) : pending;
+    if (flushing || sendable.length === 0) return Promise.resolve();
     flushing = true;
-    const batch = pending.splice(0);
+    let batch: UsageReportRun[];
+    if (sendable === pending) {
+      batch = pending.splice(0);
+    } else {
+      batch = sendable;
+      const held = pending.filter((r) => r.pot !== undefined);
+      pending.splice(0, pending.length, ...held);
+    }
     // run-group-starter: clears the slot when this one request ends; it reports no spend.
     const done: Promise<void> = sendBatch(batch, timeoutMs).finally(() => {
       if (inFlight?.done === done) inFlight = null;
@@ -470,15 +509,27 @@ export function createManagedHook(opts: {
   /**
    * Admission of a call lynox pays for. Only the pot counts: neither `allowed`, the balance
    * mirror nor the hold, which are the customer's money. The call must state its worst case,
-   * and that much must be left of the pot. Several calls admitted between two reports can
-   * together pass what is left by up to their worst cases; the control plane books them all,
-   * and the pot then shows less than nothing until it is raised or the month turns.
+   * and that much must be left of the pot after what calls admitted before it and not yet
+   * reported hold. A call that costs more than it stated can still take the pot below zero;
+   * the control plane books it all, and the pot then shows less than nothing until it is
+   * raised or the month turns.
    */
-  function admitOnPot(context: RunContext): undefined {
+  function admitOnPot(runId: string, context: RunContext): undefined {
+    const now = Date.now();
+    for (const [id, r] of potReservations) if (now - r.atMs > POT_RESERVATION_TTL_MS) potReservations.delete(id);
+    let reserved = 0;
+    for (const r of potReservations.values()) reserved += r.cents;
+    const available = potMirror === undefined ? undefined : potMirror - reserved;
     const requested = context.maxCostCents;
-    if (context.pot !== 'setup' || potMirror === undefined
-      || !(typeof requested === 'number' && requested >= 0 && requested <= potMirror)) {
+    if (context.pot !== 'setup' || available === undefined || !(available > 0) || !runId
+      || !(typeof requested === 'number' && requested >= 0 && requested <= available)) {
       throw new Error(SETUP_POT_REFUSED);
+    }
+    potReservations.set(runId, { cents: requested, atMs: now });
+    potBound.add(runId);
+    if (potBound.size > POT_BOUND_CAP) {
+      const oldest = potBound.values().next().value; // FIFO evict, as seenRunIds
+      if (oldest !== undefined) potBound.delete(oldest);
     }
     return undefined;
   }
@@ -608,7 +659,7 @@ export function createManagedHook(opts: {
       resyncTimer = setInterval(() => { void syncStatus(); }, resyncIntervalMs);
     },
 
-    async onBeforeRun(_runId: string, context: RunContext): Promise<void | RunAdmission> {
+    async onBeforeRun(runId: string, context: RunContext): Promise<void | RunAdmission> {
       // Admit predicate: three terms CONJOINED over one snapshot, `isStale()` FIRST as
       // the fail-closed staleness backstop. The mirror is a THIRD condition
       // ANDed after the existing two — it can only REFUSE more, never admit what
@@ -616,7 +667,7 @@ export function createManagedHook(opts: {
       if (isStale()) {
         throw new Error(text().unreachable);
       }
-      if (context.pot !== undefined) return admitOnPot(context);
+      if (context.pot !== undefined) return admitOnPot(runId, context);
       if (allowed && mirrorAdmits()) return overrunHold && balanceGated ? admitWithinBalance(context) : undefined;
       // Refused on the cached state, which can be minutes old: a credit pack bought since
       // then shows up only at the next heartbeat. Force ONE coalesced authoritative resync —
@@ -645,6 +696,10 @@ export function createManagedHook(opts: {
         reportProviderIncident(context.failure);
       }
 
+      // The call's report gives back what its admission held on the pot, whatever it cost.
+      const onPot = runId !== '' && potBound.has(runId);
+      if (onPot) potReservations.delete(runId);
+
       if (!Number.isFinite(costUsd) || costUsd <= 0) return; // Skip zero/negative/NaN
 
       // Idempotency: a re-fire of the same run (the failed-run double-fire window)
@@ -660,10 +715,14 @@ export function createManagedHook(opts: {
         }
       }
 
-      // A call lynox pays for is carried, reported and mirrored on the pot, apart from the
-      // customer's balance; a pot this hook does not know is booked on neither.
-      const onPot = context.pot !== undefined;
-      if (onPot && context.pot !== 'setup') return;
+      // A call admitted on the pot is carried, reported and mirrored on it, apart from the
+      // customer's balance; a report that names a pot it was not admitted on is booked on neither.
+      if (!onPot && context.pot !== undefined) {
+        try {
+          process.stderr.write(`[lynox] Managed usage: a report named the pot without an admission on it; booked on neither side (run ${runId})\n`);
+        } catch { /* stderr unavailable */ }
+        return;
+      }
 
       // Exact whole-cent billing with a carried sub-cent remainder. The old
       // `Math.max(1, Math.round(costUsd * 100))` floored EVERY run to at least
