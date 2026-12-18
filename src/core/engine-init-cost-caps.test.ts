@@ -216,7 +216,7 @@ describe('the spending cap that applies', () => {
 // A ceiling the environment sets but the engine cannot read as an amount must not lift the cap:
 // it holds at $0, the run is refused with the cap named, and the server log names the variable.
 describe('a ceiling that is set but cannot be read', () => {
-  const UNREADABLE = ['0', '-5', 'abc', '12abc', 'Infinity', '  0  '];
+  const UNREADABLE = ['0', '-5', 'abc', '12abc', 'Infinity', '  0  ', '0x10', '0b11', '0o17', '1_000', '1e400'];
 
   for (const { cap, env, field, applied } of CAPS) {
     for (const value of UNREADABLE) {

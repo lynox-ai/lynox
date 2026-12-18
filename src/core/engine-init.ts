@@ -176,22 +176,26 @@ export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCap
 /** The unreadable ceilings already named in the server log, by variable and value. */
 const unreadableCeilingsLogged = new Set<string>();
 
+/** A plain decimal amount, as a person writes one: `25`, `2.5`, `.5`, `1e3`. */
+const DECIMAL_AMOUNT = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+
 /**
  * A spending ceiling as the environment sets it (managed hosting sets one per plan). Unset or
- * empty: no ceiling, as before. An amount above 0: that ceiling. Anything else that is set (0, a
- * negative amount, text, a number with trailing text, Infinity) cannot be read as a ceiling, and it
- * holds as $0 rather than as no ceiling: a value the environment meant to limit spend must not
- * lift the limit. The server log names the variable once per value.
+ * empty: no ceiling, as before. A decimal amount above 0: that ceiling. Anything else that is set
+ * (0, a negative amount, text, a number with trailing text, a hex/binary/octal literal, Infinity)
+ * cannot be read as a ceiling, and it holds as $0 rather than as no ceiling: a value the
+ * environment meant to limit spend must not lift the limit. What $0 stops is what that cap
+ * already bounds; the server log names the variable once per value.
  */
 function envFloat(key: string): number | undefined {
   const raw = (process.env[key] ?? '').trim();
   if (raw === '') return undefined;
-  const v = Number(raw);
+  const v = DECIMAL_AMOUNT.test(raw) ? Number(raw) : NaN;
   if (Number.isFinite(v) && v > 0) return v;
   const seen = `${key}=${raw}`;
   if (!unreadableCeilingsLogged.has(seen)) {
     unreadableCeilingsLogged.add(seen);
-    process.stderr.write(`[lynox] ${key} is set to ${JSON.stringify(raw.slice(0, 40))}, which is not an amount above 0: this spending ceiling holds at $0, so every run that would spend is refused until it is set to an amount or removed.\n`);
+    process.stderr.write(`[lynox] ${key} is set to ${JSON.stringify(raw.slice(0, 40))}, which is not an amount above 0: this spending ceiling holds at $0 until it is set to an amount or removed, and what it bounds is refused.\n`);
   }
   return 0;
 }
