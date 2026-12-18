@@ -14,8 +14,14 @@
  * - after that, only the owner's interactive save of a profile adds to it, after a question that
  *   names the vault name and the new destinations ({@link VaultNameBindings.extend}).
  *
- * Nothing shrinks a binding, and writing a new value under a name (`PUT /api/secrets/:name`,
- * `ask_secret`) leaves it as it is: a new value is not a new destination.
+ * Writing a new value under a name (`PUT /api/secrets/:name`, `ask_secret`) leaves a binding as it
+ * is: a new value is not a new destination. Only one thing shrinks a binding: the erasure of a store
+ * connection removes the erased shop's destinations, so its address does not outlive the shop's
+ * data (`store-host-remains.ts`). A name it leaves with no destination is not unbound: it keeps
+ * {@link ERASED_DESTINATION}, so it stays bound elsewhere. No profile sends it (`nameMayGo` finds
+ * no destination of a profile among its bindings), and a `secret:` reference to it is refused at
+ * every origin without a question, as before the erasure (`agent.ts`); an unbound name would be
+ * asked about instead.
  */
 import type Database from 'better-sqlite3';
 import type { ApiProfile, ApiStore } from './api-store.js';
@@ -26,6 +32,15 @@ import type { PromptText } from '../types/index.js';
 import { BINDING_DIALOG, type DialogLanguage } from '../tools/dialog-text.js';
 import type { OwnerPrincipal } from './secret-releases.js';
 import { shapedForLog, VAULT_NAME_SHAPE } from './profile-value-shape.js';
+
+/**
+ * The one destination of a name the erasure of a store connection left with none
+ * (`store-host-remains.ts`). It parses as a URL on the reserved `.invalid` domain (RFC 6761), and
+ * it is spelled with the default port, which the URL standard never keeps: every destination a
+ * binding is compared with is spelled by the URL parser (`credentialEndpoints`, a request's
+ * origin), so none ever equals it, whatever a resolver would answer for the host.
+ */
+export const ERASED_DESTINATION = 'https://erased.invalid:443';
 
 /** How a binding came about: the one-time boot migration, or the owner's answer at a save. */
 export type BindingOrigin = 'migration' | 'confirmed';
@@ -66,7 +81,9 @@ export class VaultNameBindings {
    */
   extend(_owner: OwnerPrincipal, name: string, endpoints: readonly string[]): void {
     this.db.transaction(() => {
-      const merged = [...new Set([...this.boundOf(name), ...endpoints])].sort();
+      const all = [...new Set([...this.boundOf(name), ...endpoints])];
+      // A name the owner binds to a destination again needs no placeholder.
+      const merged = (all.some((e) => e !== ERASED_DESTINATION) ? all.filter((e) => e !== ERASED_DESTINATION) : all).sort();
       this.upsert.run(name, JSON.stringify(merged), 'confirmed' satisfies BindingOrigin, new Date().toISOString());
     })();
   }
@@ -115,7 +132,7 @@ export function namerDestinations(profiles: readonly ApiProfile[], name: string)
 
 /**
  * Why the boot migration must not bind `name`, or null. The migration binds silently, once, and
- * nothing shrinks a binding, so it binds only what it can attribute to the owner:
+ * only an erasure shrinks a binding, so it binds only what it can attribute to the owner:
  * - while the import of stored profile files waits on an unreadable file, the profiles it would
  *   import are not in the store yet, so who names a name cannot be counted: nothing is bound;
  * - a name a stored entry the boot could not read names ({@link ApiStore.unreadableHolds}): whose

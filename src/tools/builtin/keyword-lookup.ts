@@ -18,7 +18,6 @@ import { DATAFORSEO_HOST } from '../../core/dataforseo-endpoints.js';
 import { wrapUntrustedData } from '../../core/data-boundary.js';
 import type { KeywordCardRefusal, KeywordCardStore } from '../../core/keyword-cards.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
-import type { KeywordSettingsStore } from '../../core/keyword-settings.js';
 import { currentCallSignal, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
 import { assertHostPolicy, fetchPinned } from '../../core/network-guard.js';
 import { hostPolicyOf, type ToolContext } from '../../core/tool-context.js';
@@ -41,7 +40,6 @@ interface KeywordLookupInput {
 
 export interface KeywordLookupDeps {
   readonly cards: () => KeywordCardStore | null;
-  readonly settings: () => KeywordSettingsStore | null;
   /** The send; `fetchPinned` (no redirect followed). Replaceable in tests only. */
   readonly fetch?: typeof fetchPinned;
   /** The credential attach; `attachToolCredential`. Replaceable in tests only. */
@@ -55,6 +53,7 @@ const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   stale: 'Error: this keyword list was used already or has changed. The owner can approve a new list.',
   not_accepted: 'Error: this keyword list has no approved terms.',
   settings_missing: 'Error: the owner has not set the location and language for keyword searches.',
+  settings_changed: 'Error: the location or language for keyword searches changed since this list was approved. The owner can approve it again.',
   checksum: 'Error: this keyword list no longer matches what the owner approved. The owner can approve it again.',
   owner_absent: 'Error: an approved keyword list is sent only while the owner is in this chat. Ask the owner to send it from here.',
   too_many: 'Error: this keyword list holds more terms than one list may.',
@@ -117,8 +116,8 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       // From here on only the card as it was checked and used: its forms and its settings.
       const plan = planKeywordLookup(used.card.params!, used.card.decided!);
       if (!plan.ok) return `Error: this keyword list cannot be sent (${plan.reason}).`;
-      const own = deps.settings()?.get()?.ownDomain ?? null;
-      const ownDomains = own !== null ? [own] : used.card.stamp === 'unreadable' ? [] : used.card.stamp.map((c) => c.host);
+      // A search position is read for the hosts of the store connections the card was proposed from.
+      const ownDomains = used.card.stamp === 'unreadable' ? [] : used.card.stamp.map((c) => c.host);
 
       const rows: KeywordNumbers[] = [];
       const unanswered: Array<{ terms: number; reason: Unanswered; status: number | null }> = [];
@@ -148,9 +147,6 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
         locationCode: used.card.params!.locationCode,
         languageCode: used.card.params!.languageCode,
         maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000,
-        // Without a domain the owner set, the position is looked up for the store's own host,
-        // which search results rarely show; a null position then says little.
-        ownDomainSet: own !== null,
         terms: rows,
         unanswered,
         note: 'The list is now used. Numbers are null where the search had none. Suggested or related terms of the provider are not given.',

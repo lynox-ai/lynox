@@ -12,6 +12,15 @@ import type Database from 'better-sqlite3';
 export const ERASED_PLANS = 'erased-plans';
 
 /**
+ * What a run of such a plan is recorded as when the worker refuses it at its start (`WorkerLoop`).
+ * A fixed sentence with no word of the plan: its title and description are what the erasure
+ * deletes, so nothing said of the refusal may carry them.
+ */
+export const ERASED_PLAN_RESULT = 'Not run: this plan is being deleted together with the data of a removed connection.';
+/** The same refusal when the record could not be read: the plan may be one, so it does not run. */
+export const ERASED_PLANS_UNREADABLE_RESULT = 'Not run: whether this plan is being deleted could not be checked right now.';
+
+/**
  * The plans every erasure recorded (`ERASED_PLANS` in `containment_erasures.sinks_json`), the
  * released ones too: a plan id is never given again, so a plan once recorded stays refused. A row
  * whose record does not parse names none.

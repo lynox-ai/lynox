@@ -18,6 +18,7 @@ import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
+import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN } from '../../../../../src/core/bulk-notices.js';
 import { MERGE_REFUSAL_CODES } from '../../../../../src/core/subject-merge-runner.js';
 
 /** A sentence's isolated names (FSI … PDI) read without the two marks, for the word-for-word cases. */
@@ -1603,6 +1604,20 @@ describe('going on from a run that halted', () => {
 		}
 	});
 
+	// A halt whose cause is the owner's alone reaches any other reader under one key (U-752): the page
+	// says the owner sees why, in every phase, whatever reason text came with it.
+	it('says for the owner-only key that only the owner sees why, in the server\'s words in English', () => {
+		for (const phase of ['planned', 'approved', 'writing', 'aborted'] as const) {
+			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
+				const run = any(BULK_HALT_OWNER_ONLY_KEY, { phase, haltReason: BULK_HALT_OWNER_ONLY_SHOWN });
+				expect(bulkHaltCause(run, true, null, i, true), `${phase} ${lang}`).toBe(i.t('bulk.halt.ownerOnly'));
+				expect(bulkHaltCause(run, true, 'Ziele lesen', i, false), `${phase} ${lang}`).toBe(i.t('bulk.halt.ownerOnly'));
+			}
+		}
+		expect(EN.t('bulk.halt.ownerOnly')).toBe(BULK_HALT_OWNER_ONLY_SHOWN);
+		expect(DE.t('bulk.halt.ownerOnly')).toBe('Dieser Lauf kann vorerst nicht weitergehen. Den Grund sehen und beheben kann nur der Inhaber dieser Instanz. Brauchst du den Lauf, wende dich an den Inhaber.');
+	});
+
 	// Bulk runs turned off by the lynox team, not the owner: the page opens only once they are on
 	// again, so each step says they work here again. No support link: the push named support.
 	describe('a run halted because the lynox team turned bulk runs off', () => {
@@ -2915,9 +2930,9 @@ describe('bulkHiddenSegments', () => {
 	});
 
 	it('marks a character reference in an HTML field behind it, and none in a plain one', () => {
-		const s = bulkHiddenSegments('<p>Wasser&shy;filter</p>', [0x00ad], i18n, true);
-		expect(s).toEqual([{ text: '<p>Wasser&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)' }, { text: 'filter</p>' }]);
-		expect(bulkHiddenSegments('Wasser&shy;filter', [0x00ad], i18n)).toEqual([{ text: 'Wasser&shy;filter' }]);
+		const s = bulkHiddenSegments('<p>Glas&shy;karaffe</p>', [0x00ad], i18n, true);
+		expect(s).toEqual([{ text: '<p>Glas&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)' }, { text: 'karaffe</p>' }]);
+		expect(bulkHiddenSegments('Glas&shy;karaffe', [0x00ad], i18n)).toEqual([{ text: 'Glas&shy;karaffe' }]);
 		// Leading zeros in any number, as a browser reads them.
 		// Built, not written out: eleven zeros after `#` read like a colour to the hex guard.
 		const padded = `&#${'0'.repeat(11)}173;`;
@@ -2943,7 +2958,7 @@ describe('bulkHiddenSegments', () => {
 
 	// The mark is the page's: the segments' text is the value as the preview shows it, never more.
 	it('keeps the value\'s text whole beside the marks', () => {
-		for (const v of ['Wasser\u00adfilter', '<p title="a\u00adb">Wa\u00adsser</p>', 'x ❤\ufe0f \u200b', 'Ketab\u200cha\u200e.', '']) {
+		for (const v of ['Glas\u00adkaraffe', '<p title="a\u00adb">Wa\u00adsser</p>', 'x ❤\ufe0f \u200b', 'Ketab\u200cha\u200e.', '']) {
 			expect(textOf(bulkHiddenSegments(v, [0x00ad, 0x200c, 0x200e, 0xfe0f], i18n)), v).toBe(bulkValueText(v) === '' ? '' : bulkValueText(v));
 		}
 	});

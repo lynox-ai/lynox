@@ -161,8 +161,8 @@ import {
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
 import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
-import { KeywordCardStore, keywordCardsSink, type KeywordCardSettings } from './keyword-cards.js';
-import { KeywordSettingsStore } from './keyword-settings.js';
+import { isKeywordSettingsValue } from './dataforseo-endpoints.js';
+import { KeywordCardStore, keywordCardsSink, type KeywordCardParams, type KeywordCardSettings } from './keyword-cards.js';
 import { createKeywordLookupTool } from '../tools/builtin/keyword-lookup.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
@@ -2214,11 +2214,6 @@ export class Engine {
       .register(recallToolResultTool)
       .register(suggestFollowUpsTool)
       .register(mediaProcessTool);
-    // Sends a keyword list the owner approved (`keyword-lookup.ts`); its cards and settings live in
-    // engine.db, so without it there is nothing it could send.
-    if (this.engineDb !== null) {
-      this.registry.register(createKeywordLookupTool({ cards: () => this.getKeywordCardStore(), settings: () => this.getKeywordSettingsStore() }));
-    }
 
     // Calendar reading, behind `calendar_enabled`. Registering it conditionally rather than
     // refusing inside the handler is what makes OFF byte-identical: an unregistered tool is
@@ -2227,12 +2222,17 @@ export class Engine {
       this.registry.register(calendarReadTool);
     }
 
-    // A keyword list from a store's catalog: the cards live in engine.db, so the tool is there
-    // when engine.db is, with no switch of its own.
-    const keywordCards = this.getKeywordCardStore();
+    // A keyword list from a store's catalog, behind `keyword_cards_enabled` (default off) and
+    // registered conditionally for the same byte-identical-when-OFF reason as the calendar. The
+    // cards live in engine.db, so the tool also needs engine.db. Read here at boot only, like the
+    // calendar: a change to the switch takes effect at the next start.
+    const keywordCards = this.userConfig.keyword_cards_enabled === true ? this.getKeywordCardStore() : null;
     if (keywordCards !== null) {
       this._toolContext.keywordCards = keywordCards;
       this.registry.register(keywordCardProposeTool);
+      // Sends a keyword list the owner approved on its card (`keyword-lookup.ts`), behind the same
+      // switch: without the cards there is no list it could send.
+      this.registry.register(createKeywordLookupTool({ cards: () => this.getKeywordCardStore() }));
     }
 
     // Bulk runs' dry run, behind `bulkRunsOn` — registered conditionally for the
@@ -2622,7 +2622,7 @@ export class Engine {
     await this.registerGoogleTools();
     const googlePair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
     this._googleClientSource = googlePair?.source ?? null;
-    // Before the mail context below, which takes the credential as a value.
+    // Before the mail context below, whose boot migration reads the credential.
     if (googlePair) await this._googleAuthSlot(googlePair, 'any');
     else await this._brokeredGoogleAuthFromVault();
     // The Google epochs, after the credential is built and before the mail context's init, which
@@ -2635,16 +2635,16 @@ export class Engine {
     // and supports zero accounts. Tools are registered when the context has
     // a vault to bind credentials to.
     //
-    // ⚠ There is NO `reloadMail()`. This comment named one until 2026-09-06,
-    // and it is why a reviewer and an author both assumed a runtime path
-    // existed: account add/remove goes through `MailContext.addAccount`, and
-    // NOTHING re-runs the provider registration after startup — so a grant
-    // that gains a Gmail scope re-attaches its provider on the next engine
-    // start, not on the token change.
+    // There is no `reloadMail()`: IMAP accounts are added and removed through
+    // `MailContext.addAccount` / `removeAccount`, and the Google mailbox
+    // follows the credential at runtime — the token-change hook and
+    // `reloadGoogle()` call `MailContext.detachGoogle()` / `syncGoogle()`.
     //
-    // googleAuth is passed through so OAuth-Gmail accounts coexist with IMAP
-    // in the same registry. MailContext.init() runs a boot migration that
-    // creates a Gmail row when the user has an existing OAuth connection.
+    // The credential is passed as a resolver, never as a value, so OAuth-Gmail
+    // accounts coexist with IMAP in the same registry and always use the
+    // credential the engine holds now (it can be created after mail, on a
+    // brokered claim). MailContext.init() runs a boot migration that creates a
+    // Gmail row when the user has an existing OAuth connection.
     let mailStateDb: import('../integrations/mail/state.js').MailStateDb | null = null;
     try {
       const { MailContext } = await import('../integrations/mail/context.js');
@@ -2654,17 +2654,30 @@ export class Engine {
       // share the connection even when no vault is configured (e.g. CI,
       // test fixtures, browse-only mode).
       mailStateDb = new MailStateDb();
+      // The owner's removal of the Google mailbox ends with the token it was made under.
+      if (!this.googleTokenStored()) mailStateDb.setGoogleMailboxRemoved(false);
       // Retain on the engine so `_propagateProviderSwitch` can re-bootstrap
       // the inbox classifier without re-opening the SQLite file (and racing
       // the live MailContext that still holds the original connection).
       this._mailStateDb = mailStateDb;
       if (this.secretVault) {
-        const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, this._googleAuth);
-        await mailCtx.init();
+        const mailCtx = new MailContext(mailStateDb, this.secretVault, undefined, {}, () => this._googleAuth, {
+          googleTokenHeld: () => this.googleTokenStored() || (this._googleAuth?.holdsGrant ?? false),
+        });
+        // Set before init: a token change while init looks up the Google profile then reaches the
+        // context (it detaches, and queues a sync that runs after init on the same chain), instead
+        // of finding no context and leaving init to attach the old account's mailbox.
+        this._mailContext = mailCtx;
+        try {
+          await mailCtx.init();
+        } catch (err: unknown) {
+          this._mailContext = null;
+          await mailCtx.close().catch(() => { /* nothing attached is left to close */ });
+          throw err;
+        }
         for (const tool of mailCtx.tools()) {
           this.registry.register(tool);
         }
-        this._mailContext = mailCtx;
         // v14 Send Later — start the scheduled-send poller so queued
         // mails fire at their scheduled time. Wired here (after MailContext
         // init so the registry is populated) and stopped on engine shutdown
@@ -3408,20 +3421,16 @@ export class Engine {
     return this._keywordCards;
   }
 
-  private _keywordSettings: KeywordSettingsStore | null = null;
-  /** The owner's keyword settings over engine.db, or null when engine.db is unavailable. Built on first use. */
-  getKeywordSettingsStore(): KeywordSettingsStore | null {
-    if (this.engineDb === null) return null;
-    if (this._keywordSettings === null) this._keywordSettings = new KeywordSettingsStore(this.engineDb.getDb());
-    return this._keywordSettings;
-  }
-
   /**
-   * The owner's settings a keyword card's decision binds (endpoint, location, language). Until the
-   * owner has set them, `params()` is null and every decision is refused.
+   * The owner's settings a keyword card's decision binds: the location and language the owner set
+   * (`keyword_settings`, written only by the owner-only config route) and the endpoint, which is
+   * search volume for every decision so far. None set: null, and every decision is refused.
    */
   getKeywordCardSettings(): KeywordCardSettings | null {
-    return this.getKeywordSettingsStore();
+    const set = this.userConfig.keyword_settings;
+    if (!isKeywordSettingsValue(set)) return null;
+    const params: KeywordCardParams = { endpoint: 'search_volume', locationCode: set.location_code, languageCode: set.language_code };
+    return { params: () => params };
   }
 
   /** See {@link durableStoreForRemoval}. */
@@ -3628,6 +3637,8 @@ export class Engine {
   private _onGoogleTokenChange(
     event: import('../integrations/google/google-auth.js').GoogleTokenChange,
   ): void {
+    // Mail first: it does not depend on the connection store.
+    this._mailFollowsGoogleToken(event);
     const store = this._connectionStore;
     if (!store) return;
     if (event.reason === 'disconnect' || event.tokenData === null) {
@@ -3688,6 +3699,37 @@ export class Engine {
       vaultKeys: [GOOGLE_OAUTH_TOKENS_KEY],
       status: 'active',
     });
+  }
+
+  /**
+   * The Google mailbox follows the credential. A grant or a disconnect first detaches the old
+   * account's mailbox, synchronously, so nothing sends or reads through it any more, then queues a
+   * sync that attaches the mailbox of the account connected now. Both end the owner's removal of
+   * the mailbox: a new consent brings it back. A refresh queues a sync only when the mailbox is out
+   * of step (a scope gained or lost), so an ordinary refresh costs nothing.
+   */
+  private _mailFollowsGoogleToken(event: import('../integrations/google/google-auth.js').GoogleTokenChange): void {
+    const mail = this._mailContext;
+    try {
+      if (event.reason === 'grant' || event.reason === 'disconnect' || event.tokenData === null) {
+        this._mailStateDb?.setGoogleMailboxRemoved(false);
+        if (mail === null) return;
+        mail.detachGoogle();
+        void mail.syncGoogle().catch(() => { /* the next event retries */ });
+        return;
+      }
+      if (mail !== null && mail.googleOutOfStep()) void mail.syncGoogle().catch(() => { /* the next event retries */ });
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:mail] The Google mailbox could not follow a token change: ${processErrorText(err)}\n`);
+    }
+  }
+
+  /** After a reload reconfigured or created the credential: the mailbox follows it. */
+  private _mailFollowsGoogleReload(): void {
+    const mail = this._mailContext;
+    if (mail === null) return;
+    mail.detachGoogle();
+    void mail.syncGoogle().catch(() => { /* the next event retries */ });
   }
 
   /**
@@ -3863,10 +3905,11 @@ export class Engine {
   /**
    * Apply a credential change to the Google credential, and answer whether it is connected now.
    *
-   * It touches neither the registry nor the instance: the credential that exists takes the new
+   * It touches neither the tool registry nor the instance: the credential that exists takes the new
    * configuration in place (`GoogleAuth.reconfigure`), so the tools, the mail context and any
    * route mid-request all see it. Only when none exists yet is one created, through the one
-   * creation slot.
+   * creation slot. Either way the Google mailbox is detached and a sync queued, so mail follows
+   * the reloaded credential without a restart.
    */
   async reloadGoogle(): Promise<boolean> {
     const pair = resolveClientPair(GOOGLE_CLIENT_PAIR, this.googleClientSources());
@@ -3879,6 +3922,7 @@ export class Engine {
     this._googleAuthHeld = false;
     if (existing) {
       existing.reconfigure(this._googleAuthConfig(pair));
+      this._mailFollowsGoogleReload();
       return existing.isAuthenticated();
     }
     // None yet. No pair is also the normal state of a brokered tenant, whose connection lives in
@@ -3887,6 +3931,7 @@ export class Engine {
     if (created === null) return false;
     // A creation that another caller started may have been built under another configuration.
     created.reconfigure(this._googleAuthConfig(pair));
+    this._mailFollowsGoogleReload();
     return created.isAuthenticated();
   }
 

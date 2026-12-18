@@ -13,6 +13,7 @@ import {
   catalogPageReader,
   CATALOG_TERMS_MAX,
   catalogProductOf,
+  CatalogTermIndex,
   compareCatalogForms,
   createCatalogMatcher,
   normalizeCatalogText,
@@ -157,13 +158,19 @@ describe('buildCatalogForm', () => {
       ['Lampe\u034fRot', 'lampe rot'],
       ['ΟΔΟΣ ΟΔΟΣ', 'οδοσ οδοσ'],
       ['Fahrrad\u00adhelm', 'fahrradhelm'],
+      ['Cafe\u00ad\u0301', 'caf\u00e9'],
+      ['Cafe\u200d\u0301 Rot', 'caf\u00e9 rot'],
       ['\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u0645\u06cc\u062e\u0648\u0627\u0647\u0645'],
       ['a\u200db', 'ab'],
       ['Ａkku', 'akku'],
       ['!!!', ''],
       ['', ''],
     ];
-    for (const [span, form] of table) expect(buildCatalogForm(span), span).toBe(form);
+    for (const [span, form] of table) {
+      expect(buildCatalogForm(span), span).toBe(form);
+      // A hint between a letter and its mark is gone before the normalization, so every form is composed.
+      expect(buildCatalogForm(span), span).toBe(buildCatalogForm(span).normalize('NFC'));
+    }
   });
 
   it('sends the same words it matched, marks and all, in any script', () => {
@@ -241,7 +248,10 @@ describe('sendableCatalogForm', () => {
     expect(sendableCatalogForm(words(CATALOG_FORM_MAX_WORDS))).toBe(true);
     // Marks that could draw over the neighbouring rows of the card: an enclosing one, or a stack.
     expect(sendableCatalogForm('a\u0301\u0301\u0301')).toBe(true);
-    for (const form of ['a\u0301\u0301\u0301\u0301', 'a\u20dd', 'licht \u20e3']) expect(sendableCatalogForm(form), form).toBe(false);
+    for (const form of ['a\u0301\u0301\u0301\u0301', 'a\u20dd', 'licht\u20e3', 'x\u0903\u0301\u0301\u0301\u0301', 'x\u0301\u0903\u0301\u0301\u0301']) expect(sendableCatalogForm(form), form).toBe(false);
+    // Spacing marks take their own width and are not counted: a Burmese word with four marks on one
+    // letter, three of them non-spacing, may go out.
+    expect(sendableCatalogForm('\u1019\u103c\u102d\u102f\u1037')).toBe(true);
     expect(sendableCatalogForm(words(CATALOG_FORM_MAX_WORDS + 1))).toBe(false);
     expect(sendableCatalogForm(Array.from({ length: CATALOG_FORM_MAX_WORDS + 1 }, () => 'w').join('-'))).toBe(false);
   });
@@ -288,12 +298,13 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.notInCatalog).toEqual(['fahrradlampe front licht 40 lux', 'licht front', 'front 40']);
   });
 
-  it('accepts two parts of two fields of one product (c) in either order, sent in field order', async () => {
+  it('accepts two parts of two fields of one product (c) in either order, sent in the order typed', async () => {
     const plain = node({ title: 'Front-Licht 40 Lux / SCHWARZ' });
-    const r = await run(deps([page([plain])]), ['beleuchtung velomax', 'velomax beleuchtung', 'front licht velomax', 'fahrradlampe licht']);
+    const r = await run(deps([page([plain])]), ['beleuchtung velomax', 'velomax beleuchtung', 'front licht velomax', 'velomax front licht', 'fahrradlampe licht', 'licht fahrradlampe']);
     expect(accepted(r)).toEqual({
-      'beleuchtung velomax': 'velomax beleuchtung', 'velomax beleuchtung': 'velomax beleuchtung',
-      'front licht velomax': 'velomax front-licht', 'fahrradlampe licht': 'fahrradlampe licht',
+      'beleuchtung velomax': 'beleuchtung velomax', 'velomax beleuchtung': 'velomax beleuchtung',
+      'front licht velomax': 'front-licht velomax', 'velomax front licht': 'velomax front-licht',
+      'fahrradlampe licht': 'fahrradlampe licht', 'licht fahrradlampe': 'licht fahrradlampe',
     });
   });
 
@@ -302,13 +313,23 @@ describe('createCatalogMatcher — the rule', () => {
     expect(accepted(r)).toEqual({ akku: 'akku', 'ersatz akku': 'ersatz akku', 'lampe rot': 'lampe rot', 'example com': 'example com' });
   });
 
-  it('picks the smallest form among pairs too, whichever field the shared word came from', async () => {
-    // VELOMAX is the vendor and starts the title: vendor + category and category + title give the
-    // same normal form, and of the two built forms the one starting with b is the smaller.
-    const r = await run(deps([page([node()])]), ['velomax beleuchtung']);
-    expect(accepted(r)).toEqual({ 'velomax beleuchtung': 'beleuchtung velomax' });
-    // The same with the title's VELOMAX gone: only vendor + category is left, so the larger form wins alone.
-    expect(accepted(await run(deps([page([node({ title: 'Fahrradlampe' })])]), ['velomax beleuchtung']))).toEqual({ 'velomax beleuchtung': 'velomax beleuchtung' });
+  it('keeps the typed order of a pair even where the other order is the smaller form', async () => {
+    // VELOMAX is the vendor and starts the title, so the pair can be built in both orders; the
+    // smaller of the two forms starts with b, and the typed order wins anyway.
+    const r = await run(deps([page([node()])]), ['velomax beleuchtung', 'beleuchtung velomax']);
+    expect(accepted(r)).toEqual({ 'velomax beleuchtung': 'velomax beleuchtung', 'beleuchtung velomax': 'beleuchtung velomax' });
+  });
+
+  it('picks the smallest form among pairs in the same order, whichever field the shared word came from', async () => {
+    // "Glas-Flasche" in the title read with the dash dropped and "Glasflasche" as the type both pair with
+    // the vendor as "velomax glasflasche"; the dashed form is the smaller, in either order of the products.
+    const titled = node({ title: 'Glas-Flasche', productType: null, category: null });
+    const typed = node({ id: gid(2), title: 'Becher', productType: 'Glasflasche', category: null });
+    for (const order of [[titled, typed], [typed, titled]]) {
+      expect(accepted(await run(deps([page(order)]), ['velomax glasflasche', 'glasflasche velomax']))).toEqual({
+        'velomax glasflasche': 'velomax glas-flasche', 'glasflasche velomax': 'glas-flasche velomax',
+      });
+    }
   });
 
   it('never pairs parts of two products, nor two parts of one field', async () => {
@@ -343,7 +364,9 @@ describe('createCatalogMatcher — the rule', () => {
     expect(normalizeCatalogText(stacked, 'term')).toBe('x\u0301\u0301\u0301\u0301');
     const r = await run(deps([page([node({ title: 'Fahrrad\u00adhelm Rot', vendor: stacked, productType: enclosed, category: null })])]), ['fahrradhelm', 'fahrrad helm', stacked, enclosed, 'x\u0301\u0301\u0301']);
     if (!r.ok) throw new Error('refused');
-    // The terms with the marks match the parts (both sides keep marks); the forms built from them may not go out.
+    // The four-mark and the enclosed term match their parts (both sides keep marks), and the forms built
+    // from them may not go out. The three-mark term matches no part: its normal form differs from the
+    // four-mark vendor's.
     expect(accepted(r)).toEqual({ fahrradhelm: 'fahrradhelm' });
     expect(r.match.notInCatalog).toEqual(['fahrrad helm', stacked, enclosed, 'x\u0301\u0301\u0301']);
   });
@@ -357,14 +380,35 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.notInCatalog).toEqual([long, 'speichen']);
   });
 
-  it('keeps the words around an invisible character in one title unit, so a single one of them is not accepted', async () => {
-    // A filler or zero-width character is a gap in the sent form, but it does not split the title into
-    // units: only the stretch across it matches, and each word on its own stays out of the catalog.
-    for (const gap of [0x3164, 0x200b].map((c) => String.fromCodePoint(c))) {
-      const r = await run(deps([page([node({ title: `Akku${gap}Pro Lampe`, vendor: null, productType: null, category: null })])]), ['akku pro lampe', 'akku', 'pro', 'pro lampe', 'lampe']);
+  it('splits a title into units at an invisible character, so each word around it is accepted alone', async () => {
+    // Fillers, zero-width, format and default-ignorable characters are gaps in the word split, and so
+    // are they between title units: each word on either side matches on its own.
+    for (const gap of [0x3164, 0x115f, 0x1160, 0xffa0, 0x200b, 0x2060, 0x034f, 0xfe0f, 0x202e].map((c) => String.fromCodePoint(c))) {
+      const r = await run(deps([page([node({ title: `Akku${gap}Plus Lampe`, vendor: null, productType: null, category: null })])]), ['akku plus lampe', 'akku', 'plus', 'plus lampe', 'lampe']);
       if (!r.ok) throw new Error('refused');
-      expect(accepted(r)).toEqual({ 'akku pro lampe': 'akku pro lampe', lampe: 'lampe' });
-      expect(r.match.notInCatalog).toEqual(['akku', 'pro', 'pro lampe']);
+      expect(accepted(r), JSON.stringify(gap)).toEqual({ 'akku plus lampe': 'akku plus lampe', akku: 'akku', plus: 'plus', 'plus lampe': 'plus lampe', lampe: 'lampe' });
+    }
+  });
+
+  it('splits a title at a spacing accent, whose marks the word split drops, but keeps a word with its own marks whole', async () => {
+    for (const accent of [0x00b4, 0x00a8, 0x02d8, 0x0384, 0x309b, 0xfe70].map((c) => String.fromCodePoint(c))) {
+      const r = await run(deps([page([node({ title: `Akku${accent}Lampe`, vendor: null, productType: null, category: null })])]), ['akku', 'lampe', 'akku lampe']);
+      expect(accepted(r), JSON.stringify(accent)).toEqual({ akku: 'akku', lampe: 'lampe', 'akku lampe': 'akku lampe' });
+    }
+    // A combining mark alone after a letter is part of its word, and one character holding a digit
+    // between two gaps does not split the title either: the unit's words stay the words of its span.
+    const r = await run(deps([page([node({ title: 'Flaschenbu\u0308rste Licht\u2474Lampe', vendor: null, productType: null, category: null })])]), ['flaschenbürste', 'flaschenbu', 'licht', 'licht 1 lampe']);
+    if (!r.ok) throw new Error('refused');
+    expect(accepted(r)).toEqual({ 'flaschenbürste': 'flaschenbürste', 'licht 1 lampe': 'licht 1 lampe' });
+    expect(r.match.notInCatalog).toEqual(['flaschenbu', 'licht']);
+  });
+
+  it('keeps a word around a join hint whole, so neither half is accepted alone', async () => {
+    for (const hint of ['\u00ad', '\u200c', '\u200d']) {
+      const r = await run(deps([page([node({ title: `Fahrrad${hint}helm Rot`, vendor: null, productType: null, category: null })])]), ['fahrradhelm', 'fahrrad', 'helm', 'helm rot']);
+      if (!r.ok) throw new Error('refused');
+      expect(accepted(r), JSON.stringify(hint)).toEqual({ fahrradhelm: 'fahrradhelm' });
+      expect(r.match.notInCatalog).toEqual(['fahrrad', 'helm', 'helm rot']);
     }
   });
 
@@ -382,9 +426,85 @@ describe('createCatalogMatcher — the rule', () => {
     expect(r.match.nothingPublic).toBe(true);
   });
 
+  it('reads no page when no term has a normal form, and says nothing about the catalog', async () => {
+    for (const terms of [[], ['!!!'], ['', ' - ', '\u200b']]) {
+      const d = deps([page([node()])]);
+      expect(await run(d, terms)).toEqual({ ok: true, match: { accepted: [], notInCatalog: terms, truncated: null, nothingPublic: false } });
+      expect(d.afters).toEqual([]);
+    }
+    // One term with a normal form among them is enough to read.
+    const d = deps([page([node()])]);
+    expect(accepted(await run(d, ['!!!', 'velomax']))).toEqual({ velomax: 'velomax' });
+    expect(d.afters).toEqual([0]);
+  });
+
   it('throws on more terms than one call takes', async () => {
     await expect(run(deps([page([])]), Array.from({ length: CATALOG_TERMS_MAX + 1 }, (_, i) => `t${i}`))).rejects.toThrow();
     await expect(run(deps([page([])]), Array.from({ length: CATALOG_TERMS_MAX }, (_, i) => `t${i}`))).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('CatalogTermIndex — the cost of pairs', () => {
+  it('walks only pairs that hold a part of a field other than the title, however long the title', () => {
+    // 200 one-word title units give a stretch of up to four words from each start: 4 * 197 + 3 + 2 + 1
+    // = 794 title parts. Three other fields give three parts. Each title part is walked with each of
+    // the three, and the three with each other: 3 * 794 + 3, where every pair of all 797 parts would
+    // be 797 * 796 / 2.
+    const title = Array.from({ length: 200 }, (_, i) => `w${String(i)}`).join(' ');
+    const titleParts = 4 * 197 + 3 + 2 + 1;
+    const index = new CatalogTermIndex(new Set(['velomax w0']));
+    index.add({ title, vendor: 'VELOMAX', productType: 'Fahrradlampe', category: 'Beleuchtung' });
+    expect(index.pairsWalked).toBe(3 * titleParts + 3);
+    expect(index.formOf('velomax w0')).toBe('velomax w0');
+    // A second product adds its own pairs, no more.
+    index.add({ title: 'Lampe', vendor: 'VELOMAX', productType: null, category: null });
+    expect(index.pairsWalked).toBe(3 * titleParts + 3 + 1);
+    // Of all those pairs, only the one a term names had its span joined.
+    expect(index.pairSpansJoined).toBe(1);
+  });
+
+  it('joins no pair span a term does not name, even when a long term lets every pair past the length check', () => {
+    const title = Array.from({ length: 200 }, (_, i) => `w${String(i)}`).join(' ');
+    const product = { title, vendor: 'VELOMAX', productType: 'Fahrradlampe', category: 'Beleuchtung' };
+    const index = new CatalogTermIndex(new Set(['x'.repeat(3600)]));
+    index.add(product);
+    expect(index.pairsWalked).toBe(3 * (4 * 197 + 3 + 2 + 1) + 3);
+    expect(index.pairSpansJoined).toBe(0);
+    // Each order of a named pair joins its own span, once for this product.
+    const both = new CatalogTermIndex(new Set(['x'.repeat(3600), 'velomax w7', 'w7 velomax']));
+    both.add(product);
+    expect(both.pairSpansJoined).toBe(2);
+    expect([both.formOf('velomax w7'), both.formOf('w7 velomax')]).toEqual(['velomax w7', 'w7 velomax']);
+  });
+});
+
+describe('CatalogTermIndex — the cost of one lookup', () => {
+  it('looks up no form longer than the longest a term could be sent as, however long the terms and fields grow under NFKC', () => {
+    // A 200-character term of a ligature that NFKC spreads to 18 characters, and fields of 85
+    // ligatures that NFKC spreads to 255 characters: no lookup of a part or pair is longer than CATALOG_FORM_MAX.
+    const longTerm = normalizeCatalogText('\ufdfa'.repeat(200), 'term');
+    expect(longTerm.length).toBeGreaterThan(3000);
+    const wide = '\ufb03'.repeat(85);
+    const title = Array.from({ length: 120 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join(' ');
+    const index = new CatalogTermIndex(new Set([longTerm, 'velomax w0', `${normalizeCatalogText(wide, 'term')} x`]));
+    index.add({ title, vendor: wide, productType: wide, category: wide });
+    index.add({ title: 'W0', vendor: 'VELOMAX', productType: null, category: null });
+    expect(index.pairsWalked).toBeGreaterThan(1000);
+    expect(index.longestLookup).toBeGreaterThan(0);
+    expect(index.longestLookup).toBeLessThanOrEqual(CATALOG_FORM_MAX);
+    // The bound takes nothing that could be sent: the short term is still found.
+    expect(index.formOf('velomax w0')).toBe('velomax w0');
+    expect(index.formOf(longTerm)).toBeUndefined();
+  });
+
+  it('keeps a wanted form exactly as long as the longest that may be sent', () => {
+    const word = 'a'.repeat(CATALOG_FORM_MAX);
+    const index = new CatalogTermIndex(new Set([word, `${word}b`]));
+    index.add({ title: word, vendor: null, productType: null, category: null });
+    index.add({ title: `${word}b`, vendor: null, productType: null, category: null });
+    expect(index.formOf(word)).toBe(word);
+    expect(index.formOf(`${word}b`)).toBeUndefined();
+    expect(index.longestLookup).toBe(CATALOG_FORM_MAX);
   });
 });
 

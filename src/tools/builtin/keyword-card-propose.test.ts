@@ -268,6 +268,18 @@ describe('refusals that read nothing and store nothing', () => {
     expect(cards.listForThread('chat-1')).toEqual([]);
   });
 
+  it('terms of which none holds a letter or digit are refused without reading, and the chat stays clean', async () => {
+    for (const terms of [['---'], ['!!!', ' / ', '\u00b4']]) {
+      const out = await propose(chat('chat-1'), terms);
+      expect(out, JSON.stringify(terms)).toBe('Not run: no search term holds a letter or digit. Nothing was read.');
+    }
+    expect(received).toEqual([]);
+    expect(threadIsContained(containment, 'chat-1')).toBe(false);
+    expect(cards.listForThread('chat-1')).toEqual([]);
+    // One term with a letter among them is enough to read.
+    expect(await propose(chat('chat-1'), ['---', 'kerze'])).not.toContain('no search term holds');
+  });
+
   it('a profile id with no profile behind it is refused without reading', async () => {
     const out = await propose(chat('chat-1'), ['kerze'], 'no-such-profile');
     expect(out).toContain('is not a Shopify store connected through the built-in provider');

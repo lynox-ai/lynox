@@ -2019,14 +2019,14 @@ const MIGRATIONS: string[] = [
    CREATE TRIGGER IF NOT EXISTS contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
    WHEN EXISTS (SELECT 1 FROM containment_erasures e WHERE e.kind = NEW.kind AND e.connection_id = NEW.connection_id AND e.released_at IS NULL)
    BEGIN SELECT RAISE(ABORT, 'connection is being erased'); END;`,
-  // v99: `Containment.scrubStoreHost`, meant as the erasure's last step (no production path calls it
-  // yet), closes the connection in every container that held it with the erased store host `!`,
-  // while the connection's mark is open. The
-  // trigger of v98 refused that row too; it now refuses every host but `!` while the mark stands, the
-  // unknown host `?` included. A second trigger refuses `!` whenever no mark is open and the
-  // connection holds no `!` yet, so only the erasure writes it first; after that a copy (a run planned
-  // from a closed chat, a chat that reads one) carries it on. `contained` keeps its own trigger (v93):
-  // nothing new is contained for the connection meanwhile.
+  // v99: the erasure closes the connection in every container that held it with the erased store
+  // host `!` (`Containment.scrubStoreHost`), once its sinks are done and while the connection's mark
+  // is open; it releases the mark only after that write. The trigger of v98 refused that row too; it
+  // now refuses every host but `!` while the mark stands, the unknown host `?` included. A second
+  // trigger refuses `!` whenever no mark is open and the connection holds no `!` yet, so only the
+  // erasure writes it first; after that a copy (a run planned from a closed chat, a chat that reads
+  // one) carries it on. `contained` keeps its own trigger (v93): nothing new is contained for the
+  // connection meanwhile.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (99);
    DROP TRIGGER IF EXISTS contained_store_host_not_while_erasing;
    CREATE TRIGGER contained_store_host_not_while_erasing BEFORE INSERT ON contained_store_host
@@ -2116,18 +2116,6 @@ const MIGRATIONS: string[] = [
               AND (t.read_connection_id = h.connection_id OR t.write_connection_id = h.connection_id)))
         AND NOT EXISTS (SELECT 1 FROM containment_erasures e
                          WHERE e.kind = h.kind AND e.connection_id = h.connection_id AND e.released_at IS NULL);`,
-  // v105: the owner's keyword settings (`keyword-settings.ts`): which endpoint a decided keyword card
-  // goes to, with which location and language, and the shop's own domain for a search position. One
-  // row, written only through the owner's route; nothing a model writes reaches it.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (105);
-   CREATE TABLE IF NOT EXISTS keyword_settings (
-     id INTEGER PRIMARY KEY CHECK (id = 1),
-     endpoint TEXT NOT NULL,
-     location_code INTEGER NOT NULL,
-     language_code TEXT NOT NULL,
-     own_domain TEXT,
-     updated_at TEXT NOT NULL
-   );`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

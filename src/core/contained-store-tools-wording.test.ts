@@ -56,6 +56,12 @@ describe('with the contained-tools switch on', () => {
       + 'It can keep what it finds in tables and reports. These are deleted when the store connection is removed. Tell the user so once, when you first save one in this chat.'
       + ' A change is planned as a bulk run');
     expect(prompt).toContain('say "For this I read your store first. After that this chat changes nothing in the store. You then plan the change in a new chat with one click."');
+    // The clause the planning steps keep for bulk runs off says the same, without the new chat.
+    expect(prompt).toContain('When bulk runs are off on this instance, say instead, before your first read of the store: "For this I read your store first. After that this chat changes nothing in the store."');
+    // With bulk runs off the step asks before the first read, in the same wording.
+    const off = shopifyPresetSuffix(true, false, false);
+    expect(off).toContain('"For this I read your store first. After that this chat changes nothing in the store. Shall I read it now?"');
+    expect(off).not.toContain('can only read');
     expect(prompt).not.toContain('After that this chat can only read');
     expect(prompt).not.toContain('only reads now');
     // Locked, the planning steps are not there, the sentence about tables and reports is.
@@ -85,7 +91,10 @@ describe('with the contained-tools switch unset or off, every text is the one be
       expect(containedCallRefusal('http_request', OTHER)!.text).toBe(CONTAINED_OTHER_SERVICE_REFUSAL);
       expect(shopifyPresetSuffix(true)).toBe(SHOPIFY_PRESET_PROMPT_SUFFIX);
       // Frozen as hashes of the texts on the base this branch started from.
-      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('dc9ad4b791ffe7a8a7768364c21073b31c088f8ac60f1f0a343a835aa356de62');
+      // The Shopify suffix's hash moves on purpose with the bullet for changing many products
+      // (plan first, ask back and read only by exception, a notice of its own with bulk runs
+      // off); prompts.test.ts says what the bullet reads.
+      expect(sha(SHOPIFY_PRESET_PROMPT_SUFFIX)).toBe('a621189a5dc647b7c0a2267aa42b116bf8525f4d924c33067d45c71a4182fa43');
       expect(sha(CONTAINED_WRITE_REFUSAL)).toBe('12c0c837b7a7c241979f142e6e8359006dfbcc801d4e60d53158741f300c338c');
       expect(sha(CONTAINED_PLAN_REFUSAL)).toBe('1979b47877fee3dabb322dd63d694255748419c6ef147a72a6620ca213cc34cd');
       expect(sha(CONTAINED_OTHER_SERVICE_REFUSAL)).toBe(OTHER_SERVICE_SHA);
