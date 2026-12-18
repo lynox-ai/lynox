@@ -17000,6 +17000,8 @@ describe('LynoxHTTPApi', () => {
       // The page words a target it leaves out and the halt's step by the stored form and whether the
       // judge decides the description.
       expect([shown['listForm'], shown['judgesHtml']]).toEqual(['shopify', false]);
+      // The run's HTML fields, as the engine knows them: a Shopify run's description.
+      expect(shown['htmlFields']).toEqual(['descriptionHtml']);
       const judge = normalizeJudgeRule({ rule: 'Write a description.', schema: { descriptionHtml: { type: 'string', maxLength: 100 } } }, { htmlFields: ['descriptionHtml'] });
       const judgedSource = parseListSource(host, { form: 'shopify', filters: { vendor: 'Acme' }, after: judgeTemplate(judge) }, 'PATCH', () => null);
       bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
@@ -17484,6 +17486,7 @@ describe('LynoxHTTPApi', () => {
         expect(shown['judgeRule']).toEqual({ rule: RULE.rule, schema: RULE.schema, tier: 'fast' });
         // A data-store run reads no list and has no HTML field, and its targets are no WooCommerce products.
         expect([shown['listForm'], shown['judgesHtml'], shown['wooProductsOnly']]).toEqual([null, false, false]);
+        expect(shown['htmlFields']).toEqual([]);
         expect(shown['judgeRuleHash']).toBe(bulkLedger.getJudgeRuleForOwner(id)!.hash);
         expect(typeof shown['judgeModel']).toBe('string');
         // Who judges, as the start names it: the provider whose decided model this is, and the
