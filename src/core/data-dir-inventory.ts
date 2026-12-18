@@ -138,10 +138,11 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   { name: 'config.json', kind: 'file', secret: true, backup: true, migrate: true, export: INCLUDE, erase: STEP },
   {
     // Today's count of searches on lynox's shared search key (`integrations/search/daily-quota.ts`).
-    // Secret, so the agent's shell cannot reset it and search past the bound.
+    // Secret, so a shell command that names it is refused; the shell sidecar does not reach the
+    // data dir at all.
     name: 'search-quota.json', kind: 'file', secret: true, backup: false, migrate: false,
     export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
-    erase: REMOVE,
+    erase: keep('a day\'s count of searches on a shared key; it holds no user content, and erasing it would reopen the bound'),
     why: 'a day\'s count of searches on a shared key: it starts again on a new instance, and restoring an old count would only change today\'s bound',
   },
 

@@ -1170,7 +1170,7 @@ describe('BraveSearchProvider — the daily bound on a shared key', () => {
   it('counts every search, and past the bound sends nothing and fails', async () => {
     mockFetch.mockResolvedValue(ok);
     let left = 1;
-    const take = vi.fn(() => left-- > 0);
+    const take = vi.fn((): 'ok' | 'limit' => (left-- > 0 ? 'ok' : 'limit'));
     const brave = new BraveSearchProvider(KEY, { quota: { take } });
     await brave.search('first');
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -1179,10 +1179,16 @@ describe('BraveSearchProvider — the daily bound on a shared key', () => {
     expect(take).toHaveBeenCalledTimes(2);
   });
 
+  it('names an unavailable count as such, not as a reached limit, and sends nothing', async () => {
+    const brave = new BraveSearchProvider(KEY, { quota: { take: () => 'unavailable' } });
+    await expect(brave.search('q')).rejects.toThrow('Brave Search count for this instance unavailable');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('past the bound, the search is answered by the provider behind Brave', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const secondary = { name: 'searxng', search: vi.fn(async () => [{ title: 's', url: 'https://searxng.example.test/', snippet: 's', source: 'searxng' }]) };
-    const chain = new FallbackSearchProvider(new BraveSearchProvider(KEY, { quota: { take: () => false } }), secondary);
+    const chain = new FallbackSearchProvider(new BraveSearchProvider(KEY, { quota: { take: () => 'limit' } }), secondary);
     const out = await chain.search('q', { maxResults: 3 });
     expect(out.map((r) => r.source)).toEqual(['searxng']);
     expect(secondary.search).toHaveBeenCalledWith('q', { maxResults: 3 }, undefined);

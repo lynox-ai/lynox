@@ -100,7 +100,6 @@ export const PERSON_ERASURE_REACH: Readonly<Record<string, ReadonlyArray<'covere
   'retrieval-shadow.jsonl': ['measurement_logs'],
   'untrusted-cause.jsonl': ['measurement_logs'],
   'config.json': { none: 'the instance settings' },
-  'search-quota.json': { none: 'a count of today\'s searches on a shared search key' },
   'provider-reset.json': { none: 'which provider the engine moved this instance off, and when' },
   'vault.db': { none: 'the instance credentials' },
   'secrets.json': { none: 'the instance credentials' },

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { initSecrets, runsOnManagedBraveKey, braveKeySource } from './engine-init.js';
+import Database from 'better-sqlite3';
 import { SecretVault } from './secret-vault.js';
 import type { LynoxUserConfig } from '../types/index.js';
 
@@ -80,14 +81,27 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     expect(braveKeySource()).toBe('managed');
   });
 
-  it('runs on the managed key also when the vault does not open', () => {
+  it('does not stand in for an owner\'s key it cannot read: a vault that does not open', () => {
     // A directory where the vault file belongs: the vault cannot open, and the start goes on without it.
     mkdirSync(join(dir, 'vault.db'));
-    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const { vault } = initSecrets({} as LynoxUserConfig);
     expect(vault).toBeNull();
-    expect(process.env['BRAVE_SEARCH_API_KEY']).toBe(MANAGED);
-    expect(braveKeySource()).toBe('managed');
+    expect(process.env['BRAVE_SEARCH_API_KEY']).toBe('');
+    expect(runsOnManagedBraveKey()).toBe(false);
+    expect(braveKeySource()).toBeNull();
+    expect(write.mock.calls.map((c) => String(c[0]))).toContain('[lynox] the stored search key could not be read; web search runs without Brave\n');
+  });
+
+  it('does not stand in for an owner\'s key it cannot read: an entry that does not decrypt', () => {
+    store('BSA-owner-own-key');
+    const db = new Database(join(dir, 'vault.db'));
+    db.prepare("UPDATE vault_secrets SET auth_tag = ? WHERE name = 'BRAVE_SEARCH_API_KEY'").run(Buffer.alloc(16));
+    db.close();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    initSecrets({} as LynoxUserConfig);
+    expect(process.env['BRAVE_SEARCH_API_KEY']).toBe('');
+    expect(braveKeySource()).toBeNull();
   });
 
   it('never shadows the owner\'s own key in the vault', () => {

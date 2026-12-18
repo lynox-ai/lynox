@@ -248,7 +248,7 @@ describe('buildSafeEnv', () => {
     process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = 'BSA-managed-test';
     process.env['BRAVE_SEARCH_API_KEY'] = 'BSA-managed-test';
     try {
-      for (const env of [buildSafeEnv(), buildSafeEnv({ level: 'shared' }), buildSafeEnv({ level: 'sandboxed' }), buildSafeEnv({ level: 'air-gapped' })]) {
+      for (const env of [buildSafeEnv(), buildSafeEnv({ level: 'shared' }), buildSafeEnv({ level: 'scoped' }), buildSafeEnv({ level: 'sandboxed' }), buildSafeEnv({ level: 'air-gapped' })]) {
         expect(env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY']).toBeUndefined();
         expect(env['BRAVE_SEARCH_API_KEY']).toBeUndefined();
         expect(Object.values(env)).not.toContain('BSA-managed-test');

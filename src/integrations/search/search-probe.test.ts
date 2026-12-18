@@ -145,6 +145,15 @@ describe('the timed search probe', () => {
 		expect(p.search).toHaveBeenCalledTimes(2);
 	});
 
+	it('on a shared key, a probe that fails still counts as the day\'s one call', async () => {
+		const now = new Date('2026-12-18T01:00:00Z');
+		const p = provider('brave', async () => { throw new Error('Brave Search daily limit for this instance reached'); });
+		const runner = new SearchProbeRunner({ provider: p, log: () => {}, oncePerUtcDay: true, now: () => now });
+		expect(await runner.runOnce()).toBe('degraded');
+		expect(await runner.runOnce()).toBe('degraded');
+		expect(p.search).toHaveBeenCalledTimes(1);
+	});
+
 	it('without the shared-key setting, probes on every run', async () => {
 		const p = provider('brave', async () => answer);
 		const runner = new SearchProbeRunner({ provider: p, log: () => {}, now: () => new Date('2026-12-18T01:00:00Z') });
@@ -154,7 +163,7 @@ describe('the timed search probe', () => {
 	});
 
 	it('spends the daily bound like any search: the probe goes through the Brave provider and its count', async () => {
-		const take = vi.fn(() => true);
+		const take = vi.fn((): 'ok' => 'ok');
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ web: { results: [] } }) })));
 		try {
 			const pair = new FallbackSearchProvider(new BraveSearchProvider('BSA-probe-test-key', { quota: { take } }), null);

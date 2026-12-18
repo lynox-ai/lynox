@@ -743,6 +743,9 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   // both win over it.
   const managedBraveKey = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] || undefined;
   let braveFromVault: string | undefined;
+  // The owner may have a key of their own we cannot read right now: a vault that does not open,
+  // or an entry that does not decrypt. lynox's key must not stand in for it then.
+  let ownerBraveKeyUnreadable = false;
 
   try {
     try {
@@ -828,6 +831,8 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         if (braveKey) {
           process.env['BRAVE_SEARCH_API_KEY'] = braveKey;
           braveFromVault = braveKey;
+        } else if (vault.has('BRAVE_SEARCH_API_KEY')) {
+          ownerBraveKeyUnreadable = true;
         }
       }
 
@@ -845,6 +850,7 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       // one-shot migration below run against an empty view and write its marker again.
       if (err instanceof VaultKeyMismatchError) throw err;
       vault = null;
+      if (existsSync(join(getLynoxDir(), 'vault.db'))) ownerBraveKeyUnreadable = true;
       // Warn if vault.db exists but vault key is missing
       if (!process.env['LYNOX_VAULT_KEY']) {
         const vaultDbPath = join(getLynoxDir(), 'vault.db');
@@ -857,9 +863,14 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
     store.maskAlso(configFileApiKey);
     // Its registry row already masks lynox's key in tool output; this is a second hold on it.
     store.maskAlso(managedBraveKey);
-    // Also after a vault that does not open: the managed key needs no vault.
+    // Not while the owner's own key may exist but cannot be read: theirs takes precedence, so
+    // search runs without Brave until it reads again.
     if (managedBraveKey && !process.env['BRAVE_SEARCH_API_KEY']) {
-      process.env['BRAVE_SEARCH_API_KEY'] = managedBraveKey;
+      if (ownerBraveKeyUnreadable) {
+        process.stderr.write('[lynox] the stored search key could not be read; web search runs without Brave\n');
+      } else {
+        process.env['BRAVE_SEARCH_API_KEY'] = managedBraveKey;
+      }
     }
     const braveNow = process.env['BRAVE_SEARCH_API_KEY'];
     braveKeySourceAtStart = !braveNow ? null
