@@ -26,6 +26,7 @@ const KEYS_BY_VALUE: Record<string, { column: string; holds: string }> = {
   threads: { column: 'id', holds: 'the chat id' },
   bulk_runs: { column: 'id', holds: 'the bulk run id' },
   approval_entries: { column: 'origin_json', holds: 'the run, root run, chat and plan the entry came from' },
+  connection_records: { column: 'runs_active_json', holds: 'the runs still going when the record was written' },
   containment_erasures: { column: 'containers_json', holds: 'the chat and bulk run ids the erasure covers' },
   onboarding_flags: { column: 'value', holds: 'the onboarding chat id under knowledge_done' },
 };
@@ -43,7 +44,8 @@ const HELD: Record<string, Held> = {
   contained: { reason: 'the ids-only record of which containers were contained: the erasure reads its ids from here and keeps it' },
   contained_store_host: { reason: 'the same record with the store host: ids, the connection and the host, no chat content' },
   containment_erasures: { reason: "the erasure's own record: the ids it covers and its steps, no chat content" },
-  content_chats: { sinks: ['contained-plans'], how: 'its rows go with the plans and workflows the chats wrote' },
+  connection_records: { reason: "a connection erasure's own record: the ids of the runs it waits on, no chat content" },
+  content_chats: { sinks: ['contained-plans'], how: 'its rows go with the plans and workflows one of the chats made and only they wrote; the links of a kept plan or workflow stay, and hide its words from every reader but the owner' },
   entry_sources: { sinks: ['memory-source', 'contained-knowledge'], how: 'marked as from a deleted chat; on a connection erasure the sources of the chats are removed' },
   inbound_events: { reason: 'webhook deliveries keyed by their trigger: run_id names the run a delivery started, and the delivered values are cleared by retention' },
   keyword_cards: { sinks: ['keyword-cards'], how: 'deletes the cards the chats proposed' },
@@ -55,8 +57,8 @@ const HELD: Record<string, Held> = {
   subject_mints: { sinks: ['contained-knowledge', 'contained-subjects'], how: 'the mints of the chats are recorded, then reaped with the subjects they created' },
   thread_messages: { reason: 'the chats live in history.db: the chat store is opened only there, nothing writes this copy' },
   threads: { reason: 'the chats live in history.db: the chat store is opened only there, nothing writes this copy' },
-  triggers: { sinks: ['bulk-triggers', 'contained-plans'], how: 'removes the triggers of the erased bulk runs and the plans the chats wrote' },
-  workflows: { sinks: ['contained-plans'], how: 'removes the workflows the chats wrote' },
+  triggers: { sinks: ['bulk-triggers', 'contained-plans'], how: 'removes the triggers of the erased bulk runs and the plans one of the chats made and only they wrote; a kept plan stays, its words hidden from every reader but the owner' },
+  workflows: { sinks: ['contained-plans'], how: 'removes the workflows one of the chats made and only they wrote, found through content_chats; a kept workflow stays, its words hidden from every reader but the owner' },
 };
 
 let dir: string;

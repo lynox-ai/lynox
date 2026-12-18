@@ -6,11 +6,14 @@
  * held to a judgement: why its value is no text a run read or wrote, or under which condition it
  * is printed. A new one fails until someone judges it.
  *
- * The census is by FORM: it sees an identifier or a property named in `RUNISH` and the calls in
- * `RUN_CALLS`, nowhere else. A value under another name passes, and so does one joined in before
- * the call (`const line = path + …`). The wrappers in `SANCTIONED` decide themselves what they
- * print and are not read into. A judgement holds while its marker matches exactly `count` calls
- * and those calls print exactly `forms`; it does NOT see a change in where the value comes from.
+ * The census is by FORM: it sees an identifier, a property or a string-keyed read named in
+ * `RUNISH`, also as the receiver of a method (`title.slice(0, 50)`), and the calls in `RUN_CALLS`;
+ * nowhere else. A value under another name passes, and so does one joined in before the call
+ * (`const line = path + …`). Of an error it skips only the fields that name its kind (`err.name`,
+ * `err.code`). The wrappers in `SANCTIONED` decide themselves what they print and are not read
+ * into; each carries its own judgement. A judgement holds while its marker matches exactly `count`
+ * calls and those calls print exactly `forms`; it does NOT see a change in where the value comes
+ * from, nor under which condition the line is printed.
  */
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
@@ -24,8 +27,21 @@ const LOGGER_CALLEE = /^((this\.)?(deps|inputs|notes|opts|options|logger)\.)?(lo
 const RUNISH = /^(path|filePath|filepath|relPath|absPath|fileName|filename|file|title|text|content|contents|prompt|query|url|href|input|output|description|subject|body|diff|preview|command|cmd|args|argv|value|label|summary|question|answer|task|taskText|snippet|excerpt|name|toolName|collection|table|selector|transcript|reply|response|result|payload|params|data|record|row|entry)$/;
 /** Calls that render a value whole. */
 const RUN_CALLS = /^(renderDiffHunks|inspect|util\.inspect)$/;
-/** Wrappers that decide what they print: errors (`error-egress.ts`), schedules, tables, hosts. */
-const SANCTIONED = /^(errorText|reducedErrorText|processErrorText|scheduleInLog|tableInLog|hostForLog|targetForLog)$/;
+/**
+ * Wrappers that decide what they print, so a line through one is not read into. Each is a
+ * judgement like those below: what it prints, and when.
+ */
+const SANCTIONED: Record<string, string> = {
+  errorText: "an error as class and status, or its text, as the caller's reduce flag says (`error-egress.ts`); `errorText(err, false)` is the error census's",
+  reducedErrorText: 'an error as class and status',
+  processErrorText: 'an error as class and status while the process holds an exact connection, else its text',
+  scheduleInLog: "a schedule by its id while the process holds an exact connection, else its title and id: a title printed then can still name what a run read, and no erasure reaches the log",
+  tableInLog: 'a DataStore table by its id when the caller reduces, else its name',
+  hostForLog: 'a host the egress proxy saw, cut to at most two labels',
+  targetForLog: 'a host and port the egress proxy saw, cut like hostForLog',
+};
+/** Fields of an error that name its kind, not its text; any other run-text field of an error counts. */
+const ERROR_KIND_FIELD = /^(name|code)$/;
 
 function isSink(call: ts.CallExpression): boolean {
   const callee = call.expression.getText();
@@ -33,23 +49,47 @@ function isSink(call: ts.CallExpression): boolean {
     || /^console\.(error|warn|log|info|debug)$/.test(callee) || LOGGER_CALLEE.test(callee);
 }
 
-/** The run-text forms in `node`, in source order: `name`, `.name` for a property, `call()`. */
+/** Is `node` the function a call calls? */
+function isCallee(node: ts.Node): boolean {
+  return ts.isCallExpression(node.parent) && node.parent.expression === node;
+}
+
+/**
+ * A field read off `node` that prints the field, not `node`: `path.length`, `row['id']`. A method
+ * called on it (`title.slice(0, 50)`, `body.trim()`) prints `node`'s text, and is not one.
+ */
+function isFieldReadOf(node: ts.Node): boolean {
+  const p = node.parent;
+  if (ts.isPropertyAccessExpression(p) && p.expression === node) return !isCallee(p);
+  if (ts.isElementAccessExpression(p) && p.expression === node) return ts.isStringLiteralLike(p.argumentExpression) && !isCallee(p);
+  return false;
+}
+
+/** A field `field` read off `receiver` that is an error's kind (`err.name`), not run text. */
+function isErrorKind(receiver: ts.Expression, field: string): boolean {
+  return ts.isIdentifier(receiver) && ERRISH.test(receiver.text) && ERROR_KIND_FIELD.test(field);
+}
+
+/** The run-text forms in `node`, in source order: `name`, `.name` for a property, `['name']` for a keyed read, `call()`. */
 function forms(node: ts.Node, out: string[]): void {
   if (ts.isCallExpression(node)) {
     const callee = node.expression.getText();
-    if (SANCTIONED.test(callee)) return;
+    if (Object.hasOwn(SANCTIONED, callee)) return;
     if (RUN_CALLS.test(callee)) { out.push(`${callee}()`); return; }
   }
-  if (ts.isPropertyAccessExpression(node)) {
-    const isCallee = ts.isCallExpression(node.parent) && node.parent.expression === node;
-    // `err.name` and the like are the error census's.
-    const ofError = ts.isIdentifier(node.expression) && ERRISH.test(node.expression.text);
-    if (!isCallee && !ofError && RUNISH.test(node.name.text)) { out.push(`.${node.name.text}`); return; }
+  if (ts.isPropertyAccessExpression(node) && !isCallee(node) && RUNISH.test(node.name.text) && !isErrorKind(node.expression, node.name.text)) {
+    out.push(`.${node.name.text}`);
+    return;
+  }
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && !isCallee(node)
+    && RUNISH.test(node.argumentExpression.text) && !isErrorKind(node.expression, node.argumentExpression.text)) {
+    out.push(`['${node.argumentExpression.text}']`);
+    return;
   }
   if (ts.isIdentifier(node)) {
     const p = node.parent;
-    const nameOnly = ts.isPropertyAccessExpression(p) || (ts.isCallExpression(p) && p.expression === node)
-      || (ts.isPropertyAssignment(p) && p.name === node);
+    const nameOnly = (ts.isPropertyAccessExpression(p) && p.name === node) || isCallee(node)
+      || (ts.isPropertyAssignment(p) && p.name === node) || isFieldReadOf(node);
     if (!nameOnly && RUNISH.test(node.text)) out.push(node.text);
   }
   node.forEachChild((child) => { forms(child, out); });
@@ -126,6 +166,9 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
   'core/speak/index.ts': [
     { marker: 'catalogue speaks', count: 1, forms: ['.name'], why: 'the name of the speech provider; the language beside it is a checked language tag' },
   ],
+  'core/transcribe/mistral-voxtral.ts': [
+    { marker: '[voxtral] ${String(res.status)}', count: 1, forms: ['body'], why: "the provider's answer to a failed transcription, whose input is the user's audio, never a store read; the error census judges the same file" },
+  ],
   'core/thread-erasure.ts': [
     { marker: 'of deleted thread ${row.id.slice(0, 8)} failed again', count: 1, forms: ['name'], why: 'the name of a registered sink, a lynox literal' },
   ],
@@ -149,7 +192,6 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
     { marker: 'droppedAllowedOriginWarning(entry)', count: 1, forms: ['entry'], why: 'an allowed-origin entry of the operator\'s configuration' },
     { marker: 'failed, the sweep tries again', count: 1, forms: ['.name'], why: 'the name of a registered sink, a lynox literal' },
     { marker: 'Grant for the credential write to', count: 1, forms: ['name'], why: 'the name of a vault entry, never its value' },
-    { marker: 'stopping the run of deleted schedule', count: 1, forms: ['params'], why: 'the schedule id from the route' },
     { marker: 'not readable under the read rule', count: 1, forms: ['table'], why: 'contacts or deals, the CRM table the export walks' },
   ],
 };
@@ -193,9 +235,17 @@ describe('log lines that print run text without being an error', () => {
       "process.stderr.write('ok plain\\n');",
       'process.stderr.write(`ok ${row.path.length}\\n`);',
       'helper.write(`ok ${path}`);',
+      'process.stderr.write(`g ${title.slice(0, 50)}\\n`);',
+      "console.warn(`h ${task['title']}`);",
+      'process.stderr.write(`i ${err.path}\\n`);',
+      'process.stderr.write(`j ${task.title.trim()}\\n`);',
+      'process.stderr.write(`ok ${path.length}\\n`);',
+      "process.stderr.write(`ok ${row['id']}\\n`);",
+      'process.stderr.write(`ok ${err.code}\\n`);',
     ].join('\n');
     expect(runSinks('probe.ts', src).map((s) => [s.line, s.forms])).toEqual([
       [1, ['path']], [2, ['.title']], [3, ['renderDiffHunks()']], [4, ['.content']], [5, ['name']], [6, ['body']], [7, ['payload']], [13, ['.path']],
+      [15, ['title']], [16, ["['title']"]], [17, ['.path']], [18, ['.title']],
     ]);
   });
 
@@ -227,5 +277,6 @@ describe('log lines that print run text without being an error', () => {
     expect(unjudged(sinksOf, files, JUDGED, JUDGED_FILES), 'a log line prints a value that can be run text: judge it here, or route it through a wrapper that reduces it').toEqual([]);
     for (const file of Object.keys(JUDGED_FILES)) expect(sinksOf(file).length, `${file} is judged whole but prints no run-text form`).toBeGreaterThan(0);
     for (const [file, entries] of Object.entries(JUDGED)) for (const j of entries) expect(j.why.trim(), `${file}: "${j.marker}"`).not.toBe('');
+    for (const [wrapper, why] of Object.entries(SANCTIONED)) expect(why.trim(), wrapper).not.toBe('');
   }, SCAN_TIMEOUT_MS);
 });
