@@ -449,6 +449,9 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-list.ts | if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {',
     // A translation run's HTML field, at its write: its description.
     'core/bulk-ledger.ts | const html = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_F',
+    // ... and at its read-back.
+    'core/bulk-external-writer.ts | const fields = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST',
+    'core/bulk-external-writer.ts | import { SHOPIFY_TRANSLATION_LIST_FORM } from \'./bulk-list.j',
     'core/bulk-list.ts | if (source.locale !== undefined && source.form !== SHOPIFY_T',
     'core/bulk-list.ts | || form === SHOPIFY_TRANSLATION_LIST_FORM;',
     // The page's filters: a store's products without a filter are {} (every status), any other list null.

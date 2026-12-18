@@ -7,6 +7,7 @@ import type { TargetWriter } from './bulk-apply.js';
 import { externalWriter, parseBulkContract, writeMethodOf, type ExternalClient, type ExternalImage } from './bulk-external.js';
 import { droppedTagsOf, htmlFieldsOfListForm, markupAddedByHost, sameHtmlField } from './bulk-html.js';
 import { externalHostOf, type BulkLedger, type BulkRunForApply } from './bulk-ledger.js';
+import { SHOPIFY_TRANSLATION_LIST_FORM } from './bulk-list.js';
 import { shopifyMetafieldTargetIo, shopifyTargetIo, shopifyTranslationTargetIo } from './bulk-shopify.js';
 import { productTitleOf } from './shopify-saved-form.js';
 import { shopifyGraphqlEndpoint } from './shopify-graphql.js';
@@ -46,10 +47,11 @@ export function externalRunWriter(
       const io = shopifyMetafieldTargetIo(client, endpoint, { writes: shopifyApply.writes, fields: shopifyApply.metafields.fields, types, unguarded: shopifyApply.metafields.unguarded ?? [] });
       return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
     }
-    // Each text written with the digest its grant holds; nothing is read back beyond the text.
+    // Each text written with the digest its grant holds; a description is read back for what the
+    // store holds otherwise than sent.
     if (shopifyApply.form === 'shopify_product_translation') {
       const io = shopifyTranslationTargetIo(client, endpoint, shopifyApply.writes);
-      return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, stopped });
+      return externalWriter(client, { io, digestsOf: io.digestsOf, foundRemoved: io.foundRemoved, readBack: translationReadBack(host, ledger.startDomainsOf(run.id)), stopped });
     }
     const io = shopifyTargetIo(client, endpoint, shopifyApply.form);
     // A product's description is read back for markup the write never sent (PRD shopify-preset
@@ -98,6 +100,23 @@ function moreDropped(sent: readonly string[], back: readonly string[]): boolean 
     held.set(v, n - 1);
   }
   return false;
+}
+
+/** What a translation's read-back holds in its HTML field against the value sent: the bytes sent
+ *  (Shopify keeps a translation as it was registered, measured 2026-12-15), else markup the write
+ *  did not send, else a rewrite. A field the write did not send as text is not read here. */
+function translationReadBack(storeHost: string, startDomains: readonly string[]): (sent: ExternalImage, back: ExternalImage) => 'added' | 'rewritten' | 'kept' {
+  return (sent, back) => {
+    const fields = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM).filter((f) => typeof sent[f] === 'string');
+    for (const f of fields) {
+      const s = sent[f] as string;
+      const b = back[f];
+      if (b === s) continue;
+      if (typeof b !== 'string') return 'rewritten';
+      return !markupAddedByHost({ sent: s, back: b, storeHost, startDomains }).ok || moreDropped(droppedTagsOf(s), droppedTagsOf(b)) ? 'added' : 'rewritten';
+    }
+    return 'kept';
+  };
 }
 
 /** What a product's read-back holds in its HTML fields against the value sent: markup the write did
