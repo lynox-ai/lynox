@@ -3072,6 +3072,25 @@ describe('WorkerLoop', () => {
     );
   });
 
+  it('every push, every run end\'s chat and every event outcome of the loop goes through its fenced writer', async () => {
+    // The fence holds back what a run a store erasure overlapped writes (`#pushOut`, `#escalateEnd`,
+    // `#settleEvent`); a call that reaches the router, the escalation or the event's settle any
+    // other way would write past it.
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8');
+    const callsOf = (needle: string): number => src.split(needle).length - 1;
+    expect(callsOf('this.notificationRouter.notify(')).toBe(1);
+    expect(callsOf('engine.escalateToUser(')).toBe(1);
+    expect(callsOf('.settle(entry)')).toBe(1);
+    const writer = (name: string): string => src.slice(src.indexOf(`  ${name}(`), src.indexOf('\n  }\n', src.indexOf(`  ${name}(`)));
+    expect(writer('#pushOut')).toContain('this.notificationRouter.notify(');
+    expect(writer('#pushOut')).toContain('#erasedDuring(');
+    expect(writer('#escalateEnd')).toContain('engine.escalateToUser(');
+    expect(writer('#escalateEnd')).toContain('#erasedDuring(');
+    expect(writer('#settleEvent')).toContain('.settle(entry)');
+    expect(writer('#settleEvent')).toContain('underRunErasureFence');
+  });
+
   it('pushes neither the end nor the failure of a run a store erasure overlapped, and books both', async () => {
     for (const outcome of ['All done.', new Error('Connection refused')] as const) {
       for (const overlapped of [false, true]) {

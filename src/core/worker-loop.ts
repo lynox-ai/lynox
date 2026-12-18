@@ -35,7 +35,7 @@ import { storedUntrustedCause } from './untrusted-signals.js';
 import { originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
-import { TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
+import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { SHOPIFY_SHOP_HEADER, connectionShopHost, mappedValueOutsideTaskText, parseWebhookSpec } from './webhook-verifiers.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
@@ -1309,7 +1309,7 @@ export class WorkerLoop {
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
     // Only the owner can pick the tier's model, so only the owner's devices are told.
-    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
+    void this.#pushOut({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
   }
 
   /**
@@ -2995,9 +2995,7 @@ export class WorkerLoop {
       // tells its real end when the answer re-arms it (`ActiveTask.questionKept`, U-420).
       // Nor a bulk run whose lease this loop lost while it failed (`displaced`, see `#recordRun`):
       // its end is told by the loop that runs it now, or by the run its schedule starts again.
-      // Nor a run a store erasure overlapped (`#erasedDuring`): its title and error can name the
-      // shop, and its end is booked as STORE_ERASED_RESULT.
-      if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels() && !this.#erasedDuring(task.id)) {
+      if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels()) {
         const stopped = status === 'stopped';
         // The push leaves the instance: a contained run's error goes out as class and status
         // only (`error-egress.ts`). A timeout keeps its text, which lynox wrote itself (above).
@@ -3068,7 +3066,7 @@ export class WorkerLoop {
         // it never keeps the lease.
         if (event !== undefined) {
           try {
-            event.settle(entry);
+            this.#settleEvent(task.id, event, entry);
           } catch (err: unknown) {
             process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} could not record the outcome of event ${event.eventId}: ${processErrorText(err)}\n`);
           }
@@ -4331,9 +4329,7 @@ export class WorkerLoop {
     // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
     // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
     // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
-    // Nor a run a store erasure overlapped (`#erasedDuring`), read right before the push: its title
-    // and result can name the shop, and its end is booked as STORE_ERASED_RESULT.
-    if (active?.questionKept !== true && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes)) && !this.#erasedDuring(task.id)) {
+    if (active?.questionKept !== true && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes))) {
       // The push leaves the instance: a contained run's result goes out as a fixed sentence, as
       // its error does (above); the recorded run keeps the full text. Only the run's text is
       // replaced: the ceiling's reason and the member-connection lines are lynox's own and say
@@ -4795,10 +4791,7 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
-    // A run a store erasure overlapped opens no chat (`#erasedDuring`), read right before it opens:
-    // its title and steps can name the shop.
-    if (this.#erasedDuring(task.id)) return;
-    this.engine.escalateToUser({
+    this.#escalateEnd({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
@@ -5047,9 +5040,6 @@ export class WorkerLoop {
     // push per order would be noise, and its success is in the run history, where the
     // owner looks for it.
     if (this.#runSlotOf(task.id)?.event !== undefined) return;
-    // A run a store erasure overlapped tells nothing (`#erasedDuring`), read right before the
-    // push: its title and result can name the shop, and its end is booked as STORE_ERASED_RESULT.
-    if (this.#erasedDuring(task.id)) return;
     // Not again for a run that finished on the same lines as the run before: the refusal is all
     // that run has to say, and the owner was told it once. Any other end is told even then: a
     // real halt has a reason of its own, which the lines only come along with, so the same lines
@@ -5133,7 +5123,44 @@ export class WorkerLoop {
    */
   #notify(msg: NotificationMessage): Promise<NotifyReport> {
     if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
+    return this.#pushOut(msg);
+  }
+
+  /**
+   * The one place a push of this loop leaves: none for a trigger whose run a store erasure
+   * overlapped (`#erasedDuring`), read right before each push, so a second push after the first
+   * one's delivery reads it again. Its title and text can name the shop the erasure clears; the
+   * run's end is booked as STORE_ERASED_RESULT (`TaskManager.recordTaskRun`). A source guard pins
+   * that no other call reaches the router.
+   */
+  #pushOut(msg: NotificationMessage): Promise<NotifyReport> {
+    if (msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) return Promise.resolve([]);
     return this.notificationRouter.notify(msg);
+  }
+
+  /**
+   * The one place a run's end opens or bumps a chat (`Engine.escalateToUser`), held back as
+   * {@link #pushOut} holds a push. A question a run asks while it is under way is not a run's end
+   * and opens its chat on its own path. A source guard pins that no other call escalates.
+   */
+  #escalateEnd(opts: Parameters<Engine['escalateToUser']>[0]): void {
+    if (this.#erasedDuring(opts.key)) return;
+    this.engine.escalateToUser(opts);
+  }
+
+  /**
+   * An event's outcome, written in one transaction with the check {@link #pushOut} reads: a failed
+   * run's reason is its own text, which can name the shop the erasure cleared from the event, so a
+   * run a store erasure overlapped writes STORE_ERASED_RESULT in its place.
+   */
+  #settleEvent(taskId: string, event: SlotEvent, entry: ActiveTask): void {
+    const settle = (overlapped: boolean): void => {
+      if (overlapped && entry.event?.outcome?.state === 'failed') entry.event.outcome = { ...entry.event.outcome, reason: STORE_ERASED_RESULT };
+      event.settle(entry);
+    };
+    const history = this.engine.getRunHistory?.();
+    if (history?.underRunErasureFence === undefined) settle(false);
+    else history.underRunErasureFence(taskId, settle);
   }
 
   /**
@@ -5490,11 +5517,11 @@ export class WorkerLoop {
     // push-as-wakeup (pointing at the thread).
     // Nor a test run by hand (see the workflow failure's escalation): its finding stays in its record.
     // Read again right before the chat opens: an erasure marked since the booking clears the shop.
-    if (!isFirstRun && !inAnyTestRun() && !this.#erasedDuring(task.id)) {
+    if (!isFirstRun && !inAnyTestRun()) {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();
-      this.engine.escalateToUser({
+      this.#escalateEnd({
         key: task.id,
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,

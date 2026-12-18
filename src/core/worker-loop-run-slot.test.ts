@@ -6,6 +6,7 @@ import { WorkerLoop } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
+import { STORE_ERASED_RESULT } from './trigger-store.js';
 import { RunAbortedError } from './agent.js';
 import type { Engine } from './engine.js';
 import type { Session } from './session.js';
@@ -43,10 +44,12 @@ interface Proc {
   fail: (error: Error) => void;
   /** The plan each turn ran as part of (`currentRunOfPlan`), read when the turn started. */
   turnPlans: () => Array<string | undefined>;
+  router: NotificationRouter;
+  escalate: ReturnType<typeof vi.fn>;
 }
 
 /** One engine whose agent turns hang until `finish`, `fail` or a stop ends them. */
-function boot(): Proc {
+function boot(channels = false): Proc {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-slot-'));
   dirs.push(dir);
   const history = new RunHistory(join(dir, 'history.db'));
@@ -72,6 +75,7 @@ function boot(): Proc {
     sessionId: 'thread-slot', _recreateAgent: vi.fn(), getAgent: () => null, getLastRunStop: () => null, promptUser: undefined, run,
     abort: () => fail(new RunAbortedError()),
   };
+  const escalate = vi.fn(() => null);
   const engine = {
     getTaskManager: () => manager,
     createSession: () => session as unknown as Session,
@@ -81,12 +85,12 @@ function boot(): Proc {
     getBulkLedger: () => null,
     getUserConfig: () => ({}),
     workerRunModelOverride: () => ({}),
-    escalateToUser: () => null,
+    escalateToUser: escalate,
     getToolContext: () => ({ containment: null }),
     getEngineDb: () => null,
     getMandateEnds: () => null,
   } as unknown as Engine;
-  const router = { hasChannels: vi.fn(() => false), notify: vi.fn().mockResolvedValue(undefined) } as unknown as NotificationRouter;
+  const router = { hasChannels: vi.fn(() => channels), notify: vi.fn().mockResolvedValue(undefined) } as unknown as NotificationRouter;
   const loop = new WorkerLoop(engine, router, 60_000);
   closers.push(() => loop.stop());
   return {
@@ -96,6 +100,7 @@ function boot(): Proc {
     finish: (result = 'done') => { failing.splice(0); for (const r of pending.splice(0)) r(result); },
     fail,
     turnPlans: () => [...turnPlans],
+    router, escalate,
   };
 }
 
@@ -112,10 +117,10 @@ function row(p: Proc): { lease_holder: string | null; status: string; last_run_s
     .get('trg-1') as { lease_holder: string | null; status: string; last_run_status: string | null; next_run_at: string | null };
 }
 
-async function started(): Promise<Proc> {
+async function started(channels = false): Promise<Proc> {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(T0);
-  const p = boot();
+  const p = boot(channels);
   seedCron(p);
   await p.loop.tick();
   await vi.waitFor(() => expect(p.dispatches()).toBe(1));
@@ -167,5 +172,45 @@ describe('the frame around a due trigger\'s run', () => {
     expect(row(p).lease_holder).not.toBeNull();
     p.finish();
     await vi.waitFor(() => expect(p.released()).toBe(1));
+  });
+});
+
+/**
+ * A store connection's erasure that overlaps a run: the run's end books lynox's fixed sentence in
+ * place of its own words and nothing of it leaves, on every way a run ends.
+ */
+describe('the end of a run a store erasure overlapped', () => {
+  const SHOP = 'acme.myshopify.com';
+  const result = (p: Proc): { last_run_result: string | null; last_run_status: string | null } =>
+    p.engineDb.getDb().prepare('SELECT last_run_result, last_run_status FROM triggers WHERE id = ?').get('trg-1') as never;
+  const erasureUnderWay = (p: Proc): void => {
+    p.engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+      VALUES ('e-1', 'store', 'c-1', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date(T0).toISOString(), new Date(T0 + 86_400_000).toISOString());
+  };
+  const ends: ReadonlyArray<[string, (p: Proc) => void, string]> = [
+    ['success', (p) => p.finish(`Prices on ${SHOP} went up.`), 'success'],
+    ['failure', (p) => p.fail(new Error(`fetch https://${SHOP}/admin failed`)), 'failed'],
+    ['owner\'s stop', (p) => { p.loop.stopTask('trg-1'); }, 'stopped'],
+  ];
+  for (const [name, end, status] of ends) {
+    it(`books the fixed sentence and pushes nothing at its ${name}`, async () => {
+      const p = await started(true);
+      erasureUnderWay(p);
+      end(p);
+      await vi.waitFor(() => expect(p.released()).toBe(1));
+      expect(result(p)).toEqual({ last_run_result: STORE_ERASED_RESULT, last_run_status: status });
+      expect(p.router.notify).not.toHaveBeenCalled();
+      expect(p.escalate).not.toHaveBeenCalled();
+    });
+  }
+
+  it('CONTROL: without an erasure the same ends book their own words and push', async () => {
+    for (const [, end] of ends) {
+      const p = await started(true);
+      end(p);
+      await vi.waitFor(() => expect(p.released()).toBe(1));
+      expect(result(p).last_run_result).not.toBe(STORE_ERASED_RESULT);
+      expect(p.router.notify).toHaveBeenCalled();
+    }
   });
 });

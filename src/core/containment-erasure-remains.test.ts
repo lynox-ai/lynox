@@ -25,6 +25,9 @@ import { registerThreadContentSinks } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
 import { TaskManager } from './task-manager.js';
+import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT } from './plan-pause.js';
+import { WAIT_EXPIRED_RESULT } from './worker-notices.js';
+import { ERASED_PLAN_RESULT } from './erased-plans.js';
 import { setErasureOnDeleteForTests } from './connection-erasure.js';
 import { ERASED_STORE_TEXT, erasedStoreHosts } from './store-host-remains.js';
 import { BULK_LEASE_WAIT_MS, ContainmentErasure, E6_MAX_ATTEMPTS, REMAINS_WAIT, setContainmentErasureForTests, type ErasureApiStore, type ErasureBulkFence } from './containment-erasure.js';
@@ -865,6 +868,15 @@ describe('a run a store erasure overlapped books no result of its own', () => {
     expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
   });
 
+  it('(j) lynox\'s own sentence for a run\'s end is booked as it is, even when an erasure overlapped the run', async () => {
+    leased('keep-y', new Date(Date.now() - 1_000).toISOString());
+    await eraseX();
+    for (const own of [PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT, WAIT_EXPIRED_RESULT, ERASED_PLAN_RESULT]) {
+      taskManager().recordTaskRun('keep-y', own, 'stopped', { keepSchedule: true });
+      expect(resultOf('keep-y').last_run_result).toBe(own);
+    }
+  });
+
   it('(j) a run that took its lease after the erasure was released, and an end with no run, book their own result', async () => {
     await eraseX();
     const tm = taskManager();
@@ -896,6 +908,12 @@ describe('a run a store erasure overlapped books no result of its own', () => {
     db().prepare("UPDATE containment_erasures SET released_at = ? WHERE id = 'e-done'").run(longAgo);
     mark.run('e-running', 'c-4', 'running', longAgo, null, longAgo);
     expect(t.erasureOverlaps(since)).toBe(true);
+    // The record of a profile that could not be read marked nothing and erased nothing.
+    db().prepare("DELETE FROM containment_erasures WHERE id = 'e-running'").run();
+    db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, deadline)
+      VALUES ('e-unreadable', 'store', 'c-5', 'owner_remove', 'marked', 0, 'failed', 'profile_unreadable', ?, ?, ?)`).run(after, after, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(false);
+    mark.run('e-running', 'c-4', 'running', longAgo, null, longAgo);
     // Read from the run's lease: a trigger no run holds was not overlapped.
     expect(t.erasureOverlapsRun('keep-y')).toBe(false);
     leased('keep-y', since);

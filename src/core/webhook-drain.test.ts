@@ -9,7 +9,7 @@ import { TaskManager } from './task-manager.js';
 import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
-import { TriggerStore } from './trigger-store.js';
+import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
 import { EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -454,6 +454,21 @@ describe('the webhook drain', () => {
     expect(JSON.parse(ev.valuesJson!)).toEqual({ values: { email: 'kim@example.com' }, unread: {} });
     // The trigger keeps accepting: a one-shot reading would have set it failed.
     expect(tm.getTrigger(t)!.status).toBe('open');
+  });
+
+  it('records the fixed sentence on the event and the trigger, not the run\'s own words, when a store erasure overlapped the run', async () => {
+    runner.run.mockImplementation(async () => {
+      engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline)
+        VALUES ('e-1', 'store', 'shop-a', 'owner_remove', 'marked', 0, 'running', ?, ?)`).run(new Date().toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+      return { ok: false, error: `${SHOP} refused the order` };
+    });
+    const t = sharedTrigger();
+    const id = deliver(t);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    expect(eventOf(t, id).reason).toBe(STORE_ERASED_RESULT);
+    expect(tm.getTrigger(t)!.last_run_result).toBe(STORE_ERASED_RESULT);
+    expect(notify.mock.calls.filter((c) => JSON.stringify(c[0]).includes(SHOP))).toEqual([]);
   });
 
   // G2: a question in a webhook run would carry a third party's text to the owner for consent.
