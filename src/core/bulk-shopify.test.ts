@@ -1396,19 +1396,19 @@ describe('who mints a Shopify read grant', () => {
   });
 
   it('sees a wrapper named in code, through an alias, a property or an escape — and not in a comment or inside another word', () => {
-    for (const [text, n] of [
-      ['bulkRunContract(a)', 1],
-      ["import { catalogPageReader as r } from './shop-catalog-terms.js'", 1],
-      ["w['bulkRunContract'](a)", 1],
-      ['const { catalogPageReader: r } = await import(m)', 1],
-      ['bulk\\u0052unContract(a)', 1],
-      ["const t = 'a /* b'; bulkRunContract(a); // */ x", 1],
-      ['const t = `${f(\')\')}`; catalogPageReader(a)', 1],
-      ['// bulkRunContract(a)\n/* catalogPageReader */ x', 0],
-      ["const t = 'see bulkRunContract here'; bulkRunContractOld(a)", 0],
+    for (const [text, contract, reader] of [
+      ['bulkRunContract(a)', 1, 0],
+      ["import { catalogPageReader as r } from './shop-catalog-terms.js'", 0, 1],
+      ["w['bulkRunContract'](a)", 1, 0],
+      ['const { catalogPageReader: r } = await import(m)', 0, 1],
+      ['bulk\\u0052unContract(a)', 1, 0],
+      ["const t = 'a /* b'; bulkRunContract(a); // */ x", 1, 0],
+      ['const t = `${f(\')\')}`; catalogPageReader(a)', 0, 1],
+      ['bulkRunContract(a); bulkRunContract(b); catalogPageReader(c)', 2, 1],
+      ['// bulkRunContract(a)\n/* catalogPageReader */ x', 0, 0],
+      ["const t = 'see bulkRunContract here'; bulkRunContractOld(a)", 0, 0],
     ] as const) {
-      const named = scan('x.ts', text).named;
-      expect(named.bulkRunContract + named.catalogPageReader, text).toBe(n);
+      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader });
     }
   });
 
