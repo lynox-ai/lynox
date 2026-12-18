@@ -147,7 +147,7 @@ import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-pr
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, heldIfContainedSince, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, TOOL_CALL_TIMEOUT_MS, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, heldIfContainedSince, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -1486,6 +1486,9 @@ export class Agent implements IAgent {
     // was given. Its result holds counts only, but what it read was chosen by whoever wrote the
     // store's products, so the call counts as taking content in from outside.
     'keyword_card_propose',
+    // `keyword_lookup` returns what DataForSEO answered: numbers only, but a third party's answer
+    // all the same, read this turn.
+    'keyword_lookup',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add
@@ -4818,7 +4821,7 @@ export class Agent implements IAgent {
    *  this cap only ever fires for a genuinely stuck handler. (`bash` caps its
    *  own limit at the same 15 minutes, in the sidecar and, since it stopped
    *  blocking the event loop, locally too.) */
-  private static readonly TOOL_TIMEOUT_MS = 900_000;
+  private static readonly TOOL_TIMEOUT_MS = TOOL_CALL_TIMEOUT_MS;
   /** Tools EXEMPT from the per-tool timeout: `ask_user`/`ask_secret`/`plan_task`/`mail_connect`
    *  block on user input by design (24h prompt expiry), and `spawn_agent`/`run_workflow`
    *  run nested work bounded by their own budget/depth/step guards — a
