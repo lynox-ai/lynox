@@ -46,9 +46,9 @@ export interface KeywordExpandDeps {
   readonly callSignal?: () => AbortSignal | undefined;
 }
 
-const NO_FANOUT = 'Error: this keyword list was approved without further search rounds; keyword_lookup sends it.';
+const NO_FANOUT = 'Error: this keyword list was approved without further search rounds. keyword_lookup sends it.';
 
-const CAP_TOO_LOW = 'Error: the cost cap of this keyword list does not hold its first round. It stays approved and is not used up; the owner can approve it with a higher cap or fewer terms per round.';
+const CAP_TOO_LOW = 'Error: the cost cap of this keyword list is too low for its first round. It is not used up. The owner can approve a new list with a higher cap or fewer terms per round.';
 
 /** Why the run sent no further round. */
 type Stop = 'rounds' | 'no_terms' | 'cap' | 'card' | 'time' | 'contained' | 'redirect';
@@ -58,11 +58,11 @@ type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'n
 const STOP_NOTE: Readonly<Record<Stop, string>> = {
   rounds: 'All rounds the owner approved were sent.',
   no_terms: 'No further term was left to send.',
-  cap: 'The next round was not sent: the rest of the cost cap does not hold it.',
-  card: 'The next round was not sent: the card did not take it.',
-  time: 'The run was stopped or ran out of time; no further round was sent.',
-  contained: 'The chat became contained during the run, so nothing more was sent. Tell the user in one sentence that a new search needs a new chat, for example with "Plan in a new chat" (you cannot open it for them).',
-  redirect: 'The provider answered with a redirect; nothing more was sent to it.',
+  cap: 'The next round was not sent: what is left of the cost cap is too low for it.',
+  card: 'The next round was not sent: lynox could not prepare it or record it on the card first.',
+  time: 'The run was stopped or ran out of time, so no further round was sent.',
+  contained: 'The chat became contained during the run, so nothing more was sent. The numbers that had come back are given. Tell the user in one sentence that for a further search they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).',
+  redirect: 'The search provider answered with a redirect, so nothing more was sent to it.',
 };
 
 export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<KeywordExpandInput> {
@@ -72,7 +72,7 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
   return {
     definition: {
       name: KEYWORD_EXPAND_TOOL,
-      description: 'Run the further search rounds the owner approved with a keyword list on its card in this chat. Takes only the card id. The terms, the endpoint, the rounds, the terms per round, the cost cap and how the next round is picked are the ones the owner approved. A list is used once. Returns numbers per approved term; further terms the rounds find go to the card for the owner and are not returned.',
+      description: 'Run the further search rounds the owner approved with a keyword list on its card in this chat. Takes only the card id. The terms, the endpoint, the rounds, the terms per round, the cost cap and how the next round is picked are the ones the owner approved. A list is used once. Returns numbers per approved term. Further terms the rounds find go to the card for the owner and are not returned.',
       input_schema: {
         type: 'object' as const,
         properties: {
@@ -202,7 +202,7 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
         notSent: decided.filter((f) => !sent.has(f)),
         unanswered,
         stoppedBy,
-        note: `The list is now used. ${STOP_NOTE[stoppedBy]} Numbers are given for the approved terms that were sent, null where the search had none; notSent lists the approved terms no round sent. Further terms the rounds found are on the card for the owner to look at; they are not given here.`,
+        note: `The list is now used. ${STOP_NOTE[stoppedBy]} Numbers are given for the approved terms that were sent, null where the search had none. notSent lists the approved terms no round sent. Further terms the rounds found are on the card for the owner to look at and are not given here.`,
       };
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_EXPAND_TOOL);
     },

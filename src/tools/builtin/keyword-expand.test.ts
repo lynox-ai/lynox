@@ -242,7 +242,7 @@ describe('keyword_expand', () => {
   it('does not use the card when the cap does not hold its first round', async () => {
     const card = decidedCard(['kerze', 'lampe'], fan({ capCents: 4 }));
     const { entry, fetch, attach } = tool(() => json({}));
-    expect(await entry.handler({ card_id: card.id }, agent())).toMatch(/cost cap of this keyword list does not hold its first round/);
+    expect(await entry.handler({ card_id: card.id }, agent())).toMatch(/cost cap of this keyword list is too low for its first round/);
     expect(fetch).not.toHaveBeenCalled();
     expect(attach).not.toHaveBeenCalled();
     expect(cards.get(card.id)!.state).toBe('decided');
@@ -278,7 +278,7 @@ describe('keyword_expand', () => {
   it('refuses a card decided without further rounds and a card of another chat', async () => {
     const plain = decidedCard(['kerze'], null);
     const { entry, fetch } = tool(() => json({}));
-    expect(await entry.handler({ card_id: plain.id }, agent())).toMatch(/without further search rounds; keyword_lookup sends it/);
+    expect(await entry.handler({ card_id: plain.id }, agent())).toMatch(/without further search rounds\. keyword_lookup sends it/);
     const card = decidedCard(['lampe'], fan());
     expect(await entry.handler({ card_id: card.id }, agent({ currentThreadId: 't2' }))).toBe('Error: this keyword list is not there.');
     expect(fetch).not.toHaveBeenCalled();

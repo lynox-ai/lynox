@@ -62,7 +62,7 @@ export const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   fanout_invalid: 'Error: the further search rounds of this keyword list do not fit what the owner approved.',
 };
 
-const FANOUT_NOT_HERE = 'Error: this keyword list was approved with further search rounds, which this tool does not run; keyword_expand sends it with its rounds. It stays approved and is not used up.';
+const FANOUT_NOT_HERE = 'Error: this keyword list was approved with further search rounds, which this tool does not run. keyword_expand sends it with its rounds. It stays approved and is not used up.';
 
 export const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requests to api.dataforseo.com. The owner can allow it; the keyword list stays approved.';
 
