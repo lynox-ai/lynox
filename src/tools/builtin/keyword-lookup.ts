@@ -73,7 +73,7 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
   return {
     definition: {
       name: KEYWORD_LOOKUP_TOOL,
-      description: 'Look up search numbers (monthly searches, cost per click, competition, the shop\'s own search position) for a keyword list the owner approved on its card in this chat. Takes only the card id; the terms, the search and its location and language are the ones the owner approved. A list is used once. Returns numbers per term, nothing else.',
+      description: 'Look up search numbers (monthly searches, cost per click, competition) for a keyword list the owner approved on its card in this chat. Takes only the card id. The terms, the search and its location and language are the ones the owner approved. A list is used once. Returns numbers per term, nothing else.',
       input_schema: {
         type: 'object' as const,
         properties: {

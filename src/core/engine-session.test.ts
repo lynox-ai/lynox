@@ -2049,16 +2049,17 @@ describe('Engine + Session (Orchestrator)', () => {
       }
     });
 
-    it('does NOT register keyword_card_propose while keyword_cards_enabled is off', async () => {
+    it('does NOT register keyword_card_propose or keyword_lookup while keyword_cards_enabled is off', async () => {
       // Off must be byte-identical: absent from the decision space, so no chat model can call it,
       // and no store handle on the tool context either.
       const { engine } = await createEngineAndSession();
       const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
       expect(names).not.toContain('keyword_card_propose');
+      expect(names).not.toContain('keyword_lookup');
       expect(engine.getToolContext().keywordCards ?? null).toBeNull();
     });
 
-    it('registers keyword_card_propose with its store when keyword_cards_enabled is on', async () => {
+    it('registers keyword_card_propose with its store, and keyword_lookup, when keyword_cards_enabled is on', async () => {
       // Driven through the user config the engine reads at init, like the calendar test above.
       const engine = new Engine({} as import('../types/index.js').LynoxConfig);
       engine.getUserConfig().keyword_cards_enabled = true;
@@ -2066,6 +2067,7 @@ describe('Engine + Session (Orchestrator)', () => {
         await engine.init();
         const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
         expect(names).toContain('keyword_card_propose');
+        expect(names).toContain('keyword_lookup');
         expect(engine.getToolContext().keywordCards).not.toBeNull();
         expect(engine.getToolContext().keywordCards).toBe(engine.getKeywordCardStore());
       } finally {
