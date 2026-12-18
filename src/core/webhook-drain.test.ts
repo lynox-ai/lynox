@@ -647,6 +647,16 @@ describe('the webhook drain', () => {
       await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
     });
 
+    it('says a neutral notice to exactly the audience its caller named, the owner and the mandate', async () => {
+      runner.run.mockResolvedValue({ ok: true, status: 'failed', runId: 'run-f', error: 'boom' });
+      erasing();
+      const t = mandateTrigger();
+      const id = deliver(t);
+      await loop.tick();
+      await reported(t, id);
+      expect(sentTo()).toEqual([['owner', undefined, `\u26a0 ${NEUTRAL}`], ['mandates', 'TEST-GRANT-EVA', `\u26a0 ${NEUTRAL}`]]);
+    });
+
     it('tells an event a lost process left running, under a neutral name', async () => {
       erasing();
       const t = shopTrigger();

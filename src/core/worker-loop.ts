@@ -5178,17 +5178,17 @@ export class WorkerLoop {
    * router and reads the mark of every call.
    */
   #pushOut(msg: NotificationMessage, kind?: typeof NOT_RUN_END | OwnSentence): Promise<NotifyReport> {
-    let out = msg;
     if (typeof kind === 'object') {
       const name = kind.ownSentence;
       if (name !== '' && msg.taskId !== undefined && this.#nameWithheld(msg.taskId)) {
-        // Said again by the notice itself with the name withheld; nothing is replaced in it.
-        out = { ...msg, ...kind.say({ title: this.#notices().planNameWithheld, withheld: true }) };
+        // Said again by the notice itself with the name withheld; nothing is replaced in it. The
+        // message is the one handed in, so it keeps the audience its caller named.
+        msg = { ...msg, ...kind.say({ title: this.#notices().planNameWithheld, withheld: true }) };
       }
     } else if (kind !== NOT_RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) {
       return Promise.resolve([]);
     }
-    return this.notificationRouter.notify(out);
+    return this.notificationRouter.notify(msg);
   }
 
   /**
