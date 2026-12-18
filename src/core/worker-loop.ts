@@ -294,16 +294,21 @@ const UNTOLD_ERASED: ReadonlySet<string> = new Set([ERASED_PLAN_RESULT, ERASED_P
  * back by default; a source guard lists the calls that carry this mark.
  */
 const NOT_RUN_END = 'not-run-end' as const;
+/** How a notice of lynox's own names a plan: by `title`, or, `withheld`, neutrally. */
+interface Said { readonly title: string; readonly withheld: boolean }
+type SayNotice = (plan: Said) => Pick<NotificationMessage, 'title' | 'body'>;
 /**
- * Marks a notice of lynox's own about a plan: a fixed sentence and the plan's name (`name`, as the
- * notice puts it in its title or body). Never held back (`#pushOut`), so a notice the loop marks as
- * told goes out; while a store erasure may still find the shop in the plan's title, the name is
- * said as {@link WorkerNotices.planNameWithheld}.
+ * Marks a notice of lynox's own about a plan: the plan's name (`name`) and how the notice says it
+ * (`say`). Never held back (`#pushOut`), so a notice the loop marks as told goes out; while a store
+ * erasure may still find the shop in the plan's title, `#pushOut` has the notice said again with
+ * the name withheld ({@link WorkerNotices.planNameWithheld}). Nothing in a notice is replaced, so
+ * lynox's fixed sentences stay whole whatever the title is.
  */
-interface OwnSentence { readonly ownSentence: string }
+interface OwnSentence { readonly ownSentence: string; readonly say: SayNotice }
+const saidAs = (title: string): Said => ({ title, withheld: false });
 /** A dropped event's reason that is not lynox's own, counted apart in the drain's summary. */
 const WITHHELD_REASON = '';
-const ownSentence = (name: string): OwnSentence => ({ ownSentence: name });
+const ownSentence = (name: string, say: SayNotice): OwnSentence => ({ ownSentence: name, say });
 /** How each end of a run is recorded and announced (`recordAndNotify`). */
 const RUN_END_LOOK = {
   success: { status: 'success', mark: '\u2713', priority: 'normal' },
@@ -1237,20 +1242,20 @@ export class WorkerLoop {
     // (`#notify`), and the owner who stamps the proposal must still hear of the same refusal.
     if (!inAnyTestRun()) this.#notRunTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
+    const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(plan.title)}`, body: result });
     const notice = {
-      title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(task.title)}`,
-      body: result,
+      ...say(saidAs(task.title)),
       taskId: task.id,
       priority: RUN_END_LOOK.not_run.priority,
     };
     // To the owner, and inside a run to the mandate it ran for (`questionMandate`). Refused at
     // admission there is no run yet, so no mandate it was for: the owner alone.
-    void this.#notify({ ...notice, audience: 'owner' }, ownSentence(task.title));
+    void this.#notify({ ...notice, audience: 'owner' }, ownSentence(task.title, say));
     const forMandate = runAs === null ? null : questionMandate(runAs);
     // That person reads the plan by the name it has for them (`#planNameFor`).
     if (runAs !== null && forMandate !== null) {
       const name = this.#planNameFor(task, runAs);
-      void this.#notify({ ...notice, title: `${RUN_END_LOOK.not_run.mark} ${n.notRunTitle(name)}`, ...forMandate }, ownSentence(name));
+      void this.#notify({ ...notice, ...say(saidAs(name)), ...forMandate }, ownSentence(name, say));
     }
   }
 
@@ -1321,7 +1326,8 @@ export class WorkerLoop {
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
     // Only the owner can pick the tier's model, so only the owner's devices are told.
-    void this.#pushOut({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' }, ownSentence(task.title));
+    const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.halted.mark} ${plan.title}`, body: notice });
+    void this.#pushOut({ ...say(saidAs(task.title)), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' }, ownSentence(task.title, say));
   }
 
   /**
@@ -1336,7 +1342,8 @@ export class WorkerLoop {
     this.#awaitsStampTold.set(task.id, key);
     if (!this.notificationRouter.hasChannels()) return;
     // Only the owner stamps a workflow (the stamp routes are the owner's): no other device is told.
-    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: workflowAwaitsStampResult(planned.id), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' }, ownSentence(task.title));
+    const say: SayNotice = (plan) => ({ title: `${RUN_END_LOOK.halted.mark} ${plan.title}`, body: workflowAwaitsStampResult(planned.id) });
+    void this.#notify({ ...say(saidAs(task.title)), taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' }, ownSentence(task.title, say));
   }
 
   /**
@@ -2030,11 +2037,15 @@ export class WorkerLoop {
           const claimed = taskManager.getAwaitingConsentUnreminded()
             .filter((waiting) => taskManager.markConsentReminded(waiting.id));
           // Only the owner confirms a plan: a person with access cannot, so is not reminded.
-          const messages = consentReminderMessages(claimed, this.#notices());
+          const notices = this.#notices();
+          const messages = consentReminderMessages(claimed, notices);
           for (const [i, message] of messages.entries()) {
             // One message per plan names it in its body; the batch's summary names none.
             const named = messages.length === claimed.length ? claimed[i] : undefined;
-            void this.#notify({ ...message, audience: 'owner' }, ownSentence(named === undefined ? '' : reminderTitle(named.title)));
+            const say: SayNotice = named === undefined
+              ? () => ({ title: message.title, body: message.body })
+              : (plan) => ({ title: message.title, body: notices.consentOneBody(plan.withheld ? null : plan.title, Boolean(named.created_untrusted)) });
+            void this.#notify({ ...message, audience: 'owner' }, ownSentence(named === undefined ? '' : reminderTitle(named.title), say));
           }
         }
       } catch (err: unknown) {
@@ -2443,13 +2454,14 @@ export class WorkerLoop {
   #sayEvent(triggerId: string, title: string, sentence: string, trigger: TriggerRecord | undefined): void {
     process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
-    const message = { title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' as const };
-    void this.#notify({ ...message, audience: 'owner' }, ownSentence(title));
+    const say: SayNotice = (plan) => ({ title: `\u26a0 ${plan.title}`, body: sentence });
+    const message = { ...say(saidAs(title)), taskId: triggerId, priority: 'normal' as const };
+    void this.#notify({ ...message, audience: 'owner' }, ownSentence(title, say));
     const setter = trigger === undefined ? undefined : eventMandate(planAuthorshipOf(trigger));
     const to = setter === undefined ? null : questionMandate(setter);
     if (trigger === undefined || setter === undefined || to === null) return;
     const name = this.#planNameFor(trigger, setter);
-    void this.#notify({ ...message, title: `\u26a0 ${name}`, ...to }, ownSentence(name));
+    void this.#notify({ ...message, ...say(saidAs(name)), ...to }, ownSentence(name, say));
   }
 
   /**
@@ -3168,13 +3180,14 @@ export class WorkerLoop {
     this.#operatorOffTold = true;
     const look = RUN_END_LOOK.stopped;
     const name = this.#pushTitleOf(task, 'stopped');
+    const body = this.#bulkNotices().bulkRunsOffPush;
+    const say: SayNotice = (plan) => ({ title: `${look.mark} ${plan.title}`, body });
     void this.#notify({
-      title: `${look.mark} ${name}`,
-      body: this.#bulkNotices().bulkRunsOffPush,
+      ...say(saidAs(name)),
       taskId: task.id,
       priority: look.priority,
       audience: 'owner',
-    }, ownSentence(name));
+    }, ownSentence(name, say));
   }
 
   /**
@@ -5169,12 +5182,8 @@ export class WorkerLoop {
     if (typeof kind === 'object') {
       const name = kind.ownSentence;
       if (name !== '' && msg.taskId !== undefined && this.#nameWithheld(msg.taskId)) {
-        // The title names the plan once, where the notice put it; a body names it only quoted (the
-        // consent reminder), and the neutral name is not a title, so it stands without the quotes
-        // (U-771). lynox's fixed sentences around it stay whole whatever the title is.
-        const neutral = this.#notices().planNameWithheld;
-        const body = [`\u201c${name}\u201d`, `\u201e${name}\u201c`].reduce((t, quoted) => t.split(quoted).join(neutral), msg.body);
-        out = { ...msg, title: msg.title.replace(name, () => neutral), body };
+        // Said again by the notice itself with the name withheld; nothing is replaced in it.
+        out = { ...msg, ...kind.say({ title: this.#notices().planNameWithheld, withheld: true }) };
       }
     } else if (kind !== NOT_RUN_END && msg.taskId !== undefined && this.#erasedDuring(msg.taskId)) {
       return Promise.resolve([]);

@@ -193,7 +193,8 @@ export interface WorkerNotices {
   readonly consentManyBody: string;
   readonly consentOneTitle: string;
   /** `title` is already cleaned by `reminderTitle`. */
-  consentOneBody(title: string, setUpAfterOutsideContent: boolean): string;
+  /** `title` null: the plan's name is withheld, and the sentence names it as {@link planNameWithheldInSentence}. */
+  consentOneBody(title: string | null, setUpAfterOutsideContent: boolean): string;
   /** A run that failed or was stopped, with the error as it came. */
   failed(message: string): string;
   /** A saved workflow that did not run because step `step` (1-based) refers to the output of a step
@@ -440,6 +441,8 @@ export interface WorkerNotices {
   notRunTitle(title: string): string;
   /** The name a notice of lynox's own gives a plan while a store erasure may still find the shop in its title. */
   readonly planNameWithheld: string;
+  /** The same, where a sentence names the plan as its object (the confirmation reminder's “Review …”), U-771. */
+  readonly planNameWithheldInSentence: string;
   /** A dropped event's reason that is not one of lynox's own sentences, said in its place (U-771); the reason stays on the event, which no view shows. */
   readonly eventReasonWithheld: string;
   /** The budget reached, its amount and the spend against it. */
@@ -603,12 +606,16 @@ const DE_RUN_ENDS: Readonly<Record<MemberEnd, string>> = Object.freeze({
   ended: 'Der Lauf ist beendet.',
 });
 
+/** The plan named as a sentence's object while its name is withheld (U-771). */
+const EN_WITHHELD_IN_SENTENCE = 'the plan (name hidden for now)';
+const DE_WITHHELD_IN_SENTENCE = 'den Plan (Name vorerst verborgen)';
+
 const EN: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} scheduled actions are waiting for your confirmation`,
   consentManyBody: 'They came due and have not run. Review each one under Automation › Triggers before you confirm it.',
   consentOneTitle: '⏸ A scheduled action is waiting for your confirmation',
-  consentOneBody: (title: string, outside: boolean) =>
-    `It came due and has not run.${outside ? ' It was set up after reading content from outside.' : ''} Review “${title}” under Automation › Triggers before you confirm it.`,
+  consentOneBody: (title: string | null, outside: boolean) =>
+    `It came due and has not run.${outside ? ' It was set up after reading content from outside.' : ''} Review ${title === null ? EN_WITHHELD_IN_SENTENCE : `“${title}”`} under Automation › Triggers before you confirm it.`,
   failed: (message: string) => `Task failed: ${message}`,
   workflowRefUnresolved: (step: number) => `Step ${String(step)} of this workflow uses the result of a step it does not read, so the workflow did not run. Ask lynox in a chat to fix that step.`,
   workflowStepIdReserved: (step: number) => `Step ${String(step)} of this workflow has a name lynox uses for something else, so the workflow did not run, and it will not run until that step is renamed or removed. Ask lynox in a chat to rename that step.`,
@@ -718,6 +725,7 @@ const EN: WorkerNotices = Object.freeze({
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('The watched page was not read:', watchPolicyWordsEn(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} did not run`,
   planNameWithheld: 'A plan (name hidden for now)',
+  planNameWithheldInSentence: EN_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'this message does not show the reason.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `The daily budget of ${limit} is reached (today ${spent}).`
@@ -823,8 +831,8 @@ const DE: WorkerNotices = Object.freeze({
   consentManyTitle: (count: number) => `⏸ ${String(count)} geplante Aktionen warten auf deine Bestätigung`,
   consentManyBody: 'Sie waren fällig und sind nicht gelaufen. Prüf jede unter Automation → Trigger, bevor du sie bestätigst.',
   consentOneTitle: '⏸ Eine geplante Aktion wartet auf deine Bestätigung',
-  consentOneBody: (title: string, outside: boolean) =>
-    `Fällig, aber nicht gelaufen.${outside ? ' Eingerichtet, nachdem ein Lauf Inhalte von aussen gelesen hatte.' : ''} Prüf „${title}“ unter Automation → Trigger, bevor du bestätigst.`,
+  consentOneBody: (title: string | null, outside: boolean) =>
+    `Fällig, aber nicht gelaufen.${outside ? ' Eingerichtet, nachdem ein Lauf Inhalte von aussen gelesen hatte.' : ''} Prüf ${title === null ? DE_WITHHELD_IN_SENTENCE : `„${title}“`} unter Automation → Trigger, bevor du bestätigst.`,
   failed: (message: string) => `Aufgabe fehlgeschlagen: ${message}`,
   workflowRefUnresolved: (step: number) => `Schritt ${String(step)} dieses Workflows nutzt das Ergebnis eines Schritts, den er nicht liest. Darum lief der Workflow nicht. Bitte lynox im Chat, diesen Schritt zu reparieren.`,
   workflowStepIdReserved: (step: number) => `Schritt ${String(step)} dieses Workflows trägt einen Namen, den lynox für etwas anderes braucht. Darum lief der Workflow nicht, und er läuft erst wieder, wenn der Schritt anders heisst oder entfernt ist. Bitte lynox im Chat, diesen Schritt umzubenennen.`,
@@ -937,6 +945,7 @@ const DE: WorkerNotices = Object.freeze({
   watchPolicyRefused: (reason: WatchPolicyReason, alsoHttps: boolean) => withWayOut('Die beobachtete Seite wurde nicht gelesen:', watchPolicyWordsDe(reason, alsoHttps)),
   notRunTitle: (title: string) => `${title} ist nicht gelaufen`,
   planNameWithheld: 'Ein Plan (Name vorerst verborgen)',
+  planNameWithheldInSentence: DE_WITHHELD_IN_SENTENCE,
   eventReasonWithheld: 'Diese Meldung zeigt den Grund nicht.',
   capReached: (cap: 'daily' | 'monthly', limit: string, spent: string) => cap === 'daily'
     ? `Das Tagesbudget von ${limit} ist erreicht (heute ${spent}).`

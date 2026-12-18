@@ -480,9 +480,9 @@ describe('the webhook drain', () => {
 
   describe('lynox\'s own notices while a store erasure is under way', () => {
     const NEUTRAL = WORKER_NOTICES.en.planNameWithheld;
-    function duePlan(): string {
+    function duePlan(title = `Orders of ${SHOP}`): string {
       history.insertTrigger({
-        id: 'plan-held', title: `Orders of ${SHOP}`, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
+        id: 'plan-held', title, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
         scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(), confirmedAt: '2026-10-01T00:00:00.000Z',
       });
       return 'plan-held';
@@ -594,9 +594,8 @@ describe('the webhook drain', () => {
         scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
       });
       await loop.tick();
-      const reminded = pushed().filter((m) => m.body.includes(NEUTRAL));
-      expect(reminded).toHaveLength(1);
-      expect(reminded[0]!.body).not.toContain(`\u201c${NEUTRAL}\u201d`);
+      const reminded = pushed().filter((m) => m.body.includes(WORKER_NOTICES.en.planNameWithheldInSentence));
+      expect(reminded.map((m) => m.body)).toEqual(['It came due and has not run. Review the plan (name hidden for now) under Automation \u203a Triggers before you confirm it.']);
       expect(namedShop()).toBe(0);
     });
 
@@ -606,6 +605,46 @@ describe('the webhook drain', () => {
       ledger.record({ triggerId: t, dedupKey: 'moved-2', headers: {}, state: 'dropped', reason: EVENT_SHOP_MOVED });
       await loop.tick();
       expect(pushed()).toEqual([expect.objectContaining({ title: `\u26a0 ${NEUTRAL}`, body: `An event was not run: ${EVENT_SHOP_MOVED}` })]);
+    });
+
+    it('reminds a German owner in the German form', async () => {
+      (engine as unknown as { config: { language: string } }).config = { language: 'de' };
+      erasing();
+      history.insertTrigger({
+        id: 'plan-unconfirmed-de', title: `Bestellungen von ${SHOP}`, source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      expect(pushed().filter((m) => m.body.includes('den Plan')).map((m) => m.body)).toEqual(
+        ['F\u00e4llig, aber nicht gelaufen. Pr\u00fcf den Plan (Name vorerst verborgen) unter Automation \u2192 Trigger, bevor du best\u00e4tigst.'],
+      );
+      expect(namedShop()).toBe(0);
+    });
+
+    it('keeps the reminder\'s own title whole when the plan\'s title is a word of it', async () => {
+      erasing();
+      history.insertTrigger({
+        id: 'plan-action', title: 'action', source: 'cron', effect: 'run_agent',
+        scheduleCron: '0 9 * * *', nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await loop.tick();
+      expect(pushed()).toEqual([{
+        title: WORKER_NOTICES.en.consentOneTitle,
+        body: WORKER_NOTICES.en.consentOneBody(null, false),
+        taskId: 'plan-action', priority: 'normal', audience: 'owner',
+      }]);
+    });
+
+    it('keeps a German hold sentence whole when the plan\'s title is a word quoted in it', async () => {
+      (engine as unknown as { config: { language: string } }).config = { language: 'de' };
+      slots.locked = [{ tier: 'balanced' }];
+      erasing();
+      const t = duePlan('Eigene');
+      await loop.tick();
+      await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+      expect(pushed()[0]!.title).toBe(`${pushed()[0]!.title.slice(0, 2)}${WORKER_NOTICES.de.planNameWithheld}`);
+      expect(pushed()[0]!.body).toContain('\u201eEigene\u201c');
+      await vi.waitFor(() => expect(lease(t)).toBeNull(), { timeout: 5_000 });
     });
 
     it('tells an event a lost process left running, under a neutral name', async () => {
