@@ -129,6 +129,10 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       // Ids, states and counts of an erasure of one store connection's data, and while one runs
       // the mark that fences that connection on this instance; no content.
       containment_erasures: OPERATING,
+      // Which plans such an erasure deletes, by plan id, and which erasure's plans are unknown;
+      // ids only, no content.
+      erased_plans: OPERATING,
+      erased_plans_unknown: OPERATING,
       exact_marker: MARKER,
       verb_backfill_marker: MARKER,
       workflow_stamp_marker: MARKER,

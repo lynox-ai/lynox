@@ -10,7 +10,6 @@ import {
   APPROVAL_TTL_MS, APPROVAL_LIST_LIMIT, APPROVAL_MAX_BODY_BYTES, APPROVAL_MAX_PAYLOAD_BYTES, APPROVAL_RETRY_DELAY_MS, APPROVAL_CLAIM_WINDOW_MS, APPROVAL_CLAIM_STALE_MS, APPROVAL_PURGE_AFTER_MS, APPROVAL_DEDUP_WINDOW_MS,
   type ApprovalOrigin, type MailReplyPayload, type MailSendPayload, type FileApprovalInput,
 } from './approval-store.js';
-import { ERASED_PLANS } from './erased-plans.js';
 
 const T0 = Date.parse('2026-10-21T08:00:00.000Z');
 const H = 60 * 60_000;
@@ -115,7 +114,7 @@ describe('approval_entries migration (v48)', () => {
       { type: 'table', name: 'approval_entries' },
       { type: 'trigger', name: 'approval_entries_written_once' },
     ]);
-    expect((raw().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(105);
+    expect((raw().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(106);
   });
 
   it('migrates an existing v47 database with data in it, leaves that data alone, and does not run twice', () => {
@@ -138,7 +137,7 @@ describe('approval_entries migration (v48)', () => {
 
     const migrated = new EngineDb(path, 'test-vault-key');
     const m = migrated.getDb();
-    expect((m.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(105);
+    expect((m.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(106);
     // v51, v57, v60, v80, v86, v89, v91, v94, v96 and v97 add empty columns to the rows, v61 the drain's columns to the events: the data itself is left alone.
     expect(m.prepare('SELECT * FROM triggers ORDER BY id').all()).toEqual((before.triggers as object[]).map((r) => ({
       ...r, stamp_connections: null, paused_at: null, paused_due_at: null, paused_for: null, pause_noticed_at: null,
@@ -380,9 +379,7 @@ describe('ApprovalStore.file', () => {
       const all = [...parts];
       if (!recorded && all[0] === 'approval-dedup-v1') {
         recorded = true;
-        other.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, sinks_json)
-          VALUES ('er-1', 'api', 'shop-a', 'owner_remove', 'own_done', 5, 'running', '2026-10-21T08:00:00.000Z', '2026-11-20T08:00:00.000Z', ?)`)
-          .run(JSON.stringify({ [ERASED_PLANS]: { state: 'done', count: 1, held: ['trg-1'] } }));
+        other.prepare("INSERT INTO erased_plans (erasure_id, plan_id) VALUES ('er-1', 'trg-1')").run();
       }
       return keyedHash(all);
     };
@@ -396,6 +393,29 @@ describe('ApprovalStore.file', () => {
     expect(raw().prepare('SELECT COUNT(*) AS n FROM approval_entries').get()).toEqual({ n: 0 });
     // A filing of another plan still goes.
     expect(store.file(sendFiling({}, T0, { triggerId: 'trg-2' })).ok).toBe(true);
+  });
+
+  it('refuses the mails of every plan while an erasure\'s plans are unknown: filing and approval throw, the claim answers not_claimable for each entry', () => {
+    const approved = fileOk(sendFiling());
+    approve(approved);
+    const second = fileOk(sendFiling({ subject: 'Offerte' }, T0, { triggerId: 'trg-2', runId: 'run-2', rootRunId: 'run-2' }));
+    approve(second);
+    const pending = fileOk(replyFiling());
+    // An erasure whose record did not read when its plans moved to their own table: the plans it
+    // held are unknown, whichever they were.
+    raw().prepare("INSERT INTO erased_plans_unknown (erasure_id) VALUES ('er-1')").run();
+    expect(() => store.file(sendFiling({ subject: 'Neu' }, T0, { triggerId: 'trg-3', runId: 'run-3', rootRunId: 'run-3' }))).toThrow('does not read');
+    const e = store.get(pending)!;
+    expect(() => store.decide(pending, { action: 'approve', checksum: e.checksum }, 'owner', T0 + H)).toThrow('does not read');
+    // Each entry on its own: the second is answered too, not cut off by a throw at the first.
+    expect(store.claim(approved, T0 + H)).toEqual({ ok: false, reason: 'not_claimable' });
+    expect(store.claim(second, T0 + H)).toEqual({ ok: false, reason: 'not_claimable' });
+    expect([store.get(approved)!.status, store.get(second)!.status, store.get(pending)!.status]).toEqual(['approved', 'approved', 'pending']);
+    expect(raw().prepare('SELECT COUNT(*) AS n FROM approval_entries').get()).toEqual({ n: 3 });
+    // Once the mark is cleared and the erasure's plans are known, the claim goes.
+    raw().prepare("DELETE FROM erased_plans_unknown WHERE erasure_id = 'er-1'").run();
+    raw().prepare("INSERT INTO erased_plans (erasure_id, plan_id) VALUES ('er-1', 'trg-9')").run();
+    expect(store.claim(approved, T0 + H).ok).toBe(true);
   });
 });
 

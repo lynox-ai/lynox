@@ -2075,6 +2075,11 @@ export class WorkerLoop {
       for (const task of dueTasks) {
         // Skip if already executing
         if (this.activeTasks.has(task.id)) continue;
+        // An erasure record that cannot be read now leaves the plan due and untouched: nothing
+        // reserved, leased or recorded, so a one-shot without retries is not spent on a refusal,
+        // and the next tick reads again. The run frame's gate reads once more and refuses a plan
+        // the record names.
+        if (this.#erasedNow(task.id) === 'unreadable') continue;
         // Admission control against the daily/monthly cap. This loop is fully
         // synchronous and reservePersistentBudget is synchronous, so every
         // due-task's reservation lands before any executeTask body runs — that
@@ -2296,6 +2301,12 @@ export class WorkerLoop {
         const event = ledger.oldestReceived(triggerId);
         const accepting = triggers.findAcceptingWebhook(triggerId);
         const trigger = taskManager.getTrigger(triggerId);
+        // As in the tick: an erasure record that cannot be read now leaves the events of a plan
+        // that is still there received and a lost run unreported, and the next pass reads again.
+        // Begun and refused, an event would end failed and never run; dropped as not live or moved,
+        // the next pass would report it under the plan's title. A plan that is gone has no title to
+        // report under, so its events are dropped below as before.
+        if (trigger !== undefined && this.#erasedNow(triggerId) === 'unreadable') continue;
         if (accepting === undefined || trigger === undefined || trigger.id !== triggerId) {
           // All at once, and reported by the next pass, like every drop.
           if (event !== undefined) ledger.dropWaiting(triggerId, EVENT_TRIGGER_NOT_LIVE);
@@ -4917,12 +4928,23 @@ export class WorkerLoop {
       // read, and thrown out of here it would reach the frame's catch, whose push names the plan.
       const engineDb = this.engine.getEngineDb();
       if (engineDb === null || engineDb === undefined) return false;
-      return planIsErased(engineDb.getDb(), id);
+      const erased = planIsErased(engineDb.getDb(), id);
+      this.#unreadSaid.delete(id);
+      return erased;
     } catch (err: unknown) {
-      process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it did not run: ${processErrorText(err)}\n`);
+      // Said once per plan and cause until a read goes through: the tick and the drain ask again
+      // each pass. Another cause for the same plan is said again.
+      const why = processErrorText(err);
+      if (this.#unreadSaid.get(id) !== why) {
+        this.#unreadSaid.set(id, why);
+        process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it does not run until that can be read: ${why}\n`);
+      }
       return 'unreadable';
     }
   }
+
+  /** What {@link WorkerLoop.#erasedNow} last said it could not read for, by plan, until that plan's read goes through. */
+  readonly #unreadSaid = new Map<string, string>();
 
   /**
    * Record the refusal of a plan an erasure recorded, or might have (`#erasedNow`), and push
@@ -4930,10 +4952,12 @@ export class WorkerLoop {
    * Recorded as a stop, so a one-shot does not come due again and a schedule waits for its next
    * time, not the next tick; the erasure deletes the row soon after. A record that could not be
    * read is a failure instead: a schedule runs again at its next time and a one-shot with retries
-   * left at its retry, while a one-shot without retries and a webhook run's event end there. Not
-   * telling the owner of those is the price of not naming a plan that may be one the erasure
-   * deletes. Lynox's own sentence either way; a webhook run's event takes it as its failed reason,
-   * and the drain does not tell it (`UNTOLD_ERASED`). Started by someone other than the owner,
+   * left at its retry, while a one-shot without retries and a webhook run's event end there. The
+   * tick, the drain and a start by hand read first and leave such a plan due or unstarted, so this
+   * end needs the read to fail here after it read there. Not telling the owner of those is the
+   * price of not naming a plan that may be one the erasure deletes. Lynox's own sentence either
+   * way; a webhook run's event takes it as its failed reason, and the drain does not tell it
+   * (`UNTOLD_ERASED`). Started by someone other than the owner,
    * recorded in the hand-run scope, as `#refuseBeforeDispatch` does, so the schedule stays as it
    * was. A record that throws stays here too: out of here it would reach the frame's catch, whose
    * push names the plan.
