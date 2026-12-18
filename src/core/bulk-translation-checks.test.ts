@@ -839,6 +839,22 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     expect(translatedBodyRefusal('<p>Inhalt: 12 Stück<br>neu</p>', '<p>Contenu : 1<br>2 pièces nouveau</p>')).toBe('new_number');
   });
 
+  it('reads a number and its unit across a line break as one, as the reader does', () => {
+    expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500 ml<br></p>')).toBeNull();
+  });
+
+  it('refuses a link or an address split at a line break or across cells the source holds, read whole', () => {
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>')).toBe('new_link');
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Écrire à a@evil<br>.com</p>')).toBe('new_email');
+    expect(translatedBodyRefusal('<table><tr><td>Mehr unter</td><td>unserer Seite</td></tr></table>', '<table><tr><td>Plus sur evil.</td><td>com</td></tr></table>')).toBe('new_link');
+  });
+
+  it('reads two paragraphs as two texts: a host split across them is no link a reader follows, and passes', () => {
+    // Pinned as it stands: joining paragraphs would read every sentence's end and the next one's
+    // start as one word.
+    expect(translatedBodyRefusal('<p>Mehr dazu.</p><p>Unsere Seite.</p>', '<p>Plus sur evil.</p><p>com</p>')).toBeNull();
+  });
+
   it('reads a table cell as a block of its own, so a cell left empty shows', () => {
     const source = '<table><tr><td>Olivenöl aus Kreta</td><td>Ernte im Herbst</td></tr></table>';
     expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète</td><td>Récolte en automne</td></tr></table>')).toBeNull();
