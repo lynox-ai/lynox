@@ -244,6 +244,23 @@ describe('keyword_lookup', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('refuses a card decided with further search rounds: nothing sent, nothing used, the card still decided', async () => {
+    const proposed = cards.propose('t1', SHOP, { accepted: [{ input: 'lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!proposed.ok) throw new Error('propose');
+    const settings: KeywordCardSettings = { params: () => ({ endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' }) };
+    const fanout = { endpoint: 'related_keywords', rounds: 2, perRound: 3, capCents: 10, rule: 'top_volume' } as const;
+    const decided = cards.decide(proposed.card.id, proposed.card.version, ['lampe'], settings, { locationCode: 2756, languageCode: 'de' }, fanout);
+    if (!decided.ok) throw new Error(`decide: ${decided.refusal}`);
+    const { entry, fetch, attach } = tool(async () => svAnswer([]));
+    expect(await entry.handler({ card_id: decided.card.id }, agent())).toMatch(/^Error: this keyword list was approved with further search rounds/);
+    expect(attach).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    const after = cards.get(decided.card.id)!;
+    expect(after.state).toBe('decided');
+    expect(after.consumedBy).toBeNull();
+    expect(after.version).toBe(decided.card.version);
+  });
+
   it('does not use the card when no key can be attached', async () => {
     const card = decidedCard(['lampe']);
     const { entry, fetch } = tool(async () => svAnswer([]), false);
