@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
-import { KeywordCardStore, keywordCardChecksum, keywordCardsSink, KEYWORD_CARDS_SINK, type KeywordCardParams } from './keyword-cards.js';
+import {
+  fanoutCeilingCents, KeywordCardStore, keywordCardChecksum, keywordCardsSink, KEYWORD_CARDS_SINK, KEYWORD_FANOUT_ROUNDS_MAX,
+  type KeywordCard, type KeywordCardParams, type KeywordFanout,
+} from './keyword-cards.js';
+import { DATAFORSEO_ENDPOINTS, maxDataForSeoTaskUsd } from './dataforseo-endpoints.js';
 import { buildCatalogForm, CATALOG_TERMS_MAX, type CatalogMatch } from './shop-catalog-terms.js';
 import { NO_CONTAINED_IDS, type ContainedSinkCtx } from './contained-sinks.js';
 import type { Stamp } from './containment.js';
@@ -15,6 +20,9 @@ const PARAMS: KeywordCardParams = { endpoint: 'search_volume', locationCode: 275
 const settings = (p: KeywordCardParams | null = PARAMS) => ({ params: () => p });
 /** What the owner was shown: the settings as set. */
 const SHOWN = { locationCode: PARAMS.locationCode, languageCode: PARAMS.languageCode };
+/** A fan-out within its bounds: two rounds of three terms cost at most 2 * 3 * 2.4 = 14.4 cents. */
+const FANOUT: KeywordFanout = { endpoint: 'related_keywords', rounds: 2, perRound: 3, capCents: 10, rule: 'top_volume' };
+const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 function match(forms: Array<[string, string]>, extra: Partial<CatalogMatch> = {}): CatalogMatch {
   return { accepted: forms.map(([input, catalogForm]) => ({ input, catalogForm })), notInCatalog: [], truncated: null, nothingPublic: false, ...extra };
@@ -395,6 +403,369 @@ describe('KeywordCardStore', () => {
       const other: ContainedSinkCtx = { kind: 'mail', connectionId: 'shop-1', containerIds: NO_CONTAINED_IDS };
       expect(engine.getDb().transaction(() => keywordCardsSink.erase(other, engine.getDb()))()).toBe(0);
       expect(store.get(id)).not.toBeNull();
+    });
+  });
+
+  describe('a fan-out', () => {
+    /** A card proposed with `forms` and decided on `selected`, with `fanout` when given. */
+    function decidedWith(fanout: KeywordFanout | null, forms: string[] = ['lampe', 'glas'], selected: string[] = ['lampe']): KeywordCard {
+      const p = store.propose('t1', SHOP, match(forms.map((f) => [f, f])));
+      if (!p.ok) throw new Error('fixture');
+      const d = store.decide(p.card.id, p.card.version, selected, settings(), SHOWN, fanout);
+      if (!d.ok) throw new Error(d.refusal);
+      return d.card;
+    }
+    /** The same card, used by `run`. */
+    function consumedWith(fanout: KeywordFanout | null, run = 'run-1'): KeywordCard {
+      const d = decidedWith(fanout);
+      const c = store.consume(d.id, d.checksum!, run, true);
+      if (!c.ok) throw new Error(c.refusal);
+      return c.card;
+    }
+    const proposedId = (): { id: string; version: number } => {
+      const p = store.propose('t1', SHOP, match([['lampe', 'lampe']]));
+      if (!p.ok) throw new Error('fixture');
+      return { id: p.card.id, version: p.card.version };
+    };
+    const column = (id: string, name: string): unknown =>
+      (engine.getDb().prepare(`SELECT ${name} AS v FROM keyword_cards WHERE id = ?`).get(id) as { v: unknown }).v;
+
+    describe('the checksum', () => {
+      it('without a fan-out equals the sha256 of the first version\'s canonical JSON, and decide stores that hash with no fan-out', () => {
+        // The serialization as it was before fan-outs existed, built here by hand.
+        const firstVersion = sha256(JSON.stringify(['keyword-card-v1', 'search_volume', 2756, 'de', ['lampe']]));
+        expect(keywordCardChecksum(PARAMS, ['lampe'])).toBe(firstVersion);
+        expect(keywordCardChecksum(PARAMS, ['lampe'], null)).toBe(firstVersion);
+        const d = decidedWith(null);
+        expect(d.checksum).toBe(firstVersion);
+        expect(d.fanout).toBeNull();
+        expect(column(d.id, 'fanout_json')).toBeNull();
+      });
+
+      it('with a fan-out equals the sha256 of the second tag and the five fan-out fields, differs from the first version, and decide stores it with the fan-out', () => {
+        const second = sha256(JSON.stringify(['keyword-card-v2', 'search_volume', 2756, 'de', ['lampe'], ['related_keywords', 2, 3, 10, 'top_volume']]));
+        expect(keywordCardChecksum(PARAMS, ['lampe'], FANOUT)).toBe(second);
+        expect(second).not.toBe(keywordCardChecksum(PARAMS, ['lampe']));
+        const d = decidedWith(FANOUT);
+        expect(d.checksum).toBe(second);
+        expect(d.fanout).toEqual(FANOUT);
+        expect(JSON.parse(String(column(d.id, 'fanout_json')))).toEqual(FANOUT);
+      });
+
+      for (const [field, changed] of [
+        ['endpoint', { endpoint: 'keyword_suggestions' }], ['rounds', { rounds: 3 }], ['perRound', { perRound: 4 }],
+        ['capCents', { capCents: 11 }], ['rule', { rule: 'word_match' }],
+      ] as const) {
+        it(`changes when the fan-out's ${field} changes`, () => {
+          expect(keywordCardChecksum(PARAMS, ['lampe'], { ...FANOUT, ...changed })).not.toBe(keywordCardChecksum(PARAMS, ['lampe'], FANOUT));
+        });
+      }
+
+      it('stores only the five fan-out fields, so an extra field is neither kept nor hashed', () => {
+        const d = decidedWith({ ...FANOUT, extra: 'x' } as unknown as KeywordFanout);
+        expect(JSON.parse(String(column(d.id, 'fanout_json')))).toEqual(FANOUT);
+        expect(d.checksum).toBe(keywordCardChecksum(PARAMS, ['lampe'], FANOUT));
+      });
+    });
+
+    describe('the one use', () => {
+      it('consumes a card decided with a fan-out, and returns it with the fan-out', () => {
+        const c = consumedWith(FANOUT);
+        expect(c.state).toBe('consumed');
+        expect(c.fanout).toEqual(FANOUT);
+      });
+
+      for (const [what, value] of [
+        ['a changed cap', JSON.stringify({ ...FANOUT, capCents: 11 })],
+        ['a changed rule', JSON.stringify({ ...FANOUT, rule: 'word_match' })],
+        ['a removed fan-out', null],
+        ['a damaged fan-out', 'x'],
+        ['a fan-out out of bounds', JSON.stringify({ ...FANOUT, rounds: KEYWORD_FANOUT_ROUNDS_MAX + 1 })],
+      ] as const) {
+        it(`is refused as checksum when fanout_json holds ${what}, and the card stays decided`, () => {
+          const d = decidedWith(FANOUT);
+          engine.getDb().prepare('UPDATE keyword_cards SET fanout_json = ? WHERE id = ?').run(value, d.id);
+          expect(store.consume(d.id, d.checksum!, 'run-1', true)).toEqual({ ok: false, refusal: 'checksum' });
+          expect(store.get(d.id)!.state).toBe('decided');
+        });
+      }
+
+      it('is refused as checksum when a fan-out is added to a card decided without one, and the card stays decided', () => {
+        const d = decidedWith(null);
+        engine.getDb().prepare('UPDATE keyword_cards SET fanout_json = ? WHERE id = ?').run(JSON.stringify(FANOUT), d.id);
+        expect(store.consume(d.id, d.checksum!, 'run-1', true)).toEqual({ ok: false, refusal: 'checksum' });
+        expect(store.get(d.id)!.state).toBe('decided');
+      });
+    });
+
+    describe('the cap ceiling', () => {
+      it('is one task price from the table times the rounds and the tasks per round, rounded up to a cent', () => {
+        // A Labs task: its price plus the fixed number of items it asks for, at the item price.
+        const labs = DATAFORSEO_ENDPOINTS.related_keywords.price;
+        expect(maxDataForSeoTaskUsd('related_keywords', [])).toBeCloseTo(labs.perTaskUsd + DATAFORSEO_ENDPOINTS.related_keywords.fixed['limit']! * labs.perItemUsd, 10);
+        expect(maxDataForSeoTaskUsd('related_keywords', [])).toBeCloseTo(0.024, 10);
+        // One term per task: 2.4 cents each.
+        expect(fanoutCeilingCents('related_keywords', 1, 1)).toBe(3);
+        expect(fanoutCeilingCents('keyword_suggestions', 2, 3)).toBe(15);
+        expect(fanoutCeilingCents('related_keywords', KEYWORD_FANOUT_ROUNDS_MAX, CATALOG_TERMS_MAX)).toBe(3 * 200 * 24 / 10);
+        // A list of up to its most terms per task: one task per round for any count up to that.
+        expect(DATAFORSEO_ENDPOINTS.keyword_ideas.seed.kind).toBe('list');
+        expect(fanoutCeilingCents('keyword_ideas', 1, 1)).toBe(3);
+        expect(fanoutCeilingCents('keyword_ideas', KEYWORD_FANOUT_ROUNDS_MAX, CATALOG_TERMS_MAX)).toBe(8);
+      });
+
+      it('rounds a whole number of cents to itself, not to the next cent', () => {
+        // 95 tasks at 2.4 cents are 228 cents in decimal, but a hair above it in binary floating point.
+        expect(1 * 95 * maxDataForSeoTaskUsd('related_keywords', []) * 100).toBeGreaterThan(228);
+        expect(fanoutCeilingCents('related_keywords', 1, 95)).toBe(228);
+        expect(fanoutCeilingCents('related_keywords', 1, 50)).toBe(120);
+      });
+    });
+
+    describe('its bounds', () => {
+      const ceiling = fanoutCeilingCents(FANOUT.endpoint, FANOUT.rounds, FANOUT.perRound);
+      for (const [what, fanout] of [
+        ['rounds 0', { ...FANOUT, rounds: 0 }],
+        ['rounds above the most', { ...FANOUT, rounds: KEYWORD_FANOUT_ROUNDS_MAX + 1 }],
+        ['rounds not whole', { ...FANOUT, rounds: 1.5 }],
+        ['perRound 0', { ...FANOUT, perRound: 0 }],
+        ['perRound above the card maximum', { ...FANOUT, perRound: CATALOG_TERMS_MAX + 1 }],
+        ['capCents 0', { ...FANOUT, capCents: 0 }],
+        ['capCents one above the ceiling', { ...FANOUT, capCents: ceiling + 1 }],
+        ['capCents not whole', { ...FANOUT, capCents: 9.5 }],
+        ['the search volume endpoint', { ...FANOUT, endpoint: 'search_volume' }],
+        ['the SERP endpoint', { ...FANOUT, endpoint: 'serp_organic' }],
+        ['an endpoint off the list', { ...FANOUT, endpoint: 'ranked_keywords' }],
+        ['an inherited key as endpoint', { ...FANOUT, endpoint: '__proto__' }],
+        ['an unknown rule', { ...FANOUT, rule: 'model_pick' }],
+      ] as const) {
+        it(`refuses ${what} as fanout_invalid, and the card stays proposed`, () => {
+          const c = proposedId();
+          expect(store.decide(c.id, c.version, ['lampe'], settings(), SHOWN, fanout as unknown as KeywordFanout)).toEqual({ ok: false, refusal: 'fanout_invalid' });
+          expect(store.get(c.id)!.state).toBe('proposed');
+        });
+      }
+
+      it('accepts rounds 1 and the most, perRound 1 and the card maximum, capCents 1 and exactly the ceiling', () => {
+        for (const fanout of [
+          { ...FANOUT, rounds: 1, capCents: 1 }, { ...FANOUT, rounds: KEYWORD_FANOUT_ROUNDS_MAX, capCents: 1 },
+          { ...FANOUT, perRound: 1, capCents: 1 }, { ...FANOUT, perRound: CATALOG_TERMS_MAX },
+          { ...FANOUT, capCents: 1 }, { ...FANOUT, capCents: ceiling },
+          { ...FANOUT, endpoint: 'keyword_suggestions' as const }, { ...FANOUT, endpoint: 'keyword_ideas' as const, capCents: 1 },
+          { ...FANOUT, rule: 'word_match' as const },
+        ]) {
+          const c = proposedId();
+          const out = store.decide(c.id, c.version, ['lampe'], settings(), SHOWN, fanout);
+          if (!out.ok) throw new Error(`${JSON.stringify(fanout)}: ${out.refusal}`);
+          expect(out.card.fanout, JSON.stringify(fanout)).toEqual(fanout);
+        }
+      });
+    });
+
+    describe('recording a round', () => {
+      const round = (sent: string[], extra: Partial<{ endpoint: string; maxUsd: number }> = {}) =>
+        ({ endpoint: FANOUT.endpoint, sent, maxUsd: 0.072, ...extra }) as Parameters<KeywordCardStore['recordRound']>[2];
+
+      it('keeps the round the run that used the card sent, in order, with its endpoint and worst case', () => {
+        const c = consumedWith(FANOUT);
+        const first = store.recordRound(c.id, 'run-1', round(['lampe']));
+        if (!first.ok) throw new Error(first.refusal);
+        const second = store.recordRound(c.id, 'run-1', round(['lampe rot', 'lampen'], { maxUsd: 0.048 }));
+        if (!second.ok) throw new Error(second.refusal);
+        expect(store.get(c.id)!.sentRounds).toEqual([
+          { endpoint: 'related_keywords', sent: ['lampe'], maxUsd: 0.072 },
+          { endpoint: 'related_keywords', sent: ['lampe rot', 'lampen'], maxUsd: 0.048 },
+        ]);
+      });
+
+      it('is refused as stale for another run and for a card not yet used, and records nothing', () => {
+        const c = consumedWith(FANOUT);
+        expect(store.recordRound(c.id, 'run-2', round(['lampe']))).toEqual({ ok: false, refusal: 'stale' });
+        const d = decidedWith(FANOUT);
+        expect(store.recordRound(d.id, 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'stale' });
+        expect(store.get(c.id)!.sentRounds).toEqual([]);
+        expect(store.get(d.id)!.sentRounds).toEqual([]);
+      });
+
+      it('is refused as fanout_invalid on a used card without a fan-out, and records nothing', () => {
+        const c = consumedWith(null);
+        expect(store.recordRound(c.id, 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(column(c.id, 'rounds_json')).toBeNull();
+      });
+
+      it('answers not_found for a card that is not there', () => {
+        expect(store.recordRound('nope', 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'not_found' });
+      });
+
+      it('is refused as stale by the write itself when the row names another run than the card read for the check, and records nothing', () => {
+        const c = consumedWith(FANOUT);
+        const read = store.get.bind(store);
+        // The check is handed a card that claims the other run; only the row still names run-1.
+        const spy = vi.spyOn(store, 'get').mockImplementationOnce((id: string) => {
+          const card = read(id);
+          return card === null ? null : { ...card, consumedBy: 'run-2' };
+        });
+        try {
+          expect(store.recordRound(c.id, 'run-2', round(['lampe']))).toEqual({ ok: false, refusal: 'stale' });
+        } finally {
+          spy.mockRestore();
+        }
+        expect(store.get(c.id)!.sentRounds).toEqual([]);
+      });
+
+      it('is refused as stale when another connection changes the card between the check and the write, and keeps that change', () => {
+        const c = consumedWith(FANOUT);
+        const other = new Database(join(dir, 'engine.db'));
+        const read = store.get.bind(store);
+        const spy = vi.spyOn(store, 'get').mockImplementationOnce((id: string) => {
+          const card = read(id);
+          other.prepare('UPDATE keyword_cards SET candidates_json = ?, version = version + 1 WHERE id = ?').run('["glas"]', id);
+          return card;
+        });
+        try {
+          expect(store.recordRound(c.id, 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'stale' });
+        } finally {
+          spy.mockRestore();
+          other.close();
+        }
+        expect(store.get(c.id)).toMatchObject({ sentRounds: [], candidates: ['glas'] });
+      });
+
+      it('takes exactly as many rounds as were decided, and refuses the next one', () => {
+        const c = consumedWith(FANOUT);
+        for (let i = 0; i < FANOUT.rounds; i++) expect(store.recordRound(c.id, 'run-1', round(['lampe'])).ok, String(i)).toBe(true);
+        expect(store.recordRound(c.id, 'run-1', round(['lampe']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(store.get(c.id)!.sentRounds).toHaveLength(FANOUT.rounds);
+      });
+
+      it('takes exactly the decided terms per round, and refuses one more', () => {
+        const c = consumedWith(FANOUT);
+        expect(store.recordRound(c.id, 'run-1', round(['a', 'b', 'c', 'd']))).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(store.recordRound(c.id, 'run-1', round(['a', 'b', 'c'])).ok).toBe(true);
+      });
+
+      for (const [what, r] of [
+        ['no terms', round([])],
+        ['a form the catalog match does not build', round(['Lampe'])],
+        ['an empty form', round([''])],
+        ['another endpoint than decided', round(['lampe'], { endpoint: 'keyword_ideas' })],
+        ['a negative worst case', round(['lampe'], { maxUsd: -1 })],
+        ['a worst case that is not finite', round(['lampe'], { maxUsd: Number.POSITIVE_INFINITY })],
+      ] as const) {
+        it(`refuses a round with ${what} as fanout_invalid, and records nothing`, () => {
+          const c = consumedWith(FANOUT);
+          expect(store.recordRound(c.id, 'run-1', r)).toEqual({ ok: false, refusal: 'fanout_invalid' });
+          expect(store.get(c.id)!.sentRounds).toEqual([]);
+        });
+      }
+    });
+
+    describe('adding candidates', () => {
+      it('keeps built forms the run that used the card offers, in the order offered', () => {
+        const c = consumedWith(FANOUT);
+        const out = store.addCandidates(c.id, 'run-1', ['stehlampe', 'lampenschirm']);
+        if (!out.ok) throw new Error(out.refusal);
+        expect(out.card.candidates).toEqual(['stehlampe', 'lampenschirm']);
+        expect(store.get(c.id)!.candidates).toEqual(['stehlampe', 'lampenschirm']);
+      });
+
+      it('is refused as stale for another run, also with nothing new to add, and for a card not yet used, and keeps nothing', () => {
+        const c = consumedWith(FANOUT);
+        expect(store.addCandidates(c.id, 'run-2', ['stehlampe'])).toEqual({ ok: false, refusal: 'stale' });
+        // Also when it offers nothing new, so there would be nothing to write.
+        expect(store.addCandidates(c.id, 'run-2', [])).toEqual({ ok: false, refusal: 'stale' });
+        const d = decidedWith(FANOUT);
+        expect(store.addCandidates(d.id, 'run-1', ['stehlampe'])).toEqual({ ok: false, refusal: 'stale' });
+        expect(store.get(c.id)!.candidates).toEqual([]);
+        expect(store.get(d.id)!.candidates).toEqual([]);
+      });
+
+      it('is refused as fanout_invalid on a used card without a fan-out, and keeps nothing', () => {
+        const c = consumedWith(null);
+        expect(store.addCandidates(c.id, 'run-1', ['stehlampe'])).toEqual({ ok: false, refusal: 'fanout_invalid' });
+        expect(column(c.id, 'candidates_json')).toBeNull();
+      });
+
+      it('drops a decided form, a duplicate in one call and across calls, and a form the catalog match does not build', () => {
+        const c = consumedWith(FANOUT);
+        // `lampe` is the decided form; `glas` was accepted but not chosen, so it may come back.
+        expect(store.addCandidates(c.id, 'run-1', ['lampe', 'stehlampe', 'stehlampe', 'Stehlampe', 'steh\u200Blampe', '', 'glas']).ok).toBe(true);
+        expect(store.addCandidates(c.id, 'run-1', ['stehlampe', 'lampenschirm']).ok).toBe(true);
+        expect(store.get(c.id)!.candidates).toEqual(['stehlampe', 'glas', 'lampenschirm']);
+      });
+
+      it('holds at most the card maximum, the first ones offered, and takes no more once full', () => {
+        const c = consumedWith(FANOUT);
+        const offered = Array.from({ length: CATALOG_TERMS_MAX + 5 }, (_, i) => `k${String(i)}`);
+        expect(store.addCandidates(c.id, 'run-1', offered).ok).toBe(true);
+        expect(store.get(c.id)!.candidates).toEqual(offered.slice(0, CATALOG_TERMS_MAX));
+        const before = store.get(c.id)!.version;
+        expect(store.addCandidates(c.id, 'run-1', ['more']).ok).toBe(true);
+        expect(store.get(c.id)!.candidates).toHaveLength(CATALOG_TERMS_MAX);
+        expect(store.get(c.id)!.candidates).not.toContain('more');
+        expect(store.get(c.id)!.version).toBe(before);
+      });
+    });
+
+    describe('a damaged record of the run', () => {
+      for (const [col, value] of [['rounds_json', 'x'], ['rounds_json', '[{"endpoint":"search_volume","sent":[],"maxUsd":0}]'], ['rounds_json', '[{"endpoint":"related_keywords","sent":[1],"maxUsd":0}]'], ['candidates_json', 'x'], ['candidates_json', '[1]']] as const) {
+        it(`with ${col} = ${value} is not there, and leaves the chat's other cards readable`, () => {
+          const bad = consumedWith(FANOUT);
+          const good = store.propose('t1', SHOP, match([['besen', 'besen']]));
+          if (!good.ok) throw new Error('fixture');
+          engine.getDb().prepare(`UPDATE keyword_cards SET ${col} = ? WHERE id = ?`).run(value, bad.id);
+          expect(store.get(bad.id)).toBeNull();
+          expect(store.listForThread('t1').map((x) => x.id)).toContain(good.card.id);
+          expect(store.listForThread('t1').map((x) => x.id)).not.toContain(bad.id);
+        });
+      }
+    });
+
+    describe('the sink', () => {
+      function withRun(thread: string, stamp: Stamp): string {
+        const p = store.propose(thread, stamp, match([['lampe', 'lampe']]));
+        if (!p.ok) throw new Error('fixture');
+        const d = store.decide(p.card.id, p.card.version, ['lampe'], settings(), SHOWN, FANOUT);
+        if (!d.ok) throw new Error('fixture');
+        if (!store.consume(d.card.id, d.card.checksum!, 'run-1', true).ok) throw new Error('fixture');
+        if (!store.recordRound(d.card.id, 'run-1', { endpoint: FANOUT.endpoint, sent: ['lampe'], maxUsd: 0.024 }).ok) throw new Error('fixture');
+        if (!store.addCandidates(d.card.id, 'run-1', ['stehlampe']).ok) throw new Error('fixture');
+        return d.card.id;
+      }
+      const rowCount = (id: string): number => (engine.getDb().prepare('SELECT COUNT(*) AS n FROM keyword_cards WHERE id = ?').get(id) as { n: number }).n;
+
+      it('takes a card with rounds and candidates in the erasure of its store connection', () => {
+        const id = withRun('t1', SHOP);
+        expect(store.get(id)!.candidates).toEqual(['stehlampe']);
+        const n = engine.getDb().transaction(() => keywordCardsSink.erase({ kind: 'api', connectionId: 'shop-1', containerIds: NO_CONTAINED_IDS }, engine.getDb()))();
+        expect(n).toBe(1);
+        expect(rowCount(id)).toBe(0);
+      });
+
+      it('takes a card with rounds and candidates when its user deletes the chat', () => {
+        const id = withRun('t1', SHOP);
+        expect(store.get(id)!.sentRounds).toHaveLength(1);
+        const n = engine.getDb().transaction(() => keywordCardsSink.erase({ kind: 'chat', connectionId: null, containerIds: { ...NO_CONTAINED_IDS, threads: ['t1'] } }, engine.getDb()))();
+        expect(n).toBe(1);
+        expect(rowCount(id)).toBe(0);
+      });
+    });
+
+    it('migrates a card decided before the fan-out columns: the columns come empty, and the card is used with its first checksum', () => {
+      const d = decidedWith(null);
+      const path = join(dir, 'engine.db');
+      engine.close();
+      const raw = new Database(path);
+      raw.exec(`ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json;
+        DELETE FROM schema_version WHERE version >= 105;`);
+      raw.close();
+      engine = new EngineDb(path);
+      store = new KeywordCardStore(engine.getDb());
+      const columns = (engine.getDb().prepare(`SELECT name, type FROM pragma_table_info('keyword_cards') WHERE name IN ('fanout_json', 'rounds_json', 'candidates_json') ORDER BY name`).all());
+      expect(columns).toEqual([{ name: 'candidates_json', type: 'TEXT' }, { name: 'fanout_json', type: 'TEXT' }, { name: 'rounds_json', type: 'TEXT' }]);
+      expect(engine.getDb().prepare('SELECT fanout_json, rounds_json, candidates_json FROM keyword_cards WHERE id = ?').get(d.id)).toEqual({ fanout_json: null, rounds_json: null, candidates_json: null });
+      expect(store.get(d.id)).toMatchObject({ fanout: null, sentRounds: [], candidates: [] });
+      expect(store.consume(d.id, d.checksum!, 'run-1', true).ok).toBe(true);
     });
   });
 

@@ -78,7 +78,7 @@ import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
-import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
+import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -267,7 +267,11 @@ const readsThread = (thread: ThreadNamer): MandateStance => ({ kind: 'reads', th
 
 /** A mandate may not; `what` completes "Only the owner of this instance can …". */
 const ownerOnly = (what: string): MandateStance => ({ kind: 'owner-only', what });
-/** What a keyword card shows: never its stamp, its checksum or the run that used it. */
+/**
+ * What a keyword card shows: never its stamp, its checksum or the run that used it. The fan-out,
+ * the terms each round sent and the candidates it brought back are shown here, to the owner's
+ * route, and never in a tool result: the model does not see terms the owner has not approved.
+ */
 function keywordCardView(card: KeywordCard): Record<string, unknown> {
   return {
     id: card.id,
@@ -281,6 +285,9 @@ function keywordCardView(card: KeywordCard): Record<string, unknown> {
     createdAt: card.createdAt,
     decidedAt: card.decidedAt,
     consumedAt: card.consumedAt,
+    fanout: card.fanout,
+    sentRounds: card.sentRounds.map((r) => ({ endpoint: r.endpoint, sent: r.sent })),
+    candidates: card.candidates,
   };
 }
 
@@ -294,6 +301,7 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
+  fanout_invalid: [400, 'The expansion settings are outside what one list allows.'],
 };
 
 /** Rows one page of the access trail reads at most. */
@@ -8330,10 +8338,24 @@ export class LynoxHTTPApi {
         }
         shown = { locationCode, languageCode };
       }
+      // The fan-out the owner saw, if any. Only its shape is checked here; whether its values are
+      // within bounds is the store's decision (`fanout_invalid`), so no other caller can skip it.
+      const fanoutRaw = b['fanout'];
+      let fanout: KeywordFanout | null = null;
+      if (fanoutRaw !== undefined) {
+        const f = (typeof fanoutRaw === 'object' && fanoutRaw !== null && !Array.isArray(fanoutRaw) ? fanoutRaw : null) as Record<string, unknown> | null;
+        const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
+        if (f === null || typeof f['endpoint'] !== 'string' || typeof f['rule'] !== 'string' || !whole(f['rounds']) || !whole(f['perRound']) || !whole(f['capCents'])) {
+          errorResponse(res, 400, 'Send "fanout" as an endpoint, rounds, terms per round, a cap in cents and a rule.', 'bad_request');
+          return;
+        }
+        // The endpoint and rule are strings of any value here; the store refuses one off its lists.
+        fanout = { endpoint: f['endpoint'], rounds: f['rounds'], perRound: f['perRound'], capCents: f['capCents'], rule: f['rule'] } as KeywordFanout;
+      }
       const card = cards.get(params['cardId']!);
       // A card of another chat answers as one that is not there.
       if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
-      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown);
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown, fanout);
       if (!out.ok) {
         const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
         errorResponse(res, status, message, out.refusal);

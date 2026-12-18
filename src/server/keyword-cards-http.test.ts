@@ -7,7 +7,7 @@ import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
-import type { KeywordCardParams } from '../core/keyword-cards.js';
+import { keywordCardChecksum, type KeywordCardParams, type KeywordFanout } from '../core/keyword-cards.js';
 import type { Stamp } from '../core/containment.js';
 
 /**
@@ -22,6 +22,8 @@ describe('the keyword card routes (real engine)', () => {
   const PARAMS: KeywordCardParams = { endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' };
   /** What the owner was shown: the settings as set. */
   const SHOWN = { locationCode: PARAMS.locationCode, languageCode: PARAMS.languageCode };
+  /** A fan-out within its bounds: two rounds of three terms cost at most 15 cents. */
+  const FANOUT: KeywordFanout = { endpoint: 'related_keywords', rounds: 2, perRound: 3, capCents: 10, rule: 'top_volume' };
   type Inner = { engine: Engine; rateCounts: Map<string, unknown>; server: Server | null };
   let api: LynoxHTTPApi;
   let dir: string;
@@ -109,8 +111,24 @@ describe('the keyword card routes (real engine)', () => {
       const body = JSON.parse(text) as { cards: Array<Record<string, unknown>> };
       const card = body.cards.find((x) => x['id'] === c.id)!;
       expect(card).toMatchObject({ state: 'proposed', version: 0, accepted: [{ input: 'LAMPE ROT', term: 'lampe rot' }], notInCatalog: ['nope'], decided: null });
-      expect(Object.keys(card).sort()).toEqual(['accepted', 'consumedAt', 'createdAt', 'decided', 'decidedAt', 'id', 'notInCatalog', 'nothingPublic', 'state', 'truncatedProducts', 'version']);
+      expect(Object.keys(card).sort()).toEqual(['accepted', 'candidates', 'consumedAt', 'createdAt', 'decided', 'decidedAt', 'fanout', 'id', 'notInCatalog', 'nothingPublic', 'sentRounds', 'state', 'truncatedProducts', 'version']);
+      expect(card).toMatchObject({ fanout: null, sentRounds: [], candidates: [] });
       for (const hidden of ['shop-acme', 'acme.myshopify.com', 'stamp', 'checksum', 'consumedBy', 'threadId']) expect(text, hidden).not.toContain(hidden);
+    });
+
+    it('shows the owner the fan-out, the terms each round sent and the candidates of a used card, and never the run or the worst case', async () => {
+      const c = propose('shop-owner', ['lampe', 'glas']);
+      const d = cards().decide(c.id, c.version, ['lampe'], { params: () => PARAMS }, SHOWN, FANOUT);
+      if (!d.ok) throw new Error(d.refusal);
+      if (!cards().consume(c.id, d.card.checksum!, 'run-fanout-7', true).ok) throw new Error('fixture');
+      if (!cards().recordRound(c.id, 'run-fanout-7', { endpoint: 'related_keywords', sent: ['lampe'], maxUsd: 0.024 }).ok) throw new Error('fixture');
+      if (!cards().addCandidates(c.id, 'run-fanout-7', ['stehlampe']).ok) throw new Error('fixture');
+      const res = await ask('GET', '/api/threads/shop-owner/keyword-cards', ownerCookie);
+      const text = await res.text();
+      expect(res.status, text).toBe(200);
+      const card = (JSON.parse(text) as { cards: Array<Record<string, unknown>> }).cards.find((x) => x['id'] === c.id)!;
+      expect(card).toMatchObject({ state: 'consumed', fanout: FANOUT, sentRounds: [{ endpoint: 'related_keywords', sent: ['lampe'] }], candidates: ['stehlampe'] });
+      for (const hidden of ['run-fanout-7', 'maxUsd', 'checksum']) expect(text, hidden).not.toContain(hidden);
     });
 
     it('lets a mandate read the cards of the contained chat it started, and not those of the owner\'s', async () => {
@@ -222,6 +240,64 @@ describe('the keyword card routes (real engine)', () => {
         expect(res.status).toBe(400);
         expect(((await res.json()) as { code?: string }).code).toBe('not_accepted');
       });
+    });
+  });
+
+  describe('deciding a card with a fan-out', () => {
+    const decide = (id: string, version: number, fanout: unknown): Promise<Response> =>
+      ask('POST', `/api/threads/shop-owner/keyword-cards/${id}/decide`, ownerCookie, { version, selected: ['lampe'], shown: SHOWN, fanout });
+
+    it('decides for the owner with the fan-out bound in the checksum, and shows the fan-out on the card', async () => {
+      const c = propose('shop-owner', ['lampe']);
+      await withSettings(async () => {
+        const res = await decide(c.id, c.version, FANOUT);
+        const text = await res.text();
+        expect(res.status, text).toBe(200);
+        expect(JSON.parse(text)).toMatchObject({ card: { state: 'decided', decided: ['lampe'], fanout: FANOUT } });
+      });
+      const stored = cards().get(c.id)!;
+      expect(stored.fanout).toEqual(FANOUT);
+      expect(stored.checksum).toBe(keywordCardChecksum(PARAMS, ['lampe'], FANOUT));
+      expect(stored.checksum).not.toBe(keywordCardChecksum(PARAMS, ['lampe']));
+    });
+
+    it('decides without a fan-out exactly as before: no fan-out stored and the first checksum', async () => {
+      const c = propose('shop-owner', ['lampe']);
+      await withSettings(async () => {
+        const res = await ask('POST', `/api/threads/shop-owner/keyword-cards/${c.id}/decide`, ownerCookie, { version: c.version, selected: ['lampe'], shown: SHOWN });
+        expect(res.status).toBe(200);
+      });
+      expect(cards().get(c.id)).toMatchObject({ fanout: null, checksum: keywordCardChecksum(PARAMS, ['lampe']) });
+    });
+
+    it('refuses a fan-out that is not an object of the five typed fields as bad_request, and the card stays proposed', async () => {
+      const c = propose('shop-owner', ['lampe']);
+      await withSettings(async () => {
+        for (const fanout of [
+          null, 'x', [], { ...FANOUT, rounds: '2' }, { ...FANOUT, perRound: 1.5 }, { ...FANOUT, capCents: null },
+          { ...FANOUT, endpoint: 5 }, { ...FANOUT, rule: ['top_volume'] }, { endpoint: FANOUT.endpoint, rounds: 2, perRound: 3, capCents: 10 },
+        ]) {
+          const res = await decide(c.id, c.version, fanout);
+          expect(res.status, JSON.stringify(fanout)).toBe(400);
+          expect(((await res.json()) as { code?: string }).code, JSON.stringify(fanout)).toBe('bad_request');
+        }
+      });
+      expect(cards().get(c.id)!.state).toBe('proposed');
+    });
+
+    it('refuses a fan-out outside its bounds as fanout_invalid with 400, and the card stays proposed', async () => {
+      const c = propose('shop-owner', ['lampe']);
+      await withSettings(async () => {
+        for (const fanout of [
+          { ...FANOUT, rounds: 4 }, { ...FANOUT, perRound: 0 }, { ...FANOUT, capCents: 16 },
+          { ...FANOUT, endpoint: 'search_volume' }, { ...FANOUT, endpoint: 'serp_organic' }, { ...FANOUT, rule: 'model_pick' },
+        ]) {
+          const res = await decide(c.id, c.version, fanout);
+          expect(res.status, JSON.stringify(fanout)).toBe(400);
+          expect(((await res.json()) as { code?: string }).code, JSON.stringify(fanout)).toBe('fanout_invalid');
+        }
+      });
+      expect(cards().get(c.id)!.state).toBe('proposed');
     });
   });
 

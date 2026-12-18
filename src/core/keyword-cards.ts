@@ -16,12 +16,19 @@
  * subset; the checksum covers it) → `consumed` (one run sent it). Each step is a compare-and-set,
  * so a second click, a second run, a spawned child or a workflow step of the same chat finds the
  * card already moved on and is refused.
+ *
+ * A decision may carry a fan-out (`KeywordFanout`): the owner also chooses which expansion endpoint
+ * the run asks round after round, how many rounds, how many terms per round, a cost cap and how the
+ * next round's terms are picked. The checksum then binds that choice too. Once the card is used,
+ * only the run that used it records what each round sent and which new terms came back as
+ * candidates; both are shown to the owner on the card and never to the model, and both go with the
+ * card when it is erased.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ContainedSinkCtx, ContainedTxSink } from './contained-sinks.js';
 import { normalizeStamp, readStamp, type Stamp } from './containment.js';
-import { isDataForSeoEndpointId, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
+import { DATAFORSEO_ENDPOINTS, isDataForSeoEndpointId, maxDataForSeoTaskUsd, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
 import {
   buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, sendableCatalogForm,
   type AcceptedTerm, type CatalogMatch,
@@ -34,6 +41,43 @@ export interface KeywordCardParams {
   readonly endpoint: DataForSeoEndpointId;
   readonly locationCode: number;
   readonly languageCode: string;
+}
+
+/**
+ * The endpoints a fan-out may ask: the expansion endpoints of the fixed list, which take search
+ * terms and answer with further terms. Search volume and the SERP answer with numbers about the
+ * terms sent, so they have nothing to fan out from.
+ */
+export const KEYWORD_FANOUT_ENDPOINTS = ['related_keywords', 'keyword_suggestions', 'keyword_ideas'] as const satisfies readonly DataForSeoEndpointId[];
+export type KeywordFanoutEndpoint = (typeof KEYWORD_FANOUT_ENDPOINTS)[number];
+
+/** How the terms of the next round are picked: the most searched first, or a word of a decided term. */
+export const KEYWORD_FANOUT_RULES = ['top_volume', 'word_match'] as const;
+export type KeywordFanoutRule = (typeof KEYWORD_FANOUT_RULES)[number];
+
+/** The most rounds one fan-out runs. */
+export const KEYWORD_FANOUT_ROUNDS_MAX = 3;
+
+/**
+ * The fan-out the owner decided with a card. Named `rounds`, not `depth`: the expansion endpoints
+ * take a `depth` of their own, which the engine fixes and never takes from here.
+ */
+export interface KeywordFanout {
+  readonly endpoint: KeywordFanoutEndpoint;
+  /** Rounds, 1 to {@link KEYWORD_FANOUT_ROUNDS_MAX}. */
+  readonly rounds: number;
+  /** Terms sent per round at most, 1 to {@link CATALOG_TERMS_MAX}. */
+  readonly perRound: number;
+  /** The cost cap in US cents, 1 to {@link fanoutCeilingCents} of the three fields above. */
+  readonly capCents: number;
+  readonly rule: KeywordFanoutRule;
+}
+
+/** One round a run sent: the endpoint, the catalog forms it sent and the most it could cost. */
+export interface KeywordFanoutRound {
+  readonly endpoint: KeywordFanoutEndpoint;
+  readonly sent: readonly string[];
+  readonly maxUsd: number;
 }
 
 export interface KeywordCard {
@@ -57,6 +101,12 @@ export interface KeywordCard {
   readonly decidedAt: string | null;
   readonly consumedAt: string | null;
   readonly consumedBy: string | null;
+  /** The fan-out decided with the card, or null: a card without one is used as before. */
+  readonly fanout: KeywordFanout | null;
+  /** The rounds the run that used the card sent, in order. Empty until one is recorded. */
+  readonly sentRounds: readonly KeywordFanoutRound[];
+  /** New catalog forms the rounds brought back, for the owner to look at; never sent by this card. */
+  readonly candidates: readonly string[];
 }
 
 /** Why a step on a card was refused. The route and the consumer word these; nothing here is shown as is. */
@@ -76,7 +126,9 @@ export type KeywordCardRefusal =
   /** Nobody who could have approved is watching the run. */
   | 'owner_absent'
   /** More terms than one card takes. */
-  | 'too_many';
+  | 'too_many'
+  /** The fan-out is outside its bounds, the card has none, or a round does not fit it. */
+  | 'fanout_invalid';
 
 export type KeywordCardResult =
   | { readonly ok: true; readonly card: KeywordCard }
@@ -110,15 +162,77 @@ interface CardRow {
   decided_at: string | null;
   consumed_at: string | null;
   consumed_by: string | null;
+  fanout_json: string | null;
+  rounds_json: string | null;
+  candidates_json: string | null;
+}
+
+/**
+ * How many tasks one round of `endpoint` with `perRound` terms takes: one per term where the
+ * endpoint takes one term per task, else as many lists as the terms fill.
+ */
+function tasksPerRound(endpoint: KeywordFanoutEndpoint, perRound: number): number {
+  const seed = DATAFORSEO_ENDPOINTS[endpoint].seed;
+  return seed.kind === 'single' ? perRound : Math.ceil(perRound / seed.maxTerms);
+}
+
+/**
+ * The highest cost cap, in whole US cents, a fan-out of `rounds` rounds of `perRound` terms on
+ * `endpoint` may carry: the worst case the fixed price table allows, rounded up to a cent. A cap
+ * above it would promise the owner a limit the run can never reach, so it is refused.
+ *
+ * The product is first rounded to a millionth of a cent: the prices are decimal fractions that
+ * binary floats do not hold exactly, and without that step a sum that is exactly a whole number of
+ * cents can come out a hair above it and be rounded up to the next cent.
+ */
+export function fanoutCeilingCents(endpoint: KeywordFanoutEndpoint, rounds: number, perRound: number): number {
+  const usd = rounds * tasksPerRound(endpoint, perRound) * maxDataForSeoTaskUsd(endpoint, []);
+  return Math.ceil(Math.round(usd * 100 * 1e6) / 1e6);
+}
+
+function isFanoutEndpoint(v: unknown): v is KeywordFanoutEndpoint {
+  return typeof v === 'string' && (KEYWORD_FANOUT_ENDPOINTS as readonly string[]).includes(v);
+}
+
+function isFanoutRule(v: unknown): v is KeywordFanoutRule {
+  return typeof v === 'string' && (KEYWORD_FANOUT_RULES as readonly string[]).includes(v);
+}
+
+const isWhole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
+
+/**
+ * `value` as a fan-out within its bounds, copied to exactly its five fields, or null. The store
+ * decides on this alone: the route only checks the shape, so any other caller is held to the same.
+ */
+export function keywordFanoutOf(value: unknown): KeywordFanout | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const { endpoint, rounds, perRound, capCents, rule } = value as Record<string, unknown>;
+  if (!isFanoutEndpoint(endpoint) || !isFanoutRule(rule)) return null;
+  if (!isWhole(rounds) || rounds < 1 || rounds > KEYWORD_FANOUT_ROUNDS_MAX) return null;
+  if (!isWhole(perRound) || perRound < 1 || perRound > CATALOG_TERMS_MAX) return null;
+  if (!isWhole(capCents) || capCents < 1 || capCents > fanoutCeilingCents(endpoint, rounds, perRound)) return null;
+  return { endpoint, rounds, perRound, capCents, rule };
+}
+
+/** A catalog form as the catalog match builds it and as a request may carry it. */
+function isBuiltForm(f: unknown): f is string {
+  return typeof f === 'string' && sendableCatalogForm(f) && buildCatalogForm(f) === f;
 }
 
 /**
  * The checksum of a decision: sha256 over a canonical serialization of the endpoint, the location,
  * the language and the chosen catalog forms in canonical order. The forms are hashed exactly as
  * stored, shown and sent, so a consumer that rebuilds the list from anything else misses it.
+ *
+ * Without a fan-out the serialization is the first version's, byte for byte, so a card decided
+ * before fan-outs existed still checks. With one, a second tag and the fan-out's five fields join
+ * it; the tag differs so no decision with a fan-out can hash like one without.
  */
-export function keywordCardChecksum(params: KeywordCardParams, forms: readonly string[]): string {
-  const canonical = JSON.stringify(['keyword-card-v1', params.endpoint, params.locationCode, params.languageCode, [...forms]]);
+export function keywordCardChecksum(params: KeywordCardParams, forms: readonly string[], fanout: KeywordFanout | null = null): string {
+  const canonical = fanout === null
+    ? JSON.stringify(['keyword-card-v1', params.endpoint, params.locationCode, params.languageCode, [...forms]])
+    : JSON.stringify(['keyword-card-v2', params.endpoint, params.locationCode, params.languageCode, [...forms],
+      [fanout.endpoint, fanout.rounds, fanout.perRound, fanout.capCents, fanout.rule]]);
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
@@ -146,6 +260,31 @@ function readParams(json: string | null): KeywordCardParams | null {
   const { endpoint, locationCode, languageCode } = v as Record<string, unknown>;
   if (typeof endpoint !== 'string' || !isDataForSeoEndpointId(endpoint) || typeof locationCode !== 'number' || typeof languageCode !== 'string') return null;
   return { endpoint, locationCode, languageCode };
+}
+
+/**
+ * The stored fan-out, or null when there is none or it no longer reads as one within its bounds.
+ * A damaged fan-out is read as none, so the card's checksum (bound with the fan-out) no longer
+ * matches and the card is not used.
+ */
+function readFanout(json: string | null): KeywordFanout | null {
+  if (json === null) return null;
+  return keywordFanoutOf(parseJson(json));
+}
+
+/** The stored rounds, or `null` when the column is damaged. */
+function readRounds(json: string | null): KeywordFanoutRound[] | null {
+  if (json === null) return [];
+  const v = parseJson(json);
+  if (!Array.isArray(v)) return null;
+  const out: KeywordFanoutRound[] = [];
+  for (const r of v as unknown[]) {
+    if (typeof r !== 'object' || r === null) return null;
+    const { endpoint, sent, maxUsd } = r as Record<string, unknown>;
+    if (!isFanoutEndpoint(endpoint) || !Array.isArray(sent) || !sent.every((x): x is string => typeof x === 'string') || typeof maxUsd !== 'number') return null;
+    out.push({ endpoint, sent, maxUsd });
+  }
+  return out;
 }
 
 /** A JSON column as stored, or `undefined` when it cannot be read. */
@@ -193,7 +332,11 @@ function cardOf(row: CardRow): KeywordCard | null {
   const accepted = readAccepted(row.accepted_json);
   const notInCatalog = readStrings(row.not_in_catalog_json);
   const decided = row.decided_json === null ? null : readStrings(row.decided_json);
-  if (accepted === null || notInCatalog === null || (row.decided_json !== null && decided === null)) return null;
+  const sentRounds = readRounds(row.rounds_json);
+  const candidates = row.candidates_json === null ? [] : readStrings(row.candidates_json);
+  // A card whose rounds or candidates cannot be read is not shown with part of what was sent: it
+  // is shown and used as one that is not there, like a card with a damaged list.
+  if (accepted === null || notInCatalog === null || (row.decided_json !== null && decided === null) || sentRounds === null || candidates === null) return null;
   return {
     id: row.id,
     threadId: row.thread_id,
@@ -211,6 +354,9 @@ function cardOf(row: CardRow): KeywordCard | null {
     decidedAt: row.decided_at,
     consumedAt: row.consumed_at,
     consumedBy: row.consumed_by,
+    fanout: readFanout(row.fanout_json),
+    sentRounds,
+    candidates,
   };
 }
 
@@ -280,23 +426,30 @@ export class KeywordCardStore {
    * owner saw: a decision binds only what was shown, so one that named none, or other values than
    * are set now, is refused. The settings are read once, so what is compared is what is bound.
    * Only while `proposed` and at `version`.
+   *
+   * `fanout`, when given, is the fan-out the owner was shown with the card; it is refused with
+   * `fanout_invalid` outside its bounds, and otherwise stored and bound by the checksum. Without it
+   * the decision is stored and checksummed exactly as before fan-outs existed.
    */
-  decide(id: string, version: number, selected: readonly string[], settings: KeywordCardSettings | null, shown: KeywordSettingsShown | null): KeywordCardResult {
+  decide(id: string, version: number, selected: readonly string[], settings: KeywordCardSettings | null, shown: KeywordSettingsShown | null, fanout: KeywordFanout | null = null): KeywordCardResult {
     const card = this.get(id);
     if (card === null) return { ok: false, refusal: 'not_found' };
     if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
     const accepted = new Set(card.accepted.map((t) => t.catalogForm));
     const chosen = [...new Set(selected)];
     if (chosen.length === 0 || chosen.some((f) => typeof f !== 'string' || !accepted.has(f))) return { ok: false, refusal: 'not_accepted' };
+    // Copied to its five fields, so what is stored is exactly what is checksummed.
+    const fan = fanout === null ? null : keywordFanoutOf(fanout);
+    if (fanout !== null && fan === null) return { ok: false, refusal: 'fanout_invalid' };
     const params = settings?.params() ?? null;
     if (params === null) return { ok: false, refusal: 'settings_missing' };
     if (shown === null || shown.locationCode !== params.locationCode || shown.languageCode !== params.languageCode) return { ok: false, refusal: 'settings_changed' };
     chosen.sort(compareCatalogForms);
-    const checksum = keywordCardChecksum(params, chosen);
-    const changes = this.db.prepare(`UPDATE keyword_cards SET state = 'decided', decided_json = ?, params_json = ?, checksum = ?, decided_at = ?, version = version + 1
+    const checksum = keywordCardChecksum(params, chosen, fan);
+    const changes = this.db.prepare(`UPDATE keyword_cards SET state = 'decided', decided_json = ?, params_json = ?, fanout_json = ?, checksum = ?, decided_at = ?, version = version + 1
       WHERE id = ? AND state = 'proposed' AND version = ?`).run(
       JSON.stringify(chosen), JSON.stringify({ endpoint: params.endpoint, locationCode: params.locationCode, languageCode: params.languageCode }),
-      checksum, this.now().toISOString(), id, version,
+      fan === null ? null : JSON.stringify(fan), checksum, this.now().toISOString(), id, version,
     ).changes;
     if (changes !== 1) return { ok: false, refusal: 'stale' };
     return { ok: true, card: this.get(id)! };
@@ -316,7 +469,9 @@ export class KeywordCardStore {
     if (card.checksum !== checksum) return { ok: false, refusal: 'checksum' };
     // The use goes out with what the card holds, so that must still be what the checksum binds: a
     // decision whose settings or terms no longer read back to it is not used.
-    if (card.params === null || card.decided === null || keywordCardChecksum(card.params, card.decided) !== card.checksum) return { ok: false, refusal: 'checksum' };
+    // The fan-out is read back the same way: one changed or damaged after the decision no longer
+    // hashes to the checksum, and a removed one falls back to the first version's serialization.
+    if (card.params === null || card.decided === null || keywordCardChecksum(card.params, card.decided, card.fanout) !== card.checksum) return { ok: false, refusal: 'checksum' };
     // `version` binds the whole row that was checked: every write of a card raises it (propose
     // starts it at 0; addTyped, decide and consume each add one). A row changed in between, by any
     // connection, is not used; and what comes back is the row that was checked, not a new read.
@@ -325,6 +480,71 @@ export class KeywordCardStore {
       WHERE id = ? AND state = 'decided' AND checksum = ? AND version = ?`).run(consumedAt, runId, id, checksum, card.version).changes;
     if (changes !== 1) return { ok: false, refusal: 'stale' };
     return { ok: true, card: { ...card, state: 'consumed', version: card.version + 1, consumedAt, consumedBy: runId } };
+  }
+
+  /**
+   * The card as the run that used it may write to it: consumed, by `runId`, with a fan-out. Any
+   * other run, and a card not yet used, is refused as `stale`; a card without a fan-out has no
+   * rounds to record and is refused as `fanout_invalid`.
+   */
+  private usedBy(id: string, runId: string): { ok: true; card: KeywordCard & { fanout: KeywordFanout } } | { ok: false; refusal: KeywordCardRefusal } {
+    const card = this.get(id);
+    if (card === null) return { ok: false, refusal: 'not_found' };
+    if (card.state !== 'consumed' || card.consumedBy !== runId) return { ok: false, refusal: 'stale' };
+    if (card.fanout === null) return { ok: false, refusal: 'fanout_invalid' };
+    return { ok: true, card: card as KeywordCard & { fanout: KeywordFanout } };
+  }
+
+  /**
+   * Records one round the run sent, so the owner can see every term that went out. Only by the
+   * run that used the card, and only a round that fits the decided fan-out: its endpoint, at most
+   * its number of rounds, between one term and its terms per round, each a catalog form as built.
+   * `maxUsd` is the round's worst case from the price table, kept as the run computed it.
+   */
+  recordRound(id: string, runId: string, round: KeywordFanoutRound): KeywordCardResult {
+    const used = this.usedBy(id, runId);
+    if (!used.ok) return used;
+    const { card } = used;
+    const sent = Array.isArray(round.sent) ? [...round.sent] : [];
+    if (round.endpoint !== card.fanout.endpoint || card.sentRounds.length >= card.fanout.rounds
+      || sent.length === 0 || sent.length > card.fanout.perRound || !sent.every(isBuiltForm)
+      || typeof round.maxUsd !== 'number' || !Number.isFinite(round.maxUsd) || round.maxUsd < 0) {
+      return { ok: false, refusal: 'fanout_invalid' };
+    }
+    const sentRounds = [...card.sentRounds, { endpoint: card.fanout.endpoint, sent, maxUsd: round.maxUsd }];
+    return this.writeUsed(card, runId, 'rounds_json', JSON.stringify(sentRounds));
+  }
+
+  /**
+   * Adds catalog forms a round brought back as candidates for the owner. Only by the run that used
+   * the card. A form is taken only if it is one the catalog match would build and a request may
+   * carry, is not one of the decided forms and is not a candidate already; the card holds at most
+   * {@link CATALOG_TERMS_MAX} candidates, the first ones offered, since a card cannot take more
+   * terms than that later anyway. Forms that are not taken are dropped without a refusal.
+   */
+  addCandidates(id: string, runId: string, forms: readonly string[]): KeywordCardResult {
+    const used = this.usedBy(id, runId);
+    if (!used.ok) return used;
+    const { card } = used;
+    const seen = new Set<string>([...(card.decided ?? []), ...card.candidates]);
+    const candidates = [...card.candidates];
+    for (const f of forms) {
+      if (candidates.length >= CATALOG_TERMS_MAX) break;
+      if (!isBuiltForm(f) || seen.has(f)) continue;
+      seen.add(f);
+      candidates.push(f);
+    }
+    if (candidates.length === card.candidates.length) return { ok: true, card };
+    return this.writeUsed(card, runId, 'candidates_json', JSON.stringify(candidates));
+  }
+
+  /** Writes one of the run's columns, only if the card is still the row that was checked. */
+  private writeUsed(card: KeywordCard, runId: string, column: 'rounds_json' | 'candidates_json', json: string): KeywordCardResult {
+    const changes = this.db.prepare(`UPDATE keyword_cards SET ${column} = ?, version = version + 1
+      WHERE id = ? AND state = 'consumed' AND consumed_by = ? AND version = ?`).run(json, card.id, runId, card.version).changes;
+    if (changes !== 1) return { ok: false, refusal: 'stale' };
+    const after = this.get(card.id);
+    return after === null ? { ok: false, refusal: 'not_found' } : { ok: true, card: after };
   }
 }
 
