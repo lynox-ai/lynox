@@ -519,6 +519,29 @@ describe('the webhook drain', () => {
       });
     }
 
+    // An erasure released while the run still holds its lease: the run read the title before
+    // the erasure rewrote it, so the name stays withheld for that run's notices.
+    const recorded = (state: string, step: string | null, marked: number, released: number): void => {
+      engineDb.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, deadline)
+        VALUES ('e-2', 'store', 'shop-a', 'owner_remove', 'released', 9, ?, ?, ?, ?, ?)`).run(
+        state, step, new Date(Date.now() + marked).toISOString(), new Date(Date.now() + released).toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+    };
+    for (const [what, arrange, withheld] of [
+      ['an erasure released after the run took its lease', () => { recorded('done', null, -120_000, 60_000); }, true],
+      ['an erasure released before the run took its lease', () => { recorded('done', null, -120_000, -60_000); }, false],
+      ['an unreadable-profile record written after the run took its lease', () => { recorded('failed', 'profile_unreadable', 60_000, 60_000); }, false],
+    ] as const) {
+      it(`${withheld ? 'withholds' : 'says'} the plan's name in a hold notice after ${what}`, async () => {
+        slots.locked = [{ tier: 'balanced' }];
+        arrange();
+        duePlan();
+        await loop.tick();
+        await vi.waitFor(() => expect(pushed()).toHaveLength(1), { timeout: 5_000 });
+        expect(namedShop()).toBe(withheld ? 0 : 1);
+        expect(pushed()[0]!.title.includes(NEUTRAL)).toBe(withheld);
+      });
+    }
+
     it('CONTROL: with no erasure the same hold names the plan by its title', async () => {
       slots.locked = [{ tier: 'balanced' }];
       duePlan();
@@ -555,7 +578,7 @@ describe('the webhook drain', () => {
       await settled(t, id, 'done');
     });
 
-    it('tells an event from another shop on another store\'s trigger while one store is erased', async () => {
+    it('tells an event whose delivery named another shop while a store is erased', async () => {
       erasing();
       const t = shopTrigger();
       ledger.record({ triggerId: t, dedupKey: 'moved-1', headers: {}, state: 'dropped', reason: EVENT_SHOP_MOVED });

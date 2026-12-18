@@ -1358,6 +1358,13 @@ export class WorkerLoop {
    * as overlapped. An engine whose run history has no such check (a store-less boot) has no
    * erasure either.
    */
+  #erasedDuring(id: string): boolean {
+    try {
+      return this.engine.getRunHistory?.()?.erasureOverlapsRun?.(id) ?? false;
+    } catch {
+      return true;
+    }
+  }
   /** Whether a notice of lynox's own names plan `id` neutrally (`RunHistory.erasureWithholdsName`); a check that throws withholds it. */
   #nameWithheld(id: string): boolean {
     try {
@@ -1367,13 +1374,6 @@ export class WorkerLoop {
     }
   }
 
-  #erasedDuring(id: string): boolean {
-    try {
-      return this.engine.getRunHistory?.()?.erasureOverlapsRun?.(id) ?? false;
-    } catch {
-      return true;
-    }
-  }
 
   /**
    * Stop a RUNNING task on its owner's explicit instruction.
