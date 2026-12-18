@@ -143,6 +143,9 @@ describe('markup beyond the source', () => {
     expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Voir www.evil.example"></p>')).toBe('attribute_text_mark');
     expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Écrivez à a@evil.example"></p>')).toBe('attribute_text_mark');
     expect(reason(src, '<p><img src="https://cdn.shopify.com/x.png" alt="Voir https://evil.example/x"></p>')).toBe('attribute_text_mark');
+    for (const mark of ['tel:0441234567', 'mailto:a', 'data:x']) {
+      expect(reason(src, `<p><img src="https://cdn.shopify.com/x.png" alt="Appelez ${mark}"></p>`), mark).toBe('attribute_text_mark');
+    }
     expect(reason('<p><img src="https://cdn.shopify.com/x.png" alt="Flasche von www.example.com"></p>', '<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille de www.example.com"></p>')).toBeNull();
     expect(reason('<p><a href="https://example.com/x" title="Mehr">Mehr</a></p>', '<p><a href="https://example.com/x" title="Voir www.evil.example">Plus</a></p>')).toBe('attribute_text_mark');
   });
@@ -258,6 +261,9 @@ describe('markup beyond the source', () => {
     for (const text of ['javascript:;alert(1)', 'javascript: alert(1)', 'javascript:&#9;alert(1)', 'JavaScript:alert(1)', 'VBSCRIPT: x', 'javascript&#58;alert(1)', 'vbscript:', 'Mehr:javascript:x']) {
       expect(reason(src, alt(text)), text).toBe('attribute_text_mark');
     }
+    // Also in fullwidth letters, which a compatibility form turns into the scheme.
+    const fullwidth = Array.from('javascript', (c) => String.fromCodePoint(c.codePointAt(0)! + 0xfee0)).join('');
+    expect(reason(src, alt(`${fullwidth}:alert(1)`))).toBe('attribute_text_mark');
     // No source vouches for a script scheme, one naming the language included.
     const course = '<p>Kurs: JavaScript für Einsteiger, javascript:</p><p><img src="https://cdn.shopify.com/x.png" alt="javascript: Buch"></p>';
     expect(reason(course, '<p>Cours : JavaScript pour débutants, javascript:</p><p><img src="https://cdn.shopify.com/x.png" alt="JavaScript: alert(1)"></p>')).toBe('attribute_text_mark');
@@ -368,9 +374,15 @@ describe('Liquid and shortcodes, as the bytes written spell them', () => {
     expect(reason('<p>{{ a } {% # }}{{ evil }} %}</p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
     expect(reason('<p>{% # {{ evil }}</p>', '<p>{{ evil }}</p>')).toBe('template_syntax');
     expect(reason('<p>Olivenöl</p>', '<p>Huile {{ shop</p>')).toBe('template_syntax');
+    // An opener without its closer takes the source's other spans with it.
+    expect(reason('<p>{{ a }} {{ b</p>', '<p>{{ a }} x</p>')).toBe('template_syntax');
+    // What follows the first `}` is text: translating it changes no span.
+    expect(reason('<p>{{ a } Haus }}</p>', '<p>{{ a } maison }}</p>')).toBeNull();
     // What an end tag carries in a quoted value, or a bogus end tag, the browser drops.
     expect(reason('<p>a</p x=">{{ evil }}">', '<p>a {{ evil }}</p>')).toBe('template_syntax');
     expect(reason('<p>a</ {{ evil }}></p>', '<p>a {{ evil }}</p>')).toBe('template_syntax');
+    // A span that starts in an end tag vouches for none, so a translation without it passes.
+    expect(reason('<p>a</p {{ b >c }}', '<p>a</p>c }}')).toBeNull();
     expect(reason('<p><a href="https://example.com/x" href="{{ evil }}">b</a></p>', '<p><a href="https://example.com/x">b {{ evil }}</a></p>')).toBe('template_syntax');
   });
 
