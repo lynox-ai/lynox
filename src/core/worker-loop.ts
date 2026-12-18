@@ -4927,12 +4927,21 @@ export class WorkerLoop {
       // read, and thrown out of here it would reach the frame's catch, whose push names the plan.
       const engineDb = this.engine.getEngineDb();
       if (engineDb === null || engineDb === undefined) return false;
-      return planIsErased(engineDb.getDb(), id);
+      const erased = planIsErased(engineDb.getDb(), id);
+      this.#unreadSaid.delete(id);
+      return erased;
     } catch (err: unknown) {
-      process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it did not run: ${processErrorText(err)}\n`);
+      // Said once per plan until a read goes through: the tick and the drain ask again each pass.
+      if (!this.#unreadSaid.has(id)) {
+        this.#unreadSaid.add(id);
+        process.stderr.write(`[lynox:worker] could not read whether plan ${id} is being deleted, so it does not run until that can be read: ${processErrorText(err)}\n`);
+      }
       return 'unreadable';
     }
   }
+
+  /** The plans {@link WorkerLoop.#erasedNow} said it could not read for, since their last read went through. */
+  readonly #unreadSaid = new Set<string>();
 
   /**
    * Record the refusal of a plan an erasure recorded, or might have (`#erasedNow`), and push

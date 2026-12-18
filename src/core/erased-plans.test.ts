@@ -113,13 +113,15 @@ describe('the plans move from the erasures\' records into their own table (v105)
     ['o-number', '7'],
   ] as const;
 
-  it('copies the plans of every record whose step reads, also beside damage in another step, and marks each record whose step does not read', () => {
+  it('copies the plans of every record whose step reads, also beside damage in another step, and the ids a damaged list holds; marks each record whose step does not read', () => {
     const d = migrated(ROWS);
-    expect(plans(d)).toEqual(['a-readable:p-1', 'a-readable:p-2', 'b-shared:p-2', 'e-null-elsewhere:p-3']);
+    expect(plans(d)).toEqual(['a-readable:p-1', 'a-readable:p-2', 'b-shared:p-2', 'e-null-elsewhere:p-3', 'f-non-string:p-4', 'g-empty-id:p-5']);
     expect(unknown(d)).toEqual(['f-non-string', 'g-empty-id', 'h-null-step', 'i-string-step', 'j-array-step', 'k-no-held', 'l-held-not-list', 'm-unparseable', 'n-array', 'o-number']);
-    // A plan of a record that did not read is not copied, not even its readable ids; the mark holds it back.
+    // A plan of a record that did not read is held back by the mark; one it named is recorded, so
+    // clearing the mark does not let it through.
     expect(planIsErased(d, 'p-1')).toBe(true);
-    expect(() => planIsErased(d, 'p-4')).toThrow('does not read');
+    expect(planIsErased(d, 'p-4')).toBe(true);
+    expect(() => planIsErased(d, 'p-9')).toThrow('does not read (erasure f-non-string)');
     expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(105);
     expect(d.prepare("SELECT name FROM sqlite_temp_master WHERE name = 'erased_plans_v105'").get()).toBeUndefined();
   });

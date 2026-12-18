@@ -232,12 +232,19 @@ describe('a due time', () => {
   it.each([
     ['cannot be read', (p: Proc): void => { unreadable(p); }],
     ['names unknown plans', (p: Proc): void => { recordCorrupt(p); }],
-  ])('leaves a one-shot without retries due and untouched while the record %s, and runs it once the record reads again', async (_what, spoil) => {
+  ])('leaves a one-shot without retries due and untouched while the record %s, says so once, and runs it once the record reads again', async (_what, spoil) => {
     const p = boot();
     oneShot(p);
     spoil(p);
-    await tick(p);
-    await tick(p);
+    const said: string[] = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { said.push(String(chunk)); return true; });
+    try {
+      await tick(p);
+      await tick(p);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(said.filter((l) => l.includes('could not read whether plan p is being deleted'))).toHaveLength(1);
     expect(p.sessionsBuilt()).toBe(0);
     expect(p.agentRuns()).toBe(0);
     // Nothing recorded, nothing leased: still due at its time.

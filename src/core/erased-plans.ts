@@ -46,7 +46,7 @@ export function erasedPlanIds(db: Database.Database): Set<string> {
   return new Set((db.prepare('SELECT DISTINCT plan_id FROM erased_plans').all() as Array<{ plan_id: string }>).map((r) => r.plan_id));
 }
 
-/** What {@link planIsErased} throws while an erasure's plans are unknown. Names no plan. */
+/** What {@link planIsErased} throws while an erasure's plans are unknown. Names that erasure, no plan. */
 const UNREADABLE_RECORD = 'an erasure record of the plans it deletes does not read';
 
 /**
@@ -54,11 +54,14 @@ const UNREADABLE_RECORD = 'an erasure record of the plans it deletes does not re
  * approval and claim; every start of a plan by the worker). Throws while it is not recorded and an
  * erasure's plans are unknown (`erased_plans_unknown`, from a record that did not read when the
  * plans moved into their own table): the plan may be one, so the gate holds it back, and a plan
- * that is due stays due until the mark is cleared.
+ * that is due stays due until the mark is cleared. The mark is cleared by hand only, once the
+ * erasure's plans are in `erased_plans`: a row of `erased_plans_unknown` deleted before that lets
+ * them through.
  */
 export function planIsErased(db: Database.Database, triggerId: unknown): boolean {
   if (typeof triggerId !== 'string' || triggerId === '') return false;
   if (db.prepare('SELECT 1 FROM erased_plans WHERE plan_id = ? LIMIT 1').get(triggerId) !== undefined) return true;
-  if (db.prepare('SELECT 1 FROM erased_plans_unknown LIMIT 1').get() !== undefined) throw new Error(UNREADABLE_RECORD);
+  const unknown = db.prepare('SELECT erasure_id FROM erased_plans_unknown ORDER BY erasure_id LIMIT 1').get() as { erasure_id: string } | undefined;
+  if (unknown !== undefined) throw new Error(`${UNREADABLE_RECORD} (erasure ${unknown.erasure_id})`);
   return false;
 }

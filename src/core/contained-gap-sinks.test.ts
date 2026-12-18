@@ -230,6 +230,8 @@ describe('the mails a contained chat\'s runs queued', () => {
     for (const gone of [byRun, byRoot, byThread, unknownX]) expect(approvals()).not.toContain(gone);
     expect(e.view(id)!.steps['approvals']).toEqual({ state: 'done', count: 4 });
     expect(e.view(id)!.approvalsRemovedAfterSending).toBe(0);
+    // No plan to record: no step for it either.
+    expect(e.view(id)!.steps[ERASED_PLANS]).toBeUndefined();
   });
 
   it('waits while one of them is being sent, then removes it and counts it', async () => {
@@ -305,7 +307,7 @@ describe('the mails a contained chat\'s runs queued', () => {
     const id = await erase(e);
     expect(state(id)).toBe('done');
     expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
-    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 1 });
+    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 1, held: ['plan-x'] });
     expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
     expect(approvals()).toEqual([]);
     // The plan's run is still going: what it files now names the erased plan.
@@ -386,7 +388,7 @@ describe('the mails a contained chat\'s runs queued', () => {
     expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
     expect(approvals()).not.toContain(queued);
     expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
-    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 1 });
+    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 1, held: ['plan-x'] });
     const queue = new ApprovalStore(engine);
     expect(queue.file({
       filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },

@@ -2121,8 +2121,11 @@ const MIGRATIONS: string[] = [
   // (`erased-plans.ts`). Each erasure's plans are copied from its record as it reads now. An erasure
   // whose step does not read (the record does not parse, the step is not an object, or its `held`
   // is not a list of plan ids) is marked in `erased_plans_unknown`: its plans are unknown, so every
-  // plan is held back as today, until the mark is cleared by hand. Damage elsewhere in the record
-  // marks nothing. `CASE` keeps a record that does not parse away from every JSON function.
+  // plan is held back as today, until the mark is cleared by hand once its plans are in
+  // `erased_plans`. The ids such a `held` does hold are copied all the same, so they are not lost
+  // with the record. Damage elsewhere in the record marks nothing. `CASE` keeps a record that does
+  // not parse away from every JSON function. A record with a key twice is read by its first; no
+  // writer makes one (each writes `JSON.stringify` of an object).
   `INSERT OR IGNORE INTO schema_version (version) VALUES (105);
    CREATE TABLE IF NOT EXISTS erased_plans (
      erasure_id TEXT NOT NULL,
@@ -2144,7 +2147,8 @@ const MIGRATIONS: string[] = [
        FROM (SELECT id, CASE WHEN json_valid(sinks_json) THEN sinks_json END AS j FROM containment_erasures);
    INSERT OR IGNORE INTO erased_plans (erasure_id, plan_id)
      SELECT r.id, x.value FROM erased_plans_v105 r, json_each(r.j, '$."erased-plans".held') x
-      WHERE r.reads AND json_type(r.j, '$."erased-plans"') = 'object';
+      WHERE json_type(r.j) = 'object' AND json_type(r.j, '$."erased-plans"') = 'object'
+        AND json_type(r.j, '$."erased-plans".held') = 'array' AND x.type = 'text' AND x.value <> '';
    INSERT OR IGNORE INTO erased_plans_unknown (erasure_id)
      SELECT id FROM erased_plans_v105 WHERE NOT reads;
    DROP TABLE erased_plans_v105;`,
