@@ -11,7 +11,7 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 
-import { CLAIM_UNIT, claimWordsIn, stemSpanIn } from './bulk-claim-words.js';
+import { CLAIM_UNIT, claimWordsIn, foldLookalike, stemSpanIn } from './bulk-claim-words.js';
 
 /** Units a measure may carry, lower case, longest first so `ml` is not read as `m`. Each maps to
  *  the form it is compared in. */
@@ -46,12 +46,32 @@ function fold(digits: string): string {
   return digits.normalize('NFKC').replace(/'/g, '').replace(/,/g, '.');
 }
 
+/** `text` with each letter folded as {@link foldLookalike} reads it, where that gives letters, `%` or
+ *  `°` only, so a unit written in other code points (a fullwidth "ml", a "ml" sign, a Cyrillic "k"
+ *  in "kg") is read as the unit; any other character as it stands, so a superscript "2" stays no
+ *  digit. Each folded UTF-16 unit keeps the raw place it came from. */
+function unitsFolded(text: string): { folded: string; from: number[]; to: number[] } {
+  let folded = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  let i = 0;
+  for (const c of text) {
+    const f = foldLookalike(c);
+    const r = f !== c && /^[A-Za-z%\u00B0]+$/.test(f) ? f : c;
+    folded += r;
+    for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
+    i += c.length;
+  }
+  return { folded, from, to };
+}
+
 /** The numbers and measures `text` holds, in order, where they stand. */
 export function numbersIn(text: string): TokenAt[] {
   const out: TokenAt[] = [];
-  for (const m of text.matchAll(NUMBER_RE)) {
+  const { folded, from, to } = unitsFolded(text);
+  for (const m of folded.matchAll(NUMBER_RE)) {
     const unit = m[2] === undefined ? '' : UNIT_FORM.get(m[2].toLowerCase()) ?? '';
-    out.push({ value: fold(m[1]!), unit, start: m.index, end: m.index + m[0].length });
+    out.push({ value: fold(m[1]!), unit, start: from[m.index]!, end: to[m.index + m[0].length - 1]! });
   }
   return out;
 }

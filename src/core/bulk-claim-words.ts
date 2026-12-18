@@ -92,9 +92,37 @@ const WORD_RE = /[\p{L}\p{M}][\p{L}\p{M}\p{Nd}]*(?:-[\p{L}\p{M}\p{Nd}]+)*/gu;
 /** A form stands inside a word only where it is this long: a shorter one would be found by chance. */
 const INNER_MIN = 4;
 
+/** Letters of another script that look like a Latin one, each with the Latin letter it reads as: a
+ *  word written with them ("Baumwolle" with a Cyrillic B and a) names the stem the plain word
+ *  names, so a look-alike does not take a claim past the marks. Cyrillic and Greek, both cases. */
+const LOOKALIKES: ReadonlyMap<string, string> = new Map([
+  ['\u0430', 'a'], ['\u0435', 'e'], ['\u043E', 'o'], ['\u0440', 'p'], ['\u0441', 'c'], ['\u0443', 'y'], ['\u0445', 'x'], ['\u0456', 'i'], ['\u0458', 'j'],
+  ['\u0455', 's'], ['\u0501', 'd'], ['\u04CF', 'l'], ['\u04BB', 'h'], ['\u051B', 'q'], ['\u051D', 'w'], ['\u043A', 'k'], ['\u0475', 'v'],
+  ['\u0410', 'A'], ['\u0412', 'B'], ['\u0415', 'E'], ['\u041A', 'K'], ['\u041C', 'M'], ['\u041D', 'H'], ['\u041E', 'O'], ['\u0420', 'P'], ['\u0421', 'C'],
+  ['\u0422', 'T'], ['\u0425', 'X'], ['\u0406', 'I'], ['\u0408', 'J'], ['\u0405', 'S'], ['\u04AE', 'Y'],
+  ['\u03B1', 'a'], ['\u03BF', 'o'], ['\u03BD', 'v'], ['\u03B9', 'i'], ['\u03BA', 'k'], ['\u03C1', 'p'], ['\u03C5', 'u'],
+  ['\u0391', 'A'], ['\u0392', 'B'], ['\u0395', 'E'], ['\u0396', 'Z'], ['\u0397', 'H'], ['\u0399', 'I'], ['\u039A', 'K'], ['\u039C', 'M'], ['\u039D', 'N'],
+  ['\u039F', 'O'], ['\u03A1', 'P'], ['\u03A4', 'T'], ['\u03A5', 'Y'], ['\u03A7', 'X'],
+]);
+
+/** One character as it is compared: its compatibility form (NFKC: a fullwidth m is an m), then a look-alike
+ *  letter of another script as the Latin letter it reads as. */
+export function foldLookalike(c: string): string {
+  let out = '';
+  for (const u of c.normalize('NFKC')) out += LOOKALIKES.get(u) ?? u;
+  return out;
+}
+
+/** A text as {@link foldLookalike} reads it, a character at a time. */
+function foldWord(text: string): string {
+  let out = '';
+  for (const c of text) out += foldLookalike(c);
+  return out;
+}
+
 /** The ids of the claim stems one word names, in list order. `word` as the text has it. */
 export function claimIdsOf(word: string): string[] {
-  const w = word.normalize('NFKC').toLowerCase().replace(/-/g, '');
+  const w = foldWord(word.normalize('NFKC')).toLowerCase().replace(/-/g, '');
   const ids: string[] = [];
   for (const stem of CLAIM_STEMS) {
     if (stem.not?.some((n) => (n.startsWith('^') ? w.startsWith(n.slice(1)) : w.includes(n))) === true) continue;
@@ -120,7 +148,7 @@ export function stemSpanIn(word: string, id: string): [number, number] | null {
   for (const m of word.matchAll(/\P{M}\p{M}*|\p{M}+/gsu)) {
     const c = m[0];
     const i = m.index;
-    const r = c.normalize('NFKC').toLowerCase().replace(/-/g, '');
+    const r = foldWord(c.normalize('NFKC')).toLowerCase().replace(/-/g, '');
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     w += r;
   }

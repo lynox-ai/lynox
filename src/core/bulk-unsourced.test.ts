@@ -33,6 +33,49 @@ describe('numbersIn', () => {
   });
 });
 
+describe('a unit or claim word written in look-alike code points', () => {
+  // Fullwidth "ml" (U+FF4D U+FF4C), the one-character "ml" sign (U+3396), a Cyrillic "k" in "kg".
+  const FULLWIDTH_ML = '\uFF4D\uFF4C';
+  const ML_SIGN = '\u3396';
+  const CYRILLIC_KG = '\u043Ag';
+  // "Baumwolle" with a Cyrillic B (U+0412) and a (U+0430).
+  const COTTON_LOOKALIKE = '\u0412\u0430umwolle';
+
+  it('reads the unit as the plain one, marked over what the text has', () => {
+    expect(keys(`500 ${FULLWIDTH_ML}, 250${ML_SIGN}, 2 ${CYRILLIC_KG}`)).toEqual(['500|ml', '250|ml', '2|kg']);
+    const text = `ab 250${ML_SIGN} hier`;
+    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`250${ML_SIGN}`]);
+  });
+
+  it('counter: a superscript two after a unit stays no digit, so "10 m" with it is still read', () => {
+    expect(keys('10 m\u00B2')).toEqual(['10|m']);
+  });
+
+  it('marks and counts a fullwidth unit the read carries only as a bare number', () => {
+    const after = `Inhalt 500 ${FULLWIDTH_ML}`;
+    const out = targetUnsourced({ d: 'Inhalt' }, { d: after }, ['500|']);
+    expect(out.map((f) => f.claims)).toEqual([['500|ml']]);
+    expect(out[0]!.spans.map(([a, b]) => after.slice(a, b))).toEqual([`500 ${FULLWIDTH_ML}`]);
+    expect(distinct(out)).toBe(1);
+  });
+
+  it('counter: the plain unit the read carries carries the look-alike one too', () => {
+    expect(targetUnsourced({ d: 'Inhalt' }, { d: `Inhalt 500 ${FULLWIDTH_ML}` }, ['500|ml'])).toEqual([]);
+  });
+
+  it('marks and counts a claim word with a Cyrillic look-alike letter', () => {
+    const after = `Shirt aus ${COTTON_LOOKALIKE}`;
+    const out = targetUnsourced('Shirt', after, []);
+    expect(out.map((f) => f.claims)).toEqual([['cotton|#w']]);
+    expect(out[0]!.spans.map(([a, b]) => after.slice(a, b))).toEqual([COTTON_LOOKALIKE]);
+    expect(distinct(out)).toBe(1);
+  });
+
+  it('counter: the plain word in the read carries the look-alike one', () => {
+    expect(targetUnsourced('Shirt', `Shirt aus ${COTTON_LOOKALIKE}`, ['cotton|#w'])).toEqual([]);
+  });
+});
+
 describe('sourceTokensOf', () => {
   it('reads every field of the read, nested ones, markup, and JSON numbers', () => {
     const read = {
