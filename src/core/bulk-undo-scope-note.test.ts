@@ -156,12 +156,14 @@ describe('the undo sentence against the undo it describes', () => {
   it('says a finished undo\'s failed targets are not taken back, and the way to them; nothing for a write, a halted, an atomic or a clean undo', async () => {
     const { runId } = await appliedRun(2);
     const s = ledger.getStatus(runId)!;
-    const undo = { ...s, kind: 'undo' as const, sourceRunId: 'run-src', phase: 'done' as const, atomic: false, sentUnknown: 0 };
+    const undo = { ...s, kind: 'undo' as const, sourceRunId: 'run-src', phase: 'done' as const, atomic: false, sentUnknown: 0, passUnclear: 0 };
     expect(formatStatus({ ...undo, failed: 1 })).toContain('Not taken back: 1 target failed in this undo and still holds values run run-src wrote. A new undo of that run, started by the user from its page, reads each target first and takes back what is still there.');
     expect(formatStatus({ ...undo, failed: 3 })).toContain('Not taken back: 3 targets failed in this undo and still hold values run run-src wrote.');
     // A failed target whose send is unclear is said by the unclear line, not twice.
-    expect(formatStatus({ ...undo, failed: 3, sentUnknown: 1 })).toContain('Not taken back: 2 targets failed');
-    expect(formatStatus({ ...undo, failed: 1, sentUnknown: 1 })).not.toContain('Not taken back');
+    expect(formatStatus({ ...undo, failed: 3, sentUnknown: 1, passUnclear: 1 })).toContain('Not taken back: 2 targets failed');
+    expect(formatStatus({ ...undo, failed: 1, sentUnknown: 1, passUnclear: 1 })).not.toContain('Not taken back');
+    // An unclear target that is not a failed one (left so by a resumed pass) takes nothing off.
+    expect(formatStatus({ ...undo, failed: 1, sentUnknown: 2, passUnclear: 0 })).toContain('Not taken back: 1 target failed');
     expect(formatStatus({ ...undo, failed: 0 })).not.toContain('Not taken back');
     expect(formatStatus({ ...undo, failed: 1, phase: 'writing' })).not.toContain('Not taken back');
     expect(formatStatus({ ...undo, failed: 1, atomic: true })).not.toContain('Not taken back');

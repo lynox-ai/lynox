@@ -162,9 +162,8 @@ export function formatStatus(s: BulkRunStatus): string {
   }
   // A finished undo leaves a target it could not send to with values of the run: said as not
   // taken back, with the way to it, so no reply reads "undo done" as everything taken back. A
-  // failed target whose send is unclear is said below instead: in a finished run every unclear
-  // target is a failed one, so the rest are the failed ones with a clear answer.
-  const notTakenBack = s.kind === 'undo' && s.phase === 'done' && !s.atomic ? s.failed - s.sentUnknown : 0;
+  // failed target whose send is unclear (`passUnclear`, both at once) is said below instead.
+  const notTakenBack = s.kind === 'undo' && s.phase === 'done' && !s.atomic ? s.failed - s.passUnclear : 0;
   if (notTakenBack > 0) {
     lines.push(`Not taken back: ${String(notTakenBack)} ${notTakenBack === 1 ? 'target' : 'targets'} failed in this undo and still ${notTakenBack === 1 ? 'holds' : 'hold'} values run ${s.sourceRunId ?? '(deleted)'} wrote. ` +
       'A new undo of that run, started by the user from its page, reads each target first and takes back what is still there.');

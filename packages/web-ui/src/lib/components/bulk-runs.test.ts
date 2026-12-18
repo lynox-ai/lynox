@@ -3595,7 +3595,7 @@ describe('a finished undo with targets it could not take back', () => {
 	});
 	const DE = from(de);
 	const EN = from(en);
-	const undo = { kind: 'undo', phase: 'done', atomic: false, failed: 1, sentUnknown: 0, sourceRunId: 'src' } as const;
+	const undo = { kind: 'undo', phase: 'done', atomic: false, failed: 1, passUnclear: 0, sourceRunId: 'src' } as const;
 	it('says they are not taken back and links the words to the run it undoes, in German and English, and for a mandate', () => {
 		expect(bulkUndoFailedParts(undo, DE)).toEqual({
 			before: 'Ein Ziel hat diese Rücknahme nicht zurückgenommen: Das Senden ist gescheitert, dort stehen noch Werte des Laufs. Starte eine neue Rücknahme auf der ',
@@ -3605,7 +3605,10 @@ describe('a finished undo with targets it could not take back', () => {
 		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, DE)?.before).toMatch(/^3 Ziele hat diese Rücknahme nicht zurückgenommen/);
 		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, EN)?.before).toBe('This undo did not take back 3 targets: sending failed, and they still hold values of the run. Start a new undo from the ');
 		// A failed target whose send is unclear has the unclear sentence instead: counted once.
-		expect(bulkUndoFailedParts({ ...undo, failed: 3, sentUnknown: 1 }, DE)?.before).toMatch(/^2 Ziele hat diese Rücknahme/);
+		expect(bulkUndoFailedParts({ ...undo, failed: 3, passUnclear: 1 }, DE)?.before).toMatch(/^2 Ziele hat diese Rücknahme/);
+		// Only a failed target whose send is unclear (`passUnclear`) is taken off: an unclear one
+		// that is not failed is not counted in it, so it takes nothing off.
+		expect(bulkUndoFailedParts({ ...undo, failed: 1, passUnclear: 0 }, DE)?.before).toMatch(/^Ein Ziel hat diese Rücknahme/);
 		expect(bulkUndoFailedParts(undo, bulkMandateI18n(DE))?.before).toMatch(/nur der Inhaber dieser Instanz starten, auf der $/);
 		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, bulkMandateI18n(EN))?.before).toMatch(/^This undo did not take back 3 targets: .* Only the owner of this instance can start a new undo, from the $/);
 	});
@@ -3614,7 +3617,7 @@ describe('a finished undo with targets it could not take back', () => {
 		expect(bulkUndoFailedParts({ ...undo, phase: 'writing' }, DE)).toBeNull();
 		expect(bulkUndoFailedParts({ ...undo, atomic: true }, DE)).toBeNull();
 		expect(bulkUndoFailedParts({ ...undo, failed: 0 }, DE)).toBeNull();
-		expect(bulkUndoFailedParts({ ...undo, failed: 2, sentUnknown: 2 }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, failed: 2, passUnclear: 2 }, DE)).toBeNull();
 		expect(bulkUndoFailedParts({ ...undo, sourceRunId: null }, DE)).toBeNull();
 	});
 });

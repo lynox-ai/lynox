@@ -885,7 +885,20 @@ describe('applying a metafield run, and taking it back', () => {
     const undo = await undone(id);
     expect(setsOf10()).toHaveLength(1);
     expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
-    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0 });
+    expect(ledger.getStatus(undo)).toMatchObject({ failed: 1, conflicts: 0, sentUnknown: 1, passUnclear: 1 });
+  });
+
+  it.each([
+    ['a refused credential', () => new Response('no', { status: 401 }), BULK_HALT_REASONS.unauthorized],
+    ['an access denied for the run', () => new Response(JSON.stringify({ errors: [{ message: 'x', extensions: { code: 'ACCESS_DENIED' } }] }), { status: 200 }), BULK_HALT_REASONS.unauthorized],
+    ['a document too costly', () => new Response(JSON.stringify({ errors: [{ message: 'x', extensions: { code: 'MAX_COST_EXCEEDED' } }] }), { status: 200 }), BULK_HALT_REASONS.formCost],
+  ] as const)('halts the run on %s to a removal after its set went through, not failing the target alone', async (_what, answer, reason) => {
+    const id = await written();
+    s.answer = (query, variables) => query.includes('metafieldsDelete') && variables['o'] === product(10) ? answer() : null;
+    const undo = await undone(id);
+    expect(setsOf10()).toHaveLength(1);
+    expect(stored(10)).toEqual({ material: 'Cotton', delivery_date: '2026-12-24' });
+    expect(ledger.getStatus(undo)).toMatchObject({ haltReason: reason });
   });
 
   it('reads the target again after a rate-limited set, and counts a removed field saved during the wait as a conflict with nothing written', async () => {

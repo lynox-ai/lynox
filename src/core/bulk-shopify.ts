@@ -470,6 +470,18 @@ export interface ShopifyMetafieldIo extends TargetIo {
   foundRemoved(key: string): boolean;
 }
 
+/** Whether a write's answer is about the target it was sent for alone: the store refused or failed
+ *  that request (a 403 included: the caller has an accepted set of this pass, so the access may
+ *  write). Every other answer is about the run (a credential, the connection, the document) and
+ *  halts it, so it is never folded into one target's failure. */
+function aboutTarget(got: ExternalRead): boolean {
+  switch (got.kind) {
+    case 'failed': case 'graphql_error': case 'stale': case 'refused': case 'not_found': case 'not_json': case 'too_large': return true;
+    case 'unauthorized': return got.status === 403;
+    default: return false;
+  }
+}
+
 /**
  * How an approved metafield run reaches a product, through its store's GraphQL endpoint:
  * - Before the first target of a pass, the definition of every field is read again and must
@@ -498,7 +510,8 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
   const removedAlready = new Set<string>();
   const removedBy = new Set<string>();
   const setBy = new Set<string>();
-  // Targets whose removal a rate limit held back: the retry reads them fresh before it compares.
+  // Targets whose set or removal a rate limit held back while a removal is still to come: the
+  // retry reads them fresh before it compares.
   const reread = new Set<string>();
   const byKey = new Map<string, { set?: ShopifyWrite; removal?: Extract<ShopifyWrite, { op: 'delete' }> }>();
   for (const w of apply.writes) {
@@ -599,9 +612,11 @@ export function shopifyMetafieldTargetIo(client: ExternalClient, endpoint: strin
         const got = await client.graphqlWrite(endpoint, at.removal!, undefined, onSend, onRefused);
         // A removal held back by a rate limit is waited out like any request, and sent again only
         // against a fresh read: the digests read before the wait no longer vouch for the field.
-        const limited = got.kind === 'retry_after' || got.kind === 'rate_limited';
-        if (limited) reread.add(key);
-        if (got.kind !== 'ok') return half() && !limited ? { kind: 'failed' } : got;
+        if (got.kind === 'retry_after' || got.kind === 'rate_limited') reread.add(key);
+        // Once the set went through, an answer about this target fails it, never a conflict. Any
+        // other answer (a refused credential, a lost connection, a document refused for every
+        // target) goes to the caller as it came, which halts the run on it.
+        if (got.kind !== 'ok') return half() && aboutTarget(got) ? { kind: 'failed' } : got;
         removedBy.add(key);
         const deleted = isPlainObject(got.value) && isPlainObject(got.value['metafieldsDelete']) ? got.value['metafieldsDelete']['deletedMetafields'] : undefined;
         // One entry per removed field, in the order sent: that field, or null where it was already gone.

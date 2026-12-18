@@ -876,15 +876,15 @@ export function bulkSentUnknownParts(
 /** A finished undo's sentence about the targets it could not take back, split around the words
  *  the page links to the run it undoes: their sends failed, so they still hold values of that run,
  *  and a new undo from that run's page reads each target first and takes back what is still there.
- *  A failed target whose send is unclear has its own sentence ({@link bulkSentUnknownParts}): in a
- *  finished run every unclear target is a failed one, so this one counts the rest. Null for a
+ *  A failed target whose send is unclear (`passUnclear`, both at once) has its own sentence
+ *  ({@link bulkSentUnknownParts}), so this one counts the rest. Null for a
  *  write, for an undo that is not done (a halted one is resumed, not planned anew), an atomic one
  *  (it rolls back as a whole), and one without such a target or a run it undoes. */
 export function bulkUndoFailedParts(
-	run: Pick<BulkRun, 'kind' | 'phase' | 'atomic' | 'failed' | 'sourceRunId'> & Pick<BulkRunDetailData, 'sentUnknown'>,
+	run: Pick<BulkRun, 'kind' | 'phase' | 'atomic' | 'failed' | 'sourceRunId'> & Pick<BulkRunDetailData, 'passUnclear'>,
 	i18n: BulkI18n,
 ): { before: string; link: string; after: string } | null {
-	const n = run.failed - run.sentUnknown;
+	const n = run.failed - (run.passUnclear ?? 0);
 	if (run.kind !== 'undo' || run.phase !== 'done' || run.atomic || n <= 0 || run.sourceRunId === null) return null;
 	const [before = '', after = ''] = i18n.tf(bulkOne('bulk.undo_failed', n), { count: String(n) }).split('{link}');
 	return { before, link: i18n.t('bulk.resume.none_undo_link'), after };
