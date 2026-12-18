@@ -2119,9 +2119,10 @@ const MIGRATIONS: string[] = [
   // v105: a keyword card's fan-out (`keyword-cards.ts`). `fanout_json` is the fan-out the owner
   // decided with the card, bound by its checksum; `rounds_json` the rounds the run that used the
   // card sent, so every term that went out can be shown; `candidates_json` the new terms those
-  // rounds brought back, for the owner only. All three stay NULL on a card without a fan-out, so a
-  // card decided before this version reads and checks as it did. They live in the card's own row,
-  // so the card's erasure takes them with it and no other sink is needed.
+  // rounds brought back. The card's view shows the three to the owner only, and no tool result
+  // carries them. All three stay NULL on a card without a fan-out, so a card decided before this
+  // version reads and checks as it did. They live in the card's own row, so the card's erasure
+  // takes them with it and no other sink is needed.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (105);
    ALTER TABLE keyword_cards ADD COLUMN fanout_json TEXT;
    ALTER TABLE keyword_cards ADD COLUMN rounds_json TEXT;

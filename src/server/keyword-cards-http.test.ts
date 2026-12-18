@@ -121,7 +121,7 @@ describe('the keyword card routes (real engine)', () => {
       const d = cards().decide(c.id, c.version, ['lampe'], { params: () => PARAMS }, SHOWN, FANOUT);
       if (!d.ok) throw new Error(d.refusal);
       if (!cards().consume(c.id, d.card.checksum!, 'run-fanout-7', true).ok) throw new Error('fixture');
-      if (!cards().recordRound(c.id, 'run-fanout-7', { endpoint: 'related_keywords', sent: ['lampe'], maxUsd: 0.024 }).ok) throw new Error('fixture');
+      if (!cards().recordRound(c.id, 'run-fanout-7', { endpoint: 'related_keywords', sent: ['lampe'] }).ok) throw new Error('fixture');
       if (!cards().addCandidates(c.id, 'run-fanout-7', ['stehlampe']).ok) throw new Error('fixture');
       const res = await ask('GET', '/api/threads/shop-owner/keyword-cards', ownerCookie);
       const text = await res.text();
@@ -140,6 +140,31 @@ describe('the keyword card routes (real engine)', () => {
       const text = await foreign.text();
       expect(foreign.status, text).not.toBe(200);
       expect(text).not.toContain('lampe rot');
+    });
+
+    it('shows a mandate no fan-out, no sent rounds and no candidates of a card in the chat it started, while the owner sees all three', async () => {
+      const out = cards().propose('shop-ida', SHOP, { accepted: [{ input: 'Besen', catalogForm: 'besen' }], notInCatalog: [], truncated: null, nothingPublic: false });
+      if (!out.ok) throw new Error('fixture');
+      const id = out.card.id;
+      const d = cards().decide(id, out.card.version, ['besen'], { params: () => PARAMS }, SHOWN, FANOUT);
+      if (!d.ok) throw new Error(d.refusal);
+      if (!cards().consume(id, d.card.checksum!, 'run-ida', true).ok) throw new Error('fixture');
+      if (!cards().recordRound(id, 'run-ida', { endpoint: 'related_keywords', sent: ['besen'] }).ok) throw new Error('fixture');
+      if (!cards().addCandidates(id, 'run-ida', ['kehrbesen']).ok) throw new Error('fixture');
+
+      const asMandate = await ask('GET', '/api/threads/shop-ida/keyword-cards', mandateCookie);
+      const mandateText = await asMandate.text();
+      expect(asMandate.status, mandateText).toBe(200);
+      const seen = (JSON.parse(mandateText) as { cards: Array<Record<string, unknown>> }).cards.find((x) => x['id'] === id)!;
+      expect(seen).toMatchObject({ state: 'consumed', decided: ['besen'] });
+      for (const key of ['fanout', 'sentRounds', 'candidates']) expect(Object.keys(seen), key).not.toContain(key);
+      for (const hidden of ['kehrbesen', 'related_keywords', 'capCents']) expect(mandateText, hidden).not.toContain(hidden);
+
+      const asOwner = await ask('GET', '/api/threads/shop-ida/keyword-cards', ownerCookie);
+      const ownerText = await asOwner.text();
+      expect(asOwner.status, ownerText).toBe(200);
+      const shown = (JSON.parse(ownerText) as { cards: Array<Record<string, unknown>> }).cards.find((x) => x['id'] === id)!;
+      expect(shown).toMatchObject({ fanout: FANOUT, sentRounds: [{ endpoint: 'related_keywords', sent: ['besen'] }], candidates: ['kehrbesen'] });
     });
   });
 

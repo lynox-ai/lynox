@@ -269,11 +269,12 @@ const readsThread = (thread: ThreadNamer): MandateStance => ({ kind: 'reads', th
 const ownerOnly = (what: string): MandateStance => ({ kind: 'owner-only', what });
 /**
  * What a keyword card shows: never its stamp, its checksum or the run that used it. The fan-out,
- * the terms each round sent and the candidates it brought back are shown here, to the owner's
- * route, and never in a tool result: the model does not see terms the owner has not approved.
+ * the terms each round sent and the candidates it brought back are shown only when `owner` is
+ * true: the candidates are terms the owner has not approved, so whoever else may read the chat (a
+ * mandate that started it) does not get them, and they are never in a tool result either.
  */
-function keywordCardView(card: KeywordCard): Record<string, unknown> {
-  return {
+function keywordCardView(card: KeywordCard, owner: boolean): Record<string, unknown> {
+  const base = {
     id: card.id,
     state: card.state,
     version: card.version,
@@ -285,6 +286,10 @@ function keywordCardView(card: KeywordCard): Record<string, unknown> {
     createdAt: card.createdAt,
     decidedAt: card.decidedAt,
     consumedAt: card.consumedAt,
+  };
+  if (!owner) return base;
+  return {
+    ...base,
     fanout: card.fanout,
     sentRounds: card.sentRounds.map((r) => ({ endpoint: r.endpoint, sent: r.sent })),
     candidates: card.candidates,
@@ -8305,11 +8310,13 @@ export class LynoxHTTPApi {
 
     // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read
     // the chat (`readsThread`; a contained chat only by the owner and whoever started it). Only
-    // what the card shows goes out: never the stamp, the checksum or the run that used it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (_req, res, params) => {
+    // what the card shows goes out: never the stamp, the checksum or the run that used it; the
+    // fan-out, the sent rounds and the candidates only to the owner.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (req, res, params) => {
       const cards = engine.getKeywordCardStore();
       if (!requireService(res, cards, 'Keyword cards')) return;
-      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map(keywordCardView) });
+      const owner = isOwnerPrincipal(this._principalOf(req));
+      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map((c) => keywordCardView(c, owner)) });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // The owner decides a keyword card: which of its accepted terms go out, bound to the owner's
@@ -8361,7 +8368,8 @@ export class LynoxHTTPApi {
         errorResponse(res, status, message, out.refusal);
         return;
       }
-      jsonResponse(res, 200, { card: keywordCardView(out.card) });
+      // The route is owner only (`ownerOnly` below), so the owner's view.
+      jsonResponse(res, 200, { card: keywordCardView(out.card, true) });
     }, ownerOnly('approve a keyword list')));
 
     // The owner's location and language for keyword searches, as the keyword card shows them and a

@@ -73,7 +73,7 @@ export interface KeywordFanout {
   readonly rule: KeywordFanoutRule;
 }
 
-/** One round a run sent: the endpoint, the catalog forms it sent and the most it could cost. */
+/** One round a run sent: the endpoint, the catalog forms it sent and the most it could cost (from the price table). */
 export interface KeywordFanoutRound {
   readonly endpoint: KeywordFanoutEndpoint;
   readonly sent: readonly string[];
@@ -187,7 +187,17 @@ function tasksPerRound(endpoint: KeywordFanoutEndpoint, perRound: number): numbe
  */
 export function fanoutCeilingCents(endpoint: KeywordFanoutEndpoint, rounds: number, perRound: number): number {
   const usd = rounds * tasksPerRound(endpoint, perRound) * maxDataForSeoTaskUsd(endpoint, []);
-  return Math.ceil(Math.round(usd * 100 * 1e6) / 1e6);
+  return Math.ceil(usdCents(usd));
+}
+
+/** US dollars as cents, rounded to a millionth of a cent to drop the binary float noise. */
+function usdCents(usd: number): number {
+  return Math.round(usd * 100 * 1e6) / 1e6;
+}
+
+/** The most one round of `sent` on `endpoint` can cost, from the fixed price table. */
+function roundMaxUsd(endpoint: KeywordFanoutEndpoint, sent: readonly string[]): number {
+  return tasksPerRound(endpoint, sent.length) * maxDataForSeoTaskUsd(endpoint, sent);
 }
 
 function isFanoutEndpoint(v: unknown): v is KeywordFanoutEndpoint {
@@ -263,13 +273,18 @@ function readParams(json: string | null): KeywordCardParams | null {
 }
 
 /**
- * The stored fan-out, or null when there is none or it no longer reads as one within its bounds.
- * A damaged fan-out is read as none, so the card's checksum (bound with the fan-out) no longer
- * matches and the card is not used.
+ * The stored fan-out: null when there is none, `undefined` when the column holds something that is
+ * not a fan-out's shape. Only the shape is read back, not today's bounds: the bounds were checked
+ * once, at the decision, and the checksum binds the values, so a later change of the price table or
+ * of the most rounds does not hide or break a fan-out that was valid when the owner decided it.
  */
-function readFanout(json: string | null): KeywordFanout | null {
+function readFanout(json: string | null): KeywordFanout | null | undefined {
   if (json === null) return null;
-  return keywordFanoutOf(parseJson(json));
+  const v = parseJson(json);
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined;
+  const { endpoint, rounds, perRound, capCents, rule } = v as Record<string, unknown>;
+  if (!isFanoutEndpoint(endpoint) || !isFanoutRule(rule) || !isWhole(rounds) || !isWhole(perRound) || !isWhole(capCents)) return undefined;
+  return { endpoint, rounds, perRound, capCents, rule };
 }
 
 /** The stored rounds, or `null` when the column is damaged. */
@@ -334,9 +349,13 @@ function cardOf(row: CardRow): KeywordCard | null {
   const decided = row.decided_json === null ? null : readStrings(row.decided_json);
   const sentRounds = readRounds(row.rounds_json);
   const candidates = row.candidates_json === null ? [] : readStrings(row.candidates_json);
-  // A card whose rounds or candidates cannot be read is not shown with part of what was sent: it
-  // is shown and used as one that is not there, like a card with a damaged list.
-  if (accepted === null || notInCatalog === null || (row.decided_json !== null && decided === null) || sentRounds === null || candidates === null) return null;
+  const fanout = readFanout(row.fanout_json);
+  // A card whose fan-out, rounds or candidates cannot be read is shown and used as one that is not
+  // there, like a card with a damaged list: read as "no fan-out", a damaged fan-out on a card
+  // decided without one would leave it usable as a plain card, and a damaged record of the rounds
+  // would show the owner only part of what was sent.
+  if (accepted === null || notInCatalog === null || (row.decided_json !== null && decided === null)
+    || sentRounds === null || candidates === null || fanout === undefined) return null;
   return {
     id: row.id,
     threadId: row.thread_id,
@@ -354,7 +373,7 @@ function cardOf(row: CardRow): KeywordCard | null {
     decidedAt: row.decided_at,
     consumedAt: row.consumed_at,
     consumedBy: row.consumed_by,
-    fanout: readFanout(row.fanout_json),
+    fanout,
     sentRounds,
     candidates,
   };
@@ -498,20 +517,28 @@ export class KeywordCardStore {
   /**
    * Records one round the run sent, so the owner can see every term that went out. Only by the
    * run that used the card, and only a round that fits the decided fan-out: its endpoint, at most
-   * its number of rounds, between one term and its terms per round, each a catalog form as built.
-   * `maxUsd` is the round's worst case from the price table, kept as the run computed it.
+   * its number of rounds, between one term and its terms per round, no form twice, and each form a
+   * decided one or a candidate this card already holds. The round's worst case is computed here
+   * from the price table, not taken from the caller, and the round is refused when it would carry
+   * the rounds' total past the cap. The run checks the same before it sends; this is the second
+   * line, so that what the card records can never show more than the owner allowed.
    */
-  recordRound(id: string, runId: string, round: KeywordFanoutRound): KeywordCardResult {
+  recordRound(id: string, runId: string, round: Pick<KeywordFanoutRound, 'endpoint' | 'sent'>): KeywordCardResult {
     const used = this.usedBy(id, runId);
     if (!used.ok) return used;
     const { card } = used;
+    const { fanout } = card;
     const sent = Array.isArray(round.sent) ? [...round.sent] : [];
-    if (round.endpoint !== card.fanout.endpoint || card.sentRounds.length >= card.fanout.rounds
-      || sent.length === 0 || sent.length > card.fanout.perRound || !sent.every(isBuiltForm)
-      || typeof round.maxUsd !== 'number' || !Number.isFinite(round.maxUsd) || round.maxUsd < 0) {
+    const known = new Set<string>([...(card.decided ?? []), ...card.candidates]);
+    if (round.endpoint !== fanout.endpoint || card.sentRounds.length >= fanout.rounds
+      || sent.length === 0 || sent.length > fanout.perRound || new Set(sent).size !== sent.length
+      || !sent.every((f) => isBuiltForm(f) && known.has(f))) {
       return { ok: false, refusal: 'fanout_invalid' };
     }
-    const sentRounds = [...card.sentRounds, { endpoint: card.fanout.endpoint, sent, maxUsd: round.maxUsd }];
+    const maxUsd = roundMaxUsd(fanout.endpoint, sent);
+    const totalCents = [...card.sentRounds.map((r) => r.maxUsd), maxUsd].reduce((sum, usd) => sum + usdCents(usd), 0);
+    if (totalCents > fanout.capCents) return { ok: false, refusal: 'fanout_invalid' };
+    const sentRounds = [...card.sentRounds, { endpoint: fanout.endpoint, sent, maxUsd }];
     return this.writeUsed(card, runId, 'rounds_json', JSON.stringify(sentRounds));
   }
 
