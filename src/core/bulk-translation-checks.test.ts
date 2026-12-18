@@ -826,4 +826,22 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     expect(translatedBodyRefusal(long, '<p>Huile d\'olive.</p><p>Récolte 2026</p>')).toBe('length_out_of_band');
     expect(translatedBodyRefusal(long, '<p>Huile d\'olive pressée à froid de Crète, récoltée à la main et mise en bouteille en petites quantités.</p><p></p>')).toBe('length_out_of_band');
   });
+
+  it('reads a reference written out as text as the reader sees it, never as the number it would name', () => {
+    // `&amp;#53;` shows the reader "&#53;", not "5": decoded once, by the parser, and no more.
+    const source = '<p>Flasche 500 ml; Öl &amp; Essig #</p>';
+    expect(translatedBodyRefusal(source, '<p>Bouteille 500 ml; huile &amp; vinaigre #</p>')).toBeNull();
+    expect(translatedBodyRefusal(source, '<p>Bouteille &amp;#53;&amp;#48;&amp;#48; ml; huile &amp; vinaigre #</p>')).toBe('new_number');
+  });
+
+  it('parts the words on the two sides of a line break, as the reader sees them parted', () => {
+    expect(translatedBodyRefusal('<p>Inhalt: 12 Stück<br>neu</p>', '<p>Contenu : 12 pièces<br>nouveau</p>')).toBeNull();
+    expect(translatedBodyRefusal('<p>Inhalt: 12 Stück<br>neu</p>', '<p>Contenu : 1<br>2 pièces nouveau</p>')).toBe('new_number');
+  });
+
+  it('reads a table cell as a block of its own, so a cell left empty shows', () => {
+    const source = '<table><tr><td>Olivenöl aus Kreta</td><td>Ernte im Herbst</td></tr></table>';
+    expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète</td><td>Récolte en automne</td></tr></table>')).toBeNull();
+    expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète, récolte en automne</td><td></td></tr></table>')).toBe('length_out_of_band');
+  });
 });

@@ -34,6 +34,7 @@ import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
 import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
 import { BLOCK_ELEMENTS, parseHtmlFragment } from './html-tree.js';
+import { TRANSLATION_BLOCKS } from './bulk-html.js';
 
 /** The product fields a translation run writes. */
 export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
@@ -527,8 +528,12 @@ function digitRunsOf(text: string, tokens: readonly NumberToken[]): string[] {
  * Character references are read as what a page shows.
  */
 function numbersCarried(source: string, target: string): boolean {
-  const from = decoded(source);
-  const to = decoded(target);
+  return numbersCarriedIn(decoded(source), decoded(target));
+}
+
+/** {@link numbersCarried} on texts already decoded, as a reader sees them: decoding them again would
+ *  read a written `&#53;` as the digit it names. */
+function numbersCarriedIn(from: string, to: string): boolean {
   const held = numberTokensOf(from);
   const wanted = numberTokensOf(to);
   return contained(held.map((t) => t.key), wanted.map((t) => t.key), countOf)
@@ -574,9 +579,15 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
   return null;
 }
 
+/** Where a description's text parts into blocks: the skeleton a translation keeps, and every
+ *  other block element. */
+const TEXT_BLOCKS: ReadonlySet<string> = new Set([...BLOCK_ELEMENTS, ...TRANSLATION_BLOCKS]);
+
 /** The text of a description as a reader sees it, block by block, and the text of its `alt` and
  *  `title` attributes: text nodes with their references decoded, a template's content left out,
- *  white space between blocks not counted. A block with no text is no block. */
+ *  white space between blocks not counted. A block with no text is no block. A block is an element
+ *  of the skeleton a translation keeps (a table's cell included) or any other block element; a `br`
+ *  parts the words on its two sides, as the reader sees them parted. */
 function bodyTextOf(value: string): { blocks: string[]; attributes: string[] } {
   const blocks: string[] = [];
   const attributes: string[] = [];
@@ -591,7 +602,11 @@ function bodyTextOf(value: string): { blocks: string[]; attributes: string[] } {
       else if (defaultTreeAdapter.isElementNode(node)) {
         if (node.tagName === 'template') continue;
         for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
-        const block = BLOCK_ELEMENTS.has(node.tagName);
+        if (node.tagName === 'br') {
+          current += '\n';
+          continue;
+        }
+        const block = TEXT_BLOCKS.has(node.tagName);
         if (block) flush();
         visit(node);
         if (block) flush();
@@ -630,7 +645,7 @@ export function translatedBodyRefusal(source: string, target: string): Translati
       if (!had.get(kind)!.has(marker)) return MARKER_REFUSAL[kind];
     }
   }
-  if (!numbersCarried(fromText, toText)) return 'new_number';
+  if (!numbersCarriedIn(fromText, toText)) return 'new_number';
   if (from.blocks.length !== to.blocks.length) return 'length_out_of_band';
   for (let i = 0; i < from.blocks.length; i++) {
     const m = length(from.blocks[i]!.trim());

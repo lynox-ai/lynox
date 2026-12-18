@@ -699,6 +699,23 @@ describe('a translated description, from its preview to its undo', () => {
     expect(ledger.getStatus(undo.status.id)).toMatchObject({ applied: 0, failed: 1 });
   });
 
+  it('writes no undo whose description the store kept for another run\'s write with markup of its own, marked after the undo was planned', async () => {
+    store();
+    const other = await written();
+    store();
+    const undo = plannedUndo(await written());
+    // Since the undo was planned: the other run's write read back as the store keeping its own
+    // text, the description this undo would put back, where that run sent another.
+    const row = engineDb.getDb().prepare('SELECT seq, after_actual FROM bulk_targets WHERE run_id = ?').get(other) as { seq: number; after_actual: string };
+    const actual = JSON.parse(engineDb.dec(row.after_actual)) as { value: unknown };
+    actual.value = { tr_body_html: OLD };
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_actual = ?, shop_added_markup = 1 WHERE run_id = ? AND seq = ?').run(engineDb.enc(JSON.stringify(actual)), other, row.seq);
+    await apply(undo, 'bulk_undo');
+    expect(registers()).toEqual([]);
+    expect(frenchBody()).toBe(FRENCH);
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 0, failed: 1 });
+  });
+
   it('writes no undo over a description someone changed since the run wrote it: a conflict, the change kept', async () => {
     store();
     const undo = plannedUndo(await written());

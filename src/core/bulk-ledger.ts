@@ -3867,8 +3867,9 @@ export class BulkLedger {
       } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
         if (run.kind === 'undo') {
           // An undo of a description puts back its source run's before-image, byte for byte: the
-          // store's own text as that run read it, never a model's.
-          if (html.includes(field) && !this.restoresSourceBefore(run, r.source_seq, field, value)) continue;
+          // store's own text as that run read it, never a model's. And `planUndo`'s check once more,
+          // as for a product: the ledger may have marked that value since the undo was planned.
+          if (html.includes(field) && !this.restoresUnmarkedSourceBefore(run, r.source_seq, key, field, after, value)) continue;
         } else {
           if (!this.translationPassesSource(target.key, before.sources?.[field], value)) continue;
           if (html.includes(field)) {
@@ -3889,6 +3890,14 @@ export class BulkLedger {
     // older rule, halts the run with that cause before anything is sent.
     const markupRuleChanged = ruleRefused && (run.markup_rule_version === null || run.markup_rule_version < MARKUP_RULE_VERSION);
     return { form: 'shopify_product_translation', reads, writes, markupRuleChanged };
+  }
+
+  /** {@link restoresSourceBefore}, and the value is not one the store kept with markup a write never
+   *  sent, down the family or in another ({@link restoresShopAddedMarkup}, {@link shopMarkedWriteOf}). */
+  private restoresUnmarkedSourceBefore(run: RunRow, sourceSeq: number | null, key: string, field: string, after: Record<string, unknown>, value: unknown): boolean {
+    if (run.source_run_id === null || sourceSeq === null || !this.restoresSourceBefore(run, sourceSeq, field, value)) return false;
+    return !this.restoresShopAddedMarkup(run.source_run_id, sourceSeq, after, [field])
+      && this.shopMarkedWriteOf(key, after, run.source_run_id) === null;
   }
 
   /** Whether an undo's value for `field` is its source run's before-image of the same target, byte

@@ -1327,7 +1327,7 @@ const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
 /** The elements whose order and nesting a translation keeps: its block skeleton. Every other
  *  element of {@link TRANSLATION_ELEMENTS} is inline and may move inside its block, as a
  *  translation reorders words, but not out of it. */
-const TRANSLATION_BLOCKS: ReadonlySet<string> = new Set([
+export const TRANSLATION_BLOCKS: ReadonlySet<string> = new Set([
   'p', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col', 'hr',
 ]);
