@@ -5727,6 +5727,25 @@ describe('WorkerLoop', () => {
     expect(session.run).not.toHaveBeenCalled();
   });
 
+  it('a scheduled backup prunes with a switched-off retention on a provisioned instance only', async () => {
+    const before = process.env['LYNOX_MANAGED_INSTANCE_ID'];
+    onTestFinished(() => {
+      if (before === undefined) delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+      else process.env['LYNOX_MANAGED_INSTANCE_ID'] = before;
+    });
+    for (const provisioned of [true, false]) {
+      if (provisioned) process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'inst-test-backup';
+      else delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+      const pruneBackups = vi.fn(() => 0);
+      const manager = { createBackup: vi.fn(async () => ({ success: true, path: '/b', duration_ms: 1 })), pruneBackups };
+      const engine = makeEngine({ taskManager: makeTaskManager([]) });
+      Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 0 })) });
+      const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+      await (loop as unknown as { executeBackup: (t: TriggerRecord) => Promise<void> }).executeBackup(makeTask({ id: 'b0', effect: 'backup' }));
+      expect(pruneBackups.mock.calls, provisioned ? 'the bound applies' : 'self-host keeps every backup').toEqual(provisioned ? [Array.of(0)] : []);
+    }
+  });
+
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----
 
   it('runTriggerNow dispatches a trigger via the same execute path', async () => {

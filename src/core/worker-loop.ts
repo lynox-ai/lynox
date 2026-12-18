@@ -3542,7 +3542,8 @@ export class WorkerLoop {
     // Auto-prune old backups
     const config = this.engine.getUserConfig();
     const retentionDays = config.backup_retention_days ?? 30;
-    if (retentionDays > 0) {
+    // A retention of 0 keeps every backup, except on a hosted instance: there it counts as the bound.
+    if (retentionDays > 0 || isProvisionedInstance()) {
       backupManager.pruneBackups(retentionDays);
     }
 

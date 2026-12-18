@@ -2939,11 +2939,17 @@ export class Engine {
 
     // Initialize backup manager (always available — backup is essential)
     try {
-      const { BackupManager } = await import('./backup.js');
-      const backupDir = this.userConfig.backup_dir ?? join(getLynoxDir(), 'backups');
+      const { BackupManager, PROVISIONED_BACKUP_MAX_AGE_DAYS, sameBackupFolder } = await import('./backup.js');
+      const defaultBackupDir = join(getLynoxDir(), 'backups');
+      const backupDir = this.userConfig.backup_dir ?? defaultBackupDir;
       this._backupManager = new BackupManager(getLynoxDir(), {
         backupDir,
+        // Backups taken before the folder was changed are under the bound too.
+        formerBackupDirs: sameBackupFolder(backupDir, defaultBackupDir) ? undefined : [defaultBackupDir],
         retentionDays: this.userConfig.backup_retention_days ?? 30,
+        // On an instance the hosting provisioned no copy outlives the bound, whatever the retention
+        // setting says. The environment decides, which no setting and no tool call reaches.
+        maxAgeDays: isProvisionedInstance() ? PROVISIONED_BACKUP_MAX_AGE_DAYS : undefined,
         encrypt: this.userConfig.backup_encrypt ?? (!!process.env['LYNOX_VAULT_KEY']),
         // Asked at every upload, over `this.userConfig` — which `reloadUserConfig` REASSIGNS, so
         // a revoked opt-in takes effect in this process instead of at the next restart. A gate
@@ -2976,6 +2982,17 @@ export class Engine {
         await backupOnVersionChange(this._backupManager, versionFile, currentVersion, (line) => process.stderr.write(line));
       } catch {
         // Version check failed — non-critical
+      }
+      // Under the bound a start prunes too, backup or not: otherwise an instance without a backup
+      // task keeps every copy until the next version change. The newest backup stays, and so does
+      // the way back within the bound (pruneBackups keeps it, whoever prunes).
+      if (isProvisionedInstance()) {
+        try {
+          const pruned = this._backupManager.pruneBackups();
+          if (pruned > 0) process.stderr.write(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
+        } catch {
+          // A prune that fails leaves the backups as they were; the next start or backup tries again.
+        }
       }
     }
 
