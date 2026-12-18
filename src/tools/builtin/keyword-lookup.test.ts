@@ -24,6 +24,7 @@ beforeEach(() => {
   cards = new KeywordCardStore(engine.getDb());
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   engine.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -110,6 +111,7 @@ describe('keyword_lookup', () => {
   });
 
   it('refuses while the owner is not watching, sends nothing, leaves the card decided and binds nothing', async () => {
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
     const card = decidedCard(['lampe']);
     const { entry, fetch } = tool(async () => svAnswer([]));
     const containment = new Containment(engine.getDb(), null);
@@ -161,7 +163,22 @@ describe('keyword_lookup', () => {
     });
   });
 
-  describe('holds the chat that gets the numbers for every connection of the card', () => {
+  describe('holds the chat that gets the numbers for every connection of the card, with the contained-tools switch on', () => {
+    beforeEach(() => { vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1'); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('with the switch off holds nothing: an open chat is sent from as before and stays open', async () => {
+      vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
+      const card = decidedCard(['lampe']);
+      const ctx = { containment: new Containment(engine.getDb(), null), threadStore: threadStore() };
+      const { entry, fetch } = tool(async () => svAnswer([]));
+      expect(await entry.handler({ card_id: card.id }, agent({ toolContext: ctx }))).toContain('<untrusted_data');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(ctx.containment.holdsStamp('t1', SHOP)).toBe(false);
+      expect(ctx.threadStore.getThread('t1').skip_extraction).toBe(0);
+      expect(cards.get(card.id)!.state).toBe('consumed');
+    });
+
     it('contains a chat that does not hold the card\'s connection yet before the card is used', async () => {
       const card = decidedCard(['lampe']);
       const ctx = { containment: new Containment(engine.getDb(), null), threadStore: threadStore() };

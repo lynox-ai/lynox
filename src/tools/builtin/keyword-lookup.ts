@@ -116,20 +116,25 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
-      // Asked before the chat is bound, so a call that consume would refuse binds nothing; consume
-      // asks again, and a race it loses after the bind may leave the chat held for the card's
-      // connections without sending: held too much, never too little.
-      if (agent.ownerWatching !== true) return REFUSALS.owner_absent;
-      // With the contained-tools switch on, the chat holds the card's own connections by design: the
-      // card was proposed in it. Only a containment beyond them counts as the chat becoming contained.
-      const ownStamp = containedStoreToolsOpen() && card.stamp !== 'unreadable' ? card.stamp : [];
+      // Only with the contained-tools switch on does this tool run in a chat that read a store; off,
+      // the dispatch refuses it there, and every step below is the one it was before the switch.
+      const open = containedStoreToolsOpen();
+      // On, asked before the chat is bound, so a call that consume would refuse binds nothing;
+      // consume asks again, and a race it loses after the bind leaves the card's own chat bound to
+      // the connections it proposed the card from, which it holds already.
+      if (open && agent.ownerWatching !== true) return REFUSALS.owner_absent;
+      // On, the chat holds the card's own connections by design: the card was proposed in it. Only a
+      // containment beyond them counts as the chat becoming contained.
+      const ownStamp = open && card.stamp !== 'unreadable' ? card.stamp : [];
       // The chat may have become contained while the key was attached: refused before the card is
       // used, so it stays approved.
       refuseIfContained(input, ownStamp);
-      // The numbers come back about the store's catalog forms: the chat that gets them is held for
-      // every connection of the card before the card is used, as a chat that reads stamped data is.
-      const unbound = bindChatToCard(agent, threadId, card.stamp);
-      if (unbound !== null) return unbound;
+      if (open) {
+        // The numbers come back about the store's catalog forms: the chat that gets them is held for
+        // every connection of the card before the card is used, as a chat that reads stamped data is.
+        const unbound = bindChatToCard(agent, threadId, card.stamp);
+        if (unbound !== null) return unbound;
+      }
 
       const used = cards.consume(card.id, card.checksum, runId, agent.ownerWatching === true);
       if (!used.ok) return REFUSALS[used.refusal];
@@ -138,9 +143,9 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       if (!plan.ok) return `Error: this keyword list cannot be sent (${plan.reason}).`;
       // A search position is read for the hosts of the store connections the card was proposed from.
       const ownDomains = used.card.stamp === 'unreadable' ? [] : used.card.stamp.map((c) => c.host);
-      // This call held the chat for the card's connections above, so those do not count as the
+      // On, this call held the chat for the card's connections above, so those do not count as the
       // chat becoming contained while the list is sent; any other one does.
-      const heldByThisCall = used.card.stamp === 'unreadable' ? [] : used.card.stamp;
+      const heldByThisCall = open && used.card.stamp !== 'unreadable' ? used.card.stamp : [];
 
       const rows: KeywordNumbers[] = [];
       const unanswered: Array<{ terms: number; reason: Unanswered; status: number | null }> = [];
