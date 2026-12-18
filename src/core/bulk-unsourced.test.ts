@@ -63,6 +63,8 @@ describe('a unit or claim word written in other code points', () => {
 
   it('keeps a number whose unit mixes scripts or hides a character under a unit nothing carries', () => {
     expect(keys(`2 ${CYRILLIC_KG}, 250 ${GREEK_IOTA_ML}, 500\u200Bml, 7\u00ADcm`)).toEqual(['2|#x', '250|#x', '500|#x', '7|#x']);
+    // A hidden character inside a number: neither part is read as a bare number.
+    expect(keys('5\u200B00 ml')).toEqual(['5|#x', '00|#x']);
     const after = `Inhalt 2 ${CYRILLIC_KG}`;
     // A read that holds the same text carries none of it, nor does any bare 2.
     const out = targetUnsourced({ d: 'Inhalt' }, { d: after }, ['2|', '2|kg', '2|#x']);
