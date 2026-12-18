@@ -11,7 +11,7 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 
-import { CLAIM_UNIT, claimWordsIn, foldLookalike, stemSpanIn } from './bulk-claim-words.js';
+import { CLAIM_UNIT, claimWordsIn, isUnreadable, stemSpanIn, UNREADABLE } from './bulk-claim-words.js';
 
 /** Units a measure may carry, lower case, longest first so `ml` is not read as `m`. Each maps to
  *  the form it is compared in. */
@@ -46,18 +46,22 @@ function fold(digits: string): string {
   return digits.normalize('NFKC').replace(/'/g, '').replace(/,/g, '.');
 }
 
-/** `text` with each letter folded as {@link foldLookalike} reads it, where that gives letters, `%` or
- *  `°` only, so a unit written in other code points (a fullwidth "ml", a "ml" sign, a Cyrillic "k"
- *  in "kg") is read as the unit; any other character as it stands, so a superscript "2" stays no
- *  digit. Each folded UTF-16 unit keeps the raw place it came from. */
+/** The units' compared forms, for a sign that folds to one whole ("ml" as one character). */
+const UNIT_FORMS = new Set(UNITS.map(([u]) => u));
+
+/** `text` with a character folded to its compatibility form (NFKC) where it is a letter that folds
+ *  to plain Latin letters (a fullwidth "ml") or a sign that folds to exactly one unit (the one-
+ *  character "ml", a degree Celsius sign, a fullwidth "%"); any other character as it stands, so a
+ *  trade mark sign after a unit stays no letter and a superscript "2" no digit. Each folded UTF-16
+ *  unit keeps the raw place it came from. */
 function unitsFolded(text: string): { folded: string; from: number[]; to: number[] } {
   let folded = '';
   const from: number[] = [];
   const to: number[] = [];
   let i = 0;
   for (const c of text) {
-    const f = foldLookalike(c);
-    const r = f !== c && /^[A-Za-z%\u00B0]+$/.test(f) ? f : c;
+    const f = c.normalize('NFKC');
+    const r = f !== c && ((/^\p{L}$/u.test(c) && /^[A-Za-z]+$/.test(f)) || UNIT_FORMS.has(f.toLowerCase())) ? f : c;
     folded += r;
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     i += c.length;
@@ -65,13 +69,34 @@ function unitsFolded(text: string): { folded: string; from: number[]; to: number
   return { folded, from, to };
 }
 
+/** A unit kept for a number whose unit cannot be read safely: a character a reader does not see
+ *  stands beside it, or the letters after it mix scripts ("kg" with a Cyrillic k). Never carried. */
+export const UNREADABLE_UNIT = UNREADABLE;
+
+/** Blanks between a number and what follows it, then the letters, marks, digits and hidden
+ *  characters that follow, read from the raw text at a number's end. */
+const AFTER_RE = /(?:\s|&nbsp;|&#160;|&#x[aA]0;)*([\p{L}\p{M}\p{Nd}\p{DI}]*)/uy;
+
+/** Whether the number that ends at `end` in the raw `text` (and starts at `start`) cannot be read
+ *  safely: a hidden character right before or after it, or a word after it that mixes scripts or
+ *  hides a character (a soft hyphen counts here). */
+function unreadableAt(text: string, start: number, end: number): boolean {
+  if (start > 0 && /\p{DI}/u.test(String.fromCodePoint(text.codePointAt(start - 1)!))) return true;
+  AFTER_RE.lastIndex = end;
+  const next = AFTER_RE.exec(text)?.[1] ?? '';
+  return next !== '' && isUnreadable(next, false);
+}
+
 /** The numbers and measures `text` holds, in order, where they stand. */
 export function numbersIn(text: string): TokenAt[] {
   const out: TokenAt[] = [];
   const { folded, from, to } = unitsFolded(text);
   for (const m of folded.matchAll(NUMBER_RE)) {
-    const unit = m[2] === undefined ? '' : UNIT_FORM.get(m[2].toLowerCase()) ?? '';
-    out.push({ value: fold(m[1]!), unit, start: from[m.index]!, end: to[m.index + m[0].length - 1]! });
+    const start = from[m.index]!;
+    const end = to[m.index + m[0].length - 1]!;
+    const unit = unreadableAt(text, start, end) ? UNREADABLE_UNIT
+      : m[2] === undefined ? '' : UNIT_FORM.get(m[2].toLowerCase()) ?? '';
+    out.push({ value: fold(m[1]!), unit, start, end });
   }
   return out;
 }
@@ -283,6 +308,8 @@ export function sourceTokensOf(read: unknown): string[] {
  *  that names a measure (a "40" in `height` stands behind "40 cm"); or, for a token without a unit,
  *  the same value read anywhere. */
 function carried(t: NumberToken, source: ReadonlySet<string>, values: ReadonlySet<string>): boolean {
+  // Read in a form that cannot be read safely: marked, whatever the read holds (fail closed).
+  if (t.unit === UNREADABLE_UNIT || t.value.startsWith(UNREADABLE)) return false;
   if (source.has(tokenKey(t)) || source.has(`${t.value}|${MEASURE_UNIT}`)) return true;
   return t.unit === '' && values.has(t.value);
 }

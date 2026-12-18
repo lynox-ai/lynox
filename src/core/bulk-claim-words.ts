@@ -5,9 +5,10 @@
 // one of a stem's forms (so every inflection counts: "hochwertig", "hochwertiger", "hochwertigen"),
 // or, for a stem marked `inner`, when the form stands anywhere in it (a German compound: "Bio-
 // Baumwolle", "Edelstahlbecher", "federleicht"). A stem's forms in both languages share one id, so
-// "Baumwolle" read in the product data carries "cotton" in the new text. Hyphens inside a word are
-// dropped before it is read, so "bpa-frei" and "BPA-frei" are one word. The list errs towards
-// marking: a mark says "lynox read this nowhere", never "this is wrong", and the owner checks it.
+// "Baumwolle" read in the product data carries "cotton" in the new text. Hyphens and soft hyphens
+// inside a word are dropped before it is read, so "bpa-frei" and "BPA-frei" are one word. A word
+// that mixes scripts or hides a character is marked whatever it says (isUnreadable). The list errs
+// towards marking: a mark says "lynox read this nowhere", never "this is wrong", and the owner checks it.
 
 /** One claim stem: the id it is compared and kept by, the lower-case forms a word starts with, and
  *  `not`, parts of a word that make it no such claim ("Glasur" is no glass); one written with a
@@ -86,43 +87,41 @@ export const CLAIM_STEMS: readonly ClaimStem[] = [
 /** The unit a claim word is kept and compared under, beside the numbers' units (`bulk-unsourced.ts`). */
 export const CLAIM_UNIT = '#w';
 
-/** A word as it is read: letters, marks and digits, joined by single hyphens. */
-const WORD_RE = /[\p{L}\p{M}][\p{L}\p{M}\p{Nd}]*(?:-[\p{L}\p{M}\p{Nd}]+)*/gu;
+/** A word as it is read: letters, marks and digits, joined by single hyphens. A character a reader
+ *  does not see (a soft hyphen, a zero-width space, a variation selector) stays inside the word, so
+ *  it cannot split a claim word into two that name nothing. */
+const WORD_RE = /[\p{L}\p{M}][\p{L}\p{M}\p{Nd}\p{DI}]*(?:-[\p{L}\p{M}\p{Nd}\p{DI}]+)*/gu;
+
+/** What the id of a word that cannot be read safely ({@link isUnreadable}) starts with, followed by
+ *  the word as the text has it, so two such words stand apart in the list; and the unit a number
+ *  with such a unit is kept under. Either is marked and never carried by anything read, whatever
+ *  stem or unit it may look like. */
+export const UNREADABLE = '#x';
+
+/** A letter of a script other than Latin; a sign shared by scripts (the micro sign) is none. */
+const OTHER_SCRIPT_RE = /(?=\p{L})(?!\p{sc=Common})\P{sc=Latin}/u;
+const LATIN_RE = /\p{sc=Latin}/u;
+
+/**
+ * Whether a word or unit cannot be read safely, so that a claim it may make is marked rather than
+ * matched (fail closed): it holds a character a reader does not see (a soft hyphen only counts as
+ * one inside a number's unit, see `bulk-unsourced.ts`), or a part between hyphens mixes Latin
+ * letters with letters of another script, as a look-alike letter would ("Baumwolle" with a
+ * Cyrillic a). Plain German, French, Italian or English words, accents and sharp s included, are
+ * readable; so is a part wholly in another script ("beta-Carotin" written with a Greek beta).
+ */
+export function isUnreadable(word: string, softHyphenOk = true): boolean {
+  const hidden = softHyphenOk ? word.replace(/\u00AD/g, '') : word;
+  if (/\p{DI}/u.test(hidden)) return true;
+  return word.split('-').some((part) => LATIN_RE.test(part) && OTHER_SCRIPT_RE.test(part));
+}
 
 /** A form stands inside a word only where it is this long: a shorter one would be found by chance. */
 const INNER_MIN = 4;
 
-/** Letters of another script that look like a Latin one, each with the Latin letter it reads as: a
- *  word written with them ("Baumwolle" with a Cyrillic B and a) names the stem the plain word
- *  names, so a look-alike does not take a claim past the marks. Cyrillic and Greek, both cases. */
-const LOOKALIKES: ReadonlyMap<string, string> = new Map([
-  ['\u0430', 'a'], ['\u0435', 'e'], ['\u043E', 'o'], ['\u0440', 'p'], ['\u0441', 'c'], ['\u0443', 'y'], ['\u0445', 'x'], ['\u0456', 'i'], ['\u0458', 'j'],
-  ['\u0455', 's'], ['\u0501', 'd'], ['\u04CF', 'l'], ['\u04BB', 'h'], ['\u051B', 'q'], ['\u051D', 'w'], ['\u043A', 'k'], ['\u0475', 'v'],
-  ['\u0410', 'A'], ['\u0412', 'B'], ['\u0415', 'E'], ['\u041A', 'K'], ['\u041C', 'M'], ['\u041D', 'H'], ['\u041E', 'O'], ['\u0420', 'P'], ['\u0421', 'C'],
-  ['\u0422', 'T'], ['\u0425', 'X'], ['\u0406', 'I'], ['\u0408', 'J'], ['\u0405', 'S'], ['\u04AE', 'Y'],
-  ['\u03B1', 'a'], ['\u03BF', 'o'], ['\u03BD', 'v'], ['\u03B9', 'i'], ['\u03BA', 'k'], ['\u03C1', 'p'], ['\u03C5', 'u'],
-  ['\u0391', 'A'], ['\u0392', 'B'], ['\u0395', 'E'], ['\u0396', 'Z'], ['\u0397', 'H'], ['\u0399', 'I'], ['\u039A', 'K'], ['\u039C', 'M'], ['\u039D', 'N'],
-  ['\u039F', 'O'], ['\u03A1', 'P'], ['\u03A4', 'T'], ['\u03A5', 'Y'], ['\u03A7', 'X'],
-]);
-
-/** One character as it is compared: its compatibility form (NFKC: a fullwidth m is an m), then a look-alike
- *  letter of another script as the Latin letter it reads as. */
-export function foldLookalike(c: string): string {
-  let out = '';
-  for (const u of c.normalize('NFKC')) out += LOOKALIKES.get(u) ?? u;
-  return out;
-}
-
-/** A text as {@link foldLookalike} reads it, a character at a time. */
-function foldWord(text: string): string {
-  let out = '';
-  for (const c of text) out += foldLookalike(c);
-  return out;
-}
-
 /** The ids of the claim stems one word names, in list order. `word` as the text has it. */
 export function claimIdsOf(word: string): string[] {
-  const w = foldWord(word.normalize('NFKC')).toLowerCase().replace(/-/g, '');
+  const w = word.normalize('NFKC').toLowerCase().replace(/[-\u00AD]/g, '');
   const ids: string[] = [];
   for (const stem of CLAIM_STEMS) {
     if (stem.not?.some((n) => (n.startsWith('^') ? w.startsWith(n.slice(1)) : w.includes(n))) === true) continue;
@@ -148,7 +147,7 @@ export function stemSpanIn(word: string, id: string): [number, number] | null {
   for (const m of word.matchAll(/\P{M}\p{M}*|\p{M}+/gsu)) {
     const c = m[0];
     const i = m.index;
-    const r = foldWord(c.normalize('NFKC')).toLowerCase().replace(/-/g, '');
+    const r = c.normalize('NFKC').toLowerCase().replace(/[-\u00AD]/g, '');
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     w += r;
   }
@@ -164,7 +163,9 @@ export function stemSpanIn(word: string, id: string): [number, number] | null {
 export function claimWordsIn(text: string): { value: string; unit: string; start: number; end: number }[] {
   const out: { value: string; unit: string; start: number; end: number }[] = [];
   for (const m of text.matchAll(WORD_RE)) {
-    for (const id of claimIdsOf(m[0])) out.push({ value: id, unit: CLAIM_UNIT, start: m.index, end: m.index + m[0].length });
+    const at = { start: m.index, end: m.index + m[0].length };
+    if (isUnreadable(m[0])) { out.push({ value: `${UNREADABLE}${m[0]}`, unit: CLAIM_UNIT, ...at }); continue; }
+    for (const id of claimIdsOf(m[0])) out.push({ value: id, unit: CLAIM_UNIT, ...at });
   }
   return out;
 }
