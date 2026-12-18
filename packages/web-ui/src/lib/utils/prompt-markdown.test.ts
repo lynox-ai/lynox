@@ -424,10 +424,10 @@ const unpieced = (html: string): string => html.replace(/<span class="inline-blo
 	});
 
 	it('a value containing the placeholder cannot shift the others', () => {
-		// The placeholder is removed from every value first, so this is a
+		// The placeholder stands as its code point in every value first, so this is a
 		// property we enforce rather than a collision we hope against.
 		const out = renderPromptSegments([frame('A: '), value(`x${SLOT}y`), frame(' B: '), value('second')]);
-		expect(out).toContain('xy');
+		expect(out).toContain('⟨U+E000⟩');
 		expect(out).toContain('second');
 		expect(out).not.toContain(SLOT);
 	});
