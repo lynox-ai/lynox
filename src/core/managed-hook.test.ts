@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createManagedHook, POT_RESERVATION_TTL_MS, SETUP_POT_REFUSED, SHUTDOWN_FLUSH_BUDGET_MS } from './managed-hook.js';
+import { createManagedHook, MAX_POT_PENDING, POT_REPORT_MAX_AGE_MS, POT_RESERVATION_TTL_MS, SETUP_POT_REFUSED, SHUTDOWN_FLUSH_BUDGET_MS } from './managed-hook.js';
 import { RunAdmissionRefusedError } from './run-admission.js';
 import type { RunContext } from './engine.js';
 
@@ -989,21 +989,23 @@ describe('managed-hook contract fixtures (K-W2)', () => {
     expect(body).toEqual(load('usage-flush-request.grouped.json'));
   });
 
-  it('the REAL flush serializer produces exactly the usage-flush-request.pot fixture (generator test)', async () => {
+  it('the REAL pot serializer produces exactly the setup-pot-flush-request fixture, on the pot route (generator test)', async () => {
     fetchSpy = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ allowed: true, balance_cents: 500, spend_gate: 'balance', setup_pot_remaining_cents: 100 }) });
     vi.stubGlobal('fetch', fetchSpy);
     const hook = mkHook();
     await hook.onInit?.();
-    // A call on the customer's balance, then one lynox pays for from the setup pot.
-    hook.onAfterRun?.('TEST-RUN-0001', 0.03, { modelTier: 'balanced' } as unknown as RunContext);
-    const onPot = { modelTier: 'fast', pot: 'setup', maxCostCents: 10 } as unknown as RunContext;
-    await hook.onBeforeRun!('TEST-RUN-0002', onPot);
-    hook.onAfterRun?.('TEST-RUN-0002', 0.07, onPot);
+    // Two calls lynox pays for; the second a helper of the first run's group.
+    const first = { modelTier: 'fast', pot: 'setup', maxCostCents: 10 } as unknown as RunContext;
+    const helper = { modelTier: 'fast', pot: 'setup', maxCostCents: 10, runGroupId: 'TEST-RUN-0001' } as unknown as RunContext;
+    await hook.onBeforeRun!('TEST-RUN-0001', first);
+    hook.onAfterRun?.('TEST-RUN-0001', 0.07, first);
+    await hook.onBeforeRun!('TEST-RUN-0002', helper);
+    hook.onAfterRun?.('TEST-RUN-0002', 0.04, helper);
     await hook.onShutdown?.();
-    const flushCall = fetchSpy.mock.calls.find(([url]) => String(url).includes('/internal/usage/') && !String(url).endsWith('/status'));
-    expect(flushCall).toBeDefined();
-    // Only the pot's report carries the field: a report on the balance is the bytes it was before.
-    expect(JSON.parse(String((flushCall![1] as { body: string }).body)) as unknown).toEqual(load('usage-flush-request.pot.json'));
+    const potCall = fetchSpy.mock.calls.find(([url]) => String(url) === 'https://cp.test/internal/usage/inst-1/setup-pot');
+    expect(potCall).toBeDefined();
+    expect(JSON.parse(String((potCall![1] as { body: string }).body)) as unknown).toEqual(load('setup-pot-flush-request.json'));
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === 'https://cp.test/internal/usage/inst-1'), 'nothing on the usage route').toEqual([]);
   });
 
   it('the REAL /status parser reads the setup pot off the managed fixture: a call up to what is left is admitted', async () => {
@@ -1021,22 +1023,29 @@ describe('managed-hook contract fixtures (K-W2)', () => {
     await hook.onShutdown?.();
   });
 
-  it('the REAL flush parser reads the setup pot off the usage-flush-response fixture', async () => {
-    // The status answer states no pot, so only the flush answer can make the call admissible.
+  it('the REAL pot parser reads what is left off the setup-pot-flush-response fixture', async () => {
+    // The status answer states no pot, so only the pot route's answer can make the call admissible.
+    // To get a pot report out at all, the pot must be stated once: the first status states it, the
+    // second does not.
+    let statusPot: number | undefined = 100;
     fetchSpy = vi.fn().mockImplementation((url: unknown) => Promise.resolve({
       ok: true,
       json: async () => (String(url).endsWith('/status')
-        ? { allowed: true, balance_cents: 100, spend_gate: 'balance' }
-        : load('usage-flush-response.json')),
+        ? { allowed: true, balance_cents: 100, spend_gate: 'balance', ...(statusPot !== undefined ? { setup_pot_remaining_cents: statusPot } : {}) }
+        : load('setup-pot-flush-response.json')),
     }));
     vi.stubGlobal('fetch', fetchSpy);
     const hook = mkHook();
     await hook.onInit?.();
-    const ctx = { modelTier: 'fast', pot: 'setup', maxCostCents: 7000 } as unknown as RunContext;
-    await expect(hook.onBeforeRun!('TEST-RUN-0001', ctx), 'positive control: no statement yet').rejects.toThrow(SETUP_POT_REFUSED);
-    hook.onAfterRun?.('TEST-RUN-0002', 0.03, CTX);
-    await hook.onShutdown?.(); // the flush answer states 7650c
-    await expect(hook.onBeforeRun!('TEST-RUN-0003', ctx)).resolves.toBeUndefined();
+    const ctx = { modelTier: 'fast', pot: 'setup', maxCostCents: 10 } as unknown as RunContext;
+    await hook.onBeforeRun!('TEST-RUN-0001', ctx);
+    hook.onAfterRun?.('TEST-RUN-0001', 0.07, ctx);
+    statusPot = undefined;
+    await hook.onInit?.();
+    const big = { modelTier: 'fast', pot: 'setup', maxCostCents: 7000 } as unknown as RunContext;
+    await expect(hook.onBeforeRun!('TEST-RUN-0002', big), 'positive control: no statement').rejects.toThrow(SETUP_POT_REFUSED);
+    await hook.onShutdown?.(); // the pot route answers 7639c left
+    await expect(hook.onBeforeRun!('TEST-RUN-0003', big)).resolves.toBeUndefined();
   });
 
   it('the group is taken when the run reports, not when the batch is flushed', async () => {
@@ -1659,17 +1668,17 @@ describe('managed-hook admission within the balance (`overrun_hold`)', () => {
 
 /**
  * The setup pot: calls lynox pays for (setup and translation runs). They are admitted on what
- * the control plane states is left of the pot, never on the customer's credit, and reported
- * with `pot` so they are never booked on the customer's balance.
+ * the control plane states is left of the pot, never on the customer's credit, and reported on
+ * the pot's own route, never on the usage route where the customer's balance is debited.
  */
 describe('managed-hook setup pot', () => {
+  const USAGE = 'https://cp.test/internal/usage/inst-1';
+  const POT = 'https://cp.test/internal/usage/inst-1/setup-pot';
   let statusBody: Record<string, unknown>;
-  let flushAnswer: Record<string, unknown>;
-  let flushBodies: unknown[];
-  // When set, a flush request waits for this before it is answered (a batch in flight).
-  let flushGate: Promise<void> | null;
-  // When true, a flush request is answered with 503 (the batch goes back to `pending`).
-  let flushFails: boolean;
+  let potAnswer: { status: number; body: Record<string, unknown> };
+  let sent: Array<{ url: string; runs: Array<Record<string, unknown>> }>;
+  // When set, a pot request waits for this before it is answered (a batch in flight).
+  let potGate: Promise<void> | null;
 
   beforeEach(() => {
     process.env['LYNOX_MANAGED_CONTROL_PLANE_URL'] = 'https://cp.test';
@@ -1677,18 +1686,19 @@ describe('managed-hook setup pot', () => {
     process.env['LYNOX_HTTP_SECRET'] = 'secret';
     delete process.env['LYNOX_MANAGED_FLUSH_INTERVAL_MS'];
     statusBody = { allowed: true, balance_cents: 500, spend_gate: 'balance', setup_pot_remaining_cents: 100 };
-    flushAnswer = { accepted: 1, allowed: true, balance_cents: 0 };
-    flushBodies = [];
-    flushGate = null;
-    flushFails = false;
+    potAnswer = { status: 200, body: { accepted: 1, setup_pot_remaining_cents: 100 } };
+    sent = [];
+    potGate = null;
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: { body?: string }) => {
-      if (String(url).endsWith('/status')) return { ok: true, json: async () => ({ ...statusBody }) };
-      flushBodies.push(JSON.parse(String(init?.body)) as unknown);
-      const answer = { ...flushAnswer }; // the answer as it stood when the request went out
-      const fails = flushFails;
-      if (flushGate) await flushGate;
-      if (fails) return { ok: false, status: 503, json: async () => ({}) };
-      return { ok: true, json: async () => answer };
+      const u = String(url);
+      if (u.endsWith('/status')) return { ok: true, status: 200, json: async () => ({ ...statusBody }) };
+      sent.push({ url: u, runs: (JSON.parse(String(init?.body)) as { runs: Array<Record<string, unknown>> }).runs });
+      if (u === POT) {
+        const answer = { ...potAnswer }; // as it stood when the request went out
+        if (potGate) await potGate;
+        return { ok: answer.status < 300, status: answer.status, json: async () => answer.body };
+      }
+      return { ok: true, status: 200, json: async () => ({ accepted: 1, allowed: true, balance_cents: 0 }) };
     }));
   });
 
@@ -1713,9 +1723,8 @@ describe('managed-hook setup pot', () => {
     await hook.onBeforeRun!(id, potCtx(max));
     hook.onAfterRun?.(id, usd, potCtx());
   };
-  const reported = (): Array<Record<string, unknown>> =>
-    flushBodies.flatMap((b) => (b as { runs: Array<Record<string, unknown>> }).runs);
-  const flushes = (): number => flushBodies.length;
+  const on = (url: string): Array<Record<string, unknown>> => sent.filter((x) => x.url === url).flatMap((x) => x.runs);
+  const quiet = (): ReturnType<typeof vi.spyOn> => vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
   it('admits a pot call while the customer has no credit left', async () => {
     // Kills: a pot call that still faces `allowed` or the balance mirror (the customer's money).
@@ -1736,7 +1745,6 @@ describe('managed-hook setup pot', () => {
   });
 
   it('a status answer without the pot takes back the earlier statement', async () => {
-    // Kills: keeping the last pot statement when /status stops stating one.
     const hook = await ready();
     await expect(hook.onBeforeRun!('r1', potCtx(50))).resolves.toBeUndefined();
     statusBody = { allowed: true, balance_cents: 500, spend_gate: 'balance' };
@@ -1791,14 +1799,6 @@ describe('managed-hook setup pot', () => {
     await hook.onShutdown?.();
   });
 
-  it('a zero-cost report gives the hold back too', async () => {
-    const hook = await ready();
-    await hook.onBeforeRun!('a', potCtx(100));
-    hook.onAfterRun?.('a', 0, potCtx());
-    await expect(hook.onBeforeRun!('b', potCtx(100))).resolves.toBeUndefined();
-    await hook.onShutdown?.();
-  });
-
   it('refuses a pot call on a stale state, as any other', async () => {
     // Kills: a pot path checked before the staleness backstop.
     vi.useFakeTimers();
@@ -1815,34 +1815,33 @@ describe('managed-hook setup pot', () => {
     const hook = await ready();
     await potCall(hook, 'p1', 0.6); // 60c on the pot: more than the whole balance
     await expect(hook.onBeforeRun!('r1', CTX), 'the balance still has its 50c').resolves.toBeUndefined();
-    expect(flushes(), 'decided on the mirror, not on a forced resync').toBe(0);
+    expect(sent, 'decided on the mirror, not on a forced resync').toEqual([]);
     await expect(hook.onBeforeRun!('r2', potCtx(41)), '40c left of the pot').rejects.toThrow(SETUP_POT_REFUSED);
-    // The balance side does not touch the pot either.
-    hook.onAfterRun?.('b1', 0.3, CTX);
+    hook.onAfterRun?.('b1', 0.3, CTX); // the balance side does not touch the pot either
     await expect(hook.onBeforeRun!('r3', potCtx(40))).resolves.toBeUndefined();
     await hook.onShutdown?.();
   });
 
   it('a /status re-anchor subtracts the pot reports not booked yet, and only from the pot', async () => {
-    // Kills: re-anchoring the pot without its pending reports, or the balance with them.
+    // Kills: re-anchoring the pot without its queued reports, or the balance with them.
     statusBody = { allowed: true, balance_cents: 50, spend_gate: 'balance', setup_pot_remaining_cents: 100 };
     const hook = await ready();
-    await potCall(hook, 'p1', 0.6); // queued, not flushed
+    await potCall(hook, 'p1', 0.6); // queued, not sent
     await hook.onInit?.(); // the CP has not booked it: still states 100c
     await expect(hook.onBeforeRun!('r1', potCtx(41))).rejects.toThrow(SETUP_POT_REFUSED);
     await expect(hook.onBeforeRun!('r2', CTX), 'the balance mirror is still 50c').resolves.toBeUndefined();
-    expect(flushes(), 'decided on the mirror, not on a forced resync').toBe(0);
+    expect(sent, 'decided on the mirror, not on a forced resync').toEqual([]);
     await hook.onShutdown?.();
   });
 
-  it('a /status re-anchor while a pot report is in flight subtracts it from the pot', async () => {
+  it('a /status re-anchor while a pot batch is in flight subtracts it from the pot', async () => {
     // Kills: dropping the in-flight pot term from the status re-anchor.
     let open!: () => void;
-    flushGate = new Promise<void>((r) => { open = r; });
+    potGate = new Promise<void>((r) => { open = r; });
     const hook = await ready();
     await potCall(hook, 'p1', 0.6);
-    const sending = hook.onShutdown!(); // the flush is in flight, not yet answered
-    await vi.waitFor(() => { expect(flushes()).toBe(1); });
+    const sending = hook.onShutdown!(); // the pot batch is in flight, not yet answered
+    await vi.waitFor(() => { expect(on(POT)).toHaveLength(1); });
     await hook.onInit?.(); // the CP has not booked it yet: still states 100c
     await expect(hook.onBeforeRun!('r1', potCtx(41))).rejects.toThrow(SETUP_POT_REFUSED);
     await expect(hook.onBeforeRun!('r2', potCtx(40))).resolves.toBeUndefined();
@@ -1851,57 +1850,48 @@ describe('managed-hook setup pot', () => {
     await hook.onShutdown?.(); // onInit above started the timers again
   });
 
-  it('a flush answer re-anchors the pot minus the pot reports queued since the batch left', async () => {
-    // Kills: dropping the pending term from the flush re-anchor.
+  it('a pot answer re-anchors minus the pot reports queued since the batch left', async () => {
+    // Kills: dropping the queued term from the pot answer's re-anchor.
     let open!: () => void;
-    flushGate = new Promise<void>((r) => { open = r; });
-    flushAnswer = { accepted: 1, allowed: true, balance_cents: 0, setup_pot_remaining_cents: 90 };
+    potGate = new Promise<void>((r) => { open = r; });
+    potAnswer = { status: 200, body: { accepted: 1, setup_pot_remaining_cents: 90 } };
     const hook = await ready();
     await potCall(hook, 'p1', 0.1, 10);
     const sending = hook.onShutdown!();
-    await vi.waitFor(() => { expect(flushes()).toBe(1); });
-    // The shutdown tries to send p2 after this; those requests fail, so the first answer's re-anchor holds.
-    flushFails = true;
+    await vi.waitFor(() => { expect(on(POT)).toHaveLength(1); });
+    potAnswer = { status: 503, body: {} }; // the shutdown's later tries fail: the first answer's re-anchor holds
     await potCall(hook, 'p2', 0.3, 30); // queued while the batch is out
+    const stderr = quiet();
     open();
     await sending;
+    stderr.mockRestore();
     // The answer says 90c after p1; p2's 30c is not in it yet: 60c left.
     await expect(hook.onBeforeRun!('r1', potCtx(61))).rejects.toThrow(SETUP_POT_REFUSED);
     await expect(hook.onBeforeRun!('r2', potCtx(60))).resolves.toBeUndefined();
   });
 
-  it('a flush answer without the pot closes it: no admission, and its reports wait', async () => {
-    // A control plane rolled back to before the pot answers a flush without the field; it would
-    // book the next pot report on the customer's balance. Kills: a flush answer that keeps the
-    // last statement.
-    flushAnswer = { accepted: 1, allowed: true, balance_cents: 0 }; // no pot stated
+  it('a pot answer without what is left closes the pot', async () => {
+    // Kills: keeping the last statement on an answer that states none.
+    potAnswer = { status: 200, body: { accepted: 1 } };
     const hook = await ready();
-    hook.onAfterRun?.('b1', 0.02, CTX);
-    await hook.onBeforeRun!('p1', potCtx(10));
-    // A flush forced by a full batch: ten more balance reports.
-    for (let i = 2; i <= 10; i++) hook.onAfterRun?.(`b${i}`, 0.02, CTX);
-    await vi.waitFor(() => { expect(flushes()).toBe(1); });
-    await vi.waitFor(async () => { await expect(hook.onBeforeRun!('p2', potCtx(1))).rejects.toThrow(SETUP_POT_REFUSED); });
-    hook.onAfterRun?.('p1', 0.07, potCtx());
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    await potCall(hook, 'p1', 0.1, 10);
+    for (let i = 2; i <= 10; i++) await potCall(hook, `p${String(i)}`, 0.01); // a full batch goes out
+    await vi.waitFor(() => { expect(sent.filter((x) => x.url === POT)).toHaveLength(1); });
+    await vi.waitFor(async () => { await expect(hook.onBeforeRun!('x', potCtx(1))).rejects.toThrow(SETUP_POT_REFUSED); });
     await hook.onShutdown?.();
-    stderr.mockRestore();
-    expect(reported().filter((r) => r['pot'] !== undefined), 'no pot report reached the answering control plane').toEqual([]);
-    expect(reported().map((r) => r['run_id'])).toContain('b10');
   });
 
-  it('reports a pot call with `pot` and a balance call without, each with its own sub-cent carry', async () => {
-    // Kills: a shared carry (two half cents would make one whole cent on one side) and a report without `pot`.
+  it('reports a pot call on the pot route and a balance call on the usage route, each with its own carry', async () => {
+    // Kills: a shared carry (two half cents would make one whole cent on one side), and a pot
+    // report on the usage route.
     const hook = await ready();
     await potCall(hook, 'p1', 0.005);
     hook.onAfterRun?.('b1', 0.005, CTX);
     await potCall(hook, 'p2', 0.005);
     hook.onAfterRun?.('b2', 0.02, CTX);
     await hook.onShutdown?.();
-    expect(reported()).toEqual([
-      { run_id: 'p2', model: 'fast', cost_cents: 1, pot: 'setup' },
-      { run_id: 'b2', model: 'balanced', cost_cents: 2 },
-    ]);
+    expect(on(POT)).toEqual([{ run_id: 'p2', model: 'fast', cost_cents: 1 }]);
+    expect(on(USAGE)).toEqual([{ run_id: 'b2', model: 'balanced', cost_cents: 2 }]);
   });
 
   it('books by the admission, not by what the report says', async () => {
@@ -1913,54 +1903,106 @@ describe('managed-hook setup pot', () => {
     hook.onAfterRun?.('x1', 0.05, potCtx()); // never admitted on the pot
     hook.onAfterRun?.('x2', 0.5, { modelTier: 'fast', pot: 'other' } as unknown as RunContext);
     hook.onAfterRun?.('b1', 0.02, CTX);
+    const stderr = quiet();
     await hook.onShutdown?.();
-    expect(reported()).toEqual([
-      { run_id: 'p1', model: 'balanced', cost_cents: 4, pot: 'setup' },
-      { run_id: 'b1', model: 'balanced', cost_cents: 2 },
-    ]);
+    stderr.mockRestore();
+    expect(on(POT)).toEqual([{ run_id: 'p1', model: 'balanced', cost_cents: 4 }]);
+    expect(on(USAGE)).toEqual([{ run_id: 'b1', model: 'balanced', cost_cents: 2 }]);
+  });
+
+  it('a pot call keeps its binding until a report with a cost is taken', async () => {
+    // Kills: freeing the binding on a report that is then skipped (a zero cost, a re-fire), after
+    // which the real report — with the pot lost on the way — would land on the balance.
+    const hook = await ready();
+    await hook.onBeforeRun!('p1', potCtx(10));
+    hook.onAfterRun?.('p1', 0, potCtx()); // nothing to book yet
+    hook.onAfterRun?.('p1', 0.04, CTX); // the cost, the pot lost on the way
+    await hook.onShutdown?.();
+    expect(on(POT)).toEqual([{ run_id: 'p1', model: 'balanced', cost_cents: 4 }]);
+    expect(on(USAGE)).toEqual([]);
   });
 
   it('a call still running keeps its binding however many calls report around it', async () => {
-    // Kills: a binding kept after its report (the FIFO cap would push out the call still running,
-    // and its report would no longer be booked on the pot).
+    // Kills: a binding kept after its report (the FIFO cap would push out the call still running).
     const hook = await ready();
     await hook.onBeforeRun!('long', potCtx(1));
     for (let i = 0; i < 10_001; i++) {
-      await hook.onBeforeRun!(`s${String(i)}`, potCtx(0));
-      hook.onAfterRun?.(`s${String(i)}`, 0, potCtx());
+      const id = `s${String(i)}`;
+      await hook.onBeforeRun!(id, potCtx(0));
+      hook.onAfterRun?.(id, 0.00001, potCtx()); // a cost, though less than a cent
     }
     hook.onAfterRun?.('long', 0.07, CTX); // even with the pot lost on the way
     await hook.onShutdown?.();
-    expect(reported()).toEqual([{ run_id: 'long', model: 'balanced', cost_cents: 7, pot: 'setup' }]);
+    expect(on(USAGE)).toEqual([]);
+    expect(on(POT).map((r) => r['run_id'])).toContain('long');
   });
 
-  it('holds pot reports back while the control plane states no pot, and sends the balance ones', async () => {
-    // A control plane rolled back to before the pot would book a pot report on the balance.
-    // Kills: a flush that sends pot reports whatever the last status said.
+  for (const status of [404, 503]) {
+    it(`a pot report the control plane does not take (${String(status)}) never goes to the usage route`, async () => {
+      // An older control plane does not know the pot route and answers 404; a down one 503. Either
+      // way the report must not reach the usage route, where it would be booked on the customer's
+      // balance. Kills: any fallback of a pot report onto the usage route.
+      potAnswer = { status, body: {} };
+      const hook = await ready();
+      await potCall(hook, 'p1', 0.07, 10);
+      hook.onAfterRun?.('b1', 0.02, CTX);
+      const stderr = quiet();
+      await hook.onShutdown?.();
+      const lines = stderr.mock.calls.map((c) => String(c[0]));
+      stderr.mockRestore();
+      expect(on(POT).map((r) => r['run_id'])).toEqual(['p1', 'p1', 'p1']); // tried, three times
+      expect(on(USAGE)).toEqual([{ run_id: 'b1', model: 'balanced', cost_cents: 2 }]);
+      expect(lines.some((l) => l.includes('setup-pot report DROP (shutdown-unflushed): 1 report(s), 7c'))).toBe(true);
+      expect(lines.some((l) => l.includes('Managed usage DROP')), 'not counted as un-debited customer spend').toBe(false);
+    });
+  }
+
+  it('a 404 from the pot route closes the pot: no call is admitted on it', async () => {
+    // Kills: a pot kept open by a control plane that does not know it.
+    potAnswer = { status: 404, body: {} };
     const hook = await ready();
-    await potCall(hook, 'p1', 0.07, 10);
-    statusBody = { allowed: true, balance_cents: 500, spend_gate: 'balance' }; // the rolled-back answer
-    await hook.onInit?.();
-    hook.onAfterRun?.('b1', 0.02, CTX);
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    await potCall(hook, 'p1', 0.1, 10);
+    for (let i = 2; i <= 10; i++) await potCall(hook, `p${String(i)}`, 0.01);
+    const stderr = quiet();
+    await vi.waitFor(() => { expect(on(POT).length).toBeGreaterThan(0); });
+    await vi.waitFor(async () => { await expect(hook.onBeforeRun!('x', potCtx(1))).rejects.toThrow(SETUP_POT_REFUSED); });
     await hook.onShutdown?.();
-    expect(reported()).toEqual([{ run_id: 'b1', model: 'balanced', cost_cents: 2 }]);
-    // Never sent, so dropped at shutdown — and said as lynox's own cost, not as un-debited spend.
+    stderr.mockRestore();
+  });
+
+  it('the pot queue is bounded: past its size the oldest reports are dropped as lynox\'s own cost', async () => {
+    // Kills: an unbounded queue while the control plane does not take the reports. A 503 keeps
+    // the pot open (a 404 closes it), so calls go on being admitted while the queue grows.
+    potAnswer = { status: 503, body: {} };
+    statusBody = { ...statusBody, setup_pot_remaining_cents: 1_000_000 };
+    const hook = await ready();
+    const stderr = quiet();
+    for (let i = 0; i < MAX_POT_PENDING + 5; i++) await potCall(hook, `p${String(i)}`, 0.01);
+    await vi.waitFor(() => {
+      expect(stderr.mock.calls.map((c) => String(c[0])).some((l) => l.includes('setup-pot report DROP (pot-queue-full)'))).toBe(true);
+    });
+    await hook.onShutdown?.();
+    stderr.mockRestore();
+    expect(on(USAGE)).toEqual([]);
+  });
+
+  it('the pot queue is bounded in age: a report older than the bound is dropped, not sent', async () => {
+    // Kills: a report kept forever while the control plane does not take it.
+    vi.useFakeTimers();
+    potAnswer = { status: 404, body: {} };
+    const hook = await ready();
+    const stderr = quiet();
+    await potCall(hook, 'old', 0.07, 10);
+    await vi.advanceTimersByTimeAsync(POT_REPORT_MAX_AGE_MS + 60_000); // the flush timer keeps trying
+    potAnswer = { status: 200, body: { accepted: 1, setup_pot_remaining_cents: 100 } };
+    const before = on(POT).length;
+    await vi.advanceTimersByTimeAsync(60_000);
     const lines = stderr.mock.calls.map((c) => String(c[0]));
     stderr.mockRestore();
-    expect(lines.some((l) => l.includes('setup-pot report DROP (shutdown-unflushed): 1 report(s), 7c'))).toBe(true);
-    expect(lines.some((l) => l.includes('Managed usage DROP'))).toBe(false);
-  });
-
-  it('sends the held pot reports once the pot is stated again', async () => {
-    const hook = await ready();
-    await potCall(hook, 'p1', 0.07, 10);
-    statusBody = { allowed: true, balance_cents: 500, spend_gate: 'balance' };
-    await hook.onInit?.();
-    statusBody = { ...statusBody, setup_pot_remaining_cents: 100 };
-    await hook.onInit?.();
+    expect(lines.some((l) => l.includes('setup-pot report DROP (pot-report-expired): 1 report(s), 7c'))).toBe(true);
+    expect(on(POT).length, 'not sent after it expired').toBe(before);
+    expect(on(USAGE)).toEqual([]);
     await hook.onShutdown?.();
-    expect(reported()).toEqual([{ run_id: 'p1', model: 'fast', cost_cents: 7, pot: 'setup' }]);
   });
 
   it('funds the pot on an instance lynox funds, and not on an own-key one or before the first answer', async () => {

@@ -84,10 +84,10 @@ export const MIGRATED: readonly MigratedSymbol[] = [
   { name: 'readExactHeld', contractFile: 'http.ts', twinPattern: valueTwin('readExactHeld') },
   // Born in the contract: the reader of `overrun_hold` (usage flush + status answers).
   { name: 'readOverrunHold', contractFile: 'http.ts', twinPattern: valueTwin('readOverrunHold') },
-  // Born in the contract: the setup pot lynox pays from (a report's `pot`, the answers' remainder).
-  { name: 'COST_POTS', contractFile: 'http.ts', twinPattern: valueTwin('COST_POTS') },
-  { name: 'CostPot', contractFile: 'http.ts', twinPattern: typeTwin('CostPot') },
-  { name: 'isCostPot', contractFile: 'http.ts', twinPattern: valueTwin('isCostPot') },
+  // Born in the contract: the setup pot lynox pays from (its own route, the answers' remainder).
+  { name: 'SETUP_POT_PATH', contractFile: 'http.ts', twinPattern: valueTwin('SETUP_POT_PATH') },
+  { name: 'SetupPotFlushRequest', contractFile: 'http.ts', twinPattern: typeTwin('SetupPotFlushRequest') },
+  { name: 'SetupPotFlushResponse', contractFile: 'http.ts', twinPattern: typeTwin('SetupPotFlushResponse') },
   { name: 'readSetupPotRemaining', contractFile: 'http.ts', twinPattern: valueTwin('readSetupPotRemaining') },
   { name: 'UsageSummaryPeriod', contractFile: 'http.ts', twinPattern: typeTwin('UsageSummaryPeriod') },
   { name: 'UsageSummaryResponse', contractFile: 'http.ts', twinPattern: typeTwin('UsageSummaryResponse') },

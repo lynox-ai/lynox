@@ -173,7 +173,7 @@ import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
 import type { MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
-import type { CostPot, EscalationNoticeKind } from '../contract/http.js';
+import type { EscalationNoticeKind } from '../contract/http.js';
 import { escalateToUser as runEscalation, type EscalateOpts } from './escalation.js';
 import { WorkerLoop } from './worker-loop.js';
 import { Session, sessionInitialTier, resolveNamedProfile } from './session.js';
@@ -183,6 +183,9 @@ import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
 import { DEFAULT_PER_JOB_TIMEOUT_MS } from '../integrations/inbox/classifier/queue.js';
 import { inboxDisabledAccounts } from '../integrations/inbox/disabled-accounts.js';
 import { InboundMailDeferred } from '../integrations/mail/inbound-deferred.js';
+
+/** The pots a call can be paid from besides the customer's own budget: lynox's setup pot. */
+export type CostPot = 'setup';
 
 /**
  * Per-run metadata passed to lifecycle hooks.

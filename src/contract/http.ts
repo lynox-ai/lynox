@@ -44,26 +44,6 @@ export interface UsageReportRun {
    * its own group (`run_id`).
    */
   run_group_id?: string | undefined;
-  /**
-   * Who pays for this report. Absent: the customer's balance, as before. `setup`:
-   * lynox's own setup pot for this instance (setup and translation runs), which
-   * the control plane never books on the customer's balance. A value the control
-   * plane does not know is booked on neither.
-   *
-   * The engine sends it only for a run it admitted on the pot, and it admits one
-   * only while the control plane states what is left of the pot
-   * (`setup_pot_remaining_cents`): a control plane that predates the pot states
-   * nothing, so it never receives a report it would book on the balance.
-   */
-  pot?: CostPot | undefined;
-}
-
-/** The pots a usage report can name besides the customer's balance. */
-export const COST_POTS = ['setup'] as const;
-export type CostPot = (typeof COST_POTS)[number];
-
-export function isCostPot(value: unknown): value is CostPot {
-  return typeof value === 'string' && (COST_POTS as readonly string[]).includes(value);
 }
 
 export interface UsageFlushRequest {
@@ -83,15 +63,30 @@ export interface UsageFlushResponse {
    * the control plane made none.
    */
   overrun_hold?: boolean | undefined;
-  /**
-   * What is left of the setup pot after this batch, as on the status answer
-   * ({@link UsageStatusResponse.setup_pot_remaining_cents}). A control plane that
-   * funds the pot states it on every answer, flush and status alike; an answer
-   * without it closes the pot in the engine (no call is admitted on it and its
-   * reports are held back), since it may come from a control plane that predates
-   * the pot and would book them on the customer's balance.
-   */
-  setup_pot_remaining_cents?: number | undefined;
+}
+
+// === Setup pot — POST /internal/usage/:instanceId/setup-pot (engine → CP) ===
+
+/**
+ * The route that books calls lynox pays for (setup and translation runs) on the
+ * instance's setup pot, appended to `/internal/usage/:instanceId`. These reports
+ * never go to the usage route: a control plane books everything there on the
+ * customer's balance. A control plane that predates the pot does not know this
+ * route and answers 404, so a pot report can never land on the balance; the
+ * engine keeps it queued for a bounded time and then drops it as its own cost.
+ */
+export const SETUP_POT_PATH = '/setup-pot';
+
+/** A batch of pot reports, each shaped as a usage report and booked once per `run_id`. */
+export interface SetupPotFlushRequest {
+  runs: UsageReportRun[];
+}
+
+export interface SetupPotFlushResponse {
+  /** How many of the batch's runs were newly booked on the pot (dedup skips excluded). */
+  accepted: number;
+  /** What is left of the pot after this batch, as on the status answer. */
+  setup_pot_remaining_cents: number;
 }
 
 // === Provider incident — POST /internal/usage/:instanceId/incident (engine → CP) ===
@@ -220,7 +215,7 @@ export interface UsageStatusResponse {
    */
   overrun_hold?: boolean | undefined;
   /**
-   * What is left of this instance's setup pot (see {@link UsageReportRun.pot})
+   * What is left of this instance's setup pot (see {@link SETUP_POT_PATH})
    * in the current calendar month (UTC), in whole cents; zero or below means it
    * is spent. Only a safe integer is a statement ({@link readSetupPotRemaining}).
    * Absent means the control plane made none, and the engine then admits no run
@@ -339,7 +334,7 @@ export function readOverrunHold(body: unknown): boolean | null {
 }
 
 /**
- * Reads `setup_pot_remaining_cents` off a parsed usage-flush or usage-status body. Only a
+ * Reads `setup_pot_remaining_cents` off a parsed usage-status or setup-pot body. Only a
  * safe integer is a statement; anything else (absent, a string, a fraction, `NaN` sent as
  * `null`, a body that is not an object) is `null`, no statement.
  */

@@ -28,7 +28,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { isModelProfile } from '../src/contract/shapes.js';
-import { readLoginPrincipal, readMandateRevocation, readRenewedPrincipal, readOverrunHold, readSetupPotRemaining, isCostPot, COST_POTS, MANDATE_REVOCATION_MAX, LOGIN_PRINCIPAL_ID_MAX } from '../src/contract/http.js';
+import { readLoginPrincipal, readMandateRevocation, readRenewedPrincipal, readOverrunHold, readSetupPotRemaining, SETUP_POT_PATH, MANDATE_REVOCATION_MAX, LOGIN_PRINCIPAL_ID_MAX } from '../src/contract/http.js';
 import { MIGRATED } from '../src/contract/migrated.js';
 import type { UsageSummaryResponse } from '../src/contract/http.js';
 // The typed mirrors live INSIDE the contract (src/contract/fixtures/mirrors.ts)
@@ -56,7 +56,7 @@ const OBVIOUSLY_FAKE: RegExp[] = [
                                         // anchored on `.invalid` so a real domain cannot slip through
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,       // ISO timestamps
   /^0\.0\.0-test$/,                  // fake version
-  /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|setup|0|1)$/, // contract literals (vocab + shapes + http)
+  /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|0|1)$/, // contract literals (vocab + shapes + http)
 ];
 // A 40-hex SHA is fake iff it is blatantly low-entropy: ≤4 distinct chars.
 function isObviouslyFakeSha(s: string): boolean {
@@ -275,19 +275,23 @@ describe('readSetupPotRemaining', () => {
     }
   });
 
-  it('is registered as migrated, with the pot vocabulary', () => {
+  it('is registered as migrated, with the pot route and its shapes', () => {
     const names = MIGRATED.filter((m) => m.contractFile === 'http.ts').map((m) => m.name);
-    for (const name of ['readSetupPotRemaining', 'isCostPot', 'COST_POTS', 'CostPot']) expect(names).toContain(name);
+    for (const name of ['readSetupPotRemaining', 'SETUP_POT_PATH', 'SetupPotFlushRequest', 'SetupPotFlushResponse']) expect(names).toContain(name);
   });
 });
 
-describe('isCostPot', () => {
-  it('knows the setup pot and nothing else', () => {
-    // Kills: a guard that admits any string, or one that matches by prefix or case.
-    expect(COST_POTS).toEqual(['setup']);
-    expect(isCostPot('setup')).toBe(true);
-    for (const value of ['Setup', 'setup ', 'setu', 'balance', '', undefined, null, 1, ['setup']]) {
-      expect(isCostPot(value)).toBe(false);
-    }
+describe('the setup pot route', () => {
+  it('is its own path below the usage route', () => {
+    // The pot's reports must never reach the usage route, where everything is booked on the balance.
+    expect(SETUP_POT_PATH).toBe('/setup-pot');
+  });
+
+  it('a usage report has no field that could name a pot', () => {
+    // Kills: a pot field brought back onto the usage route, where a control plane that does not
+    // know it books the report on the customer's balance.
+    const usage = load('usage-flush-request.json') as { runs: Array<Record<string, unknown>> };
+    const grouped = load('usage-flush-request.grouped.json') as { runs: Array<Record<string, unknown>> };
+    for (const run of [...usage.runs, ...grouped.runs]) expect(Object.keys(run).some((k) => /pot/i.test(k))).toBe(false);
   });
 });

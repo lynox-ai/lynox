@@ -2,10 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { currentRunGroup } from './run-group.js';
 import { checkPersistentBudget, reachedCap, recordSessionCost } from './session-budget.js';
-import type { Engine, RunContext } from './engine.js';
+import type { CostPot, Engine, RunContext } from './engine.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
 import type { ModelTier, SessionCounters } from '../types/index.js';
-import type { CostPot } from '../contract/http.js';
 
 /**
  * Minimal engine surface these helpers need. Lets a non-`Session` caller that
