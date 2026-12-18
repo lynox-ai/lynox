@@ -216,7 +216,7 @@ describe('the spending cap that applies', () => {
 // A ceiling the environment sets but the engine cannot read as an amount must not lift the cap:
 // it holds at $0, the run is refused with the cap named, and the server log names the variable.
 describe('a ceiling that is set but cannot be read', () => {
-  const UNREADABLE = ['0', '-5', 'abc', '12abc', 'Infinity', '  0  ', '0x10', '0b11', '0o17', '1_000', '1e400'];
+  const UNREADABLE = ['0', '-5', '-.5', 'abc', '12abc', 'Infinity', '  0  ', '0x10', '0b11', '0o17', '1_000', '1e400', '.', '5e', 'e5', '5.5.5'];
 
   for (const { cap, env, field, applied } of CAPS) {
     for (const value of UNREADABLE) {
@@ -245,11 +245,25 @@ describe('a ceiling that is set but cannot be read', () => {
     }
   }
 
-  it('reads a well-formed amount with surrounding blanks or an exponent as that amount', () => {
+  // Every form a person writes for an amount, and every form String() gives a positive number.
+  const AMOUNTS: ReadonlyArray<readonly [string, number]> = [
+    ['25', 25], [' 25 ', 25], ['2.5', 2.5], ['.5', 0.5], ['5.', 5], ['+5', 5],
+    ['1e3', 1000], ['1E3', 1000], ['1e-7', 1e-7], ['1e+21', 1e21], ['+.5e-2', 0.005],
+  ];
+  for (const [value, amount] of AMOUNTS) {
+    it(`reads ${JSON.stringify(value)} as a ceiling of ${amount}`, () => {
+      clearCeilings();
+      vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', value);
+      expect(costCapState({}, 'daily').ceilingUSD).toBe(amount);
+    });
+  }
+
+  it('rejects a long run of digits that is no amount quickly, and holds it at $0', () => {
     clearCeilings();
-    vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', ' 25 ');
-    vi.stubEnv('LYNOX_MAX_MONTHLY_COST_USD', '1e3');
-    expect(budgetCapsFromConfig({})).toMatchObject({ dailyCapUSD: 25, monthlyCapUSD: 1000 });
+    vi.stubEnv('LYNOX_MAX_DAILY_COST_USD', `${'1'.repeat(30_000)}x`);
+    const started = performance.now();
+    expect(costCapState({}, 'daily').ceilingUSD).toBe(0);
+    expect(performance.now() - started).toBeLessThan(250);
   });
 
   it('names the variable and its value in the server log, once per value', () => {

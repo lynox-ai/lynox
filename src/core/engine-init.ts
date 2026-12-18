@@ -176,8 +176,12 @@ export function budgetCapsFromConfig(userConfig: LynoxUserConfig): PersistentCap
 /** The unreadable ceilings already named in the server log, by variable and value. */
 const unreadableCeilingsLogged = new Set<string>();
 
-/** A plain decimal amount, as a person writes one: `25`, `2.5`, `.5`, `1e3`. */
-const DECIMAL_AMOUNT = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+/**
+ * A plain decimal amount, as a person writes one (`25`, `2.5`, `.5`, `1e3`) or `String()` gives one
+ * (`1e-7`, `1e+21`). The digits before a dot can match only one way, so a long string of digits
+ * that is no amount is rejected in linear time.
+ */
+const DECIMAL_AMOUNT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /**
  * A spending ceiling as the environment sets it (managed hosting sets one per plan). Unset or
