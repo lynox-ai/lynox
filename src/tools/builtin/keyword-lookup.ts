@@ -50,7 +50,7 @@ export interface KeywordLookupDeps {
   readonly callSignal?: () => AbortSignal | undefined;
 }
 
-const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
+export const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   not_found: 'Error: this keyword list is not there.',
   stale: 'Error: this keyword list was used already or has changed. The owner can approve a new list.',
   not_accepted: 'Error: this keyword list has no approved terms.',
@@ -62,11 +62,11 @@ const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
   fanout_invalid: 'Error: the further search rounds of this keyword list do not fit what the owner approved.',
 };
 
-const FANOUT_NOT_HERE = 'Error: this keyword list was approved with further search rounds, which this tool does not run. It stays approved and is not used up.';
+const FANOUT_NOT_HERE = 'Error: this keyword list was approved with further search rounds, which this tool does not run; keyword_expand sends it with its rounds. It stays approved and is not used up.';
 
-const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requests to api.dataforseo.com. The owner can allow it; the keyword list stays approved.';
+export const NOT_ADMITTED = 'Error: this instance\'s network settings do not allow requests to api.dataforseo.com. The owner can allow it; the keyword list stays approved.';
 
-const NO_ACCESS = 'Error: no DataForSEO access is set up in the form this search needs. It needs an API profile on api.dataforseo.com with basic sign-in, the login and the password stored as two separate secrets; a profile holding one pre-encoded secret is not used. The owner sets it up.';
+export const NO_ACCESS = 'Error: no DataForSEO access is set up in the form this search needs. It needs an API profile on api.dataforseo.com with basic sign-in, the login and the password stored as two separate secrets; a profile holding one pre-encoded secret is not used. The owner sets it up.';
 
 /** What a request that gave no numbers is reported as; never with the provider's own text. */
 type Unanswered = 'redirect' | 'http' | 'too_large' | 'not_json' | 'status' | 'no_task' | 'failed' | 'time' | 'contained';
@@ -177,7 +177,7 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
 /** Whether the call's chat became contained while it ran, asked now. A containment on a connection
  *  `ownStamp` names does not count; without it any containment does. False outside a call the
  *  agent dispatched; the dispatch itself asks before the handler runs. */
-function containedBeyond(ownStamp: readonly ContainedConnection[] = []): boolean {
+export function containedBeyond(ownStamp: readonly ContainedConnection[] = []): boolean {
   return currentCallContainedBeyondOwn(ownStamp) === true;
 }
 
@@ -196,13 +196,13 @@ function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly Contain
 
 /** Whether the API profile on the fixed host signs in the one way this search takes: basic, with
  *  the login and the password as two separate secrets. */
-function profileFits(toolContext: ToolContext | undefined): boolean {
+export function profileFits(toolContext: ToolContext | undefined): boolean {
   const auth = toolContext?.apiStore?.getByHostname(DATAFORSEO_HOST)?.auth;
   return auth?.type === 'basic' && auth.basic_format === 'user_pass_split';
 }
 
 /** Whether `url` is on the fixed host and the instance's network policy admits it. */
-function hostAdmitted(url: string, policy: ReturnType<typeof hostPolicyOf>): boolean {
+export function hostAdmitted(url: string, policy: ReturnType<typeof hostPolicyOf>): boolean {
   try {
     if (new URL(url).hostname !== DATAFORSEO_HOST) return false;
     assertHostPolicy(url, { surface: 'connector', hosts: new Set([DATAFORSEO_HOST]) }, policy);
@@ -212,11 +212,11 @@ function hostAdmitted(url: string, policy: ReturnType<typeof hostPolicyOf>): boo
   }
 }
 
-type SendOutcome =
+export type SendOutcome =
   | { readonly kind: 'answer'; readonly json: unknown }
   | { readonly kind: 'redirect' | 'http' | 'too_large' | 'not_json' | 'failed'; readonly status: number | null };
 
-async function sendOne(
+export async function sendOne(
   url: string,
   body: string,
   credential: Readonly<Record<string, string>>,
