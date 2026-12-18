@@ -29,7 +29,7 @@ import {
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
-import { checkMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
+import { checkMarkup, checkPlainTextShortcodeLinks, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { isTranslationKey, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
@@ -746,6 +746,8 @@ export function runsShortcodesOf(listForm: BulkListSourceForm | null, key: strin
  * - any other text field of a list form may add no `<`, `>` or tag (S20-2), and so may every
  *   text field of an external run without a list form: no form says which of its fields take
  *   HTML, so none does, and a judge steered by a target cannot add a script or a link there;
+ * - on a target whose shop runs shortcodes, such a field's shortcode links and URLs on their own
+ *   line go to the domains an HTML field's links may, and it may add no shortcode;
  * - any other text field may hold each hidden character at most as often as its before-image
  *   (M5, counted per code point: a rewrite moves positions).
  * Before all of these, a title or SEO field of the list form goes through `checkSeoAfter`
@@ -881,6 +883,18 @@ export function verdictTextRefusalOf(
       continue;
     }
     if ((run.listForm !== null || run.storeHost !== null) && !plainTextMarkupOf(was, value).ok) return { reason: 'markup_in_text' };
+    if (run.runsShortcodes) {
+      // A shop that runs shortcodes prints a link from a text field too: a shortcode's, or a URL on
+      // its own line it embeds. Held to the HTML field's domains, and before `shortcode_added`, so
+      // the owner is told the link's domain. Without a host, links cannot be resolved: refused.
+      if (run.storeHost === null) return { reason: 'not_canonical' };
+      const links = checkPlainTextShortcodeLinks({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
+      if (!links.ok) {
+        return links.reason === 'new_link_domain'
+          ? { reason: links.reason, linkDomain: links.detail, linkDomainWritten: writtenDomain(links.hostWritten, links.detail) }
+          : { reason: links.reason };
+      }
+    }
     // Sent as it is: the raw value is what the shop runs.
     if (run.runsShortcodes && shortcodeAddedBy(value, was ?? '') !== null) return { reason: 'shortcode_added' };
     const held = hiddenCounts(was ?? '');

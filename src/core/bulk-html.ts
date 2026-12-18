@@ -1153,6 +1153,15 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   return { ok: true };
 }
 
+/**
+ * {@link checkShortcodeLinks} for a text field that holds no HTML, of a shop that runs shortcodes:
+ * WordPress turns a shortcode's link and a URL on its own line into an embed, a button or a frame
+ * there as in an HTML field, so they are held to the same domains.
+ */
+export function checkPlainTextShortcodeLinks(input: Omit<MarkupCheckInput, 'runsShortcodes'>): MarkupCheckResult {
+  return checkShortcodeLinks({ ...input, runsShortcodes: true });
+}
+
 // --- Plain-text fields.
 
 /** A tag, a closing tag, a comment or a processing instruction as written: from its `<` to its

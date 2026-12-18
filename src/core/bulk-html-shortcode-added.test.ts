@@ -115,6 +115,57 @@ describe('a target whose shop runs shortcodes, with a list or without one', () =
   });
 });
 
+describe('a link a text field of such a target may print', () => {
+  const run = { listForm: null, storeHost: STORE, startDomains: ['partner.example'], runsShortcodes: true };
+
+  it('refuses a held shortcode\'s link moved to a foreign domain, in a pair or an attribute, on a run without a list', () => {
+    expect(verdictTextRefusalOf(
+      { purchase_note: 'Danke [embed]https://evil.example/v[/embed]' }, { purchase_note: 'Danke [embed]https://shop.example.com/v[/embed]' }, run,
+    )).toEqual({ reason: 'new_link_domain', linkDomain: 'evil.example', linkDomainWritten: 'evil.example' });
+    expect(verdictTextRefusalOf(
+      { description: '[video src="https://evil.example/a.mp4"] Brot' }, { description: '[video src="https://shop.example.com/a.mp4"] Brot' }, run,
+    )).toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
+  });
+
+  it('refuses a foreign URL alone on a line, which the shop may embed, and names its domain', () => {
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke\nhttps://Evil.example/x' }, { purchase_note: 'Danke' }, run))
+      .toEqual({ reason: 'new_link_domain', linkDomain: 'evil.example', linkDomainWritten: 'Evil.example' });
+  });
+
+  it('passes a link to the store, a start domain or a domain the field already links to', () => {
+    const before = { purchase_note: 'Danke [embed]https://shop.example.com/v[/embed]' };
+    expect(verdictTextRefusalOf({ purchase_note: 'Merci [embed]https://shop.example.com/w[/embed]' }, before, run)).toBeNull();
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke [embed]https://partner.example/v[/embed]' }, before, run)).toBeNull();
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke\nhttps://www.shop.example.com/x' }, { purchase_note: 'Danke' }, run)).toBeNull();
+    expect(verdictTextRefusalOf(
+      { purchase_note: 'Neu\nhttps://video.example/b' }, { purchase_note: 'Alt\nhttps://video.example/a' }, run,
+    )).toBeNull();
+  });
+
+  it('passes a foreign URL among words, which the shop does not embed', () => {
+    expect(verdictTextRefusalOf({ purchase_note: 'Siehe https://evil.example/x hier' }, { purchase_note: 'Danke' }, run)).toBeNull();
+  });
+
+  it('refuses it on a text field of a WooCommerce list that holds no HTML, the purchase note', () => {
+    const woo = { listForm: 'woocommerce' as const, storeHost: STORE, startDomains: [], runsShortcodes: true };
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke\nhttps://evil.example/x' }, { purchase_note: 'Danke' }, woo))
+      .toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
+  });
+
+  it('refuses a text field of such a target without a host the links could resolve against', () => {
+    expect(verdictTextRefusalOf({ purchase_note: 'Merci' }, { purchase_note: 'Danke' }, { ...run, storeHost: null }))
+      .toEqual({ reason: 'not_canonical' });
+  });
+
+  it('CONTROL: passes the same foreign links where the shop runs no shortcodes', () => {
+    const plain = { ...run, runsShortcodes: false };
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke\nhttps://evil.example/x' }, { purchase_note: 'Danke' }, plain)).toBeNull();
+    expect(verdictTextRefusalOf(
+      { purchase_note: 'Danke [embed]https://evil.example/v[/embed]' }, { purchase_note: 'Danke [embed]https://shop.example.com/v[/embed]' }, plain,
+    )).toBeNull();
+  });
+});
+
 describe('a judged run without a list', () => {
   let dir: string;
   let engineDb: EngineDb;
@@ -156,6 +207,15 @@ describe('a judged run without a list', () => {
   it('refuses a verdict that adds a shortcode to a WooCommerce variation\'s purchase note', async () => {
     expect(await judged(`https://${STORE}/wp-json/wc/v2/products/7/variations/9`, { purchase_note: 'Danke [gallery]' }))
       .toEqual({ change: 'invalid', error: 'shortcode_added' });
+  });
+
+  it('refuses a verdict that puts a foreign URL alone on a line of a variation\'s purchase note', async () => {
+    expect(await judged(`https://${STORE}/wp-json/wc/v2/products/7/variations/9`, { purchase_note: 'Danke\nhttps://evil.example/x' }))
+      .toEqual({ change: 'invalid', error: 'new_link_domain' });
+  });
+
+  it('CONTROL: takes a verdict whose URL alone on a line is the store\'s', async () => {
+    expect((await judged(`https://${STORE}/wp-json/wc/v2/products/7/variations/9`, { purchase_note: `Danke\nhttps://${STORE}/x` })).change).toBe('update');
   });
 
   it('CONTROL: takes the same verdict for an address no WordPress site serves', async () => {
