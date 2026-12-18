@@ -71,7 +71,7 @@ function makeCard(o: Card = {}): Card {
 
 let component: Record<string, unknown> | undefined;
 let target: HTMLElement;
-let viewer: 'owner' | 'mandate';
+let viewer: 'owner' | 'mandate' | 'none';
 let cards: Card[];
 let settings: Record<string, unknown> | null;
 let settingsStatus: number;
@@ -84,6 +84,8 @@ let settingsDown: boolean;
 /** Answers for the next reads of the settings, in order; each may wait for its gate. */
 let settingsReplies: { gate?: Promise<void>; status: number; body?: unknown; drop?: boolean }[];
 let decideDrops: boolean;
+/** The country and language the fixture's settings show, as the approval sends them. */
+const SHOWN = { locationCode: 2756, languageCode: 'de' };
 const NO_DU = /\b(du|dich|dir|dein\w*)\b/i;
 const locale = getLocale();
 
@@ -226,7 +228,7 @@ describe('a search term list in a store chat', () => {
 				expect((q('[data-keyword-card-approve]') as HTMLButtonElement).disabled).toBe(false);
 				q('[data-keyword-card-approve]')!.click();
 				await settle();
-				expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ version: 1, selected: ['regal', 'lampe rot'] }]);
+				expect(calls.filter((c) => c.method === 'POST').map((c) => c.body)).toEqual([{ version: 1, selected: ['regal', 'lampe rot'], shown: SHOWN }]);
 			} finally {
 				height.mockRestore();
 			}
@@ -266,12 +268,12 @@ describe('a search term list in a store chat', () => {
 		expect(post).toHaveLength(1);
 		expect(post[0]!.url).toMatch(/\/threads\/shop-chat\/keyword-cards\/k1\/decide$/);
 		// The built form, never the spelling the model named.
-		expect(post[0]!.body).toEqual({ version: 1, selected: ['lampe rot'] });
+		expect(post[0]!.body).toEqual({ version: 1, selected: ['lampe rot'], shown: SHOWN });
 		const lists = calls.filter((c) => c.method === 'GET' && /\/keyword-cards$/.test(c.url));
 		expect(lists.length).toBeGreaterThanOrEqual(2);
 	});
 
-	it('announces an approval through the approved line and leaves the focus where it is', async () => {
+	it('says an approval made here in the announcement region, and leaves the focus where it moved to', async () => {
 		await render();
 		await tickTerm('lampe rot');
 		// The owner already types elsewhere while the approval is out.
@@ -283,8 +285,11 @@ describe('a search term list in a store chat', () => {
 			elsewhere.focus();
 			await settle();
 			const line = q('[data-keyword-card="k1"] [data-keyword-card-sent-count]')!;
-			expect(line.getAttribute('role')).toBe('status');
+			// The line itself is no live region: only the one announcement region speaks.
+			expect(line.getAttribute('role')).toBeNull();
 			expect(line.textContent?.trim()).not.toBe('');
+			expect(q('[data-keyword-card-announce]')!.getAttribute('role')).toBe('status');
+			expect(text('[data-keyword-card-announce]')).toBe(line.textContent?.trim());
 			expect(document.activeElement).toBe(elsewhere);
 		} finally {
 			elsewhere.remove();
@@ -759,13 +764,206 @@ describe('a search term list in a store chat', () => {
 		await tickTerm('lampe rot');
 		// Removed in another tab meanwhile; the read after the refusal fails.
 		settingsReplies = [{ status: 500 }];
+		const reads = (): number => calls.filter((c) => c.url.endsWith('/keyword-settings')).length;
+		const before = reads();
 		q('[data-keyword-card-approve]')!.click();
 		await settle();
 		expect(text('[data-keyword-card-refusal]')).toBe('Land und Sprache für Suchbegriffe sind noch nicht gesetzt. Erst dann lässt sich die Liste freigeben.');
+		// The refusal asked for the settings once, and that read failed.
+		expect(reads()).toBe(before + 1);
+		expect(settingsReplies).toHaveLength(0);
 		// The same when a read on return fails.
 		settingsReplies = [{ status: 200, drop: true }];
 		document.dispatchEvent(new Event('visibilitychange'));
 		await settle();
+		expect(reads()).toBe(before + 2);
+		expect(settingsReplies).toHaveLength(0);
 		expect(q('[data-keyword-card-refusal]')).not.toBeNull();
+	});
+
+	it('keeps a refusal for missing settings that a read sent before it answers as set', async () => {
+		setLocale('de');
+		decideAnswer = { status: 409, body: { code: 'settings_missing' } };
+		let release!: () => void;
+		const gate = new Promise<void>((r) => { release = r; });
+		// The first read waits; the read the refusal starts fails.
+		settingsReplies = [{ gate, status: 200, body: { settings } }, { status: 500 }];
+		await render();
+		await tickTerm('lampe rot');
+		q('[data-keyword-card-approve]')!.click();
+		await settle();
+		expect(q('[data-keyword-card-refusal]')).not.toBeNull();
+		release();
+		await settle();
+		expect(settingsReplies).toHaveLength(0);
+		// The older read says set, and the line shows it; it was sent before the refusal, so the refusal stays.
+		expect(text('[data-keyword-card-settings]')).toBe('Land: Schweiz · Sprache: Deutsch');
+		expect(text('[data-keyword-card-refusal]')).toBe('Land und Sprache für Suchbegriffe sind noch nicht gesetzt. Erst dann lässt sich die Liste freigeben.');
+	});
+
+	it('clears a refusal for missing settings once a read sent after it answers as set', async () => {
+		setLocale('de');
+		decideAnswer = { status: 409, body: { code: 'settings_missing' } };
+		let release!: () => void;
+		const gate = new Promise<void>((r) => { release = r; });
+		// Not set at first; the read the refusal starts waits, then says set.
+		settingsReplies = [{ status: 200, body: { settings: null } }, { gate, status: 200, body: { settings: { locationCode: 2756, languageCode: 'de' } } }];
+		await render();
+		await tickTerm('lampe rot');
+		q('[data-keyword-card-approve]')!.click();
+		await settle();
+		expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+		expect(q('[data-keyword-card-refusal]')).not.toBeNull();
+		release();
+		await settle();
+		expect(settingsReplies).toHaveLength(0);
+		expect(q('[data-keyword-card-refusal]')).toBeNull();
+		expect(text('[data-keyword-card-settings]')).toBe('Land: Schweiz · Sprache: Deutsch');
+	});
+
+	it('clears a refusal for missing settings per card, by the reads sent after that card was refused', async () => {
+		setLocale('de');
+		decideAnswer = { status: 409, body: { code: 'settings_missing' } };
+		cards = [makeCard(), makeCard({ id: 'k2', accepted: [{ input: 'Tisch', term: 'tisch rund' }, { input: 'Stuhl', term: 'stuhl grau' }] })];
+		let release!: () => void;
+		const gate = new Promise<void>((r) => { release = r; });
+		// Not set at first; the read after the first card's refusal waits and then says set, the one after the second fails.
+		settingsReplies = [{ status: 200, body: { settings: null } }, { gate, status: 200, body: { settings: { locationCode: 2756, languageCode: 'de' } } }, { status: 500 }];
+		await render();
+		await tickTerm('lampe rot');
+		q('[data-keyword-card="k1"] [data-keyword-card-approve]')!.click();
+		await settle();
+		await tickTerm('tisch rund');
+		q('[data-keyword-card="k2"] [data-keyword-card-approve]')!.click();
+		await settle();
+		expect(q('[data-keyword-card="k1"] [data-keyword-card-refusal]')).not.toBeNull();
+		expect(q('[data-keyword-card="k2"] [data-keyword-card-refusal]')).not.toBeNull();
+		release();
+		await settle();
+		expect(settingsReplies).toHaveLength(0);
+		// Sent after the first refusal: it clears that one; sent before the second: that one stays.
+		expect(q('[data-keyword-card="k1"] [data-keyword-card-refusal]')).toBeNull();
+		expect(q('[data-keyword-card="k2"] [data-keyword-card-refusal]')).not.toBeNull();
+	});
+});
+
+describe('the country and language of a search term list', () => {
+	const PAGE = '/app/settings/search-terms';
+	const href = (sel: string): string | null => q(sel)?.getAttribute('href') ?? null;
+
+	for (const lang of ['de', 'en'] as const) {
+		const W = lang === 'de'
+			? { change: 'Ändern', set: 'In den Einstellungen festlegen', changed: 'Land oder Sprache für Suchbegriffe wurden inzwischen geändert. Prüf die Angabe über dem Knopf und gib die Liste noch einmal frei.' }
+			: { change: 'Change', set: 'Set them in Settings', changed: 'The country or language for search terms changed in the meantime. Check the line above the button and approve the list again.' };
+
+		it(`gives the owner a link to change them, beside the line, in ${lang}`, async () => {
+			setLocale(lang);
+			await render();
+			expect(href('[data-keyword-card-settings-change]')).toBe(PAGE);
+			expect(text('[data-keyword-card-settings-change]')).toBe(W.change);
+			expect(q('[data-keyword-card-settings-change]')!.parentElement!.textContent).toMatch(new RegExp(`\\S ${W.change}$`));
+			expect(q('[data-keyword-card-settings-link]')).toBeNull();
+		});
+
+		it(`gives the owner a link to set them, in the note and in the refusal, in ${lang}`, async () => {
+			setLocale(lang);
+			settings = null;
+			decideAnswer = { status: 409, body: { code: 'settings_missing' } };
+			await render();
+			expect(href('[data-keyword-card-settings-link]')).toBe(PAGE);
+			expect(text('[data-keyword-card-settings-link]')).toBe(W.set);
+			expect(q('[data-keyword-card-settings-link]')!.parentElement!.textContent).toContain(`. ${W.set}`);
+			await tickTerm('lampe rot');
+			q('[data-keyword-card-approve]')!.click();
+			await settle();
+			expect(q('[data-keyword-card-settings-missing]')).toBeNull();
+			const links = [...target.querySelectorAll('[data-keyword-card-settings-link]')];
+			expect(links).toHaveLength(1);
+			expect(links[0]!.closest('[role="alert"]')).not.toBeNull();
+			expect(links[0]!.getAttribute('href')).toBe(PAGE);
+			// The link stands apart from the sentence before it, in the note as in the refusal.
+			expect(links[0]!.closest('[role="alert"]')!.textContent).toContain(`. ${W.set}`);
+		});
+
+		it(`words a refusal for changed settings and reads them again, in ${lang}`, async () => {
+			setLocale(lang);
+			decideAnswer = { status: 409, body: { code: 'settings_changed' } };
+			await render();
+			await tickTerm('lampe rot');
+			const reads = (): number => calls.filter((c) => c.url.endsWith('/keyword-settings')).length;
+			const before = reads();
+			settings = { locationCode: 2040, languageCode: 'de' };
+			q('[data-keyword-card-approve]')!.click();
+			await settle();
+			expect(text('[data-keyword-card-refusal]')).toBe(W.changed);
+			expect(reads()).toBe(before + 1);
+			expect(text('[data-keyword-card-settings]')).toBe(lang === 'de' ? 'Land: Österreich · Sprache: Deutsch' : 'Country: Austria · Language: German');
+		});
+	}
+
+	it('sends no country and language when none are shown', async () => {
+		settings = null;
+		decideAnswer = { status: 409, body: { code: 'settings_missing' } };
+		await render();
+		await tickTerm('lampe rot');
+		q('[data-keyword-card-approve]')!.click();
+		await settle();
+		const post = calls.filter((c) => c.method === 'POST');
+		expect(post).toHaveLength(1);
+		expect(post[0]!.body).toEqual({ version: 1, selected: ['lampe rot'] });
+	});
+
+	it('gives no link to anyone but the owner', async () => {
+		viewer = 'mandate';
+		await render();
+		expect(q('[data-keyword-card="k1"]')).not.toBeNull();
+		expect(q('[data-keyword-card-owner-only]')).not.toBeNull();
+		expect(target.querySelector('a')).toBeNull();
+		viewer = 'none';
+		if (component) unmount(component);
+		component = undefined;
+		resetSettingsViewer();
+		target.innerHTML = '';
+		await render();
+		expect(q('[data-keyword-card="k1"]')).not.toBeNull();
+		expect(q('[data-keyword-card-owner-only]')).not.toBeNull();
+		expect(target.querySelector('a')).toBeNull();
+	});
+
+	it('tells a known session that is neither owner nor mandate who approves', async () => {
+		setLocale('de');
+		viewer = 'none';
+		await render();
+		expect(q('[data-keyword-card-approve]')).toBeNull();
+		expect(text('[data-keyword-card-owner-only]')).toBe('Freigeben kann diese Liste nur der Inhaber dieser Instanz.');
+		expect(q('[data-keyword-card-viewer-unknown]')).toBeNull();
+	});
+});
+
+describe('an approval made here', () => {
+	it('moves the focus from the card onto its approved line, and puts nothing in the announcement', async () => {
+		await render();
+		await tickTerm('lampe rot');
+		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] })];
+		const button = q('[data-keyword-card-approve]')!;
+		button.focus();
+		button.click();
+		await settle();
+		const line = q('[data-keyword-card="k1"] [data-keyword-card-sent-count]')!;
+		expect(document.activeElement).toBe(line);
+		expect(line.getAttribute('tabindex')).toBe('-1');
+		expect(text('[data-keyword-card-announce]')).toBe('');
+	});
+
+	it('announces nothing when a chat opens with a decided list, nor when the language switches', async () => {
+		setLocale('de');
+		cards = [makeCard({ state: 'decided', version: 2, decided: ['lampe rot'] })];
+		await render();
+		expect(text('[data-keyword-card-sent-count]')).not.toBe('');
+		expect(text('[data-keyword-card-announce]')).toBe('');
+		expect(target.querySelectorAll('[role="status"]')).toHaveLength(1);
+		setLocale('en');
+		await settle();
+		expect(text('[data-keyword-card-announce]')).toBe('');
 	});
 });
