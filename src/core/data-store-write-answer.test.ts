@@ -143,6 +143,15 @@ describe('creating a table from a writer without a chat', () => {
     expect(outcome(create('one_too_many', HEADLESS))).toMatch(/Maximum of 100 tables reached/);
   });
 
+  it('does not count a table whose stamp cannot be read either, as the list does not show it', () => {
+    raw().prepare('UPDATE collection_stamps SET stamp_json = ? WHERE collection = ?').run('{not json', 'shop_report');
+    expect(ds.stampOf('shop_report')).toBe('unreadable');
+    for (let i = 0; i < 98; i++) ds.createCollection({ name: `filler_${i}`, scope: SCOPE, columns: COLS }, OWNER);
+    expect(ds.listCollections(HEADLESS)).toHaveLength(99);
+    expect(outcome(create('one_more', OWNER))).toMatch(/Maximum of 100 tables reached/);
+    expect(JSON.parse(outcome(create('one_more', HEADLESS)))).toHaveProperty('ok');
+  });
+
   it('still tells the owner and a chat that the name exists', () => {
     for (const writer of [OWNER, chat('clean-chat')]) {
       expect(outcome(create('clean_list', writer))).toBe(JSON.stringify({ refused: 'other', text: 'A table named "clean_list" already exists.' }));
