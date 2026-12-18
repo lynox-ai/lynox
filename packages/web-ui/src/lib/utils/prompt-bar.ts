@@ -1,6 +1,7 @@
 import { Marked, type Token, type Tokens } from 'marked';
 import { VALUE_SLOT } from './prompt-markdown.js';
-import { boxedSegments, type BoxedSegment } from './value-box.js';
+import { visibleText } from '../hidden-chars.js';
+import { boxedSegments, shownValue, type BoxedSegment } from './value-box.js';
 
 /**
  * The one line the "Answer" bar shows for an open question, as segments.
@@ -14,8 +15,8 @@ import { boxedSegments, type BoxedSegment } from './value-box.js';
  * edge. Only a question that is one value and nothing else (as `ask_user` sends it) shows as plain
  * text, as on the card: there is no frame for it to imitate.
  *
- * The frame is read whole, with each value swapped for `VALUE_SLOT` (which every value and every
- * frame is cleared of first), because markdown in a frame can span a value: `_(read via “` … `”)_`.
+ * The frame is read whole, with each value swapped for `VALUE_SLOT` (which every frame is cleared of
+ * first, and which stands in every value as its code point, `shownValue`), because markdown in a frame can span a value: `_(read via “` … `”)_`.
  * A value inside a block comes back as `BLOCK_SLOT` and is left out. If the slots do not come back
  * one for one, each frame is read on its own instead: a stray mark may show, but no value is lost
  * or moved.
@@ -40,9 +41,11 @@ const lexer = new Marked({
 });
 
 export function promptBarSegments(segments: readonly BarSegment[]): BoxedSegment[] {
-	const clean = segments.map((s) => ({ kind: s.kind, text: s.text.replace(SLOTS, '') }));
-	// The whole question is one value: the card shows it as prose, with no box.
-	if (clean.length === 1 && clean[0]?.kind === 'value') return oneLine([{ kind: 'frame', text: clean[0].text }]);
+	// A frame is cleared of the slots; a value keeps each as its code point (`shownValue`), as on the card.
+	const clean = segments.map((s) => ({ kind: s.kind, text: s.kind === 'value' ? shownValue(s.text) : s.text.replace(SLOTS, '') }));
+	// The whole question is one value: the card shows it as prose, with no box, and a character in it
+	// that draws nothing as its code point.
+	if (clean.length === 1 && clean[0]?.kind === 'value') return oneLine([{ kind: 'frame', text: shownValue(visibleText(segments[0]!.text)) }]);
 	const values = clean.filter((s) => s.kind === 'value').map((s) => s.text);
 	const read = plainText(clean.map((s) => (s.kind === 'frame' ? s.text : VALUE_SLOT)).join(''));
 	const parts = read.split(SLOTS);

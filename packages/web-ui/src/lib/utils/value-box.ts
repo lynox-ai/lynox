@@ -1,4 +1,27 @@
+import { hiddenCharIndexes, printCodePoint } from '../hidden-chars.js';
 import { CLOSING_MARKS, valueSegments } from './value-breaks.js';
+
+/**
+ * The two private-use code points a question's renderers put in a value's place while they read
+ * the frame (`VALUE_SLOT` in `prompt-markdown.ts`, `BLOCK_SLOT` in `prompt-bar.ts`). A value that
+ * carries one cannot keep it there, and it cannot lose it either: the engine's card and the mail
+ * still carry it, so a card that dropped it would show another value than the one asked about.
+ */
+const SLOT_CHARS = /[\uE000\uE001]/gu;
+
+/**
+ * A value's text as every place that shows a question shows it. A slot character stands as its
+ * code point (`⟨U+E000⟩`, the printer of `hidden-chars.ts`). A value with no character a reader
+ * sees (white space only, or only characters that draw nothing) stands as the code point of each
+ * of its characters, so its box is never empty or empty-looking: it says what the value is.
+ */
+export function shownValue(text: string): string {
+	const marked = text.replace(SLOT_CHARS, (c) => printCodePoint(c, true));
+	const hidden = new Set(hiddenCharIndexes(marked, { inPlace: false }));
+	const chars = Array.from(marked);
+	if (chars.some((c, i) => !hidden.has(i) && !/\s/u.test(c))) return marked;
+	return chars.map((c) => printCodePoint(c, true)).join('');
+}
 
 /**
  * The box every value of a question stands in, and the rules that come with it, for each place a
@@ -154,7 +177,7 @@ export interface BoxedSegment {
  * mark is never `&quot;` here.
  */
 export function boxedSegments(segments: readonly PlainSegment[]): BoxedSegment[] {
-	const out: BoxedSegment[] = segments.map((s, i) => (s.kind === 'value' && quotedValue(segments, i) ? { kind: s.kind, text: s.text, quoted: true } : { kind: s.kind, text: s.text }));
+	const out: BoxedSegment[] = segments.map((s, i) => (s.kind !== 'value' ? { kind: s.kind, text: s.text } : quotedValue(segments, i) ? { kind: s.kind, text: shownValue(s.text), quoted: true } : { kind: s.kind, text: shownValue(s.text) }));
 	out.forEach((s, i) => {
 		if (s.kind !== 'value') return;
 		const before = out[i - 1];

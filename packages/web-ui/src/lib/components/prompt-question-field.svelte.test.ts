@@ -479,21 +479,23 @@ describe('a value in the field of a confirmation', () => {
 		expect(boxes().slice(-1).map((b) => b.textContent)).toEqual(['“echo hi”']);
 	});
 
-	it('shows a value of only line breaks as one empty box with its marks', async () => {
+	// A value of only line breaks has nothing a reader sees: it stands as the code point of each
+	// (`shownValue`), never as an empty box, and so on the one line it begins on.
+	it('shows a value of only line breaks as the code point of each, in one box with its marks', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
-		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['', '“”']]);
+		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['⟨U+000A⟩', '“⟨U+000A⟩”']]);
 	});
 
-	it('puts the empty box of a value of only line breaks on the line the value begins on', async () => {
+	it('keeps a value of only line breaks on the line the value begins on', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n\n' }, { kind: 'frame', text: '” now.' }]);
 		const lines = [...host.querySelectorAll('[data-prompt-line]')];
-		expect(lines.map((l) => l.textContent)).toEqual(['“”\n', '', ' now.']);
+		expect(lines.map((l) => l.textContent)).toEqual(['“⟨U+000A⟩⟨U+000A⟩” now.']);
 		expect(lines[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(1);
 		const x = 'x'.repeat(90);
 		await ask([{ kind: 'frame', text: 'A “' }, { kind: 'value', text: x }, { kind: 'frame', text: '” and “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
-		const second = [...host.querySelectorAll('[data-prompt-line]')].slice(-2);
-		expect(second.map((l) => l.textContent)).toEqual([`“${x}” and “”\n`, ' now.']);
-		expect(second[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
+		const last = [...host.querySelectorAll('[data-prompt-line]')].slice(-1);
+		expect(last.map((l) => l.textContent)).toEqual([`“${x}” and “⟨U+000A⟩” now.`]);
+		expect(last[0]!.querySelectorAll('[data-prompt-value]')).toHaveLength(2);
 	});
 
 	it('shows a value broken over lines in a box on each line, the marks on the first and the last', async () => {

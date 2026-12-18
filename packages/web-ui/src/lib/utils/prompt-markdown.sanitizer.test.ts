@@ -140,7 +140,7 @@ describe('layer 2 leaves the slot alone — the substitution path', () => {
 		]);
 		expect(out).toContain('<pre>');           // the fallback really fired
 		expect(out).not.toContain(VALUE_SLOT);    // …and left nothing behind
-		expect(unpieced(out)).toContain('api.example.com');
+		expect(unpieced(out)).toContain('api⟨U+E000⟩.example.com'); // …and the value says it carried one
 	});
 });
 
