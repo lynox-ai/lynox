@@ -272,7 +272,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
       backfilled(raw, 'r-beside', 'shop-v');
       raw.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-y', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
     });
-    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(104);
+    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(105);
     expect(hostsIn(e, 'bulk_run', 'r-other')).toEqual([ACME]);
     expect(runTargetLock(e.getDb(), 'r-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
     // Another connection in the same database is judged all the same.
