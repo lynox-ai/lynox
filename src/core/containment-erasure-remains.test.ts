@@ -25,7 +25,7 @@ import { registerThreadContentSinks } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
 import { TriggerStore } from './trigger-store.js';
 import { setErasureOnDeleteForTests } from './connection-erasure.js';
-import { erasedStoreHosts } from './store-host-remains.js';
+import { ERASED_STORE_TEXT, erasedStoreHosts } from './store-host-remains.js';
 import { BULK_LEASE_WAIT_MS, ContainmentErasure, E6_MAX_ATTEMPTS, REMAINS_WAIT, setContainmentErasureForTests, type ErasureApiStore, type ErasureBulkFence } from './containment-erasure.js';
 import { ERASED_DESTINATION, VaultNameBindings } from './vault-name-bindings.js';
 import { decideRunGrant, grantChecksum, type GrantDecision } from './workflow-grant.js';
@@ -123,8 +123,8 @@ const SWEEPS: ReadonlyArray<{ table: string; columns: readonly string[] }> = [
   { table: 'vault_name_bindings', columns: ['endpoints'] },
   { table: 'bulk_runs', columns: ['target_system'] },
   { table: 'bulk_host_probes', columns: ['host'] },
-  { table: 'audit_log', columns: ['target'] },
-  { table: 'triggers', columns: ['confirmed_hosts', 'last_run_result', 'last_run_member_notes', 'params_json'] },
+  { table: 'audit_log', columns: ['target', 'action', 'actor_display', 'request_id'] },
+  { table: 'triggers', columns: ['confirmed_hosts', 'last_run_result', 'last_run_member_notes', 'params_json', 'title', 'description', 'condition_json', 'last_run_cause'] },
   { table: 'workflow_grants', columns: ['contract_json', 'bound_params_json'] },
   { table: 'inbound_events', columns: ['headers_json', 'values_json', 'reason'] },
   // A workflow's contract only: its steps are the owner's text and are not swept.
@@ -226,6 +226,37 @@ function seedPlaces(): void {
   trigger.run('keep-y', 'other nightly', JSON.stringify([Y_HOST]), `Updated 2 products on ${Y_HOST}.`, null);
   trigger.run('keep-neighbour', 'neighbour', JSON.stringify(['acme2.myshopify.com']), 'Ran on acme2.myshopify.com and xacme.myshopify.com.', null);
 
+  // Kept plans that name the shop in their own text and settings, a webhook trigger that serves X,
+  // and their neighbours that do not.
+  const plan = d.prepare('INSERT INTO triggers (id, title, description, source, condition_json, source_connection_id, last_run_cause) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const watch = (cfg: Record<string, unknown>): string => JSON.stringify({ schedule_cron: null, watch_config: JSON.stringify(cfg) });
+  plan.run('plan-text-x', `Prices on ${X_HOST}`, `Every night compare prices on https://${X_HOST}/admin with ACME.myshopify.com. and report.`, 'cron',
+    JSON.stringify({ schedule_cron: '0 2 * * *', watch_config: null }), null, JSON.stringify({ kind: 'http', url: `https://${X_HOST}/admin/products.json` }));
+  plan.run('plan-watch-x', 'Watch the sale page', 'tell me what changed', 'watch',
+    watch({ url: `https://${X_HOST}/pages/sale`, interval_minutes: 60, selector: null, last_hash: 'h1', last_summary: 'Sale: 20% off sofas' }), null, null);
+  plan.run('plan-watch-encoded', 'Watch a page', '', 'watch',
+    watch({ url: 'https://example.org/r', interval_minutes: 60, selector: `a[href="https%3A%2F%2F${X_HOST}%2Fcart"]` }), null, null);
+  plan.run('plan-hook-x', 'New orders', '', 'webhook',
+    JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { shop: `${X_HOST}`, order: '$.id' } } }), X, null);
+  plan.run('plan-text-y', `Prices on ${Y_HOST}`, `compare https://${Y_HOST}/admin and acme2.myshopify.com`, 'cron',
+    JSON.stringify({ schedule_cron: '0 2 * * *', watch_config: null }), null, JSON.stringify({ kind: 'http', url: `https://${Y_HOST}/x` }));
+  plan.run('plan-watch-y', 'Watch the other page', '', 'watch',
+    watch({ url: `https://${Y_HOST}/pages/sale`, interval_minutes: 60, selector: null, last_hash: 'h2', last_summary: 'Sale' }), null, null);
+  plan.run('plan-hook-y', 'Other orders', '', 'webhook',
+    JSON.stringify({ schedule_cron: null, watch_config: null, webhook: { verifier: 'shopify-hmac', mapping: { order: '$.id' } } }), Y, null);
+  // Audit rows of a run no erasure deletes: the shop as a host, in an address, in another spelling
+  // with a final full stop, percent-encoded, and outside the target; beside them the other shop
+  // and the neighbours.
+  const keptAudit = d.prepare("INSERT INTO audit_log (ts, actor_kind, actor_display, action, target, phase, correlation_id, run_id, request_id) VALUES ('2026-12-02T00:00:00.000Z', 'agent', ?, ?, ?, 'ok', 'k', ?, ?)");
+  keptAudit.run(null, 'http:read', X_HOST, 'run-kept', null);
+  keptAudit.run(null, 'http:read', `GET https://${X_HOST}/admin/api/orders.json?status=any`, 'run-kept', null);
+  keptAudit.run(null, 'http:read', 'GET https://ACME.MyShopify.com./admin', 'run-kept', null);
+  keptAudit.run(null, 'http:read', 'GET https://example.org/r', 'run-kept', `https%3A%2F%2F${X_HOST}%2Fcart`);
+  keptAudit.run(`owner via ${X_HOST}`, 'http:read', 'GET https://example.org/s', 'run-kept', null);
+  keptAudit.run(null, 'http:read', `GET https://${Y_HOST}/admin`, 'run-kept-y', null);
+  keptAudit.run(null, 'http:read', 'GET https://acme2.myshopify.com/admin and xacme.myshopify.com', 'run-kept-y', null);
+  keptAudit.run(null, 'http:read', 'GET https://example.org/t', 'run-kept', null);
+
   const grant = d.prepare("INSERT INTO workflow_grants (id, workflow_id, contract_json, accepted_by, name, accepted_at, checksum, binding, trigger_id, cron, bound_params_json, after_untrusted) VALUES (?, ?, ?, 'owner', NULL, '2026-12-01T00:00:00.000Z', ?, 'keyed', 't', '0 3 * * *', '{}', 0)");
   const contract = (hosts: string[]): string => JSON.stringify({ version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['PUT'], hostPatterns: hosts, pathPatterns: ['/admin/*'], paramConstraints: {} });
   grant.run('wg-x-only', 'wf-1', contract([X_HOST]), 'c1');
@@ -260,8 +291,8 @@ function othersSnapshot(): Snapshot {
     runs: all("SELECT * FROM bulk_runs WHERE id IN ('plan-acme2', 'plan-xacme', 'plan-y') ORDER BY id"),
     targets: all("SELECT * FROM bulk_targets WHERE run_id IN ('plan-acme2', 'plan-y') ORDER BY run_id"),
     probes: all("SELECT * FROM bulk_host_probes WHERE run_id IN ('plan-acme2', 'plan-y') ORDER BY host"),
-    audit: all("SELECT * FROM audit_log WHERE run_id = 'plan-y'"),
-    triggers: all("SELECT id, title, confirmed_hosts, last_run_result, last_run_member_notes, params_json FROM triggers WHERE id IN ('keep-y', 'keep-neighbour', 'bulk-plan-y', 'bulk-preview-plan-y', 'bulk-plan-acme2', 'bulk-preview-plan-acme2', 'sched-wf-glob') ORDER BY id"),
+    audit: all("SELECT * FROM audit_log WHERE run_id IN ('plan-y', 'run-kept-y') ORDER BY id"),
+    triggers: all("SELECT * FROM triggers WHERE id IN ('keep-y', 'keep-neighbour', 'bulk-plan-y', 'bulk-preview-plan-y', 'bulk-plan-acme2', 'bulk-preview-plan-acme2', 'sched-wf-glob', 'plan-text-y', 'plan-watch-y', 'plan-hook-y') ORDER BY id"),
     workflows: all("SELECT * FROM workflows WHERE id = 'wf-glob'"),
     workflowGrants: all("SELECT * FROM workflow_grants WHERE id IN ('wg-y', 'wg-glob', 'rec-wf-glob') ORDER BY id"),
     events: all("SELECT * FROM inbound_events WHERE id IN ('ev-y', 'ev-acme2', 'ev-hook-other') ORDER BY id"),
@@ -456,6 +487,68 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
       { id: 'ev-x-failed', reason: null, state: 'failed' },
     ]);
     expect(othersSnapshot()).toEqual(before);
+  });
+
+  it('(h) a kept plan whose title, description and cause name the shop: the host is replaced in its text, its cause cleared, and it is switched off; the other shop\'s plans stay as they were', async () => {
+    await eraseX();
+    const p = db().prepare("SELECT title, description, condition_json, last_run_cause, enabled FROM triggers WHERE id = 'plan-text-x'").get() as Record<string, unknown>;
+    expect(p).toEqual({
+      title: `Prices on ${ERASED_STORE_TEXT}`,
+      description: `Every night compare prices on https://${ERASED_STORE_TEXT}/admin with ${ERASED_STORE_TEXT}. and report.`,
+      condition_json: JSON.stringify({ schedule_cron: '0 2 * * *', watch_config: null }),
+      last_run_cause: null,
+      enabled: 0,
+    });
+    expect(othersSnapshot()).toEqual(before);
+  });
+
+  it('(h) a watch on a page of the shop loses its address and baseline and stops: the next check reads nothing and fails, so it is not due again', async () => {
+    await eraseX();
+    const t = new TriggerStore(engine);
+    const w = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-watch-x'").get() as { condition_json: string; enabled: number };
+    expect(JSON.parse(JSON.parse(w.condition_json).watch_config as string)).toEqual({ interval_minutes: 60, selector: null });
+    expect(w.enabled).toBe(0);
+    // A percent-encoded mention in another setting is replaced, and that watch stops as well.
+    const e = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-watch-encoded'").get() as { condition_json: string; enabled: number };
+    expect(JSON.parse(JSON.parse(e.condition_json).watch_config as string)).toEqual({ url: 'https://example.org/r', interval_minutes: 60, selector: ERASED_STORE_TEXT });
+    expect(e.enabled).toBe(0);
+    expect(t.getDue(new Date(Date.now() + 86_400_000).toISOString()).map((r) => r.id)).not.toContain('plan-watch-x');
+  });
+
+  it('(h) a webhook trigger that served the erased connection is switched off and accepts no delivery; its mapping no longer names the shop', async () => {
+    db().prepare("UPDATE triggers SET route_token_hash = 'rt-x', effect = 'run_workflow' WHERE id = 'plan-hook-x'").run();
+    db().prepare("UPDATE triggers SET route_token_hash = 'rt-y', effect = 'run_workflow' WHERE id = 'plan-hook-y'").run();
+    const before2 = db().prepare("SELECT * FROM triggers WHERE id = 'plan-hook-y'").get();
+    const t = new TriggerStore(engine);
+    expect(t.findWebhookReceiver('rt-x')).toBeDefined();
+    await eraseX();
+    expect(t.findWebhookReceiver('rt-x')).toBeUndefined();
+    const h = db().prepare("SELECT condition_json, enabled FROM triggers WHERE id = 'plan-hook-x'").get() as { condition_json: string; enabled: number };
+    expect(JSON.parse(h.condition_json).webhook.mapping).toEqual({ shop: ERASED_STORE_TEXT, order: '$.id' });
+    expect(h.enabled).toBe(0);
+    expect(t.findWebhookReceiver('rt-y')).toBeDefined();
+    expect(db().prepare("SELECT * FROM triggers WHERE id = 'plan-hook-y'").get()).toEqual(before2);
+  });
+
+  it('(i) every audit row of a kept run that names the shop in any column, in any spelling, is deleted; the other shop\'s and the neighbours\' rows stay byte for byte', async () => {
+    const kept = all<{ id: number }>("SELECT id FROM audit_log WHERE run_id = 'run-kept' ORDER BY id").map((r) => r.id);
+    expect(kept).toHaveLength(6);
+    await eraseX();
+    expect(all<{ target: string }>("SELECT target FROM audit_log WHERE run_id = 'run-kept' ORDER BY id").map((r) => r.target)).toEqual(['GET https://example.org/t']);
+    const everything = all<Record<string, unknown>>('SELECT * FROM audit_log');
+    for (const r of everything) {
+      for (const v of Object.values(r)) {
+        if (typeof v !== 'string') continue;
+        expect(namesWholeHost(v, X_HOST), v).toBe(false);
+        expect(namesWholeHost(decodeURIComponent(v), X_HOST), v).toBe(false);
+      }
+    }
+    expect(othersSnapshot()).toEqual(before);
+  });
+
+  it('(i) an audit row is still never changed: an update outside the erasure is refused after it', async () => {
+    await eraseX();
+    expect(() => db().prepare("UPDATE audit_log SET target = 'x' WHERE run_id = 'run-kept'").run()).toThrow(/never changed/);
   });
 
   it('every swept column a–g: no row names the erased host, the other shop keeps every row it had', async () => {
