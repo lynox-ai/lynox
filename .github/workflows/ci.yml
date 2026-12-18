@@ -291,6 +291,11 @@ jobs:
     if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.docs-only != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_IMAGES_FROM_GHCR: ${{ github.event.pull_request.head.repo.fork != true }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -298,13 +303,23 @@ jobs:
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/docker-hub-mirror
+      # The CI images are private on GHCR. A pull request from a fork gets no
+      # package access, so it runs the same upstream image, pinned by the same digest.
+      - name: Log in to GHCR (not on a pull request from a fork)
+        if: ${{ env.CI_IMAGES_FROM_GHCR == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
 
       - name: Start GreenMail
         run: |
+          image=greenmail/standalone@sha256:d556b8c7df01ba04a0e0f67dacab2c5f75a61207a51774e0654c179b83a671e1
+          if [ "$CI_IMAGES_FROM_GHCR" = true ]; then image=ghcr.io/lynox-ai/ci-greenmail@sha256:d556b8c7df01ba04a0e0f67dacab2c5f75a61207a51774e0654c179b83a671e1; fi
           docker run --rm -d --name lynox-greenmail \
             -p 3025:3025 -p 3143:3143 -p 3465:3465 -p 3993:3993 -p 8080:8080 \
             -e GREENMAIL_OPTS='-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled' \
-            greenmail/standalone:2.1.8
+            "$image"
 
       - name: Wait for IMAPS to accept connections
         run: |
@@ -340,6 +355,11 @@ jobs:
     if: ${{ !cancelled() && (needs.detect.result != 'success' || needs.detect.outputs.docs-only != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_IMAGES_FROM_GHCR: ${{ github.event.pull_request.head.repo.fork != true }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -347,8 +367,22 @@ jobs:
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/docker-hub-mirror
+      # The CI images are private on GHCR. A pull request from a fork gets no
+      # package access, so it runs the same upstream image, pinned by the same digest.
+      - name: Log in to GHCR (not on a pull request from a fork)
+        if: ${{ env.CI_IMAGES_FROM_GHCR == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
       - name: Run smoke (build + up + playwright + teardown)
-        run: bash scripts/smoke-local.sh --verbose
+        run: |
+          # docker-compose.smoke.yml defaults to the upstream SearXNG image, pinned by digest.
+          if [ "$CI_IMAGES_FROM_GHCR" = true ]; then
+            export SMOKE_SEARXNG_IMAGE=ghcr.io/lynox-ai/ci-searxng@sha256:dd79ab04f65f3a68b5fcf5530b6fb51958b2e1e965c9e771318571e600fcd5f2
+          fi
+          bash scripts/smoke-local.sh --verbose
       - name: Upload playwright trace artifacts on failure
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
