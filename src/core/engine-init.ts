@@ -709,6 +709,12 @@ function configFileApiKeyOnDisk(): string | undefined {
   }
 }
 
+/** True while web search runs on lynox's managed Brave key (the control plane's), not on a key of the instance's own. */
+export function runsOnManagedBraveKey(): boolean {
+  const managed = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
+  return !!managed && process.env['BRAVE_SEARCH_API_KEY'] === managed;
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
@@ -723,6 +729,11 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   // hoists this ahead of _initPersistence so the stores are encrypted; this
   // remains as the belt-and-suspenders call for any path that skips the hoist).
   ensureVaultKey();
+
+  // lynox's own Brave key, which the control plane emits on a managed instance. It is the last
+  // choice for search: an operator's BRAVE_SEARCH_API_KEY and the owner's own key in the vault
+  // both win over it.
+  const managedBraveKey = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] || undefined;
 
   try {
     try {
@@ -800,8 +811,10 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       }
 
       // Brave Search API key — the search boot reads it from process.env; a key stored in the
-      // vault is synced there when the env does not set one. Env wins if both are set.
-      if (!process.env['BRAVE_SEARCH_API_KEY']) {
+      // vault is synced there when the env does not set one. Env wins if both are set. A value
+      // equal to lynox's managed key is not the operator's: an earlier start in this process
+      // copied it there (below), so the owner's own key still replaces it.
+      if (!process.env['BRAVE_SEARCH_API_KEY'] || process.env['BRAVE_SEARCH_API_KEY'] === managedBraveKey) {
         const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
         if (braveKey) {
           process.env['BRAVE_SEARCH_API_KEY'] = braveKey;
@@ -832,6 +845,11 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
     }
     store = new SecretStore(userConfig, vault ?? undefined);
     store.maskAlso(configFileApiKey);
+    // lynox's key is masked like any secret, so no tool output carries it.
+    store.maskAlso(managedBraveKey);
+    if (managedBraveKey && !process.env['BRAVE_SEARCH_API_KEY']) {
+      process.env['BRAVE_SEARCH_API_KEY'] = managedBraveKey;
+    }
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic

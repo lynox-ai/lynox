@@ -20077,6 +20077,23 @@ describe('LynoxHTTPApi', () => {
         expect(live.body.configured.search).toBe(true);
         expect(live.body.search_restart_pending).toBe(false);
         expect(live.text).not.toContain('BSA-test-secret-xyz');
+        // Brave runs on lynox's managed key and the owner stores a key of their own: it takes over
+        // at the next start, so a restart is pending; without a stored key nothing is.
+        process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = 'BSA-test-secret-xyz';
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.configured.search).toBe(true);
+        expect(body.search_restart_pending).toBe(true);
+        mockSecretListNames.mockReturnValue([]);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        // The owner's key runs (not the managed one): a stored key is the one running, nothing pending.
+        process.env['BRAVE_SEARCH_API_KEY'] = 'BSA-owner-own-key-1';
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        delete process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
+        mockSecretListNames.mockReturnValue([]);
         // No key anywhere: nothing pending.
         delete process.env['BRAVE_SEARCH_API_KEY'];
         engineRef['getSearchProvider'] = (): unknown => null;
@@ -20086,6 +20103,7 @@ describe('LynoxHTTPApi', () => {
       } finally {
         engineRef['getSearchProvider'] = origSp;
         if (prev === undefined) delete process.env['BRAVE_SEARCH_API_KEY']; else process.env['BRAVE_SEARCH_API_KEY'] = prev;
+        delete process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
       }
     });
 
