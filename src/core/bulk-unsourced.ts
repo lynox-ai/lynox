@@ -49,19 +49,27 @@ function fold(digits: string): string {
 /** The units' compared forms, for a sign that folds to one whole ("ml" as one character). */
 const UNIT_FORMS = new Set(UNITS.map(([u]) => u));
 
+/** Whether `c`, a symbol, folds to one whole unit that is no single letter (the one-character "ml",
+ *  a degree Celsius sign): a roman numeral or a circled letter is none. */
+function isUnitSign(c: string, f: string): boolean {
+  return /^\p{So}$/u.test(c) && UNIT_FORMS.has(f.toLowerCase()) && !/^\p{L}$/u.test(f);
+}
+
 /** `text` with a character folded to its compatibility form (NFKC) where it is a letter that folds
- *  to plain Latin letters (a fullwidth "ml") or a sign that folds to exactly one unit (the one-
- *  character "ml", a degree Celsius sign, a fullwidth "%"); any other character as it stands, so a
- *  trade mark sign after a unit stays no letter and a superscript "2" no digit. Each folded UTF-16
- *  unit keeps the raw place it came from. */
+ *  to plain Latin letters (a fullwidth "ml"), or a unit sign ({@link isUnitSign}) that no letter or
+ *  digit follows, so that folding it into letters cannot join it to a word or a number the raw text
+ *  keeps apart; any other character as it stands, so a trade mark sign after a unit stays no letter
+ *  and a superscript "2" no digit. Each folded UTF-16 unit keeps the raw place it came from. */
 function unitsFolded(text: string): { folded: string; from: number[]; to: number[] } {
   let folded = '';
   const from: number[] = [];
   const to: number[] = [];
+  const chars = [...text];
   let i = 0;
-  for (const c of text) {
+  for (const [n, c] of chars.entries()) {
     const f = c.normalize('NFKC');
-    const r = f !== c && ((/^\p{L}$/u.test(c) && /^[A-Za-z]+$/.test(f)) || UNIT_FORMS.has(f.toLowerCase())) ? f : c;
+    const r = f !== c && ((/^\p{L}$/u.test(c) && /^[A-Za-z]+$/.test(f))
+      || (isUnitSign(c, f) && !/^[\p{L}\p{Nd}]/u.test(chars[n + 1] ?? ''))) ? f : c;
     folded += r;
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     i += c.length;

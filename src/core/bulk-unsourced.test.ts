@@ -52,6 +52,19 @@ describe('a unit written in other code points', () => {
     expect(keys('10 m\u00B2')).toEqual(['10|m']);
   });
 
+  it('counter: a unit sign glued to a word or number, a roman numeral and a circled letter are read as before', () => {
+    expect(keys(`500${ML_SIGN}Flasche`)).toEqual(['500|']);
+    expect(keys(`${ML_SIGN}500`)).toEqual(['500|']);
+    expect(keys('Teil 5 \u2164, 5 \u24C2')).toEqual(['5|', '5|']);
+    expect(keys('\u216F500 ml')).toEqual(['500|ml']);
+  });
+
+  it('marks a sign and an astral letter over the raw characters they stand for', () => {
+    const text = `20 ${CELSIUS} und 5 \u{1D426}\u{1D425}`;
+    expect(keys(text)).toEqual(['20|\u00B0c', '5|ml']);
+    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`20 ${CELSIUS}`, '5 \u{1D426}\u{1D425}']);
+  });
+
   it('marks and counts a fullwidth unit the read carries only as a bare number', () => {
     const after = `Inhalt 500 ${FULLWIDTH_ML}`;
     const out = targetUnsourced({ d: 'Inhalt' }, { d: after }, ['500|']);
