@@ -820,6 +820,55 @@ describe('WorkerLoop', () => {
     expect(third).toContain(`Previous summary was: Price is 15.${'x'.repeat(2000 - 'Price is 15.'.length)}\n`);
   });
 
+  it('executeWatch of a run a store erasure overlapped keeps no baseline and opens no chat; one marked after the booking opens none either', async () => {
+    vi.useRealTimers();
+    // `reads`: what each check of the run's overlap answers, in turn (the booking's own is the store's).
+    const fireWith = async (reads: ReadonlyArray<boolean | 'throws'>): Promise<{ tm: TaskManager; escalate: ReturnType<typeof vi.fn>; overlaps: ReturnType<typeof vi.fn> }> => {
+      const analysisSession = { run: vi.fn().mockResolvedValue('Sale on the shop page.'), _recreateAgent: vi.fn(), promptUser: undefined } as unknown as Session;
+      const tm = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
+      const escalate = vi.fn(() => null);
+      let n = 0;
+      const overlaps = vi.fn(() => {
+        const read = reads[Math.min(n++, reads.length - 1)]!;
+        if (read === 'throws') throw new Error('database is locked');
+        return read;
+      });
+      const engine = {
+        getToolContext: vi.fn(() => ({ containment: null })),
+        getTaskManager: vi.fn(() => tm),
+        getRunHistory: vi.fn(() => ({ erasureOverlapsRun: overlaps })),
+        getUserConfig: vi.fn(() => ({})),
+        createSession: vi.fn(() => analysisSession),
+        escalateToUser: escalate, workerRunModelOverride: vi.fn(() => ({})),
+        getEngineDb: () => null,
+        getMandateEnds: () => null,
+      } as unknown as Engine;
+      const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
+      const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
+      mockFetchPinned.mockResolvedValueOnce(new Response('SALE 30', { status: 200 }));
+      await fire(makeTask({ id: 't-erased', source: 'watch', effect: 'run_agent', watch_config: JSON.stringify({ url: 'https://x.test/', interval_minutes: 60, last_hash: 'an-earlier-hash' }) }));
+      return { tm, escalate, overlaps };
+    };
+    // Overlapped when the end was booked: no baseline, no chat.
+    const atBooking = await fireWith([true]);
+    expect(atBooking.tm.recordTaskRun).toHaveBeenCalledTimes(1);
+    expect(atBooking.overlaps).toHaveBeenCalledWith('t-erased');
+    expect(atBooking.tm.updateWatchConfig).not.toHaveBeenCalled();
+    expect(atBooking.escalate).not.toHaveBeenCalled();
+    // Marked between the booking and the chat: the check right before the chat reads it.
+    const between = await fireWith([false, true]);
+    expect(between.tm.updateWatchConfig).toHaveBeenCalledTimes(1);
+    expect(between.overlaps).toHaveBeenCalledTimes(2);
+    expect(between.escalate).not.toHaveBeenCalled();
+    // A check that cannot be read counts as overlapped.
+    const unreadable = await fireWith(['throws']);
+    expect(unreadable.tm.updateWatchConfig).not.toHaveBeenCalled();
+    expect(unreadable.escalate).not.toHaveBeenCalled();
+    // No erasure: the chat opens as before.
+    const none = await fireWith([false]);
+    expect(none.escalate).toHaveBeenCalledTimes(1);
+  });
+
   it('executeWatch opens its thread with the engine\'s opener and keeps the title out of both turns', async () => {
     vi.useRealTimers();
     const analysisSession = { run: vi.fn().mockResolvedValue('Price changed.'), _recreateAgent: vi.fn(), promptUser: undefined } as unknown as Session;
@@ -3023,6 +3072,25 @@ describe('WorkerLoop', () => {
     );
   });
 
+  it('pushes neither the end nor the failure of a run a store erasure overlapped, and books both', async () => {
+    for (const outcome of ['All done.', new Error('Connection refused')] as const) {
+      for (const overlapped of [false, true]) {
+        const task = makeTask();
+        const tm = makeTaskManager([task]);
+        const engine = makeEngine({ taskManager: tm, session: makeSession(outcome) });
+        const overlaps = vi.fn(() => overlapped);
+        (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({ erasureOverlapsRun: overlaps });
+        const router = makeNotificationRouter();
+        const loop = new WorkerLoop(engine, router, 60_000);
+        await loop.tick();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(tm.recordTaskRun).toHaveBeenCalledTimes(1);
+        expect(overlaps).toHaveBeenCalledWith(task.id);
+        expect(vi.mocked(router.notify).mock.calls.length > 0).toBe(!overlapped);
+      }
+    }
+  });
+
   // A request of the run that would carry a token of a connection a member made with their own
   // login is refused, and the model may still end its turn as a success. The run then halts
   // with the refusal under its result — not `failed`, which would retry into the same refusal,
@@ -5182,6 +5250,44 @@ describe('WorkerLoop', () => {
     }));
     // The failure is still recorded on the task.
     expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed', { runId: 'r-fail' });
+  });
+
+  it('a failed scheduled run a store erasure overlapped is booked and opens no thread', async () => {
+    vi.useRealTimers();
+    mockRunManifest.mockReset();
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ runId: 'r-fail', status: 'failed' }));
+    const templateJson = JSON.stringify(baseTemplate({ confirmedAt: CONFIRMED }));
+    const taskManager = makeTaskManager();
+    const escalateSpy = vi.fn(() => null);
+    const overlaps = vi.fn(() => true);
+    const engine = {
+      getTaskManager: vi.fn(() => taskManager),
+      getUserConfig: vi.fn(() => ({})),
+      getContext: vi.fn(() => null),
+      getHooks: vi.fn(() => []),
+      getToolContext: vi.fn(() => ({ tools: [] })),
+      getMemory: vi.fn(() => null),
+      escalateToUser: escalateSpy,
+      getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
+        workflowStampState: STAMPED_IF_CONFIRMED,
+        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        insertPipelineRun: vi.fn(),
+        insertPipelineStepResult: vi.fn(),
+        erasureOverlapsRun: overlaps,
+      })),
+      getEngineDb: () => null,
+      getMandateEnds: () => null,
+    } as unknown as Engine;
+    const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
+    const { _resetPipelineStore, storePipeline } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+    storePipeline('b2-wf', JSON.parse(templateJson) as PlannedPipeline);
+    const task = makeTask({ id: 't-failrun', pipeline_id: 'b2-wf', effect: 'run_workflow' });
+    await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> }).executePipeline(task, ...NO_STOP());
+    expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed', { runId: 'r-fail' });
+    expect(overlaps).toHaveBeenCalledWith('t-failrun');
+    expect(escalateSpy).not.toHaveBeenCalled();
   });
 
   describe('a step that reported its own failure (fail_step)', () => {

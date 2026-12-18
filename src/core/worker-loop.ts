@@ -1338,6 +1338,23 @@ export class WorkerLoop {
   }
 
   /**
+   * Whether a store erasure overlapped the run of `id` that holds the trigger's lease now
+   * (`TriggerStore.erasureOverlapsRun`), read now. The run's end is booked against the same check
+   * (`TaskManager.recordTaskRun`), which writes STORE_ERASED_RESULT in its place; this is read
+   * again right before the end opens a chat, pushes or keeps a baseline, since an erasure marked
+   * after the booking can still clear the shop before anyone reads it. A check that throws counts
+   * as overlapped. An engine whose run history has no such check (a store-less boot) has no
+   * erasure either.
+   */
+  #erasedDuring(id: string): boolean {
+    try {
+      return this.engine.getRunHistory?.()?.erasureOverlapsRun?.(id) ?? false;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * Stop a RUNNING task on its owner's explicit instruction.
    *
    * ⭐ Both aborts, and in this order. `session.abort()` is the one that ends a
@@ -2978,7 +2995,9 @@ export class WorkerLoop {
       // tells its real end when the answer re-arms it (`ActiveTask.questionKept`, U-420).
       // Nor a bulk run whose lease this loop lost while it failed (`displaced`, see `#recordRun`):
       // its end is told by the loop that runs it now, or by the run its schedule starts again.
-      if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels()) {
+      // Nor a run a store erasure overlapped (`#erasedDuring`): its title and error can name the
+      // shop, and its end is booked as STORE_ERASED_RESULT.
+      if (!willRetry && !displaced && entry.event === undefined && entry.endedPaused !== true && entry.questionKept !== true && this.notificationRouter.hasChannels() && !this.#erasedDuring(task.id)) {
         const stopped = status === 'stopped';
         // The push leaves the instance: a contained run's error goes out as class and status
         // only (`error-egress.ts`). A timeout keeps its text, which lynox wrote itself (above).
@@ -4312,7 +4331,9 @@ export class WorkerLoop {
     // A run whose question was kept for the next process is not over: no push, not ✗ (nothing
     // went wrong, a deploy is internal) and not ⏸ (a second notice of a question already asked).
     // The catch in `#runFramed` holds back its push on the same mark (`ActiveTask.questionKept`).
-    if (active?.questionKept !== true && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes))) {
+    // Nor a run a store erasure overlapped (`#erasedDuring`), read right before the push: its title
+    // and result can name the shop, and its end is booked as STORE_ERASED_RESULT.
+    if (active?.questionKept !== true && this.notificationRouter.hasChannels() && !(finishedWithNote && memberNotesRepeat(task, memberNotes)) && !this.#erasedDuring(task.id)) {
       // The push leaves the instance: a contained run's result goes out as a fixed sentence, as
       // its error does (above); the recorded run keeps the full text. Only the run's text is
       // replaced: the ceiling's reason and the member-connection lines are lynox's own and say
@@ -4774,6 +4795,9 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
+    // A run a store erasure overlapped opens no chat (`#erasedDuring`), read right before it opens:
+    // its title and steps can name the shop.
+    if (this.#erasedDuring(task.id)) return;
     this.engine.escalateToUser({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
@@ -5023,6 +5047,9 @@ export class WorkerLoop {
     // push per order would be noise, and its success is in the run history, where the
     // owner looks for it.
     if (this.#runSlotOf(task.id)?.event !== undefined) return;
+    // A run a store erasure overlapped tells nothing (`#erasedDuring`), read right before the
+    // push: its title and result can name the shop, and its end is booked as STORE_ERASED_RESULT.
+    if (this.#erasedDuring(task.id)) return;
     // Not again for a run that finished on the same lines as the run before: the refusal is all
     // that run has to say, and the owner was told it once. Any other end is told even then: a
     // real halt has a reason of its own, which the lines only come along with, so the same lines
@@ -5445,7 +5472,10 @@ export class WorkerLoop {
     config.last_summary = truncatedAnalysis.slice(0, WATCH_SUMMARY_CHARS);
     const taskManager = this.engine.getTaskManager();
     if (taskManager) {
+      // A run a store erasure overlapped keeps no baseline and opens no chat: the analysis read
+      // the page, which can be the shop's (`#erasedDuring`).
       this.#recordRun(taskManager, task.id, truncatedAnalysis, 'success');
+      if (this.#erasedDuring(task.id)) return;
       // A test run of a proposal does not move the baseline: the first run after the
       // owner's stamp compares against what the proposal was set up with.
       // Written only over the settings this run read: changed since (a store erasure takes the
@@ -5459,7 +5489,8 @@ export class WorkerLoop {
     // in chat. Not on the first run (baseline only). escalateToUser fires its own
     // push-as-wakeup (pointing at the thread).
     // Nor a test run by hand (see the workflow failure's escalation): its finding stays in its record.
-    if (!isFirstRun && !inAnyTestRun()) {
+    // Read again right before the chat opens: an erasure marked since the booking clears the shop.
+    if (!isFirstRun && !inAnyTestRun() && !this.#erasedDuring(task.id)) {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();

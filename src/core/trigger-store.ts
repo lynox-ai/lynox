@@ -25,6 +25,13 @@ const WAITING: TriggerStatus = 'waiting';
 const STOPPED: TriggerStatus = 'stopped';
 
 /**
+ * What a run's end records in place of its own result, cause and member lines when a store
+ * connection's erasure overlapped the run ({@link TriggerStore.erasureOverlaps}): what the run
+ * read may have come from that store, and the erasure clears the run's fields only once (U-770).
+ */
+export const STORE_ERASED_RESULT = 'Not kept: a store connection was removed while this run was going on. Its result could contain data from that store, so it was deleted along with that data.';
+
+/**
  * TriggerStore — the write/read layer over the engine.db `triggers` table
  * (Foundation Rework v2, verb layer). It relocates the legacy history.db
  * `triggers` row (mig v42, run-history.ts) — the agent-fired
@@ -1508,6 +1515,40 @@ export class TriggerStore {
       const held = this.db.prepare('SELECT 1 FROM triggers WHERE id = ? AND lease_holder = ?').get(id, holder) !== undefined;
       return held ? { held: true, value: fn() } : { held: false };
     }).immediate();
+  }
+
+  /**
+   * Whether a store connection's erasure overlapped a run that started at `since` (an ISO time
+   * from the clock the erasure writes its own with): one is going on now, or one was marked or
+   * released since the run started. Such a run may have read the shop before the erasure cleared
+   * what engine.db says about it, and what it writes at its end can say it again. Without the
+   * erasure table (an engine.db that never had one) nothing overlapped.
+   */
+  erasureOverlaps(since: string): boolean {
+    const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'containment_erasures'").get();
+    if (table === undefined) return false;
+    return this.db.prepare(
+      "SELECT 1 FROM containment_erasures WHERE state = 'running' OR marked_at > ? OR released_at > ? LIMIT 1",
+    ).get(since, since) !== undefined;
+  }
+
+  /**
+   * {@link erasureOverlaps} for the run that holds the trigger's lease now, from the time it took
+   * the lease (`lease_since`, which {@link claimLease} writes with the clock the worker runs on),
+   * which is before the run reads anything. No lease, no run: nothing overlapped.
+   */
+  erasureOverlapsRun(id: string): boolean {
+    const row = this.db.prepare('SELECT lease_since FROM triggers WHERE id = ?').get(id) as { lease_since: string | null } | undefined;
+    return row !== undefined && row.lease_since !== null && this.erasureOverlaps(row.lease_since);
+  }
+
+  /**
+   * Run `fn` with {@link erasureOverlapsRun} for `id`, in one immediate transaction with the
+   * check: an erasure another process marks while `fn` writes waits for the write, and then clears
+   * what it wrote.
+   */
+  underRunErasureFence<T>(id: string, fn: (overlapped: boolean) => T): T {
+    return this.db.transaction((): T => fn(this.erasureOverlapsRun(id))).immediate();
   }
 
   /** Drop the lease once the run has recorded its result. A lease another holder took is left alone. */
