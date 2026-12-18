@@ -37,6 +37,11 @@ export const EVENT_MAPPING_REFUSED = 'Not run: in this workflow, a value from th
 export const EVENT_OUTCOME_UNKNOWN = 'An event was being run when the engine stopped. It may have run, and it is not run again by itself. Check whether it took effect before you do the same by hand.';
 /** Why a webhook run of a workflow that asks its owner did not start. */
 export const WEBHOOK_ASKS_RESULT = 'Not run: this workflow asks you a question while it runs, and a run started by a webhook event cannot wait for an answer. Change the workflow so it does not ask; later events then run, this one does not run again.';
+/**
+ * Why a webhook event's workflow run did not start: nothing of the AI budget was free for it. Kept
+ * on the event only; the owner hears of it from the run's not-run notice, so the drain never says it.
+ */
+export const EVENT_HOLD_NOT_STARTED = 'Not run: nothing of the AI budget was free for this event\'s run, so it did not start. lynox does not run this event again; later events run as usual.';
 /** The fixed result of a mandate's start by hand of a plan that acts for another mandate. */
 export const PLAN_OF_ANOTHER_RESULT = 'Not run: this plan acts for another person with delegated access, so only the owner may start it by hand.';
 /** The fixed result of a plan's run that did not start because its start could not be recorded. */

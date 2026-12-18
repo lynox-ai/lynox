@@ -10,7 +10,7 @@ import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { TriggerStore } from './trigger-store.js';
-import { EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
 import { WORKFLOW_STOPPED_ERROR } from '../orchestrator/workflow-stop.js';
@@ -643,6 +643,31 @@ describe('the webhook drain', () => {
     } finally {
       resetPersistentBudget();
     }
+  });
+
+  // The runner's own admission refused the workflow for nothing of the AI budget free
+  // (`runGuardedSavedWorkflow`, the managed hold): no step ran, so the owner is not told to look
+  // for a missing change.
+  it('records an event whose workflow the hold refused as not started, and tells it once as that', async () => {
+    runner.run.mockResolvedValue({ ok: false, error: 'Run blocked: held', refusal: { code: 'hold_exhausted', cap: '$5.00' } } as never);
+    const t = sharedTrigger();
+    const first = deliver(t);
+    const second = deliver(t);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    await loop.tick();
+    await settled(t, first, 'failed');
+    await loop.tick();
+    await settled(t, second, 'failed');
+    await loop.tick();
+    expect(stderr.mock.calls.some((c) => String(c[0]).includes('Did not run') && String(c[0]).includes('stopped by hold'))).toBe(true);
+    expect(eventOf(t, first).reason).toBe(EVENT_HOLD_NOT_STARTED);
+    expect(tm.getTrigger(t)!.last_run_status).toBe('not_run');
+    const en = WORKER_NOTICES.en;
+    expect(pushes(`${en.holdExhausted} ${en.notRunEventNotAgain}`), 'told once as a run that did not start').toBe(1);
+    expect(notRunPushes()).toBe(1);
+    expect(pushes(EVENT_RUN_FAILED), 'never as a run that did not complete').toBe(0);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(engine.escalateToUser).not.toHaveBeenCalled();
   });
 
   it('says nothing of a run that did not start when only a lost run\'s report waits', async () => {
