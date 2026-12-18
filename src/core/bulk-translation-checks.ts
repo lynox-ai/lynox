@@ -32,6 +32,8 @@
 
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
+import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
+import { BLOCK_ELEMENTS, parseHtmlFragment } from './html-tree.js';
 
 /** The product fields a translation run writes. */
 export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
@@ -569,6 +571,74 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
   const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
   const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
   if (n < low || n > high) return 'length_out_of_band';
+  return null;
+}
+
+/** The text of a description as a reader sees it, block by block, and the text of its `alt` and
+ *  `title` attributes: text nodes with their references decoded, a template's content left out,
+ *  white space between blocks not counted. A block with no text is no block. */
+function bodyTextOf(value: string): { blocks: string[]; attributes: string[] } {
+  const blocks: string[] = [];
+  const attributes: string[] = [];
+  let current = '';
+  const flush = (): void => {
+    if (current.trim() !== '') blocks.push(current);
+    current = '';
+  };
+  const visit = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
+    for (const node of defaultTreeAdapter.getChildNodes(parent)) {
+      if (defaultTreeAdapter.isTextNode(node)) current += node.value;
+      else if (defaultTreeAdapter.isElementNode(node)) {
+        if (node.tagName === 'template') continue;
+        for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
+        const block = BLOCK_ELEMENTS.has(node.tagName);
+        if (block) flush();
+        visit(node);
+        if (block) flush();
+      }
+    }
+  };
+  visit(parseHtmlFragment(value));
+  flush();
+  return { blocks, attributes };
+}
+
+/**
+ * Why the translated description `target` of the German description `source` may not be written,
+ * read on its text, or null: the markup is {@link checkTranslatedMarkup}'s, checked before this, so
+ * the two hold the same blocks in the same order. On the text of all blocks, a link, an address or a
+ * number the source does not state, and in the text and the `alt` and `title` attributes a character
+ * the source does not hold and no target may (white space between blocks aside); on each block, the
+ * length band against the source's block of the same place, so a dropped paragraph shows. No SEO
+ * check and no length bound: it is no SEO text. References are read decoded, as the reader sees them.
+ */
+export function translatedBodyRefusal(source: string, target: string): TranslationRefusal | null {
+  const from = bodyTextOf(source);
+  const to = bodyTextOf(target);
+  const fromText = from.blocks.join('\n');
+  const toText = to.blocks.join('\n');
+  if (fromText.trim() === '') return 'empty_source';
+  if (toText.trim() === '') return 'empty';
+  const spaced = (text: string): string => text.replace(/[\t\n\f\r]/g, ' ');
+  const own = new Set(Array.from(spaced([fromText, ...from.attributes].join(' '))));
+  for (const ch of spaced([toText, ...to.attributes].join(' '))) {
+    if (NEVER.test(ch) || !(allowedChar(ch) || own.has(ch))) return 'foreign_character';
+  }
+  const had = markersOf(fromText);
+  for (const [kind, found] of markersOf(toText)) {
+    for (const marker of found) {
+      if (!had.get(kind)!.has(marker)) return MARKER_REFUSAL[kind];
+    }
+  }
+  if (!numbersCarried(fromText, toText)) return 'new_number';
+  if (from.blocks.length !== to.blocks.length) return 'length_out_of_band';
+  for (let i = 0; i < from.blocks.length; i++) {
+    const m = length(from.blocks[i]!.trim());
+    const n = length(to.blocks[i]!.trim());
+    const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
+    const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
+    if (n < low || n > high) return 'length_out_of_band';
+  }
   return null;
 }
 

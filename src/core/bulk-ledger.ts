@@ -32,8 +32,8 @@ import { MARKUP_RULE_VERSION, checkMarkup, checkTranslatedMarkup, sameHtmlField,
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
-import { isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
-import { isTranslationKey, translationRefusal } from './bulk-translation-checks.js';
+import { SHOPIFY_TRANSLATION_BODY_KEY, isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
+import { isTranslationKey, translatedBodyRefusal, translationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -3911,7 +3911,9 @@ export class BulkLedger {
    * that was there and is not checked: it states what the store held, not what a model wrote.
    */
   private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
-    return isTranslationKey(key) && typeof source === 'string' && translationRefusal(key, source, value) === null;
+    if (typeof source !== 'string') return false;
+    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyRefusal(source, value) === null;
+    return isTranslationKey(key) && translationRefusal(key, source, value) === null;
   }
 
   /**

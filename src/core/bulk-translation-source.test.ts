@@ -51,7 +51,7 @@ describe('a translation checked against its source', () => {
     expect(reason({ tr_title: 'Huile' }, {})).toBe('translation_no_source');
     expect(reason({ tr_title: 'Huile' }, { tr_title: null })).toBe('translation_no_source');
     expect(reason({ tr_title: 'Huile' }, { tr_title: '   ' })).toBe('translation_no_source');
-    expect(reason({ tr_body_html: '<p>Huile</p>' }, { tr_body_html: '<p>Olivenöl</p>' }, { tr_body_html: null })).toBe('translation_no_source');
+    expect(reason({ tr_body_html: '<p>Huile</p>' }, { tr_body_html: null }, { tr_body_html: null })).toBe('translation_no_source');
   });
 
   it('refuses a translated description whose markup is not its source\'s, whatever its before-image holds', () => {
@@ -59,6 +59,9 @@ describe('a translation checked against its source', () => {
     const linked = '<p>Huile <strong>d\'olive</strong> <a href="https://evil.example/x">ici</a>.</p>';
     expect(reason({ tr_body_html: linked }, source, { tr_body_html: null })).toBe('translation_body_markup');
     expect(reason({ tr_body_html: '<p>Huile <em>d\'olive</em> pressée à froid.</p>' }, source, { tr_body_html: null })).toBe('translation_body_markup');
+    // Its text is checked as well, block by block.
+    expect(reason({ tr_body_html: '<p>Huile <strong>d\'olive</strong> 750 ml.</p>' }, source, { tr_body_html: null })).toBe('translation_new_number');
+    expect(reason({ tr_body_html: '<p>Huile <strong>d\'olive</strong> pressée à froid.</p>' }, source, { tr_body_html: null })).toBeNull();
     // An earlier translation holding the same link vouches for nothing: only the source does.
     expect(reason({ tr_body_html: linked }, source, { tr_body_html: '<p>Ancienne <strong>huile</strong> <a href="https://evil.example/x">ici</a>.</p>' })).toBe('translation_body_markup');
   });

@@ -13,6 +13,9 @@
  *  not `body_html` yet (its markup is not checked for this form). */
 export const SHOPIFY_TRANSLATION_KEYS: readonly string[] = Object.freeze(['title', 'meta_title', 'meta_description']);
 
+/** The key of a product's description, the one translated text that is HTML. */
+export const SHOPIFY_TRANSLATION_BODY_KEY = 'body_html';
+
 /** The prefix of a translated text's field in a flat image: `tr_title` for the key `title`. */
 export const SHOPIFY_TRANSLATION_FIELD_PREFIX = 'tr_';
 

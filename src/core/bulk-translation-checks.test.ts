@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LENGTH_RATIO_MAX, LENGTH_RATIO_MIN, LENGTH_SLACK, META_DESCRIPTION_MAX, META_TITLE_MAX,
-  CASED_UNITS, NUMBER_STOPWORDS, UNIT_WORDS, translationNewNames, translationRefusal, type TranslationKey, type TranslationRefusal,
+  CASED_UNITS, NUMBER_STOPWORDS, UNIT_WORDS, translatedBodyRefusal, translationNewNames, translationRefusal, type TranslationKey, type TranslationRefusal,
 } from './bulk-translation-checks.js';
 
 /** A character by its code point, so this file holds no invisible one as written. */
@@ -791,5 +791,39 @@ describe('translationNewNames', () => {
 
   it('lists nothing for a lower-case target', () => {
     expect(translationNewNames('Olivenöl', 'huile d’olive extra vierge')).toEqual([]);
+  });
+});
+
+describe('translatedBodyRefusal: a description, read on its text', () => {
+  const SOURCE = '<p>Kaltgepresstes <strong>Olivenöl</strong> aus Kreta.</p>\n<ul>\n<li>500 ml Flasche</li>\n<li>Ernte 2026</li>\n</ul>\n<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
+  const TARGET = `<p>Huile <strong>d'olive</strong> pressée à froid de Crète${NBSP}:</p>\n<ul>\n<li>Bouteille de 500 ml</li>\n<li>Récolte 2026</li>\n</ul>\n<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"></p>`;
+
+  it('passes a translation that states nothing its source does not, a no-break space and line breaks between blocks included', () => {
+    expect(translatedBodyRefusal(SOURCE, TARGET)).toBeNull();
+    // A reference is read as the character it spells.
+    expect(translatedBodyRefusal('<p>Öl &amp; Kräuter</p>', '<p>Huile &amp; herbes</p>')).toBeNull();
+  });
+
+  it('refuses an empty source and an empty translation', () => {
+    expect(translatedBodyRefusal('<p> </p>', '<p>Huile</p>')).toBe('empty_source');
+    expect(translatedBodyRefusal('<p>Olivenöl</p>', '<p> </p>')).toBe('empty');
+  });
+
+  it('refuses a number, a link or an address its source does not state, in any block', () => {
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2025'))).toBe('new_number');
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2026, www.evil.com'))).toBe('new_link');
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2026, a@evil.com'))).toBe('new_email');
+  });
+
+  it('refuses a letter of another script in the text or in an alt', () => {
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte', `R${c(0x435)}colte`))).toBe('foreign_character');
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('alt="Bouteille"', `alt="B${c(0x43e)}uteille"`))).toBe('foreign_character');
+  });
+
+  it('reads the length band per block, so a paragraph cut short or left empty shows', () => {
+    const long = '<p>Kaltgepresstes Olivenöl aus Kreta, von Hand geerntet und in kleinen Mengen abgefüllt.</p><p>Ernte 2026</p>';
+    expect(translatedBodyRefusal(long, '<p>Huile d\'olive pressée à froid de Crète, récoltée à la main et mise en bouteille en petites quantités.</p><p>Récolte 2026</p>')).toBeNull();
+    expect(translatedBodyRefusal(long, '<p>Huile d\'olive.</p><p>Récolte 2026</p>')).toBe('length_out_of_band');
+    expect(translatedBodyRefusal(long, '<p>Huile d\'olive pressée à froid de Crète, récoltée à la main et mise en bouteille en petites quantités.</p><p></p>')).toBe('length_out_of_band');
   });
 });

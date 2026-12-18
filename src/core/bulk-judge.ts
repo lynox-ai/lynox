@@ -31,7 +31,7 @@ import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
 import { checkMarkup, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
-import { isTranslationKey, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
+import { isTranslationKey, translatedBodyRefusal, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
 import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
@@ -772,10 +772,14 @@ function translationTextRefusalOf(
     if (Object.hasOwn(before, field) && before[field] === value) continue;
     const key = shopifyTranslationKeyOf(field);
     const source = sources !== undefined && Object.hasOwn(sources, field) ? sources[field] : null;
-    if (typeof source === 'string' && htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM).includes(field)) {
+    if (htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM).includes(field)) {
+      if (typeof source !== 'string') return 'translation_no_source';
       // A translated description keeps its source's markup and adds none; read against the source,
-      // never against the field's before-image (an earlier translation, or none).
+      // never against the field's before-image (an earlier translation, or none). Then its text.
       if (!checkTranslatedMarkup(source, value).ok) return 'translation_body_markup';
+      const body = translatedBodyRefusal(source, value);
+      if (body !== null) return TRANSLATION_REASON[body];
+      continue;
     }
     if (key === null || !isTranslationKey(key) || typeof source !== 'string') return 'translation_no_source';
     const refusal = translationRefusal(key, source, value);
