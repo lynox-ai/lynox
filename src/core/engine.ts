@@ -173,7 +173,7 @@ import { bulkRunsOn, bulkRunsOffByOperator } from './bulk-switch.js';
 import type { MemoryScopeRef, TriggerRecord } from '../types/index.js';
 import { runMemoryGc, runGraphGc, runStartupReap } from './memory-gc.js';
 import { NotificationRouter, type DeliveryDetail, type DeliverySummary } from './notification-router.js';
-import type { EscalationNoticeKind } from '../contract/http.js';
+import type { CostPot, EscalationNoticeKind } from '../contract/http.js';
 import { escalateToUser as runEscalation, type EscalateOpts } from './escalation.js';
 import { WorkerLoop } from './worker-loop.js';
 import { Session, sessionInitialTier, resolveNamedProfile } from './session.js';
@@ -211,6 +211,12 @@ export interface RunContext {
    * run whose spend the engine bounds itself, with the ceiling the hook hands back.
    */
   maxCostCents?: number | undefined;
+  /**
+   * Set when lynox, not the customer, pays for this call: the pot it was admitted on and
+   * is reported against. Only `fireBeforeRunGate` sets it, and only when a hook stated it
+   * funds that pot ({@link LynoxHooks.fundsPot}). Absent: the customer's own budget.
+   */
+  pot?: CostPot | undefined;
 }
 
 /**
@@ -222,6 +228,9 @@ export interface LynoxHooks {
   /** Throwing refuses the run. Returning a {@link RunAdmission} bounds what the admitted run
    *  may spend and hands over what to give back when it ends; nothing admits it unchanged. */
   onBeforeRun?(runId: string, context: RunContext): void | RunAdmission | Promise<void | RunAdmission>;
+  /** Whether lynox pays for calls on `pot` on this instance right now. A call is admitted
+   *  on the pot only when a hook says so; otherwise it runs on the customer's own budget. */
+  fundsPot?(pot: CostPot): boolean;
   onBeforeCreateAgent?(tools: ToolEntry[]): ToolEntry[];
   onAfterRun?(runId: string, costUsd: number, context: RunContext): void;
   onShutdown?(): Promise<void>;

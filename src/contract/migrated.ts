@@ -84,6 +84,11 @@ export const MIGRATED: readonly MigratedSymbol[] = [
   { name: 'readExactHeld', contractFile: 'http.ts', twinPattern: valueTwin('readExactHeld') },
   // Born in the contract: the reader of `overrun_hold` (usage flush + status answers).
   { name: 'readOverrunHold', contractFile: 'http.ts', twinPattern: valueTwin('readOverrunHold') },
+  // Born in the contract: the setup pot lynox pays from (a report's `pot`, the answers' remainder).
+  { name: 'COST_POTS', contractFile: 'http.ts', twinPattern: valueTwin('COST_POTS') },
+  { name: 'CostPot', contractFile: 'http.ts', twinPattern: typeTwin('CostPot') },
+  { name: 'isCostPot', contractFile: 'http.ts', twinPattern: valueTwin('isCostPot') },
+  { name: 'readSetupPotRemaining', contractFile: 'http.ts', twinPattern: valueTwin('readSetupPotRemaining') },
   { name: 'UsageSummaryPeriod', contractFile: 'http.ts', twinPattern: typeTwin('UsageSummaryPeriod') },
   { name: 'UsageSummaryResponse', contractFile: 'http.ts', twinPattern: typeTwin('UsageSummaryResponse') },
   { name: 'HealthBody', contractFile: 'http.ts', twinPattern: typeTwin('HealthBody') },

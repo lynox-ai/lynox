@@ -28,7 +28,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { isModelProfile } from '../src/contract/shapes.js';
-import { readLoginPrincipal, readMandateRevocation, readRenewedPrincipal, readOverrunHold, MANDATE_REVOCATION_MAX, LOGIN_PRINCIPAL_ID_MAX } from '../src/contract/http.js';
+import { readLoginPrincipal, readMandateRevocation, readRenewedPrincipal, readOverrunHold, readSetupPotRemaining, isCostPot, COST_POTS, MANDATE_REVOCATION_MAX, LOGIN_PRINCIPAL_ID_MAX } from '../src/contract/http.js';
 import { MIGRATED } from '../src/contract/migrated.js';
 import type { UsageSummaryResponse } from '../src/contract/http.js';
 // The typed mirrors live INSIDE the contract (src/contract/fixtures/mirrors.ts)
@@ -56,7 +56,7 @@ const OBVIOUSLY_FAKE: RegExp[] = [
                                         // anchored on `.invalid` so a real domain cannot slip through
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,       // ISO timestamps
   /^0\.0\.0-test$/,                  // fake version
-  /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|0|1)$/, // contract literals (vocab + shapes + http)
+  /^(?:ok|hosted|managed|managed_pro|managed_max|balanced|deep|fast|stripe-billing|openai|balance|none|unfunded|mandate|on|env|malformed|fallback|turn_in_progress|turn_already_ran|turn_unknown|setup|0|1)$/, // contract literals (vocab + shapes + http)
 ];
 // A 40-hex SHA is fake iff it is blatantly low-entropy: ≤4 distinct chars.
 function isObviouslyFakeSha(s: string): boolean {
@@ -250,5 +250,44 @@ describe('readOverrunHold', () => {
 
   it('is registered as migrated, so a private twin downstream fails the drift sweep', () => {
     expect(MIGRATED.filter((m) => m.contractFile === 'http.ts').map((m) => m.name)).toContain('readOverrunHold');
+  });
+});
+
+describe('readSetupPotRemaining', () => {
+  it('reads a safe integer as the statement, zero and below included', () => {
+    // Kills: a reader that drops zero or a spent (negative) pot, which would read as no statement.
+    expect(readSetupPotRemaining({ setup_pot_remaining_cents: 7650 })).toBe(7650);
+    expect(readSetupPotRemaining({ setup_pot_remaining_cents: 0 })).toBe(0);
+    expect(readSetupPotRemaining({ setup_pot_remaining_cents: -12 })).toBe(-12);
+    expect(readSetupPotRemaining(JSON.parse('{"setup_pot_remaining_cents":8000}'))).toBe(8000);
+  });
+
+  it('reads an absent, non-integer or inherited field as no statement', () => {
+    // Kills: a reader that coerces (`'8000'`), takes a fraction or a non-finite number, or follows the prototype.
+    for (const body of [
+      {}, { setup_pot_remaining_cents: '8000' }, { setup_pot_remaining_cents: 12.5 }, { setup_pot_remaining_cents: null },
+      { setup_pot_remaining_cents: Number.NaN }, { setup_pot_remaining_cents: Number.POSITIVE_INFINITY },
+      { setup_pot_remaining_cents: 2 ** 60 }, { setup_pot_remaining_cents: true },
+      null, undefined, 'setup_pot_remaining_cents', Object.create({ setup_pot_remaining_cents: 8000 }) as object,
+      Object.assign([], { setup_pot_remaining_cents: 8000 }),
+    ]) {
+      expect(readSetupPotRemaining(body)).toBeNull();
+    }
+  });
+
+  it('is registered as migrated, with the pot vocabulary', () => {
+    const names = MIGRATED.filter((m) => m.contractFile === 'http.ts').map((m) => m.name);
+    for (const name of ['readSetupPotRemaining', 'isCostPot', 'COST_POTS', 'CostPot']) expect(names).toContain(name);
+  });
+});
+
+describe('isCostPot', () => {
+  it('knows the setup pot and nothing else', () => {
+    // Kills: a guard that admits any string, or one that matches by prefix or case.
+    expect(COST_POTS).toEqual(['setup']);
+    expect(isCostPot('setup')).toBe(true);
+    for (const value of ['Setup', 'setup ', 'setu', 'balance', '', undefined, null, 1, ['setup']]) {
+      expect(isCostPot(value)).toBe(false);
+    }
   });
 });

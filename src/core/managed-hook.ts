@@ -33,8 +33,9 @@ import type {
   ProviderIncidentRequest,
   EscalationNoticeRequest,
   EscalationNoticeKind,
+  CostPot,
 } from '../contract/http.js';
-import { readExactHeld, readOverrunHold } from '../contract/http.js';
+import { readExactHeld, readOverrunHold, readSetupPotRemaining } from '../contract/http.js';
 import { RunAdmissionRefusedError, type RunAdmission } from './run-admission.js';
 import { keyDeliveryHeaders } from './vault-key-source.js';
 import type { ProviderBillingFailure } from './provider-failure.js';
@@ -90,6 +91,11 @@ const DEFAULT_RESYNC_INTERVAL_MS = 5 * 60_000;
 // enough that the first message after a credit-pack purchase is decided on the CP's
 // current answer, long enough that a looping agent cannot storm the CP.
 const REFUSE_RESYNC_COALESCE_MS = 30_000;
+/**
+ * Why a call on lynox's setup pot was refused. Not shown to anyone: the one caller that asks
+ * for the pot stops with a reason of its own, so this text only reaches logs.
+ */
+export const SETUP_POT_REFUSED = 'The setup pot cannot cover this call: the control plane states no amount left, or less than the call may cost.';
 
 /** Parse a positive integer env var with fallback; rejects 0/NaN/negative.
  *  Clamps to [min, max] so an out-of-range env value can't disable safety. */
@@ -206,6 +212,14 @@ export function createManagedHook(opts: {
   // whole cents are reported — the sub-cent fraction carries to the next run.
   // Integer units, not a float, so millions of tiny runs can't drift the total.
   let microCentsCarry = 0;
+  // ── Setup pot (lynox pays, not the customer) ─────────────────────────────────
+  // What is left of the pot this month: the control plane's last statement minus the pot
+  // reports it has not booked yet (pending and the batch in flight). `undefined` while no
+  // statement was read: then no call is admitted on the pot. Kept apart from the balance
+  // mirror and its carry, so a pot call never moves what the customer's balance shows.
+  let potMirror: number | undefined = undefined;
+  let potMicroCentsCarry = 0;
+  let inflightPotCents = 0;
   // Run-level idempotency for the carry. Session.run() can fire onAfterRun a
   // SECOND time with the SAME run_id — the success path reports, then a throw in
   // the post-hook window re-fires from the catch (session.ts). The CP dedups
@@ -254,6 +268,16 @@ export function createManagedHook(opts: {
     return reports.reduce((n, r) => n + (Number.isFinite(r.cost_cents) ? r.cost_cents : 0), 0);
   }
 
+  /** Σ the reports on the customer's balance (no pot), the balance mirror's in-flight term. */
+  function balanceCents(reports: UsageReportRun[]): number {
+    return sumReportCents(reports.filter((r) => r.pot === undefined));
+  }
+
+  /** Σ the reports on the setup pot, the pot mirror's in-flight term. */
+  function potCents(reports: UsageReportRun[]): number {
+    return sumReportCents(reports.filter((r) => r.pot === 'setup'));
+  }
+
   // The batch a flush has taken out of `pending` and is still sending. A second
   // flush returns at once while one runs, so without this a shutdown that starts
   // mid-flush would neither wait for it nor know what it carries.
@@ -277,7 +301,8 @@ export function createManagedHook(opts: {
     // subtract it (FD1). Success → the CP debits it (lands in the next
     // status_balance); requeue → it returns to `pending` (counted there). Either
     // way it is cleared in the finally below.
-    inflightCents = sumReportCents(batch);
+    inflightCents = balanceCents(batch);
+    inflightPotCents = potCents(batch);
     const url = `${controlPlaneUrl}/internal/usage/${instanceId}`;
 
     try {
@@ -296,6 +321,10 @@ export function createManagedHook(opts: {
         // No statement (absent, not a boolean) keeps the last one.
         const hold = readOverrunHold(raw);
         if (hold !== null) overrunHold = hold;
+        // The pot as the control plane left it after this batch, minus what was queued since.
+        // No statement keeps the last one.
+        const potLeft = readSetupPotRemaining(raw);
+        if (potLeft !== null) potMirror = potLeft - potCents(pending);
         lastSyncedAtMs = Date.now();
       } else {
         requeueBatch(batch);
@@ -310,6 +339,7 @@ export function createManagedHook(opts: {
       // Batch resolved (debited on success, or requeued into `pending` on
       // failure) — either way it is no longer a separate in-flight term.
       inflightCents = 0;
+      inflightPotCents = 0;
     }
   }
 
@@ -380,8 +410,12 @@ export function createManagedHook(opts: {
           // DOWN, and this re-anchor is the only thing that can lift it.
           mirror = undefined;
         } else if (typeof data.balance_cents === 'number') {
-          mirror = data.balance_cents - sumReportCents(pending) - inflightCents;
+          mirror = data.balance_cents - balanceCents(pending) - inflightCents;
         }
+        // The pot is stated on every answer that has one: no statement means no call is
+        // admitted on it, until an answer states it again.
+        const potLeft = readSetupPotRemaining(raw);
+        potMirror = potLeft === null ? undefined : potLeft - potCents(pending) - inflightPotCents;
         // Anything else keeps the current mirror, exactly as a failed sync does:
         // `'unfunded'`, an absent or unrecognised token (`'NONE'`, `'none '` —
         // strict equality is what makes that true), and a bare `null`. The
@@ -431,6 +465,22 @@ export function createManagedHook(opts: {
     const id = nextReservationId++;
     reservations.set(id, cents);
     return { maxCostCents: cents, release: () => { reservations.delete(id); } };
+  }
+
+  /**
+   * Admission of a call lynox pays for. Only the pot counts: neither `allowed`, the balance
+   * mirror nor the hold, which are the customer's money. The call must state its worst case,
+   * and that much must be left of the pot. Several calls admitted between two reports can
+   * together pass what is left by up to their worst cases; the control plane books them all,
+   * and the pot then shows less than nothing until it is raised or the month turns.
+   */
+  function admitOnPot(context: RunContext): undefined {
+    const requested = context.maxCostCents;
+    if (context.pot !== 'setup' || potMirror === undefined
+      || !(typeof requested === 'number' && requested >= 0 && requested <= potMirror)) {
+      throw new Error(SETUP_POT_REFUSED);
+    }
+    return undefined;
   }
 
   /** Has the cached `allowed` state grown stale (CP unreachable too long)? */
@@ -522,6 +572,14 @@ export function createManagedHook(opts: {
   }
 
   return {
+    fundsPot(pot: CostPot): boolean {
+      // lynox pays for the pot wherever it funds the instance's model spend: the last status
+      // answer said so (`balance` or `none`). On an own-key instance the call is the
+      // customer's money. Whether anything is left is the admission's question, not this one:
+      // a funded instance's pot call never falls back onto the customer's balance.
+      return pot === 'setup' && cpFunded;
+    },
+
     onEscalationReported(delivery: DeliverySummary, kind: EscalationNoticeKind) {
       reportEscalation(delivery, kind);
     },
@@ -558,6 +616,7 @@ export function createManagedHook(opts: {
       if (isStale()) {
         throw new Error(text().unreachable);
       }
+      if (context.pot !== undefined) return admitOnPot(context);
       if (allowed && mirrorAdmits()) return overrunHold && balanceGated ? admitWithinBalance(context) : undefined;
       // Refused on the cached state, which can be minutes old: a credit pack bought since
       // then shows up only at the next heartbeat. Force ONE coalesced authoritative resync —
@@ -601,16 +660,29 @@ export function createManagedHook(opts: {
         }
       }
 
+      // A call lynox pays for is carried, reported and mirrored on the pot, apart from the
+      // customer's balance; a pot this hook does not know is booked on neither.
+      const onPot = context.pot !== undefined;
+      if (onPot && context.pot !== 'setup') return;
+
       // Exact whole-cent billing with a carried sub-cent remainder. The old
       // `Math.max(1, Math.round(costUsd * 100))` floored EVERY run to at least
       // 1 cent, so a $0.001 run was billed 1c (a 10x overcharge) — and per-helper
       // debits multiplied it (five $0.002 helper runs → 5c billed for $0.01 of
       // real spend). Accumulate this run's cost in micro-cents, debit only the
       // whole cents that have built up, and carry the fraction forward.
-      microCentsCarry += Math.round(costUsd * 100_000);
-      const costCents = Math.floor(microCentsCarry / 1000);
-      if (costCents <= 0) return; // Still sub-cent — carry it to the next run.
-      microCentsCarry -= costCents * 1000;
+      let costCents: number;
+      if (onPot) {
+        potMicroCentsCarry += Math.round(costUsd * 100_000);
+        costCents = Math.floor(potMicroCentsCarry / 1000);
+        if (costCents <= 0) return;
+        potMicroCentsCarry -= costCents * 1000;
+      } else {
+        microCentsCarry += Math.round(costUsd * 100_000);
+        costCents = Math.floor(microCentsCarry / 1000);
+        if (costCents <= 0) return; // Still sub-cent — carry it to the next run.
+        microCentsCarry -= costCents * 1000;
+      }
 
       pending.push({
         run_id: runId,
@@ -621,12 +693,18 @@ export function createManagedHook(opts: {
         ...(context.runGroupId !== undefined && context.runGroupId !== runId
           ? { run_group_id: context.runGroupId }
           : {}),
+        ...(onPot ? { pot: 'setup' as const } : {}),
       });
       // Move the mirror in lockstep with what the CP will debit: decrement by the
       // SAME whole-cent costCents just queued (not the sub-cent `microCentsCarry`
       // remainder), placed AFTER the `seenRunIds` dedup guard above so a failed-run
       // double-fire cannot double-decrement. No-op until the first /status anchor.
-      if (mirror !== undefined) mirror -= costCents;
+      // A pot report moves the pot's mirror only.
+      if (onPot) {
+        if (potMirror !== undefined) potMirror -= costCents;
+      } else if (mirror !== undefined) {
+        mirror -= costCents;
+      }
 
       // Drop oldest if over capacity — report each dropped report as un-debited.
       while (pending.length > MAX_PENDING) {

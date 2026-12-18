@@ -31,6 +31,7 @@ comment says so.
 |---|---|---|---|
 | `usage-flush-request.json` | `UsageFlushRequest` | engine `src/core/managed-hook.ts` `flush()` — captured in `src/core/managed-hook.test.ts` | control plane (pair test in the private repo) |
 | `usage-flush-request.grouped.json` | `UsageFlushRequest` (reports carrying `run_group_id`) | engine `src/core/managed-hook.ts` `flush()` — captured in `src/core/managed-hook.test.ts` | control plane (pair test in the private repo) |
+| `usage-flush-request.pot.json` | `UsageFlushRequest` (a report on the setup pot, `pot`) | engine `src/core/managed-hook.ts` `flush()` — captured in `src/core/managed-hook.test.ts` | control plane (pair test in the private repo) |
 | `usage-flush-response.json` | `UsageFlushResponse` | control plane (pair test in the private repo) | engine `managed-hook.ts` `flush()` — driven in `src/core/managed-hook.test.ts` |
 | `usage-status-request-headers.json` | `UsageStatusRequestHeaders` (a key from the environment, 64 characters) | engine `src/core/vault-key-source.ts` `keyDeliveryHeaders()`, sent by `managed-hook.ts` `syncStatus()` — captured in `src/core/vault-key-source.test.ts` | control plane (pair test in the private repo) |
 | `usage-status-request-headers.none.json` | `UsageStatusRequestHeaders` (no key: no length header) | same serializer — captured in `src/core/vault-key-source.test.ts` | control plane (pair test in the private repo) |

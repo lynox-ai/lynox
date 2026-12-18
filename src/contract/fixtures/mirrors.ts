@@ -62,10 +62,18 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       { run_id: 'TEST-RUN-0003', model: 'deep', cost_cents: 12 },
     ],
   } satisfies UsageFlushRequest,
+  // A call on the customer's balance next to one lynox pays for from the setup pot.
+  'usage-flush-request.pot.json': {
+    runs: [
+      { run_id: 'TEST-RUN-0001', model: 'balanced', cost_cents: 3 },
+      { run_id: 'TEST-RUN-0002', model: 'fast', cost_cents: 7, pot: 'setup' },
+    ],
+  } satisfies UsageFlushRequest,
   'usage-flush-response.json': {
     accepted: 2,
     balance_cents: 2985,
     allowed: true,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageFlushResponse,
   'usage-status-request-headers.json': {
     'x-key-delivery': 'env',
@@ -81,6 +89,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'balance',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   // A comp account: metered (the balance is a real, here negative, number) but
   // never refused for money — `spend_gate: 'none'` is what tells the engine
@@ -92,6 +101,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'none',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   'usage-status-response.hosted.json': {
     balance_cents: null,

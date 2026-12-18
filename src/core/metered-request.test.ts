@@ -144,6 +144,62 @@ describe('fireBeforeRunGate — the instance\'s spending caps', () => {
   });
 });
 
+describe('fireBeforeRunGate — a call lynox pays for from the setup pot', () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const spentToday = (usd: number) => ({ getCostByDay: () => [{ day: today, cost_usd: usd, run_count: 1 }] });
+  const funding = (funds: boolean): Pick<LynoxHooks, 'fundsPot'> => ({ fundsPot: (pot) => funds && pot === 'setup' });
+
+  afterEach(() => { resetPersistentBudget(); });
+
+  it('at a local cap of 0 a call on the pot is admitted, and a call on the customer\'s budget is still refused', async () => {
+    // Both directions of the rule: the caps are the customer's, and lynox's money does not face them.
+    // Kills: a pot call that checks the caps, and a gate that skips them for every call.
+    configurePersistentBudget({ costProvider: spentToday(0), dailyCapUSD: 0, monthlyCapUSD: 0 });
+    const onBeforeRun = vi.fn();
+    const engine = makeEngine([{ ...funding(true), onBeforeRun }]);
+    const own = await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5 });
+    expect(own.blockedReason).toBe('Daily budget of $0.00 reached, today $0.00.');
+    expect(own.pot).toBeNull();
+    const onPot = await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5, pot: 'setup' });
+    expect(onPot.blockedReason).toBeNull();
+    expect(onPot.capReached).toBeNull();
+    expect(onPot.pot).toBe('setup');
+    // The hooks still decide on the pot, told which pot and the call's worst case.
+    expect(onBeforeRun).toHaveBeenCalledOnce();
+    expect(onBeforeRun.mock.calls[0]![1]).toMatchObject({ pot: 'setup', maxCostCents: 5 });
+  });
+
+  it('on an instance no hook funds, a call asking for the pot is the customer\'s and faces the caps', async () => {
+    // Own key or self-hosted: the money is the customer's, so the caps hold. Kills: trusting the caller's ask.
+    configurePersistentBudget({ costProvider: spentToday(5), dailyCapUSD: 5, monthlyCapUSD: 500 });
+    for (const engine of [makeEngine([funding(false)]), makeEngine([]), null]) {
+      const result = await fireBeforeRunGate(engine, 'fast', { pot: 'setup' });
+      expect(result.blockedReason).toBe('Daily budget of $5.00 reached, today $5.00.');
+      expect(result.pot).toBeNull();
+    }
+    resetPersistentBudget();
+    const onBeforeRun = vi.fn();
+    const passed = await fireBeforeRunGate(makeEngine([{ ...funding(false), onBeforeRun }]), 'fast', { pot: 'setup' });
+    expect(passed.pot).toBeNull();
+    expect(onBeforeRun.mock.calls[0]![1]).not.toHaveProperty('pot');
+  });
+
+  it('a hook that throws when asked about the pot does not fund it', async () => {
+    configurePersistentBudget({ costProvider: spentToday(5), dailyCapUSD: 5, monthlyCapUSD: 500 });
+    const engine = makeEngine([{ fundsPot: () => { throw new Error('boom'); } }]);
+    const result = await fireBeforeRunGate(engine, 'fast', { pot: 'setup' });
+    expect(result.pot).toBeNull();
+    expect(result.capReached).toBe('daily');
+  });
+
+  it('a hook refusing the pot call blocks it, and the result still names the pot', async () => {
+    const engine = makeEngine([{ ...funding(true), onBeforeRun: () => { throw new Error('pot spent'); } }]);
+    const result = await fireBeforeRunGate(engine, 'fast', { maxCostCents: 5, pot: 'setup' });
+    expect(result.blockedReason).toBe('pot spent');
+    expect(result.pot).toBe('setup');
+  });
+});
+
 describe('reportMeteredCost — post-run debit', () => {
   it('fires onAfterRun with the run id, cost, and tier label on a billable run', () => {
     const onAfterRun = vi.fn();
@@ -194,6 +250,20 @@ describe('reportMeteredCost — post-run debit', () => {
     const onBeforeRun = vi.fn();
     await openRunGroup('group-a', () => fireBeforeRunGate(makeEngine([{ onBeforeRun }]), 'fast'));
     expect(onBeforeRun.mock.calls[0]![1]).not.toHaveProperty('runGroupId');
+  });
+});
+
+describe('reportMeteredCost — a call on the setup pot', () => {
+  it('hands the pot on to the hooks, and a call without one reports as before', () => {
+    // Kills: dropping the pot between the gate and the report (the call would be booked on the balance).
+    const onAfterRun = vi.fn();
+    const engine = makeEngine([{ onAfterRun }]);
+    reportMeteredCost(engine, 'run-p', 0.07, 'fast', 'setup');
+    reportMeteredCost(engine, 'run-b', 0.03, 'fast');
+    reportMeteredCost(engine, 'run-n', 0.03, 'fast', null);
+    expect(onAfterRun.mock.calls[0]![2]).toMatchObject({ pot: 'setup' });
+    expect(onAfterRun.mock.calls[1]![2]).not.toHaveProperty('pot');
+    expect(onAfterRun.mock.calls[2]![2]).not.toHaveProperty('pot');
   });
 });
 

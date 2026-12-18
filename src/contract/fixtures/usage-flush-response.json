@@ -1,5 +1,6 @@
 {
   "accepted": 2,
   "balance_cents": 2985,
-  "allowed": true
+  "allowed": true,
+  "setup_pot_remaining_cents": 7650
 }
