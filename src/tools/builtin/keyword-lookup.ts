@@ -9,7 +9,8 @@
  * model: no URL, path, query, header, callback, target or free text. A redirect is refused, not
  * followed. The card is used once, by compare-and-set, and only while the owner is watching the run
  * from the card's own chat; a spawned agent, a workflow step or a task has no chat of the card and
- * is refused.
+ * is refused. Before it is used, that chat is held for every store connection the card is stamped
+ * with, so what comes back about the catalog goes when the store connection is removed.
  *
  * What comes back is numbers per decided form (`keyword-lookup.ts`); every string of the response is
  * dropped. The result is still wrapped as data from outside: it is what a third party answered.
@@ -19,7 +20,7 @@ import { wrapUntrustedData } from '../../core/data-boundary.js';
 import type { KeywordCardRefusal, KeywordCardStore } from '../../core/keyword-cards.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
 import { currentCallContainedBeyondOwn, currentCallSignal, noteHeldByContainment, TOOL_CALL_TIMEOUT_MS } from '../../core/call-connection.js';
-import { containedCallRefusal, type ContainedConnection } from '../../core/containment.js';
+import { containThreadFromStamp, containedCallRefusal, containedStoreToolsOpen, type ContainedConnection, type ContainedRefusal, type Stamp } from '../../core/containment.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { assertHostPolicy, fetchPinned } from '../../core/network-guard.js';
 import { hostPolicyOf, type ToolContext } from '../../core/tool-context.js';
@@ -121,9 +122,25 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
+      // Only with the contained-tools switch on does this tool run in a chat that read a store; off,
+      // the dispatch refuses it there, and every step below is the one it was before the switch.
+      const open = containedStoreToolsOpen();
+      // On, asked before the chat is bound, so a call that consume would refuse binds nothing;
+      // consume asks again, and a race it loses after the bind leaves the card's own chat bound to
+      // the connections it proposed the card from, which it holds already.
+      if (open && agent.ownerWatching !== true) return REFUSALS.owner_absent;
+      // On, the chat holds the card's own connections by design: the card was proposed in it. Only a
+      // containment beyond them counts as the chat becoming contained.
+      const ownStamp = open && card.stamp !== 'unreadable' ? card.stamp : [];
       // The chat may have become contained while the key was attached: refused before the card is
       // used, so it stays approved.
-      refuseIfContained(input);
+      refuseIfContained(input, ownStamp);
+      if (open) {
+        // The numbers come back about the store's catalog forms: the chat that gets them is held for
+        // every connection of the card before the card is used, as a chat that reads stamped data is.
+        const unbound = bindChatToCard(agent, threadId, card.stamp);
+        if (unbound !== null) return unbound;
+      }
 
       const used = cards.consume(card.id, card.checksum, runId, agent.ownerWatching === true);
       if (!used.ok) return REFUSALS[used.refusal];
@@ -132,6 +149,9 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       if (!plan.ok) return `Error: this keyword list cannot be sent (${plan.reason}).`;
       // A search position is read for the hosts of the store connections the card was proposed from.
       const ownDomains = used.card.stamp === 'unreadable' ? [] : used.card.stamp.map((c) => c.host);
+      // On, this call held the chat for the card's connections above, so those do not count as the
+      // chat becoming contained while the list is sent; any other one does.
+      const heldByThisCall = open && used.card.stamp !== 'unreadable' ? used.card.stamp : [];
 
       const rows: KeywordNumbers[] = [];
       const unanswered: Array<{ terms: number; reason: Unanswered; status: number | null }> = [];
@@ -145,7 +165,7 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       for (const post of plan.posts) {
         // Asked again before each send: the chat may have become contained during the one before.
         // The list is used by then, so nothing more is sent and the numbers already back are given.
-        if (contained || containedBeyond()) { contained = true; unanswered.push({ terms: post.forms.length, reason: 'contained', status: null }); continue; }
+        if (contained || containedBeyond(heldByThisCall)) { contained = true; unanswered.push({ terms: post.forms.length, reason: 'contained', status: null }); continue; }
         if (stopped) { unanswered.push({ terms: post.forms.length, reason: 'redirect', status: null }); continue; }
         if (stop.aborted) { unanswered.push({ terms: post.forms.length, reason: 'time', status: null }); continue; }
         const outcome = await sendOne(post.url, JSON.stringify(post.body), headers, agent, policy, send, stop);
@@ -184,12 +204,14 @@ export function containedBeyond(ownStamp: readonly ContainedConnection[] = []): 
 /**
  * Refuse the call when its chat became contained while it waited, before the list is used, with the
  * refusal the dispatch gives a contained chat for this tool (`containedCallRefusal`). The call is
- * marked, so the agent answers it with that refusal alone (`noteHeldByContainment`).
+ * marked, so the agent answers it with that refusal alone (`noteHeldByContainment`). With the
+ * contained-tools switch on the dispatch lets this tool through in a contained chat, so a
+ * containment beyond the card's own connections is refused here with {@link BEYOND_CARD}: the numbers
+ * would land in a chat that holds another store's data.
  */
 function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly ContainedConnection[] = []): void {
   if (!containedBeyond(ownStamp)) return;
-  const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, input);
-  if (refusal === null) return;
+  const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, input) ?? BEYOND_CARD;
   noteHeldByContainment(refusal, { asked: false });
   throw new ToolSoftFailure(refusal.text, refusal.text);
 }
@@ -199,6 +221,43 @@ function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly Contain
 export function profileFits(toolContext: ToolContext | undefined): boolean {
   const auth = toolContext?.apiStore?.getByHostname(DATAFORSEO_HOST)?.auth;
   return auth?.type === 'basic' && auth.basic_format === 'user_pass_split';
+}
+
+const NOT_BOUND = 'Error: this keyword list was not sent from this chat because lynox could not check which chats may send it. This is a fault of this instance. The list stays approved.';
+/** With the contained-tools switch on: the chat read another store since the card was made. A card is
+ *  sent only from its own chat, so it is sent from none (U-748). */
+const BEYOND_CARD_TEXT =
+  'Error: this chat has read data through another store connection since this search term list was made, so the list is not sent, from this chat or from any other. '
+  + 'Tell the user in one sentence that for search numbers they need a new search term list in a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
+const BEYOND_CARD: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: BEYOND_CARD_TEXT });
+const ERASING = 'Error: the store connection of this keyword list is being removed, so the list is not sent.';
+
+/**
+ * `null` when the chat holds every connection of the card's stamp, after containing it for those it
+ * does not hold yet (`containThreadFromStamp`); else the refusal. A card whose stamp cannot be read,
+ * an engine without the containment store, a connection being erased, or a containment that does
+ * not hold refuses: what comes back about one store's catalog must not land in a chat that the
+ * erasure of that store would not find.
+ *
+ * Unlike the read rule (`stamp-read-rule.ts`) it does not ask for the shell isolation: that rule
+ * decides whether stamped data kept apart from the chat may be shown in one. The numbers here are
+ * kept nowhere apart from the chat; they are a result in its own run content, like any other result
+ * the contained chat gets, and the erasure of the connection finds them through the containment.
+ */
+function bindChatToCard(agent: IAgent, threadId: string, stamp: Stamp | 'unreadable'): string | null {
+  if (stamp === 'unreadable') return NOT_BOUND;
+  const containment = agent.toolContext?.containment ?? null;
+  if (containment === null) return NOT_BOUND;
+  if (stamp.some((c) => containment.erasing(c))) return ERASING;
+  if (containment.holdsStamp(threadId, stamp)) return null;
+  try {
+    containThreadFromStamp({ containment, threadStore: agent.toolContext?.threadStore ?? null }, threadId, stamp);
+  } catch (err: unknown) {
+    // The operator gets the class of the failure, no id; the chat is told only that it was not sent.
+    process.stderr.write(`⚠ keyword_lookup: containing the chat for its card failed (${err instanceof Error ? err.name : typeof err}) — refused\n`);
+    return NOT_BOUND;
+  }
+  return containment.holdsStamp(threadId, stamp) ? null : NOT_BOUND;
 }
 
 /** Whether `url` is on the fixed host and the instance's network policy admits it. */

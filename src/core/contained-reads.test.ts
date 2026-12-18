@@ -12,7 +12,7 @@ import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { RunHistory } from './run-history.js';
 import {
-  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_READ_REFUSAL, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, containedStoreToolsOpen, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
+  Containment, CONTAINED_CALL_REFUSAL, CONTAINED_CDN_HOSTS, CONTAINED_OTHER_SERVICE_REFUSAL, CONTAINED_PLAN_REFUSAL, CONTAINED_KEYWORD_TOOLS, CONTAINED_READ_REFUSAL, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS, CONTAINED_WRITE_REFUSAL, KEYWORD_LIST_CONTAINED_REFUSAL, containedStoreToolsOpen, containedCallAllowed, containedCallRefusal, containedThreads, containThreadFrom,
 } from './containment.js';
 import { createToolContext } from './tool-context.js';
 import { CONTAINED_ORIGIN_CONTEXT, containedOriginContext, resolveChatContext, type ContainedWayOutState } from './chat-context.js';
@@ -80,6 +80,49 @@ describe('the calls a contained chat may make', () => {
         }
         expect(containedCallRefusal('bulk_plan', {})?.reason).toBe('contained_plan');
         expect(containedCallRefusal('http_request', { url: 'https://api.example.com/x' })?.reason).toBe('contained_call');
+      }
+    });
+  });
+
+  describe('keyword lists, behind the same contained-tools switch', () => {
+    const FLAG = 'LYNOX_FEATURE_CONTAINED_TOOLS';
+    let prev: string | undefined;
+    beforeEach(() => { prev = process.env[FLAG]; delete process.env[FLAG]; });
+    afterEach(() => { if (prev === undefined) delete process.env[FLAG]; else process.env[FLAG] = prev; });
+    const KEYWORD_TOOLS = ['keyword_card_propose', 'keyword_lookup'];
+
+    it('are exactly these names, on neither the list that holds without the switch nor the tables list', () => {
+      expect([...CONTAINED_KEYWORD_TOOLS].sort()).toEqual(KEYWORD_TOOLS);
+      expect(Object.isFrozen(CONTAINED_KEYWORD_TOOLS)).toBe(true);
+      for (const name of KEYWORD_TOOLS) {
+        expect(CONTAINED_TOOLS.has(name), name).toBe(false);
+        expect(CONTAINED_STORE_TOOLS.has(name), name).toBe(false);
+      }
+    });
+
+    it('are refused while the switch is unset or off, the proposal with its own new-chat text', () => {
+      for (const value of [undefined, '0', 'false', 'yes', '']) {
+        if (value === undefined) delete process.env[FLAG]; else process.env[FLAG] = value;
+        for (const name of KEYWORD_TOOLS) {
+          const text = name === 'keyword_card_propose' ? KEYWORD_LIST_CONTAINED_REFUSAL : CONTAINED_CALL_REFUSAL;
+          expect(containedCallRefusal(name, { card_id: 'c1' }), `${name} ${String(value)}`).toEqual({ reason: 'contained_call', text });
+          expect(containedCallAllowed(name, {}), `${name} ${String(value)}`).toBe(false);
+        }
+      }
+    });
+
+    it('are let through with the switch on, and no name like them is', () => {
+      for (const value of ['1', 'true']) {
+        process.env[FLAG] = value;
+        for (const name of KEYWORD_TOOLS) {
+          expect(containedCallRefusal(name, { card_id: 'c1' }), name).toBeNull();
+          expect(containedCallRefusal(name, {}, true), `${name} plan-locked`).toBeNull();
+        }
+        for (const name of ['keyword_card_decide', 'keyword_lookup_raw', 'Keyword_Lookup', 'mcp__x__keyword_lookup', 'keyword_card_propose ', 'dataforseo']) {
+          expect(containedCallRefusal(name, {})?.reason, name).toBe('contained_call');
+        }
+        // A keyword search the model builds itself stays a request to another service.
+        expect(containedCallRefusal('http_request', { url: 'https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', method: 'POST' })?.reason).toBe('contained_call');
       }
     });
   });

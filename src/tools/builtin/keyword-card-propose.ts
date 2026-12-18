@@ -9,8 +9,11 @@
  * is stored only once the chat reads as contained for exactly this connection, so the erasure of
  * the connection, which looks for the cards of its contained chats, finds it.
  *
- * Once per chat: after the read the chat is contained, and the dispatch refuses a second call
- * there (`containedCallRefusal`); the handler refuses it as well, with the same text.
+ * Once per chat while the contained-tools switch is off: after the read the chat is contained, and
+ * the dispatch refuses a second call there (`containedCallRefusal`); the handler refuses it as
+ * well, with the same text. With the switch on, a chat contained for exactly this one connection
+ * may propose again, once the owner has decided on its open card, up to
+ * {@link KEYWORD_CARDS_PER_CHAT_MAX} cards; a chat contained for any other connection is refused.
  */
 import type { IAgent, ToolEntry } from '../../types/index.js';
 import type { ApiProfile } from '../../core/api-store.js';
@@ -21,14 +24,14 @@ import { httpTarget, outwardReadRecorder } from '../../core/audit-log.js';
 import { presetStoreHost } from '../../core/oauth-presets.js';
 import { joinCallSignal } from '../../core/call-connection.js';
 import {
-  chatIsContained, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, STAMP_HOST_UNKNOWN,
-  type Stamp, type StoreConnection,
+  chatIsContained, containedStoreToolsOpen, containerThreadOf, KEYWORD_LIST_CONTAINED_REFUSAL, STAMP_HOST_UNKNOWN,
+  type Containment, type Stamp, type StoreConnection,
 } from '../../core/containment.js';
 import {
   CATALOG_READ_ACTION, CATALOG_TERMS_MAX, catalogPageReader, createCatalogMatcher, normalizeCatalogText,
   type CatalogMatch, type CatalogRefusal,
 } from '../../core/shop-catalog-terms.js';
-import type { KeywordCardStore } from '../../core/keyword-cards.js';
+import { KEYWORD_CARDS_PER_CHAT_MAX, type KeywordCardStore } from '../../core/keyword-cards.js';
 import { attachChatReadCredential, connectedAccountProfiles, detectSecretInContent } from './http.js';
 
 export interface KeywordCardProposeInput {
@@ -60,6 +63,21 @@ const NOTHING_STORED = 'No keyword card was made.';
 export const KEYWORD_CARD_NO_ISOLATION =
   'Not run: a keyword card would hold data read through a store connection, and this instance does not keep such data, because its shell does not run apart from lynox. Nothing was read. '
   + `${NOTHING_STORED} Tell the user that on this instance a search term list cannot be made from the store's catalog.`;
+
+/** With the contained-tools switch on: the chat holds a card the owner has not decided on yet (U-748). */
+export const KEYWORD_LIST_OPEN_CARD_REFUSAL =
+  'Not run: this chat has a search term list that the owner of this instance has not approved yet. '
+  + 'Tell the user in one sentence that the owner first approves that list on its card in this chat, after which you can propose another one, or that they start a new chat for another search term list, for example with "Plan in a new chat" (you cannot open it for them).';
+
+/** With the contained-tools switch on: the chat holds {@link KEYWORD_CARDS_PER_CHAT_MAX} cards (U-748). */
+export const KEYWORD_LIST_FULL_REFUSAL =
+  `Not run: this chat already holds ${KEYWORD_CARDS_PER_CHAT_MAX} search term lists, the most one chat holds. `
+  + 'Tell the user in one sentence that for another search term list they start a new chat, for example with "Plan in a new chat" (you cannot open it for them).';
+
+/** With the contained-tools switch on: the chat read another store connection, or its record cannot be read (U-748). */
+export const KEYWORD_LIST_OTHER_STORE_REFUSAL =
+  'Not run: a search term list is made only for the store a chat has read data from, and this chat has read through another store connection, or lynox cannot tell which one. '
+  + 'Tell the user in one sentence that for a search term list of this store they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).';
 
 /** A card is not stored for a chat that was deleted while its catalog was read. */
 export const KEYWORD_CARD_CHAT_DELETED = `Not run: this chat was deleted. ${NOTHING_STORED}`;
@@ -139,6 +157,23 @@ function catalogClientFor(agent: IAgent, toolContext: ToolContext): (contract: P
   };
 }
 
+/** Whether the chat is recorded as reading exactly this one connection; a record that cannot be read is not. */
+function readsOnly(containment: Containment, threadId: string, connection: StoreConnection): boolean {
+  try {
+    return stampIsThisConnection(containment.writerStamp(threadId), connection);
+  } catch {
+    return false;
+  }
+}
+
+/** With the contained-tools switch on, the refusal for a chat whose cards leave no place for another
+ *  one: an open card first, then the limit. `null` when there is a place. */
+function noPlaceRefusal(cards: KeywordCardStore, threadId: string): string | null {
+  if (cards.countForThread(threadId, 'proposed') > 0) return KEYWORD_LIST_OPEN_CARD_REFUSAL;
+  if (cards.countForThread(threadId) >= KEYWORD_CARDS_PER_CHAT_MAX) return KEYWORD_LIST_FULL_REFUSAL;
+  return null;
+}
+
 /** Whether `stamp` is exactly this one connection at this store host. */
 function stampIsThisConnection(stamp: Stamp | 'clean' | typeof STAMP_HOST_UNKNOWN, connection: StoreConnection): stamp is Stamp {
   if (stamp === 'clean' || stamp === STAMP_HOST_UNKNOWN || stamp.length !== 1) return false;
@@ -161,7 +196,7 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
   undo: 'compensatable',
   definition: {
     name: 'keyword_card_propose',
-    description: 'Propose search terms for a connected Shopify store: they are checked against its product catalog and shown to the owner as a keyword card to decide on. One per chat, in a chat that has not read the store.',
+    description: 'Propose search terms for a connected Shopify store: they are checked against its product catalog and shown to the owner as a keyword card to decide on. Use it in a chat that has not read a store. Where this instance allows it, you can also use it in a chat that has read only this store, once the owner has decided on any open card in that chat.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -187,8 +222,10 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     if (cards === null || containment === null || threadStore === null) return `Not run: keyword cards are not available on this instance. ${NOTHING_STORED}`;
     const threadId = containerThreadOf(agent);
     if (threadId === undefined || threadId === '') return `Not run: a search term list is made for a chat, and this run has none. Make the request from a chat. ${NOTHING_STORED}`;
-    // The dispatch refuses this call in a contained chat already; asked here again from the record.
-    if (chatIsContained(agent)) return KEYWORD_LIST_CONTAINED_REFUSAL;
+    // Off, the dispatch refuses this call in a contained chat already; asked here again from the
+    // record. On, a contained chat is asked below, once the connection is known.
+    const open = containedStoreToolsOpen();
+    if (!open && chatIsContained(agent)) return KEYWORD_LIST_CONTAINED_REFUSAL;
 
     const profileId = typeof input.profile_id === 'string' ? input.profile_id : '';
     const profile = toolContext.apiStore?.get(profileId);
@@ -198,9 +235,17 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     }
     const connection: StoreConnection = { kind: 'api', connectionId: profile.id, host: storeHost };
     if (containment.erasing(connection)) return `Not run: this store connection is being erased. Nothing was read. ${NOTHING_STORED}`;
+    if (open) {
+      // A contained chat proposes again only for the one connection it is contained for: anything
+      // else would mix a second store into it. Asked again from the record after the read.
+      if (chatIsContained(agent) && !readsOnly(containment, threadId, connection)) return KEYWORD_LIST_OTHER_STORE_REFUSAL;
+      // Asked before the read so a chat without a place reads nothing; asked again before the insert.
+      const noPlace = noPlaceRefusal(cards, threadId);
+      if (noPlace !== null) return noPlace;
+    }
 
-    // The chat is clean here, so the matcher reads exactly this connection; the read itself
-    // contains the chat for it.
+    // The chat is clean here, or with the switch on contained for exactly this connection, so the
+    // matcher reads exactly this connection; the read itself contains the chat for it.
     const matcher = createCatalogMatcher({
       stampOf: () => [connection],
       readPage: catalogPageReader(catalogClientFor(agent, toolContext)),
@@ -227,8 +272,12 @@ export const keywordCardProposeTool: ToolEntry<KeywordCardProposeInput> = {
     // finds the chat marked deleted here and is not stored.
     if (containment.erasing(connection)) return `Not run: this store connection is being erased. ${NOTHING_STORED}`;
     if (threadStore.isDeleted(threadId)) return KEYWORD_CARD_CHAT_DELETED;
-    // One card per chat, also for two calls of one turn that both read the catalog before either stored.
-    if (cards.countForThread(threadId) > 0) return KEYWORD_LIST_CONTAINED_REFUSAL;
+    // Off, one card per chat; on, one open card and at most the limit. Also for two calls of one
+    // turn that both read the catalog before either stored.
+    if (open) {
+      const noPlace = noPlaceRefusal(cards, threadId);
+      if (noPlace !== null) return noPlace;
+    } else if (cards.countForThread(threadId) > 0) return KEYWORD_LIST_CONTAINED_REFUSAL;
     let stored: ReturnType<KeywordCardStore['propose']>;
     try {
       stored = cards.propose(threadId, stamp, outcome.match);

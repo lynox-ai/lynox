@@ -1,10 +1,10 @@
 /**
- * What the model is told in a chat that read a store, with tables and reports open to it (the
- * contained-tools switch) and without. On, the refusals no longer tell the user that such a chat
- * "only reads now", but that it changes nothing in the store or reaches no other service, and the
- * system prompt adds that it keeps what it finds in tables and reports (U-740); the prompt's
- * opening sentence about the store stays. Off, every text is the one it was before the switch
- * existed.
+ * What the model is told in a chat that read a store, with tables, reports and keyword lists open to
+ * it (the contained-tools switch) and without. On, the refusals no longer tell the user that such a
+ * chat "only reads now", but that it changes nothing in the store or reaches no other service except
+ * DataForSEO with search terms the owner approved (U-745), and the system prompt adds that it
+ * keeps what it finds in tables and reports (U-740); the prompt's opening sentence about the store
+ * stays. Off, every text is the one it was before the switch existed.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -44,10 +44,10 @@ describe('with the contained-tools switch on', () => {
       + `Tell the user in one sentence that this chat changes nothing in the store now, that ${LOCKED_WAY}, and that they then plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them).`);
   });
 
-  it('a refused request to another service says the chat reaches no other service now', () => {
+  it('a refused request to another service says the chat reaches no other service but DataForSEO, with terms the owner approved', () => {
     expect(containedCallRefusal('http_request', OTHER)).toEqual({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
-    expect(CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS).toBe('Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
-      + 'Tell the user in one sentence that this chat reaches no other service now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).');
+    expect(CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS).toBe('Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service except DataForSEO with approved search terms. '
+      + 'Tell the user in one sentence that this chat now reaches no other service except DataForSEO, and that only with search terms the owner of this instance approved on the card in this chat, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).');
   });
 
   it('the system prompt says what the chat keeps, and the sentence before the first read says what it does not do', () => {

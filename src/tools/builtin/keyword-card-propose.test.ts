@@ -31,7 +31,7 @@ import { ExactClearance } from '../../core/exact-clearance.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { AuditLog } from '../../core/audit-log.js';
 import { ContainmentMirror, HISTORY_MARKERS_DDL } from '../../core/history-markers.js';
-import { KeywordCardStore, keywordCardsSink } from '../../core/keyword-cards.js';
+import { KEYWORD_CARDS_PER_CHAT_MAX, KeywordCardStore, keywordCardsSink } from '../../core/keyword-cards.js';
 import { RunHistory } from '../../core/run-history.js';
 import { ThreadStore } from '../../core/thread-store.js';
 import { PromptStore } from '../../core/prompt-store.js';
@@ -45,7 +45,7 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { Agent } from '../../core/agent.js';
 import { CATALOG_READ_ACTION } from '../../core/shop-catalog-terms.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
-import { KEYWORD_CARD_CHAT_DELETED, KEYWORD_CARD_NO_ISOLATION, keywordCardProposeTool } from './keyword-card-propose.js';
+import { KEYWORD_CARD_CHAT_DELETED, KEYWORD_CARD_NO_ISOLATION, KEYWORD_LIST_FULL_REFUSAL, KEYWORD_LIST_OPEN_CARD_REFUSAL, KEYWORD_LIST_OTHER_STORE_REFUSAL, keywordCardProposeTool } from './keyword-card-propose.js';
 import { attachChatReadCredential } from './http.js';
 
 const HOST = 'acme.myshopify.com';
@@ -462,6 +462,113 @@ describe('a chat deleted while its catalog is read (real chat erasure, real hist
     expect(erased.ok).toBe(true);
     expect(erased.ok && erased.sinks.find((s) => s.name === 'keyword-cards')).toMatchObject({ state: 'done', count: 1 });
     expect(cardRows('chat-1')).toBe(0);
+  });
+});
+
+describe('with the contained-tools switch on', () => {
+  const FLAG = 'LYNOX_FEATURE_CONTAINED_TOOLS';
+  beforeEach(() => { vi.stubEnv(FLAG, '1'); });
+  /** Marks every card of the chat as the owner having decided on it. */
+  const decideAll = (t: string): void => { engineDb.getDb().prepare("UPDATE keyword_cards SET state = 'decided' WHERE thread_id = ?").run(t); };
+  const OTHER = { kind: 'api', connectionId: 'shop-other', host: 'other.myshopify.com' } as const;
+
+  it('says what the owner does first, or that the chat is full, in its fixed words', () => {
+    expect(KEYWORD_CARDS_PER_CHAT_MAX).toBe(20);
+    expect(KEYWORD_LIST_OPEN_CARD_REFUSAL).toBe('Not run: this chat has a search term list that the owner of this instance has not approved yet. Tell the user in one sentence that the owner first approves that list on its card in this chat, after which you can propose another one, or that they start a new chat for another search term list, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(KEYWORD_LIST_OTHER_STORE_REFUSAL).toBe('Not run: a search term list is made only for the store a chat has read data from, and this chat has read through another store connection, or lynox cannot tell which one. Tell the user in one sentence that for a search term list of this store they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).');
+    expect(keywordCardProposeTool.definition.description).toBe('Propose search terms for a connected Shopify store: they are checked against its product catalog and shown to the owner as a keyword card to decide on. Use it in a chat that has not read a store. Where this instance allows it, you can also use it in a chat that has read only this store, once the owner has decided on any open card in that chat.');
+    expect(KEYWORD_LIST_FULL_REFUSAL).toBe('Not run: this chat already holds 20 search term lists, the most one chat holds. Tell the user in one sentence that for another search term list they start a new chat, for example with "Plan in a new chat" (you cannot open it for them).');
+  });
+
+  it('lets a chat contained for exactly this connection propose again once its card is decided, through the dispatch and the handler', async () => {
+    await propose(chat('chat-1'));
+    expect(containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['kerze'] })).toBeNull();
+    decideAll('chat-1');
+    received.length = 0;
+    const out = await propose(chat('chat-1'), ['lampe']);
+    expect(out).toMatch(/^Keyword card /);
+    expect(received).toHaveLength(1);
+    const stored = cards.listForThread('chat-1');
+    expect(stored).toHaveLength(2);
+    expect(stored[1]!.stamp).toEqual([CONNECTION]);
+    expect(stored[1]!.state).toBe('proposed');
+    expect(containment.writerStamp('chat-1')).toEqual([CONNECTION]);
+  });
+
+  it('refuses while the chat holds a card the owner has not decided on, before reading anything', async () => {
+    await propose(chat('chat-1'));
+    received.length = 0;
+    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_OPEN_CARD_REFUSAL);
+    expect(received).toEqual([]);
+    expect(cards.listForThread('chat-1')).toHaveLength(1);
+  });
+
+  it('counts only a proposed card as open: a decided one and a removed one free the chat for another', async () => {
+    await propose(chat('chat-1'));
+    decideAll('chat-1');
+    expect(await propose(chat('chat-1'), ['lampe'])).toMatch(/^Keyword card /);
+    // The second card is open now; removing it, as the erasure of a card does, frees the chat again.
+    const open = cards.listForThread('chat-1').find((c) => c.state === 'proposed')!;
+    engineDb.getDb().prepare('DELETE FROM keyword_cards WHERE id = ?').run(open.id);
+    expect(await propose(chat('chat-1'), ['kerze'])).toMatch(/^Keyword card /);
+    expect(cards.listForThread('chat-1')).toHaveLength(2);
+  });
+
+  it('holds at most 20 cards in one chat, in any state, and a removed card frees its place', async () => {
+    for (let i = 0; i < KEYWORD_CARDS_PER_CHAT_MAX; i++) {
+      expect(await propose(chat('chat-1'), ['kerze']), String(i)).toMatch(/^Keyword card /);
+      decideAll('chat-1');
+    }
+    received.length = 0;
+    expect(await propose(chat('chat-1'), ['kerze'])).toBe(KEYWORD_LIST_FULL_REFUSAL);
+    expect(received).toEqual([]);
+    expect(cards.countForThread('chat-1')).toBe(KEYWORD_CARDS_PER_CHAT_MAX);
+    const first = cards.listForThread('chat-1')[0]!;
+    engineDb.getDb().prepare('DELETE FROM keyword_cards WHERE id = ?').run(first.id);
+    expect(await propose(chat('chat-1'), ['kerze'])).toMatch(/^Keyword card /);
+    expect(cards.countForThread('chat-1')).toBe(KEYWORD_CARDS_PER_CHAT_MAX);
+  });
+
+  const notThisOne: Array<[string, () => ReturnType<Containment['writerStamp']>]> = [
+    ['a chat contained for another store', () => [OTHER]],
+    ['a chat contained for this store and another one', () => [CONNECTION, OTHER]],
+    ['a chat contained for this connection id at another host', () => [{ ...CONNECTION, host: OTHER.host }]],
+    ['a chat contained without a stamp', () => 'clean'],
+    ['a chat whose stamp cannot be read', () => { throw new Error('no engine.db'); }],
+  ];
+  it.each(notThisOne)('refuses %s before reading anything, and stores no card', async (_name, stamp) => {
+    await propose(chat('chat-1'));
+    decideAll('chat-1');
+    vi.spyOn(containment, 'writerStamp').mockImplementation(stamp);
+    received.length = 0;
+    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_OTHER_STORE_REFUSAL);
+    expect(received).toEqual([]);
+    expect(cards.listForThread('chat-1')).toHaveLength(1);
+  });
+
+  it('two calls of one turn store one card, and the other is told the owner decides first', async () => {
+    const fresh = await Promise.all([propose(chat('chat-1')), propose(chat('chat-1'))]);
+    expect(fresh.filter((o) => o.startsWith('Keyword card '))).toHaveLength(1);
+    expect(fresh.filter((o) => o === KEYWORD_LIST_OPEN_CARD_REFUSAL)).toHaveLength(1);
+    decideAll('chat-1');
+    const again = await Promise.all([propose(chat('chat-1'), ['lampe']), propose(chat('chat-1'), ['lampe'])]);
+    expect(again.filter((o) => o.startsWith('Keyword card '))).toHaveLength(1);
+    expect(again.filter((o) => o === KEYWORD_LIST_OPEN_CARD_REFUSAL)).toHaveLength(1);
+    expect(cards.countForThread('chat-1', 'proposed')).toBe(1);
+    expect(cards.countForThread('chat-1')).toBe(2);
+  });
+});
+
+describe('with the contained-tools switch off', () => {
+  it.each([undefined, '0', 'false'])('answers a chat whose card is decided exactly as before (%s): the new-chat text, nothing read', async (value) => {
+    if (value !== undefined) vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', value);
+    await propose(chat('chat-1'));
+    engineDb.getDb().prepare("UPDATE keyword_cards SET state = 'decided' WHERE thread_id = ?").run('chat-1');
+    received.length = 0;
+    expect(containedCallRefusal('keyword_card_propose', { profile_id: 'shop-acme', terms: ['lampe'] })).toEqual({ reason: 'contained_call', text: KEYWORD_LIST_CONTAINED_REFUSAL });
+    expect(await propose(chat('chat-1'), ['lampe'])).toBe(KEYWORD_LIST_CONTAINED_REFUSAL);
+    expect(received).toEqual([]);
+    expect(cards.listForThread('chat-1')).toHaveLength(1);
   });
 });
 
