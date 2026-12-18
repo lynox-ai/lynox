@@ -50,6 +50,7 @@ import { runBulkJudge, type BulkJudgeDeps } from './bulk-judge.js';
 import { SHOPIFY_CONTEXT_FIELDS, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import type { callForStructuredJson } from './llm-helper.js';
 import ts from 'typescript';
+import { mentions } from '../../tests/helpers/source-calls.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -1288,8 +1289,12 @@ describe('who mints a Shopify read grant', () => {
    *  written out; and every use of `require` other than a direct call, and of `createRequire` at
    *  all. Through those, a call needs no name (a namespace's computed property, a loaded module's,
    *  a require that was renamed), so a name count cannot see it. Watched: the grant's definition,
-   *  the two wrappers that call it, and Node's `module`, which hands out a require of any name. */
-  interface Found { mint: number; phase: number; access: string[] }
+   *  the two wrappers that call it, and Node's `module`, which hands out a require of any name.
+   *  `named`: for each wrapper, how often the file names it — as code, never in a comment, an
+   *  escape decoded. */
+  interface Found { mint: number; phase: number; access: string[]; named: Record<Wrapper, number> }
+  const WRAPPERS = ['bulkRunContract', 'catalogPageReader'] as const;
+  type Wrapper = typeof WRAPPERS[number];
   const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$|^(?:node:)?module$/;
   const LOADERS = new Set(['require', 'createRequire']);
   const written = (n: ts.Node | undefined): string | null =>
@@ -1323,7 +1328,7 @@ describe('who mints a Shopify read grant', () => {
    *  order or quoting, shorthand included. */
   function scan(file: string, text: string): Found {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    const found: Found = { mint: 0, phase: 0, access: [] };
+    const found: Found = { mint: 0, phase: 0, access: [], named: { bulkRunContract: 0, catalogPageReader: 0 } };
     const visit = (node: ts.Node): void => {
       if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text.includes(NAME)) found.mint++;
       if (ts.isImportDeclaration(node) && node.importClause !== undefined && !node.importClause.isTypeOnly && WATCHED_MODULE.test(written(node.moduleSpecifier) ?? '')) {
@@ -1354,6 +1359,7 @@ describe('who mints a Shopify read grant', () => {
       ts.forEachChild(node, visit);
     };
     visit(sf);
+    for (const w of WRAPPERS) found.named[w] = mentions(sf, w).length;
     return found;
   }
   /** The whole source tree, parsed once for both counts. Parsing every file is the slow part
@@ -1387,6 +1393,23 @@ describe('who mints a Shopify read grant', () => {
       expect(scan('x.ts', text).phase, text).toBe(1);
     }
     expect(scan('x.ts', "log.record({ phase: 'read', runId })").phase).toBe(0);
+  });
+
+  it('sees a wrapper named in code, through an alias, a property or an escape — and not in a comment or inside another word', () => {
+    for (const [text, contract, reader] of [
+      ['bulkRunContract(a)', 1, 0],
+      ["import { catalogPageReader as r } from './shop-catalog-terms.js'", 0, 1],
+      ["w['bulkRunContract'](a)", 1, 0],
+      ['const { catalogPageReader: r } = await import(m)', 0, 1],
+      ['bulk\\u0052unContract(a)', 1, 0],
+      ["const t = 'a /* b'; bulkRunContract(a); // */ x", 1, 0],
+      ['const t = `${f(\')\')}`; catalogPageReader(a)', 0, 1],
+      ['bulkRunContract(a); bulkRunContract(b); catalogPageReader(c)', 2, 1],
+      ['// bulkRunContract(a)\n/* catalogPageReader */ x', 0, 0],
+      ["const t = 'see bulkRunContract here'; bulkRunContractOld(a)", 0, 0],
+    ] as const) {
+      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader });
+    }
   });
 
   it('sees a way into the module that needs no name, and a dynamic path not written out', () => {
@@ -1445,10 +1468,9 @@ describe('who mints a Shopify read grant', () => {
     // in `bulkRunContract`, which only the worker's bulk client factory calls. shop-catalog-terms:
     // the import and the one call in `catalogPageReader`, which mints the catalog phase only.
     expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2, 'core/shop-catalog-terms.ts': 2 });
-    const callers = sources(join(__dirname, '..')).filter((f) => /\bbulkRunContract\b/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(join(__dirname, '..').length + 1));
-    expect(callers.sort()).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
-    const readers = sources(join(__dirname, '..')).filter((f) => /\bcatalogPageReader\b/.test(readFileSync(f, 'utf8'))).map((f) => f.slice(join(__dirname, '..').length + 1));
-    expect(readers.sort()).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/keyword-card-propose.ts']);
+    const naming = (w: Wrapper): string[] => Object.entries(parsed()).filter(([, found]) => found.named[w] > 0).map(([f]) => f).sort();
+    expect(naming('bulkRunContract')).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
+    expect(naming('catalogPageReader')).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/keyword-card-propose.ts']);
   }, TREE_SCAN_MS);
 
   it('is reached only through a named import, and a lazy load, a computed path or a createRequire only where they already are', () => {
