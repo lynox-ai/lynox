@@ -15,6 +15,7 @@
  * The model gets numbers for the decided terms only: no further term, no number of one.
  */
 import { wrapUntrustedData } from '../../core/data-boundary.js';
+import { CATALOG_TERMS_MAX } from '../../core/shop-catalog-terms.js';
 import { fanoutRoundCents, fanoutSpentCents, type KeywordCard, type KeywordCardParams, type KeywordCardStore, type KeywordFanout } from '../../core/keyword-cards.js';
 import { expandFoundIn, pickExpandRound } from '../../core/keyword-expand.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
@@ -144,12 +145,14 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
         current = recorded.card;
         for (const f of forms) sent.add(f);
         rounds.push({ round, termsSent: forms.length, maxCostUsd: Math.round(plan.maxUsd * 10_000) / 10_000 });
-        const found: string[] = [];
+        // Further terms of this round, each once, as many as a card can hold at most: a card takes no
+        // more candidates than that, so an answer with more is not read further.
+        const found = new Set<string>();
         let halt: Stop | null = null;
         for (const post of plan.posts) {
           if (halt === null && containedBeyond()) halt = 'contained';
           if (halt === null && stop.aborted) halt = 'time';
-          if (halt !== null) { unanswered.push({ round, terms: post.forms.length, reason: halt === 'contained' ? 'contained' : 'time', status: null }); continue; }
+          if (halt !== null) { unanswered.push({ round, terms: post.forms.length, reason: halt === 'time' ? 'time' : halt === 'redirect' ? 'redirect' : 'contained', status: null }); continue; }
           const outcome = await sendOne(post.url, JSON.stringify(post.body), headers, agent, policy, send, stop);
           if (outcome.kind === 'failed' && stop.aborted) { halt = 'time'; unanswered.push({ round, terms: post.forms.length, reason: 'time', status: null }); continue; }
           if (outcome.kind !== 'answer') {
@@ -164,14 +167,18 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
             if (decidedSet.has(row.term) && !rows.has(row.term)) rows.set(row.term, row);
           }
           for (const f of expandFoundIn(fanout.endpoint, outcome.json, params)) {
+            if (!found.has(f.form) && found.size >= CATALOG_TERMS_MAX) continue;
+            found.add(f.form);
             const before = volume.get(f.form);
             if (before === undefined || (f.searchVolume !== null && (before === null || f.searchVolume > before))) volume.set(f.form, f.searchVolume);
-            found.push(f.form);
           }
         }
-        if (found.length > 0) {
-          const added = cards.addCandidates(used.card.id, runId, found);
+        if (found.size > 0) {
+          const added = cards.addCandidates(used.card.id, runId, [...found]);
           if (added.ok) current = added.card;
+          // Only what a later round may still send is kept for picking.
+          const keep = new Set([...decided, ...current.candidates]);
+          for (const f of volume.keys()) if (!keep.has(f)) volume.delete(f);
         }
         if (halt !== null) { stoppedBy = halt; break rounds; }
       }
@@ -183,9 +190,11 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
         rounds,
         maxCostUsd: Math.round(rounds.reduce((s, r) => s + r.maxCostUsd, 0) * 10_000) / 10_000,
         terms: decided.filter((f) => rows.has(f)).map((f) => rows.get(f)!),
+        // Approved terms no round sent: the rounds ended, or did not reach them, before they went out.
+        notSent: decided.filter((f) => !sent.has(f)),
         unanswered,
         stoppedBy,
-        note: `The list is now used. ${STOP_NOTE[stoppedBy]} Numbers are given for the approved terms only, null where the search had none. Further terms the rounds found are on the card for the owner to look at; they are not given here.`,
+        note: `The list is now used. ${STOP_NOTE[stoppedBy]} Numbers are given for the approved terms that were sent, null where the search had none; notSent lists the approved terms no round sent. Further terms the rounds found are on the card for the owner to look at; they are not given here.`,
       };
       return wrapUntrustedData(JSON.stringify(result), KEYWORD_EXPAND_TOOL);
     },

@@ -130,8 +130,40 @@ describe('keyword_expand', () => {
     const { entry, fetch } = tool((term) => relatedAnswer(String(term), RELATED[String(term)] ?? []));
     await entry.handler({ card_id: card.id }, agent());
     const sent = fetch.mock.calls.map(([, init]) => sentTerm(init));
-    expect(sent).not.toContain('shop.example.com');
-    expect(sent.some((t) => typeof t === 'string' && t.includes('.'))).toBe(false);
+    // The address is the most searched term of round 1, so it would lead round 2 if it were taken,
+    // also in the plain words a form would make of it.
+    expect(sent).toEqual(['kerze', 'teelicht', 'duftkerze', CANARY]);
+    expect(sent).not.toContain('shop example com');
+    expect(cards.get(card.id)!.candidates.some((c) => c.includes('example'))).toBe(false);
+  });
+
+  it('records each round on the card before it sends it', async () => {
+    const card = decidedCard(['kerze', 'lampe'], fan());
+    const onCardWhenSent: string[][] = [];
+    const { entry } = tool((term) => {
+      onCardWhenSent.push(cards.get(card.id)!.sentRounds.flatMap((r) => r.sent).filter((f) => f === term));
+      return relatedAnswer(String(term), RELATED[String(term)] ?? []);
+    });
+    await entry.handler({ card_id: card.id }, agent());
+    expect(onCardWhenSent).toEqual([['kerze'], ['lampe'], ['teelicht'], ['duftkerze']]);
+  });
+
+  it('stops at a redirect: nothing more goes to the host, the rest of the round is reported as not answered for that reason', async () => {
+    const card = decidedCard(['kerze', 'lampe'], fan());
+    const { entry, fetch } = tool(() => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }));
+    const out = await entry.handler({ card_id: card.id }, agent());
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(out).toContain('"stoppedBy":"redirect"');
+    expect([...out.matchAll(/"reason":"(\w+)"/g)].map((m) => m[1])).toEqual(['redirect', 'redirect']);
+    expect(out).toContain('"notSent":[]');
+    expect(cards.get(card.id)!.sentRounds).toHaveLength(1);
+  });
+
+  it('names the approved terms no round sent', async () => {
+    const card = decidedCard(['kerze', 'lampe', 'rot'], fan({ rounds: 1, perRound: 2, capCents: 5 }));
+    const { entry } = tool((term) => relatedAnswer(String(term), []));
+    const out = await entry.handler({ card_id: card.id }, agent());
+    expect(out).toContain('"notSent":["rot"]');
   });
 
   it('does not send a round the rest of the cost cap does not hold', async () => {
