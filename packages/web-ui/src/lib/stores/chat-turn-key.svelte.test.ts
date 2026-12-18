@@ -1323,3 +1323,157 @@ describe('a message stopped before it started (turn_stopped)', () => {
 		expectEndedStopped();
 	});
 });
+
+describe('where a message the key answers ends is saved', () => {
+	const STOPPED = { error: 'This message was stopped before it ran', code: 'turn_stopped' };
+	/** The user rows of thread `t1` as this browser saved them. */
+	const savedUsers = (thread = 't1'): Array<{ content: string; failed?: boolean; stoppedByUser?: boolean; queued?: boolean }> => {
+		const root = JSON.parse(localStorage.getItem('lynox-chat') ?? '{}') as { threads?: Record<string, Array<{ role: string; content: string }>> };
+		return (root.threads?.[thread] ?? []).filter((m) => m.role === 'user');
+	};
+
+	it('a message the server stopped before it started is saved as stopped, so a reload shows it stopped', async () => {
+		serve((url) => (url.endsWith('/run') ? json(STOPPED, 409) : undefined));
+		await store.sendMessage('go');
+		await settle();
+		expect(users().at(-1)!.stoppedByUser, 'positive control: stopped on screen').toBe(true);
+		await wait(700);
+		await settle();
+		const saved = savedUsers().find((m) => m.content === 'go');
+		expect(saved?.stoppedByUser, 'the saved copy says stopped').toBe(true);
+		expect(saved?.failed).toBe(true);
+		expect(saved?.queued).toBeFalsy();
+		// A reload reads the saved copy.
+		vi.resetModules();
+		store = await import('./chat.svelte.js');
+		serve(() => undefined);
+		await store.resumeThread('t1');
+		await settle();
+		expect(runPosts(), 'the reload sent nothing').toBe(1);
+	});
+
+	it('a message whose thread was left before the stop came back is marked stopped in that thread\'s saved copy', async () => {
+		let answer!: (r: Response) => void;
+		serve((url) => {
+			if (url.endsWith('/sessions/t1/run')) return new Promise<Response>((r) => { answer = r; });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		expect(runPosts(), 'positive control: the message went out').toBe(1);
+		// Another thread is opened while the answer is out.
+		await store.resumeThread('t2');
+		await settle();
+		answer(json(STOPPED, 409));
+		await settle();
+		await wait(700);
+		await settle();
+		const saved = savedUsers('t1').find((m) => m.content === 'go');
+		expect(saved, 'the message is kept in its thread').toBeDefined();
+		expect(saved?.stoppedByUser, 'marked stopped in the saved copy').toBe(true);
+		expect(saved?.failed).toBe(true);
+		expect(store.getChatError(), 'the other thread is told nothing').toBeNull();
+	});
+
+	it('a message whose thread was opened again before the stop came back is marked stopped in the list shown and saved', async () => {
+		let answer!: (r: Response) => void;
+		serve((url) => {
+			if (url.endsWith('/sessions/t1/run')) return new Promise<Response>((r) => { answer = r; });
+			return undefined;
+		});
+		void store.sendMessage('go');
+		await settle();
+		await wait(700);
+		// The same thread opened again while the answer is out; the server lists the message under its key.
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: users().find((m) => m.content === 'go')!.turnKey }], activeRun: null };
+		await store.resumeThread('t1');
+		await settle();
+		expect(users().find((m) => m.content === 'go'), 'positive control: the message is in the list shown again').toBeDefined();
+		answer(json(STOPPED, 409));
+		await settle();
+		expect(users().find((m) => m.content === 'go')?.stoppedByUser, 'marked stopped on screen').toBe(true);
+		await wait(700);
+		await settle();
+		expect(savedUsers().find((m) => m.content === 'go')?.stoppedByUser, 'and saved so').toBe(true);
+	});
+});
+
+describe('a stop reaches the sends still waiting in its own thread, and only those', () => {
+	/** The thread shown again with a live run, as a reopen during the wait finds it. */
+	function liveAgain(live: { response: Response }): void {
+		const key = users().find((m) => m.content === 'go')!.turnKey;
+		transcript = { messages: [{ role: 'user', content: 'go', client_key: key }], activeRun: { runId: RUN_ID, status: 'running', lastPersistedSeq: 0 } };
+		serve((url, n) => {
+			if (url.includes(`/runs/${RUN_ID}/stream`)) return live.response;
+			if (url.endsWith('/run')) return n === 1 ? json({ error: 'bad gateway' }, 502) : doneStream('again');
+			return undefined;
+		});
+	}
+
+	it('control: without a stop, the waiting send goes once more after its wait', async () => {
+		const live = openStream();
+		serve((url) => (url.endsWith('/run') ? json({ error: 'bad gateway' }, 502) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		expect(runPosts()).toBe(1);
+		liveAgain(live);
+		await store.resumeThread('t1');
+		await settle();
+		expect(calls.some((u) => u.includes(`/runs/${RUN_ID}/stream`)), 'the live run is attached').toBe(true);
+		await wait(2300);
+		await settle();
+		expect(runPosts(), 'the waiting send went once more').toBe(2);
+		live.close();
+		await settle();
+	});
+
+	it('a stop in another thread does not reach the send that waits there: it goes once more after its wait', async () => {
+		serve((url, n) => (url.endsWith('/sessions/t1/run') ? (n === 1 ? json({ error: 'bad gateway' }, 502) : doneStream('again')) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		await store.abortRun();
+		await settle();
+		await wait(2300);
+		await settle();
+		expect(calls.filter((u) => u.startsWith('POST') && u.endsWith('/sessions/t1/run')), 'the send in t1 went once more').toHaveLength(2);
+	});
+
+	it('a stop in another thread still stops that thread\'s own send waiting for its retry, and leaves the first thread\'s alone', async () => {
+		const post = (thread: string): number => calls.filter((u) => u.startsWith('POST') && u.endsWith(`/sessions/${thread}/run`)).length;
+		serve((url, n) => (/\/sessions\/t[12]\/run$/.test(url) ? (n === 1 ? json({ error: 'bad gateway' }, 502) : doneStream('again')) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		await store.resumeThread('t2');
+		await settle();
+		void store.sendMessage('two');
+		await settle();
+		expect(post('t2'), 'positive control: the send in t2 went out and waits for its retry').toBe(1);
+		await store.abortRun();
+		await settle();
+		await wait(2300);
+		await settle();
+		expect(post('t2'), 'the stopped send in t2 is not sent again').toBe(1);
+		expect(users().find((m) => m.content === 'two')?.stoppedByUser, 'and ends stopped').toBe(true);
+		expect(post('t1'), 'the send in t1 went once more').toBe(2);
+	});
+
+	it('a stop of the attached run also stops the send that waits for its retry: nothing is sent again', async () => {
+		const live = openStream();
+		serve((url) => (url.endsWith('/run') ? json({ error: 'bad gateway' }, 502) : undefined));
+		void store.sendMessage('go');
+		await settle();
+		liveAgain(live);
+		await store.resumeThread('t1');
+		await settle();
+		expect(calls.some((u) => u.includes(`/runs/${RUN_ID}/stream`)), 'positive control: the live run is attached').toBe(true);
+		await store.abortRun();
+		await settle();
+		await wait(2300);
+		await settle();
+		expect(runPosts(), 'the waiting send sent nothing again').toBe(1);
+		live.close();
+		await settle();
+	});
+});

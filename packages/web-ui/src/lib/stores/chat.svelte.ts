@@ -797,6 +797,10 @@ function stoppedByUserStamp(epoch: number): boolean {
 /** The wait of a turn before its one retry (a rate limit, a provider error), by the stream it
  *  claimed: a stop of that turn ends the wait at once. */
 const _retryWaits = new Map<number, () => void>();
+/** The turns not yet ended, by the stream each claimed, with the thread each was sent in. A run
+ *  attached later in the same thread claims a newer stream while an earlier send there still
+ *  waits for its answer or its retry; a stop in that thread is that send's stop too. */
+const _liveTurnEpochs = new Map<number, string>();
 /** The busy polls' (and key waits') controllers the user's stop cut. Such a cut, or the stop stamp
  *  of the waiting turn (`stoppedByUserStamp`), marks the waiting message `stoppedByUser`: the same
  *  controller is also cut by a review, or by a new send that finds a question open, which marks
@@ -1758,6 +1762,8 @@ async function _executeRun(task: string, files?: FileAttachment[], displayText?:
 			return;
 		}
 		failTurnStart(turn, displayText ?? task, files, queueId, err instanceof ThreadDeletedError, err instanceof SessionStartRefusedError ? err.status : null, runOptions?.turnKey, runOptions?.context, err instanceof RunSendTimeoutError);
+	} finally {
+		if (turn.epoch !== -1) _liveTurnEpochs.delete(turn.epoch);
 	}
 }
 
@@ -2260,6 +2266,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	streamEpoch++;
 	const epoch = streamEpoch;
 	turn.epoch = epoch;
+	_liveTurnEpochs.set(epoch, sid);
 	isStreaming = true;
 	containedAtRunStart = threadContained;
 	// Seed liveness markers so a stale value from the previous run can't
@@ -2381,6 +2388,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 		}
 		if (threadLeft() || stoppedByUserStamp(epoch)) throw new SessionStartRefusedError(404);
 		sid = takeSession(opened);
+		_liveTurnEpochs.set(epoch, sid);
 		res = await sendRun();
 	}
 
@@ -2443,7 +2451,26 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			streamingToolName = null;
 			streamingToolPhase = null;
 			retryStatus = null;
+			// Saved as shown, so a reload shows the message as it ended.
+			persistChat();
+			return;
 		}
+		// The thread was opened again or left before this answer, as in `failTurnStart`: the message
+		// is marked where it is kept now, the list shown again or the thread's saved copy. The
+		// streaming state and the error stay the other opening's.
+		const sent = turn.userMsg;
+		if (!sent) return;
+		if (sessionId === sid) {
+			const shown = messages.find((m) => m.role === 'user' && m.turnKey === turnKey) ?? messages.find((m) => isSameTurn(m, sent));
+			if (!shown) return;
+			shown.queued = false;
+			shown.failed = true;
+			if (mayRun) shown.sendUnconfirmed = true;
+			if (stopped) shown.stoppedByUser = true;
+			persistChat();
+			return;
+		}
+		markFailedInSavedThread(sid, sent, false, mayRun, stopped);
 	};
 	/** Clears what the bubble said went wrong, and drops the empty answer: nothing new runs here. */
 	const settleKeyedBubble = (): void => {
@@ -4435,8 +4462,20 @@ export async function abortRun(): Promise<boolean> {
 	// Stamp the stop BEFORE the round-trip — see _userStoppedEpochs. The server
 	// may end the stream (terminal-less) before this fetch resolves, and the
 	// run's own cleanup then reads this flag.
-	_userStoppedEpochs.add(streamEpoch);
-	_retryWaits.get(streamEpoch)?.();
+	// Not the stream of a turn sent in another thread: a thread opened since claims no stream, and
+	// a send left waiting there for its retry keeps going.
+	const streamThread = _liveTurnEpochs.get(streamEpoch);
+	if (streamThread === undefined || streamThread === sessionId) {
+		_userStoppedEpochs.add(streamEpoch);
+		_retryWaits.get(streamEpoch)?.();
+	}
+	// A send of this thread that still waits under an older stream (a run attached since claimed a
+	// newer one) is stopped with it: it sends nothing again.
+	for (const [epoch, threadId] of _liveTurnEpochs) {
+		if (threadId !== sessionId || epoch === streamEpoch) continue;
+		_userStoppedEpochs.add(epoch);
+		_retryWaits.get(epoch)?.();
+	}
 	try {
 		await fetch(`${getApiBase()}/sessions/${sessionId}/abort`, { method: 'POST' });
 	} catch {
