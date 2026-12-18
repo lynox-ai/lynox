@@ -304,6 +304,7 @@ describe('file tools and the databases that hold stamped data without shell isol
       // Copies: a backup, the copy a backup check makes, an export while it is made, a staged import.
       join('backups', '2026-12-18T00-00-00', 'datastore.db'), join('backups', '2026-12-18T00-00-00', 'engine.db'),
       join('backup-check', 'datastore.db'), join('export-staging', 'x1', 'datastore.db.snapshot'),
+      join('.rekey-a1b2', 'engine.db'),
       'datastore.db.migration-tmp',
     ];
     for (const name of names) {
@@ -330,12 +331,21 @@ describe('file tools and the databases that hold stamped data without shell isol
     }
   });
 
-  it('does not bar a file elsewhere in the data dir, nor batch_files in its workspace', () => {
+  it('does not bar a file elsewhere in the data dir, a workspace file named like a database, nor batch_files in the workspace', () => {
     const dir = dataDir({ datastore: STAMP_ROW });
     process.env['LYNOX_DATA_DIR'] = dir;
     setShellIsolationForTest(LOCAL);
     expect(isDangerous('read_file', { path: join(dir, 'memory', 'notes.md') }, 'supervised') ?? '').not.toContain('[BLOCKED');
     expect(isDangerous('read_file', { path: join(tmp, 'elsewhere', 'datastore.db') }, 'supervised') ?? '').not.toContain('[BLOCKED');
+    // Files of the user's in the workspace whose names only start like a database.
+    for (const name of ['engine.db.csv', 'datastore.db-export', 'engine.db']) {
+      const path = join(dir, 'workspace', name);
+      expect(isDangerous('read_file', { path }, 'supervised') ?? '').not.toContain('[BLOCKED');
+      expect(isDangerous('write_file', { path, content: 'x' }, 'supervised') ?? '').not.toContain('[BLOCKED');
+      expect(isDangerous('edit_file', { path, old_string: 'a', new_string: 'b' }, 'supervised') ?? '').not.toContain('[BLOCKED');
+    }
+    // The lock holds meanwhile: the database itself stays barred.
+    expect(isDangerous('read_file', { path: join(dir, 'datastore.db') }, 'supervised')).toContain('[BLOCKED');
     expect(isDangerous('batch_files', { directory: join(dir, 'workspace', 'reports'), pattern: '*.md', operation: 'rename', rename_pattern: 'x-$1' }, 'supervised') ?? '').not.toContain('[BLOCKED');
   });
 

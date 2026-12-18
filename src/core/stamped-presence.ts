@@ -184,15 +184,20 @@ function segmentsInDataDir(path: string): string[] | null {
 /**
  * Whether a path in the data dir is a database that can hold stamped data, or a copy of one: a
  * name that starts with `datastore.db` or `engine.db` (the file, its `-wal`, `-shm` and `-journal`,
- * a staged or snapshot copy), at any depth, so the copies in backups and staging count too. The
- * data dir as configured and resolved through links, the path as given (made absolute, never looked
- * up on disk), letter case folded as `isStampedPath` folds it. The caller passes the path as
- * written, as resolved and as the tool will open it.
+ * a staged or snapshot copy), at the data dir's root or at any depth in a directory of copies
+ * ({@link DB_COPY_DIRS}) or in the scratch directory of an import's re-encryption (`.rekey-*`).
+ * Elsewhere, in the workspace say, such a name is a file of the user's. The data dir as configured
+ * and resolved through links, the path as given (made absolute, never looked up on disk), letter
+ * case folded as `isStampedPath` folds it. The caller passes the path as written, as resolved and as
+ * the tool will open it.
  */
 export function isStampHoldingDbPath(path: string): boolean {
   if (path === '') return false;
   const segments = segmentsInDataDir(path);
   if (segments === null || segments.length === 0) return false;
+  const top = segments[0]!;
+  const inCopies = segments.length === 1 || (DB_COPY_DIRS as readonly string[]).includes(top) || top.startsWith('.rekey-');
+  if (!inCopies) return false;
   const name = segments[segments.length - 1]!;
   return Object.keys(STAMP_HOLDING_DBS).some((db) => name.startsWith(db));
 }

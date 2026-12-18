@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -342,7 +342,7 @@ describe('routes in sidecar mode (real engine)', () => {
   describe('the migration import of stamped data without shell isolation', () => {
     let src: string;
     const SRC_KEY = `s-${randomBytes(12).toString('hex')}`;
-    type Internals = { _getOrCreateMigrationImporter: () => Promise<MigrationImporter | null>; _restoring: boolean; _migrationImporter: MigrationImporter | null };
+    type Internals = { _getOrCreateMigrationImporter: () => Promise<MigrationImporter | null>; _restoring: boolean; _migrationImporter: MigrationImporter | null; engine: { shutdown: (...args: unknown[]) => Promise<unknown> } | null };
     const internals = (): Internals => api as unknown as Internals;
 
     afterEach(async () => {
@@ -370,6 +370,9 @@ describe('routes in sidecar mode (real engine)', () => {
       const before = config();
       setShellIsolationForTest({ kind: 'local' });
       tier('starter');
+      const engine = internals().engine;
+      if (engine === null) throw new Error('fixture: no engine');
+      const shutdown = vi.spyOn(engine, 'shutdown');
       const res = await call('POST', '/api/migration/restore');
       const body = await res.json() as { error: string; code: string };
       expect(res.status).toBe(409);
@@ -382,6 +385,8 @@ describe('routes in sidecar mode (real engine)', () => {
       expect(config()).toBe(before);
       // The engine still answers: it was not shut down.
       expect((await call('GET', '/api/backups')).status).toBe(200);
+      expect(shutdown).not.toHaveBeenCalled();
+      shutdown.mockRestore();
     });
   });
 });
