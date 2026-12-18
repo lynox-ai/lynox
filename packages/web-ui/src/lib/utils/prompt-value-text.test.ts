@@ -4,6 +4,8 @@ import { renderPromptSegments, VALUE_SLOT, type RenderablePromptSegment } from '
 import { boxedSegments, promptValueShown } from './value-box.js';
 import { promptBarSegments } from './prompt-bar.js';
 import { printCodePoint } from '../hidden-chars.js';
+import { buildBodyBlock } from '../../../../../src/integrations/mail/send-core.js';
+import { flattenPrompt, promptSegments } from '../../../../../src/core/prompt-value.js';
 
 // A question's value is raw text from the engine: what the card shows of it must be that text,
 // character for character, or a mark that says which character stands there. Never a character
@@ -183,12 +185,14 @@ describe('a slot character in a value stands as its code point, on every place t
 		expect(box([frame('Body: '), value('a\uF000b\u{100000}c'), frame('.')])).toBe('a⟨U+F000⟩b⟨U+100000⟩c');
 	});
 
-	it('cannot be forged by a value that types a mark: its opener stands as its code point', () => {
-		const typed = box([frame('Body: '), value('x⟨U+E000⟩y'), frame('.')]);
-		expect(typed).toBe(`x${printCodePoint('⟨', true)}U+E000⟩y`);
-		expect(typed).not.toBe(box([frame('Body: '), value(`x${VALUE_SLOT}y`), frame('.')]));
-		expect(boxedSegments([frame('Body: '), value('x⟨y')])[1]?.text).toBe(`x${printCodePoint('⟨', true)}y`);
-		expect(promptBarSegments([frame('**Body:** '), value('x⟨y')]).filter((s) => s.kind === 'value').map((s) => s.text)).toEqual([`x${printCodePoint('⟨', true)}y`]);
+	it('shows a mark the engine printed into a mail line as the engine and the CLI show it', () => {
+		const block = buildBodyBlock('Pay 1234\u202E5678 now, x\u27E8y', 'en');
+		const engine = promptSegments(block).filter((s) => s.kind === 'value').map((s) => s.text);
+		expect(engine).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
+		const card = parse(renderPromptSegments(promptSegments(block).map((s) => ({ kind: s.kind, text: s.text }))));
+		expect(card.querySelector('blockquote')?.textContent).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
+		expect(flattenPrompt(block)).toContain('Pay 1234⟨U+202E⟩5678 now, x⟨U+27E8⟩y');
+		expect(card.textContent).not.toContain('⟨U+27E8⟩U+');
 	});
 
 	it('with the one printer the engine\'s mail confirmation uses', () => {

@@ -480,7 +480,7 @@ describe('a value in the field of a confirmation', () => {
 	});
 
 	// A value of only line breaks has nothing a reader sees: it stands as the code point of each
-	// (`shownValue`), never as an empty box, and so on the one line it begins on.
+	// (`promptValueShown`), never as an empty box, and so on the one line it begins on.
 	it('shows a value of only line breaks as the code point of each, in one box with its marks', async () => {
 		await ask([{ kind: 'frame', text: 'Run “' }, { kind: 'value', text: '\n' }, { kind: 'frame', text: '” now.' }]);
 		expect(boxes().map((b) => [seen(b), b.textContent])).toEqual([['⟨U+000A⟩', '“⟨U+000A⟩”']]);

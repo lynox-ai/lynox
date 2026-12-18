@@ -504,7 +504,7 @@ function visibleEntity(body: string): boolean {
 	if (!Number.isFinite(code) || code === 0 || (code >= 0x80 && code <= 0x9f) || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return false;
 	const c = String.fromCodePoint(code);
 	// White space, a private-use character and the opener of our own marks (`⟨`) are refused too: the
-	// prose shows each of them as its code point when it stands raw (`promptValueShown`).
+	// engine saw the entity, not the character, and none of them reads as itself once decoded.
 	return hiddenCharIndexes(c, { inPlace: false }).length === 0 && !/[\s\p{Co}\u27E8]/u.test(c);
 }
 

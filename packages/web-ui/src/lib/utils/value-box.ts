@@ -13,12 +13,14 @@ const PRIVATE_USE = /\p{Co}/u;
  *  before a digit or a space can reorder what follows (`IBAN`, a mark, then two groups of digits). */
 const DIRECTION_MARK = /[\u200E\u200F\u061C]/u;
 const DRAWS_NOTHING = /[\s\p{Co}]/u;
+const MARK_OPEN = '\u27E8';
 
 /**
  * A value's text as every place that shows a question shows it, through the one printer of
  * `hidden-chars.ts` (`⟨U+XXXX⟩`), applied once:
- * - a private-use character stands as its code point, and so does every `⟨` the value types, so
- *   every `⟨` left on the page starts a mark of ours;
+ * - a private-use character stands as its code point. A `⟨` in a boxed value stays as it is: the
+ *   engine's mail confirmation prints its own marks into the values it sends (the same printer),
+ *   and marking their opener again would change the engine's text;
  * - `prose` (a value that is the whole question, the model's own words): every character that
  *   draws nothing stands as its code point too, as `visibleText` marks it, and a direction mark
  *   wherever it stands;
@@ -30,7 +32,7 @@ export function promptValueShown(text: string, prose = false): string {
 	const chars = Array.from(text);
 	const hidden = new Set(hiddenCharIndexes(text, { inPlace: prose }));
 	if (!chars.some((c, i) => !hidden.has(i) && !DRAWS_NOTHING.test(c))) return chars.map((c) => printCodePoint(c, true)).join('');
-	return chars.map((c, i) => printCodePoint(c, PRIVATE_USE.test(c) || (prose && (hidden.has(i) || DIRECTION_MARK.test(c))))).join('');
+	return chars.map((c, i) => (!prose && c === MARK_OPEN ? c : printCodePoint(c, PRIVATE_USE.test(c) || (prose && (hidden.has(i) || DIRECTION_MARK.test(c)))))).join('');
 }
 
 /**
