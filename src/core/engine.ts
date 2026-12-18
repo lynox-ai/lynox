@@ -184,6 +184,9 @@ import { DEFAULT_PER_JOB_TIMEOUT_MS } from '../integrations/inbox/classifier/que
 import { inboxDisabledAccounts } from '../integrations/inbox/disabled-accounts.js';
 import { InboundMailDeferred } from '../integrations/mail/inbound-deferred.js';
 
+/** The pots a call can be paid from besides the customer's own budget: lynox's setup pot. */
+export type CostPot = 'setup';
+
 /**
  * Per-run metadata passed to lifecycle hooks.
  * Eliminates the need for global state (e.g. tenant ID closures).
@@ -211,6 +214,12 @@ export interface RunContext {
    * run whose spend the engine bounds itself, with the ceiling the hook hands back.
    */
   maxCostCents?: number | undefined;
+  /**
+   * Set when lynox, not the customer, pays for this call: the pot it was admitted on and
+   * is reported against. Only `fireBeforeRunGate` sets it, and only when a hook stated it
+   * funds that pot ({@link LynoxHooks.fundsPot}). Absent: the customer's own budget.
+   */
+  pot?: CostPot | undefined;
 }
 
 /**
@@ -222,6 +231,9 @@ export interface LynoxHooks {
   /** Throwing refuses the run. Returning a {@link RunAdmission} bounds what the admitted run
    *  may spend and hands over what to give back when it ends; nothing admits it unchanged. */
   onBeforeRun?(runId: string, context: RunContext): void | RunAdmission | Promise<void | RunAdmission>;
+  /** Whether lynox pays for calls on `pot` on this instance right now. A call is admitted
+   *  on the pot only when a hook says so; otherwise it runs on the customer's own budget. */
+  fundsPot?(pot: CostPot): boolean;
   onBeforeCreateAgent?(tools: ToolEntry[]): ToolEntry[];
   onAfterRun?(runId: string, costUsd: number, context: RunContext): void;
   onShutdown?(): Promise<void>;
