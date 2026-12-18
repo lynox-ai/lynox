@@ -72,6 +72,7 @@ import { buildTierPresetSignal } from '../core/tier-preset-signal.js';
 import { readEnvAlias } from '../core/env.js';
 import { shellIsolation, type ShellIsolation } from '../core/shell-isolation.js';
 import { billingTierSet, eraseRefusal, importRefusal } from '../core/sidecar-refusals.js';
+import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
@@ -19216,6 +19217,15 @@ export class LynoxHTTPApi {
           importer.cleanup();
           this._migrationImporter = null;
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
+          return;
+        }
+        // Stamped data (what a chat read through a store connection) is not kept on an instance whose
+        // shell does not run apart from lynox: refused on the decrypted bundle, before the lock and
+        // before `_restoring`, so nothing is shut down and nothing changes.
+        if (shellIsolation().kind !== 'sidecar' && importer.bundleCarriesStampedData()) {
+          importer.cleanup();
+          this._migrationImporter = null;
+          jsonResponse(res, 409, { error: RESTORE_STAMPED_REFUSAL, code: 'stamped_without_isolation' });
           return;
         }
         // The restore lock is taken here, synchronously, before the shutdown: while a backup restore

@@ -20,7 +20,7 @@ import { WorkspaceRootError } from './workspace-root.js';
 import { shellIsolation, type ShellIsolation } from './shell-isolation.js';
 import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
-import { RESTORE_STAMPED_REFUSAL, stampedDataInDbBytes } from './stamped-presence.js';
+import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
 
 /**
@@ -353,7 +353,7 @@ export interface RestoreResult {
    * `restore_in_progress` / `import_in_progress`: refused at once because a restore or a migration import holds the restore lock.
    * `restore_lock_unchecked`: refused at once because the restore lock is held by a process this one cannot check; the error names the lock file.
    * `store_erasure_open`: refused because a store connection's data is being erased; the restore would replace that erasure's record.
-   * `stamped_without_isolation`: refused because the backup holds data a chat read through a store connection and the shell of this instance is not isolated.
+   * `stamped_without_isolation`: refused because the backup holds data a chat read through a store connection (stamped tables or keyword cards) and the shell of this instance is not isolated.
    */
   code?: 'unverified_backup' | 'workspace_sidecar_mode' | 'restore_in_progress' | 'import_in_progress' | 'restore_lock_unchecked' | 'store_erasure_open' | 'stamped_without_isolation' | undefined;
   provenance?: BackupProvenance | undefined;
@@ -1299,27 +1299,31 @@ export class BackupManager {
       return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, error: 'Backup is encrypted but no vault key is available — refusing to restore (would overwrite live data with ciphertext).' };
     }
 
-    // A shell that does not run apart from lynox reaches the data dir, so stamped tables (what a
-    // chat read through a store connection) are not kept there. A backup that holds them is refused
-    // before anything is written: before the verify pass, which makes its check directory in the
-    // data dir, and before the safety backup. Read and decrypted in memory. Bytes that are not the
-    // ones the manifest names, or that do not decrypt, are left to the verify pass and the key
-    // probe below, which refuse them with their own reason; a database that cannot be read to tell
-    // is refused here.
+    // A shell that does not run apart from lynox reaches the data dir, so stamped data (what a chat
+    // read through a store connection: tables in datastore.db, keyword cards in engine.db) is not
+    // kept there. A backup that holds it is refused before anything is written: before the verify
+    // pass, which makes its check directory in the data dir, and before the safety backup. Read and
+    // decrypted in memory. Bytes that are not the ones the manifest names are refused by the verify
+    // pass below. Bytes that do not decrypt are refused by the key probe when they are its entry,
+    // otherwise by the decrypt while staging, after the safety backup and before any live file is
+    // replaced. A database that cannot be read to tell is refused here.
     if (shellIsolation().kind !== 'sidecar') {
-      const datastore = written.find(entry => entry.path === 'datastore.db');
-      let bytes: Buffer | null = null;
-      if (datastore !== undefined) {
+      for (const store of Object.keys(STAMP_HOLDING_DBS) as StampHoldingDb[]) {
+        const entry = written.find(e => e.path === store);
+        if (entry === undefined) continue;
+        let bytes: Buffer;
         try {
-          const raw = readEntryBytes(join(backupPath, datastore.path), datastore, manifest.encrypted);
-          bytes = manifest.encrypted && this.vaultKey ? decryptBuffer(raw, deriveBackupKey(this.vaultKey), datastore.path) : raw;
+          const raw = readEntryBytes(join(backupPath, entry.path), entry, manifest.encrypted);
+          bytes = manifest.encrypted && this.vaultKey ? decryptBuffer(raw, deriveBackupKey(this.vaultKey), entry.path) : raw;
         } catch {
-          bytes = null;
+          continue;
         }
-      }
-      if (bytes !== null) {
-        const stamped = stampedDataInDbBytes(bytes);
-        if (manifest.encrypted) bytes.fill(0);
+        let stamped: boolean;
+        try {
+          stamped = stampedDataInDbBytes(bytes, store);
+        } finally {
+          if (manifest.encrypted) bytes.fill(0);
+        }
         if (stamped) {
           return { success: false, pre_restore_backup_path: '', files_restored: 0, duration_ms: Date.now() - start, code: 'stamped_without_isolation', error: RESTORE_STAMPED_REFUSAL };
         }

@@ -21,6 +21,11 @@ import { MigrationImporter } from './migration-import.js';
 import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey } from './migration-crypto.js';
 import { resetShellIsolationForTest, setShellIsolationForTest, type ShellIsolation, type SidecarRoot } from './shell-isolation.js';
 import { _resetWorkspaceAccess } from './workspace-access.js';
+import { EngineDb } from './engine-db.js';
+import { Containment, type StampAccess } from './containment.js';
+import { ContainmentMirror, HISTORY_MARKERS_DDL } from './history-markers.js';
+import { DataStore } from './data-store.js';
+import { ArtifactStore } from './artifact-store.js';
 
 const LOCAL = { kind: 'local' } as ShellIsolation;
 const SIDECAR_ANCHOR = { kind: 'anchor', fd: -1, pathBuf: Buffer.from('/workspace') } as unknown as SidecarRoot['anchor'];
@@ -65,8 +70,9 @@ function dataDir(parts: { datastore?: string; engine?: string; reports?: boolean
   if (parts.datastore !== undefined) dbWith(join(dir, 'datastore.db'), parts.datastore);
   if (parts.engine !== undefined) dbWith(join(dir, 'engine.db'), parts.engine);
   if (parts.reports === true) {
-    mkdirSync(join(dir, 'artifacts-contained'), { recursive: true });
-    writeFileSync(join(dir, 'artifacts-contained', 'index.json'), '{}');
+    mkdirSync(join(dir, 'artifacts-contained', 'versions'), { recursive: true });
+    writeFileSync(join(dir, 'artifacts-contained', 'a1b2c3d4.html'), '<p>report</p>');
+    writeFileSync(join(dir, 'artifacts-contained', 'index.json'), JSON.stringify([{ id: 'a1b2c3d4', title: 'Report' }]));
   }
   return dir;
 }
@@ -101,6 +107,36 @@ describe('stampedDataOnDisk', () => {
     ['a keyword card', { engine: CARD_ROW }],
   ])('is true for %s alone', (_what, parts) => {
     expect(stampedDataOnDisk(dataDir(parts))).toBe(true);
+  });
+
+  it('is false for a report directory as the store leaves it after erasing every report: an empty index and an empty versions/', () => {
+    const dir = dataDir();
+    mkdirSync(join(dir, 'artifacts-contained', 'versions'), { recursive: true });
+    writeFileSync(join(dir, 'artifacts-contained', 'index.json'), '[]');
+    expect(stampedDataOnDisk(dir)).toBe(false);
+  });
+
+  it.each([
+    ['an index with an entry', (d: string) => writeFileSync(join(d, 'index.json'), '[{"id":"a1b2c3d4"}]')],
+    ['an index that cannot be read', (d: string) => writeFileSync(join(d, 'index.json'), '[{')],
+    ['an index that is not a list', (d: string) => writeFileSync(join(d, 'index.json'), '{}')],
+    ['a report file without an entry', (d: string) => writeFileSync(join(d, 'a1b2c3d4.html'), 'x')],
+    ['a version file', (d: string) => writeFileSync(join(d, 'versions', 'a1b2c3d4.v1.html'), 'x')],
+    ['a leftover of a write', (d: string) => writeFileSync(join(d, '.index.json.tmp'), '[]')],
+  ])('is true for a report directory with %s', (_what, plant) => {
+    const dir = dataDir();
+    const reports = join(dir, 'artifacts-contained');
+    mkdirSync(join(reports, 'versions'), { recursive: true });
+    writeFileSync(join(reports, 'index.json'), '[]');
+    plant(reports);
+    expect(stampedDataOnDisk(dir)).toBe(true);
+  });
+
+  it.each([
+    ['a view', 'CREATE TABLE t (x); INSERT INTO t VALUES (1); CREATE VIEW collection_stamps AS SELECT x FROM t WHERE 0;'],
+    ['an index', 'CREATE TABLE t (x); CREATE INDEX stamp_scrub_owed ON t (x);'],
+  ])('is true for a data store where %s takes the name of a stamp table, though it has no row', (_what, sql) => {
+    expect(stampedDataOnDisk(dataDir({ datastore: sql }))).toBe(true);
   });
 
   it('is true for a data store that cannot be read to tell', () => {
@@ -141,7 +177,7 @@ describe('bash on an instance without shell isolation', () => {
     }
   }
 
-  it('refuses any command with the self-host text and runs nothing, then runs again once the data is gone', async () => {
+  it('refuses any command with the self-host text and runs nothing, also while only the reports are left', async () => {
     const dir = dataDir({ datastore: STAMP_ROW, reports: true });
     process.env['LYNOX_DATA_DIR'] = dir;
     const marker = join(tmp, 'ran');
@@ -151,15 +187,66 @@ describe('bash on an instance without shell isolation', () => {
     }
     expect(existsSync(marker)).toBe(false);
 
-    // The owner erases the store connection's data: the rows and the reports go. No restart.
+    // The rows go; the reports are still there, so the shell stays off.
     const db = new Database(join(dir, 'datastore.db'));
     db.exec('DELETE FROM collection_stamps');
     db.close();
     await refusal(bashTool.handler({ command: `touch ${marker}` }, localAgent));
     expect(existsSync(marker)).toBe(false);
-    rmSync(join(dir, 'artifacts-contained'), { recursive: true });
-    expect(await bashTool.handler({ command: `touch ${marker}; echo ran` }, localAgent)).toBe('ran\n');
-    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('runs again, without a restart, once the real erasure of the store connection took its tables and reports', async () => {
+    const dir = dataDir();
+    process.env['LYNOX_DATA_DIR'] = dir;
+    const X = { kind: 'api', connectionId: 'shop-x' } as const;
+    const shopChat: StampAccess = { kind: 'chat', threadId: 'shop-chat' };
+    const engineDb = new EngineDb(join(dir, 'engine.db'), '');
+    const mirrorDb = new Database(':memory:');
+    mirrorDb.exec(HISTORY_MARKERS_DDL);
+    const containment = new Containment(engineDb.getDb(), new ContainmentMirror(mirrorDb));
+    let isolated = true;
+    const flags = new Map([['shop-chat', 0]]);
+    const gate = {
+      containment: () => containment,
+      threadStore: () => ({
+        getThread: (id: string) => (flags.has(id) ? { skip_extraction: flags.get(id) ?? 0 } as never : undefined),
+        updateThread: (id: string, u: { skip_extraction?: boolean }) => { if (flags.has(id)) flags.set(id, u.skip_extraction ? 1 : 0); return true as never; },
+      }),
+      isolated: () => isolated,
+    };
+    const ds = new DataStore(join(dir, 'datastore.db'));
+    ds.setStampGate(gate);
+    const reports = new ArtifactStore(join(dir, 'artifacts'));
+    reports.setStampGate(gate);
+    const marker = join(tmp, 'ran');
+    try {
+      // Written while the shell was isolated; then the isolation is turned off.
+      containment.contain({ kind: 'thread', id: 'shop-chat' }, X, 'acme.myshopify.com');
+      ds.createCollection({ name: 'shop_report', scope: { type: 'context', id: '' }, columns: [{ name: 'sku', type: 'string' }], uniqueKey: ['sku'] }, shopChat);
+      ds.insertRecords({ collection: 'shop_report', records: [{ sku: 'A-1' }], stamp: { grants: null, runId: null, writtenBy: null, untrusted: false } }, shopChat);
+      reports.save({ title: 'Report', content: '# Sales by product', type: 'markdown' }, shopChat);
+      isolated = false;
+      await refusal(bashTool.handler({ command: `touch ${marker}` }, localAgent));
+
+      // The tables go, with the scrub of their freed pages, which clears the owed scrub in the same call.
+      expect(ds.dropStampedFor(X)).toBe(1);
+      const check = new Database(join(dir, 'datastore.db'), { readonly: true });
+      expect(check.prepare('SELECT count(*) AS n FROM stamp_scrub_owed').get()).toEqual({ n: 0 });
+      expect(check.prepare('SELECT count(*) AS n FROM collection_stamps').get()).toEqual({ n: 0 });
+      check.close();
+      await refusal(bashTool.handler({ command: `touch ${marker}` }, localAgent));
+      expect(existsSync(marker)).toBe(false);
+
+      // The reports go; the store keeps its empty index and versions/.
+      expect(reports.eraseStampedFor(X, () => {})).toBe(1);
+      expect(readFileSync(join(dir, 'artifacts-contained', 'index.json'), 'utf-8').trim()).toBe('[]');
+      expect(await bashTool.handler({ command: `touch ${marker}; echo ran` }, localAgent)).toBe('ran\n');
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      ds.close();
+      engineDb.close();
+      mirrorDb.close();
+    }
   });
 
   it('refuses with the managed text when a tier is set', async () => {
@@ -203,15 +290,23 @@ describe('bash on an instance without shell isolation', () => {
   });
 });
 
-describe('file tools and the data store database without shell isolation', () => {
+describe('file tools and the databases that hold stamped data without shell isolation', () => {
   const MODES = [undefined, 'supervised', 'autonomous'] as const;
   const edit = (path: string) => ({ path, old_string: 'a', new_string: 'b' });
 
-  it('bars read_file, write_file and edit_file on datastore.db and the files beside it, in a data dir not named .lynox', () => {
+  it('bars read_file, write_file and edit_file on datastore.db, engine.db, the files beside them and their copies, in a data dir not named .lynox', () => {
     const dir = dataDir({ datastore: STAMP_ROW });
     process.env['LYNOX_DATA_DIR'] = dir;
     setShellIsolationForTest(LOCAL);
-    for (const name of ['datastore.db', 'datastore.db-wal', 'datastore.db-shm', 'datastore.db-journal', 'DataStore.DB']) {
+    const names = [
+      'datastore.db', 'datastore.db-wal', 'datastore.db-shm', 'datastore.db-journal', 'DataStore.DB',
+      'engine.db', 'engine.db-wal', 'ENGINE.db',
+      // Copies: a backup, the copy a backup check makes, an export while it is made, a staged import.
+      join('backups', '2026-12-18T00-00-00', 'datastore.db'), join('backups', '2026-12-18T00-00-00', 'engine.db'),
+      join('backup-check', 'datastore.db'), join('export-staging', 'x1', 'datastore.db.snapshot'),
+      'datastore.db.migration-tmp',
+    ];
+    for (const name of names) {
       for (const mode of MODES) {
         expect(isDangerous('read_file', { path: join(dir, name) }, mode)).toContain('[BLOCKED');
         expect(isDangerous('write_file', { path: join(dir, name), content: 'x' }, mode)).toContain('[BLOCKED');
@@ -229,6 +324,19 @@ describe('file tools and the data store database without shell isolation', () =>
       expect(isDangerous('batch_files', { directory, pattern: '*.db', operation: 'rename', rename_pattern: 'x-$1' }, 'supervised')).toContain('[BLOCKED');
     }
     expect(isDangerous('batch_files', { directory: join(tmp, 'elsewhere'), pattern: '*', operation: 'move', destination: dir }, 'supervised')).toContain('[BLOCKED');
+    for (const copies of [join(dir, 'backups'), join(dir, 'backups', '2026-12-18T00-00-00'), join(dir, 'export-staging')]) {
+      expect(isDangerous('batch_files', { directory: copies, pattern: '*.db', operation: 'rename', rename_pattern: 'x-$1' }, 'supervised')).toContain('[BLOCKED');
+      expect(isDangerous('batch_files', { directory: join(tmp, 'elsewhere'), pattern: '*', operation: 'move', destination: copies }, 'supervised')).toContain('[BLOCKED');
+    }
+  });
+
+  it('does not bar a file elsewhere in the data dir, nor batch_files in its workspace', () => {
+    const dir = dataDir({ datastore: STAMP_ROW });
+    process.env['LYNOX_DATA_DIR'] = dir;
+    setShellIsolationForTest(LOCAL);
+    expect(isDangerous('read_file', { path: join(dir, 'memory', 'notes.md') }, 'supervised') ?? '').not.toContain('[BLOCKED');
+    expect(isDangerous('read_file', { path: join(tmp, 'elsewhere', 'datastore.db') }, 'supervised') ?? '').not.toContain('[BLOCKED');
+    expect(isDangerous('batch_files', { directory: join(dir, 'workspace', 'reports'), pattern: '*.md', operation: 'rename', rename_pattern: 'x-$1' }, 'supervised') ?? '').not.toContain('[BLOCKED');
   });
 
   it('does not bar datastore.db over a clean data dir, nor with the shell sidecar', () => {
@@ -245,12 +353,13 @@ describe('file tools and the data store database without shell isolation', () =>
 
 describe('backup restore of stamped tables onto an instance without shell isolation', () => {
   /** A backup of a source data dir whose data store holds `datastore`, restored by a manager of `target`. */
-  async function backupOf(datastore: string, encrypt: boolean): Promise<{ path: string; target: string; restore: () => ReturnType<BackupManager['restoreBackup']> }> {
+  async function backupOf(datastore: string, encrypt: boolean, engine?: string): Promise<{ path: string; target: string; restore: () => ReturnType<BackupManager['restoreBackup']> }> {
     const key = encrypt ? 'a-vault-key-for-the-stamped-restore-test' : null;
     const src = join(tmp, 'src');
     mkdirSync(join(src, 'memory'), { recursive: true });
     writeFileSync(join(src, 'memory', 'note.md'), 'from the backup');
     dbWith(join(src, 'datastore.db'), datastore);
+    if (engine !== undefined) dbWith(join(src, 'engine.db'), engine);
     const backupDir = join(tmp, 'backups');
     process.env['LYNOX_DATA_DIR'] = src;
     const created = await new BackupManager(src, { backupDir, retentionDays: 30, encrypt }, key).createBackup();
@@ -285,6 +394,16 @@ describe('backup restore of stamped tables onto an instance without shell isolat
     expect(treeOf(target)).toEqual(before);
   });
 
+  it.each([['plain', false], ['encrypted', true]] as const)('refuses a %s backup whose engine.db holds a keyword card, and changes nothing', async (_kind, encrypt) => {
+    const { target, restore } = await backupOf(CLEAN_TABLES, encrypt, CARD_ROW);
+    setShellIsolationForTest(LOCAL);
+    const before = treeOf(target);
+    const result = await restore();
+    expect(result.code).toBe('stamped_without_isolation');
+    expect(result.error).toBe(RESTORE_STAMPED_REFUSAL);
+    expect(treeOf(target)).toEqual(before);
+  });
+
   it('restores a clean backup as before', async () => {
     const { target, restore } = await backupOf(CLEAN_TABLES, false);
     setShellIsolationForTest(LOCAL);
@@ -307,12 +426,13 @@ describe('migration import of stamped tables onto an instance without shell isol
   const DST_KEY = 'a-dst-vault-key-for-the-stamped-import';
 
   /** A finished transfer of a source whose data store holds `datastore` into a fresh target. */
-  function transfer(datastore: string): { importer: MigrationImporter; dst: string } {
+  function transfer(datastore: string, engine?: string): { importer: MigrationImporter; dst: string } {
     const src = join(tmp, 'src');
     const dst = join(tmp, 'dst');
     mkdirSync(src, { recursive: true });
     writeFileSync(join(src, 'config.json'), JSON.stringify({ default_tier: 'balanced' }));
     dbWith(join(src, 'datastore.db'), datastore);
+    if (engine !== undefined) dbWith(join(src, 'engine.db'), engine);
     mkdirSync(dst, { recursive: true });
     writeFileSync(join(dst, 'config.json'), '{}');
     const importer = new MigrationImporter({ lynoxDir: dst, vaultKey: DST_KEY });
@@ -334,6 +454,33 @@ describe('migration import of stamped tables onto an instance without shell isol
     expect(() => importer.restore()).toThrow(RESTORE_STAMPED_REFUSAL);
     expect(readdirSync(dst).filter(n => n.includes('migration-tmp'))).toEqual([]);
     expect(treeOf(dst)).toEqual(before);
+  });
+
+  it('refuses a bundle whose engine.db holds a keyword card, and says so before the restore', () => {
+    const { importer, dst } = transfer(CLEAN_TABLES, CARD_ROW);
+    setShellIsolationForTest(LOCAL);
+    expect(importer.bundleCarriesStampedData()).toBe(true);
+    const before = treeOf(dst);
+    expect(() => importer.restore()).toThrow(RESTORE_STAMPED_REFUSAL);
+    expect(treeOf(dst)).toEqual(before);
+  });
+
+  it('judges every image staging would write: a second whole image of the store under another name counts', () => {
+    const { importer } = transfer(CLEAN_TABLES);
+    const session = (importer as unknown as { session: { manifest: { chunks: Array<{ name: string; seq: number; type: string }> }; receivedChunks: Map<number, Buffer> } }).session;
+    expect(importer.bundleCarriesStampedData()).toBe(false);
+    // A clean image as part0 and a stamped one under a name staging writes whole, to the same path.
+    const chunk = session.manifest.chunks.find(c => c.name === 'datastore.db')!;
+    const stampedSrc = join(tmp, 'stamped-image.db');
+    dbWith(stampedSrc, STAMP_ROW);
+    const db = new Database(stampedSrc);
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+    chunk.name = 'datastore.db:part0';
+    const extraSeq = Math.max(...session.manifest.chunks.map(c => c.seq)) + 1;
+    session.manifest.chunks.push({ ...chunk, name: 'datastore.db:x', seq: extraSeq });
+    session.receivedChunks.set(extraSeq, readFileSync(stampedSrc));
+    expect(importer.bundleCarriesStampedData()).toBe(true);
   });
 
   it('imports a clean bundle as before', () => {

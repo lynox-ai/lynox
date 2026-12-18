@@ -84,11 +84,11 @@ const LYNOX_DB_FILES = new RegExp(
 );
 
 /**
- * Whether the data store's database is closed to the file tools at `reaches`: the shell does not run
- * apart from lynox, the path names that database (`reaches` answers it without touching the disk),
- * and the data dir holds data a chat read through a store connection (`stamped-presence.ts`). In
- * that order: in sidecar mode nothing is looked up, and the data dir is read only for a path that
- * names the database.
+ * Whether the databases that can hold stamped data, and their copies in the data dir, are closed to
+ * the file tools at `reaches`: the shell does not run apart from lynox, the path reaches such a
+ * database (`reaches` answers it without touching the disk), and the data dir holds data a chat read
+ * through a store connection (`stamped-presence.ts`). In that order: in sidecar mode nothing is
+ * looked up, and the data dir is read only for a path that reaches such a database.
  */
 function stampedDbClosed(reaches: () => boolean): boolean {
   return shellIsolation().kind !== 'sidecar' && reaches() && stampedDataOnDisk();
@@ -2284,7 +2284,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const dirPath = dirRaw ? resolveRealPath(dirRaw) : '';
 
     if (dirPath) {
-      // A walk from the data dir or above it reaches the data store's database.
+      // A walk from the data dir, above it or through its copies reaches a stamp-holding database.
       if (isStampedPath(dirRaw) || isStampedPath(dirPath)
         || stampedDbClosed(() => reachesStampHoldingDb(dirRaw, true) || reachesStampHoldingDb(dirPath, true))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
@@ -2300,7 +2300,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (obj.operation === 'move' && typeof obj.destination === 'string') {
       const destRaw = resolveToolPath(asPath('destination', obj.destination));
       const destPath = resolveRealPath(destRaw);
-      // A file moved into the data dir lands beside the data store's database, under its name too.
+      // A file moved into the data dir or its copies lands beside such a database, under its name too.
       if (isStampedPath(destRaw) || isStampedPath(destPath)
         || stampedDbClosed(() => reachesStampHoldingDb(destRaw, false) || reachesStampHoldingDb(destPath, false))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);

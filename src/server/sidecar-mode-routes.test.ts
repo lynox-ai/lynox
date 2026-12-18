@@ -10,6 +10,8 @@ import { MigrationExporter } from '../core/migration-export.js';
 import type { MigrationImporter } from '../core/migration-import.js';
 import { generateEphemeralKeypair, serializePublicKey, deserializePublicKey, deriveTransferKey } from '../core/migration-crypto.js';
 import { _resetWorkspaceAccess } from '../core/workspace-access.js';
+import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
+import Database from 'better-sqlite3';
 import { resetShellIsolationForTest, setShellIsolationForTest, WORKSPACE_LABEL, type ShellIsolation } from '../core/shell-isolation.js';
 import { anchorFromFd, closeAnchor } from '../core/workspace-fd.js';
 import { getWorkspaceDir, setTenantWorkspace } from '../core/workspace.js';
@@ -332,6 +334,54 @@ describe('routes in sidecar mode (real engine)', () => {
       expect(body.code).toBe('workspace_sidecar_mode');
       expect(body.error).toBe(IMPORT_MANAGED);
       expect(internals()._restoring).toBe(false);
+    });
+  });
+
+  // Without isolation the same route refuses a bundle with stamped data (a table a chat read
+  // through a store connection), and it does so before the lock, `_restoring` and the shutdown.
+  describe('the migration import of stamped data without shell isolation', () => {
+    let src: string;
+    const SRC_KEY = `s-${randomBytes(12).toString('hex')}`;
+    type Internals = { _getOrCreateMigrationImporter: () => Promise<MigrationImporter | null>; _restoring: boolean; _migrationImporter: MigrationImporter | null };
+    const internals = (): Internals => api as unknown as Internals;
+
+    afterEach(async () => {
+      await call('DELETE', '/api/migration');
+      if (src !== undefined) rmSync(src, { recursive: true, force: true });
+    });
+
+    it('refuses with 409 and the code before the engine shuts down, and changes nothing', async () => {
+      src = mkdtempSync(join(tmpdir(), 'lynox-stamped-routes-src-'));
+      writeFileSync(join(src, 'config.json'), JSON.stringify({ default_tier: 'deep' }));
+      const store = new Database(join(src, 'datastore.db'));
+      store.exec("CREATE TABLE collection_stamps (collection TEXT, stamp_json TEXT); INSERT INTO collection_stamps VALUES ('shop_report', '[]');");
+      store.close();
+      _resetWorkspaceAccess();
+      const importer = await internals()._getOrCreateMigrationImporter();
+      if (importer === null) throw new Error('fixture: no importer');
+      const sh = importer.startHandshake('e'.repeat(64));
+      const kp = generateEphemeralKeypair();
+      const key = deriveTransferKey(kp.privateKey, deserializePublicKey(sh.serverPubKey), Buffer.from(sh.challengeNonce, 'hex'));
+      importer.completeHandshake(serializePublicKey(kp.publicKey));
+      const exported = new MigrationExporter({ lynoxDir: src, vaultKey: SRC_KEY }).export(key);
+      importer.setManifest(exported.manifest);
+      for (const c of exported.chunks) importer.receiveChunk(c);
+      const config = (): string | null => existsSync(join(dir, 'config.json')) ? readFileSync(join(dir, 'config.json'), 'utf8') : null;
+      const before = config();
+      setShellIsolationForTest({ kind: 'local' });
+      tier('starter');
+      const res = await call('POST', '/api/migration/restore');
+      const body = await res.json() as { error: string; code: string };
+      expect(res.status).toBe(409);
+      expect(body.code).toBe('stamped_without_isolation');
+      expect(body.error).toBe(RESTORE_STAMPED_REFUSAL);
+      expect(internals()._restoring).toBe(false);
+      expect(internals()._migrationImporter).toBeNull();
+      expect(existsSync(join(dir, '.restore-lock'))).toBe(false);
+      expect(existsSync(join(dir, 'datastore.db.migration-tmp'))).toBe(false);
+      expect(config()).toBe(before);
+      // The engine still answers: it was not shut down.
+      expect((await call('GET', '/api/backups')).status).toBe(200);
     });
   });
 });
