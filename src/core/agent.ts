@@ -5692,10 +5692,11 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
+  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
+   *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts(this.currentThreadId) ?? new Set();
     } catch {
       return new Set();
     }
