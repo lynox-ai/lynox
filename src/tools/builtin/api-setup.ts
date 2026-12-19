@@ -24,7 +24,7 @@ import { getLynoxDir } from '../../core/config.js';
 import { turnIsLocked } from '../../core/mandate-tool-lock.js';
 import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStopSentence, onCallDelivered } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
-import { carriesAddress, hostTargets, UnknownSendTargetError } from '../../core/send-target.js';
+import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
 import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
@@ -2932,6 +2932,17 @@ ${draftJson}
       // prompted") that could never be followed — the prompt was unreachable and the
       // else-branch below deleted any ack that did exist.
       const nonVetted = egressUrls.filter((u) => !isVettedEgressHost(u));
+      // Whether an acceptance given at this save counts everywhere, in this conversation only, or,
+      // given outside any conversation (a sub-agent's call), in none (`after_foreign_thread`); and
+      // the host the question then names: the `base_url` host, the one a read checks
+      // (`ApiStore.readKnownHosts`), when the acceptance covers it. Read once, so the question and
+      // the record say the same.
+      const ackFromCleanBatch = ownersCleanBatch(agent);
+      const ackThread = agent.currentThreadId ?? '';
+      const ackReadHost = profileReadHost(profile);
+      const ackBound = !ackFromCleanBatch && ackReadHost !== null
+        && nonVetted.some((u) => { try { return normalizeHostName(new URL(u).hostname) === ackReadHost; } catch { return false; } })
+        ? { host: ackReadHost, inChat: ackThread !== '' } : undefined;
       // What this save changes in the fields that decide where a credential goes and what it may
       // do. Any such change is asked about, on any host and for any kind of profile, and named in
       // the question: a consent to "save this profile" is not a consent to the scope a text in a
@@ -3024,7 +3035,7 @@ ${draftJson}
           }
         } else {
           const answer = await agent.promptUser(
-            API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].save(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), profile.name, changes.map((c) => c.text), disclosureIn(agent.dialogLanguage ?? 'en'), listsAll),
+            API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].save(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), profile.name, changes.map((c) => c.text), disclosureIn(agent.dialogLanguage ?? 'en'), listsAll, ackBound),
             consentOptions('guard'),
             consentMeta('guard'),
           );
@@ -3067,11 +3078,16 @@ ${draftJson}
         // meaning something wider; `redirect_hosts` is fed from the derived
         // authorize URL alone, so an acceptance earned by a `base_url` cannot
         // authorize a redirect even when the two hostnames coincide.
+        // Given outside the owner's clean batch, the acceptance counts for a read after foreign
+        // content in this conversation only (`ApiStore.readKnownHosts`): it is persisted for the
+        // whole engine, and a chat that has read outside content could otherwise widen every
+        // later run with one click. The question said so (`ackBound`).
         profile.custom_endpoint_ack = {
           accepted: true,
           hosts: hostsOf(nonVetted),
           ...(redirectHosts.length > 0 ? { redirect_hosts: redirectHosts } : {}),
           accepted_at: new Date().toISOString(),
+          ...(ackFromCleanBatch ? {} : { after_foreign_thread: ackThread }),
         };
       } else {
         // Every egress host is vetted — no ack should ride along; strip a forged one.
