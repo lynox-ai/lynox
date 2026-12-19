@@ -15,7 +15,7 @@ import { CONTAINED_SUBJECTS_SINK, type ContainedSinkIds, type ContainedSinkRegis
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
-import { ERASED_PLANS, plansOfErasure, recordErasedPlanIds } from './erased-plans.js';
+import { ERASED_PLANS, plansOfErasure, recordErasedPlanIds, recordErasedWorkflowIds } from './erased-plans.js';
 import { clearStoreHostRemains, erasedStoreHosts, uncontainedRunsOn } from './store-host-remains.js';
 
 /**
@@ -990,11 +990,14 @@ export class ContainmentErasure {
    * progress record that does not read loses no plan. The step lists them too (`held`): an image
    * from before the table reads them there, if one is put back. What that list holds is taken into
    * the table as well, and only ever added: an image put back may have recorded a plan there alone,
-   * and the list is then written anew from the table.
+   * and the list is then written anew from the table. The saved workflows the sinks delete go into
+   * `erased_workflows` in the same transaction: from then on no run of one starts or takes another
+   * step, from a chat, the library or another run (`run-source.ts`).
    */
   private recordErasedPlans(id: string, ids: ContainedSinkIds): void {
-    const { planIds } = containedPlanRows(this.deps.db, ids.threads);
+    const { planIds, only } = containedPlanRows(this.deps.db, ids.threads);
     this.deps.db.transaction(() => {
+      recordErasedWorkflowIds(this.deps.db, id, only.filter((r) => r.kind === 'workflow').map((r) => r.id));
       const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
       recordErasedPlanIds(this.deps.db, id, [...planIds, ...before]);
       const held = plansOfErasure(this.deps.db, id);

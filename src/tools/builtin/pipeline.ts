@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { validateManifest, maxStepsFor, parallelStepCapFor } from '../../orchestrator/validate.js';
 import { runManifest, retryManifest, buildRunCtx } from '../../orchestrator/runner.js';
 import { isFilingResult } from '../../core/approval-filing.js';
-import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, callerWorkflowRunAs, savedWorkflowSource } from '../../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR, callerWorkflowRunAs, erasedRefusal, savedWorkflowSource } from '../../orchestrator/run-source.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from '../../orchestrator/result-truncate.js';
 import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
@@ -387,11 +387,15 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   const steps: PipelineStepResult[] = [];
   let totalDuration = 0;
   let totalCost = 0;
+  // A run stopped because a store connection's erasure deletes its workflow: its name and what its
+  // steps wrote, results and errors alike, carry that workflow's words, which the erasure removes,
+  // so the caller gets none of them.
+  const erasedStop = state.error === WORKFLOW_ERASED_MID_RUN_ERROR || state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR;
 
   for (const [, output] of state.outputs) {
     steps.push({
       stepId: asStepId(output.stepId),
-      result: truncateResult(output.result, resultLimit),
+      result: erasedStop ? '' : truncateResult(output.result, resultLimit),
       durationMs: output.durationMs,
       tokensIn: output.tokensIn,
       tokensOut: output.tokensOut,
@@ -402,7 +406,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
       // fixed sentence instead, as one level up in a nested run (`spawnPipeline`), and where the
       // reason is: diagnose_workflow_run shows it, quoted (U-192).
       // The step id inside it is a name too: escaped like the `stepId` field (`asName`).
-      error: output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
+      error: erasedStop ? undefined : output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
     });
     totalDuration += output.durationMs;
     totalCost += output.costUsd;
@@ -420,7 +424,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
     ? reportedFailureForCaller(asStepId(reportedBy)) : undefined;
   const result: PipelineResult = {
     pipelineId: state.runId,
-    name: asName(name),
+    name: erasedStop ? '' : asName(name),
     status: state.status === 'completed' ? 'completed' : state.status === 'rejected' ? 'rejected' : 'failed',
     steps,
     totalDurationMs: totalDuration,
@@ -430,7 +434,9 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
     // does the model read what to tell the user (1184).
     ...(reportedEnd ? {}
       : state.error === WORKFLOW_ENDED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ENDED_MID_RUN }
-      : state.error === WORKFLOW_END_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_END_CHECK_FAILED } : {}),
+      : state.error === WORKFLOW_END_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_END_CHECK_FAILED }
+      : state.error === WORKFLOW_ERASED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ERASED_MID_RUN }
+      : state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_ERASED_CHECK_FAILED } : {}),
     ...(runLevelNotice !== undefined ? { reportedFailure: runLevelNotice } : {}),
   };
 
@@ -980,6 +986,10 @@ export async function runSavedWorkflow(
   if (!planned.template) {
     return { ok: false, error: `Workflow "${planned.id}" is not a saved workflow.` };
   }
+  // A workflow a store connection's erasure deletes is refused before anything reads its steps or
+  // binds its parameters, whose refusals would quote its words; `runManifest` refuses it again.
+  const erased = erasedRefusal(erasedWorkflowReader(runHistory), planned.id);
+  if (erased !== undefined) return { ok: false, error: erased };
   // A run with the question channel may ask through `ask_user`, and through nothing else: the
   // channel reaches no consent gate, and `ask_secret` stays out of a scheduled run (G2).
   const asksItsOwner = runtime?.parentPrompt?.parentAskUserPrompt !== undefined && asksOnlyViaAskUser(planned.steps);
@@ -1106,7 +1116,7 @@ export async function runSavedWorkflow(
     headlessTaint.allowedTargets = new AllowedTargets(runTargetSink(() => runtime?.toolContext?.threadStore ?? null, runId), runId);
     const state = await runManifest(manifest, config, buildRunCtx({
       // A run of a saved workflow depends on the mandates that shaped it (`run-source.ts`).
-      source: savedWorkflowSource(planned.id, runHistory ? (id) => runHistory.getWorkflowAuthorship(id) : undefined, runtime?.toolContext?.mandateEnds),
+      source: savedWorkflowSource(planned.id, runHistory ? (id) => runHistory.getWorkflowAuthorship(id) : undefined, runtime?.toolContext?.mandateEnds, erasedWorkflowReader(runHistory)),
       autonomy: 'autonomous',
       runHistory,
       parentTools: runtime?.tools,
@@ -1311,6 +1321,16 @@ function workflowHiddenFrom(deps: PipelineDeps, planned: PlannedPipeline): boole
   }
 }
 
+/**
+ * What a run of a saved workflow reads to tell whether a store connection's erasure deletes it
+ * (`run-source.ts`), from the engine database the workflow is kept in (`RunHistory.workflowIsErased`).
+ * None without a run history; a run history without engine.db throws, and the run does not start.
+ */
+function erasedWorkflowReader(runHistory: RunHistory | null | undefined): ((workflowId: string) => boolean) | null {
+  if (runHistory === undefined || runHistory === null) return null;
+  return (workflowId) => runHistory.workflowIsErased(workflowId);
+}
+
 async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps): Promise<string> {
   const planned = getPipeline(input.workflow_id!, deps.runHistory, deps.parentAgent.principal);
   if (!planned) {
@@ -1334,7 +1354,11 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
   const runFor = callerWorkflowRunAs(deps.parentAgent.principal, readAuthorship);
   if (runFor.kind === 'refused') return `Error: ${runFor.error}`;
   const runAs = runFor.principal;
-  const source = savedWorkflowSource(planned.id, readAuthorship, deps.toolContext?.mandateEnds);
+  const erasedReader = erasedWorkflowReader(deps.runHistory);
+  const source = savedWorkflowSource(planned.id, readAuthorship, deps.toolContext?.mandateEnds, erasedReader);
+  // Before the parameters bind, whose refusals quote the workflow's words (`erasedRefusal`).
+  const erased = erasedRefusal(erasedReader, planned.id);
+  if (erased !== undefined) return `Error: ${erased}`;
   // Set by the run: a member connection was refused in it, so it is no success in the log (1100).
   let memberRefused = false;
   const asPlanOfAuthor = async <T>(trail: WorkflowRunTrail | null, fn: () => Promise<T>): Promise<T> => {

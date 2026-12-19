@@ -157,6 +157,8 @@ import {
   initKnowledgeLayer,
   setupMemoryStoreSubscription,
   knowledgeMask,
+  runsOnManagedBraveKey,
+  braveSearchKey,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
@@ -2502,7 +2504,7 @@ export class Engine {
     // Provider priority: Brave Search API (key set) > SearXNG (sidecar or self-hosted URL)
     // > DDG HTML-scrape fallback. With a Brave key, a search Brave fails is retried on the
     // healthy SearXNG, else on DDG. Tavily was removed 2026-05-24.
-    const braveKey = process.env['BRAVE_SEARCH_API_KEY'];
+    const braveKey = braveSearchKey();
     const searxngUrl = process.env['SEARXNG_URL'] ?? this.userConfig.searxng_url;
     // Default to 'none' — flipped to 'configured' / 'fallback' below
     // depending on which provider lands in the registry. Session reads
@@ -2550,10 +2552,16 @@ export class Engine {
     if (braveKey) {
       try {
         const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        const { DailyQuota, MANAGED_BRAVE_DAILY_SEARCHES } = await import('../integrations/search/daily-quota.js');
         // Country and language are optional, with no default: unset means Brave decides.
+        // lynox's managed key is shared by every managed instance, so each gets a daily bound on
+        // it; an operator's or the owner's own key has none.
         const brave = new BraveSearchProvider(braveKey, {
           country: process.env['LYNOX_SEARCH_COUNTRY'],
           searchLang: process.env['LYNOX_SEARCH_LANG'],
+          quota: runsOnManagedBraveKey()
+            ? new DailyQuota(join(getLynoxDir(), 'search-quota.json'), MANAGED_BRAVE_DAILY_SEARCHES)
+            : undefined,
         });
         const provider = new FallbackSearchProvider(brave, healthySearxng ?? new DuckDuckGoProvider());
         this.registry.register(createWebSearchTool(provider));
@@ -2616,6 +2624,8 @@ export class Engine {
           // engine itself is judged by its results alone.
           observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
           ctx: this._toolContext,
+          // On lynox's shared key the probe spends the instance's daily bound: once a day is enough.
+          oncePerUtcDay: provider.name === 'brave' && runsOnManagedBraveKey(),
         });
         this._searchProbe.start();
       } catch (err) {

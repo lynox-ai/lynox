@@ -27,6 +27,7 @@ const GATES: Readonly<Record<string, string>> = {
   '#planHasEnded': 'src/core/worker-loop.ts',
   '#stopIfStarterEnded': 'src/core/worker-loop.ts',
   sourceRefusal: 'src/orchestrator/run-source.ts',
+  authorRefusal: 'src/orchestrator/run-source.ts',
   stopForEndedAuthor: 'src/orchestrator/runner.ts',
   _workflowAuthorEnded: 'src/server/http-api.ts',
 };
@@ -79,7 +80,11 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
     ended: ['src/core/worker-loop-stop.test.ts', 'is stopped once the grant has ended, and recorded as stopped'],
     live: ['src/core/worker-loop-stop.test.ts', 'leaves a run the schedule fired, which is the owner\'s'],
   },
-  'src/orchestrator/run-source.ts · sourceRefusal · principalHasEnded · p': {
+  'src/orchestrator/run-source.ts · authorRefusal · principalHasEnded · p': {
+    ended: ['src/orchestrator/workflow-author-liveness.test.ts', 'does not run a mandate\'s workflow once its grant ended'],
+    live: ['src/orchestrator/workflow-author-liveness.test.ts', 'runs it while the grant lives'],
+  },
+  'src/orchestrator/run-source.ts · sourceRefusal · authorRefusal · source': {
     ended: ['src/orchestrator/workflow-author-liveness.test.ts', 'does not run a mandate\'s workflow once its grant ended'],
     live: ['src/orchestrator/workflow-author-liveness.test.ts', 'runs it while the grant lives'],
   },
@@ -155,7 +160,7 @@ const SITES: Readonly<Record<string, { ended: Witness; live: Witness }>> = {
     ended: ['src/orchestrator/workflow-author-liveness.test.ts', 'the owner\'s chat does not run it once that mandate\'s grant ended, and no step reaches the provider'],
     live: ['src/orchestrator/workflow-author-liveness.test.ts', 'the owner\'s chat runs a workflow a live mandate made'],
   },
-  'src/orchestrator/runner.ts · stopForEndedAuthor · sourceRefusal · saved': {
+  'src/orchestrator/runner.ts · stopForEndedAuthor · authorRefusal · saved': {
     ended: ['src/orchestrator/workflow-author-liveness.test.ts', 'the owner\'s chat: B\'s grant ends during step one, step two never reaches the provider'],
     live: ['src/orchestrator/workflow-author-liveness.test.ts', 'a live author\'s run goes ahead (control)'],
   },

@@ -1666,6 +1666,11 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	productType: 'bulk.field.shopify.productType',
 	vendor: 'bulk.field.shopify.vendor',
 	tags: 'bulk.field.shopify.tags',
+	// A translation run's texts, each named as the text it translates (U-772).
+	tr_title: 'bulk.field.shopify.tr_title',
+	tr_meta_title: 'bulk.field.shopify.tr_meta_title',
+	tr_meta_description: 'bulk.field.shopify.tr_meta_description',
+	tr_body_html: 'bulk.field.shopify.tr_body_html',
 };
 
 /** The WooCommerce product fields a run can write or its judge reads (U-597), each with the i18n key
@@ -2842,7 +2847,7 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	comment_added: 'comment_added_shopify', html_too_long: 'html_too_long',
 	// A translation checked against the German text it translates.
 	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number',
-	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup',
+	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup', translation_body_markup: 'translation_body_markup',
 	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
 	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
 	translation_source_too_long: 'translation_source_too_long', translation_context_too_long: 'translation_context_too_long',

@@ -48,6 +48,7 @@ import { runWorkflowTool, runSavedWorkflow, _resetPipelineStore, storePipeline }
 import { runManifest, retryManifest, stopForEndedAuthor } from './runner.js';
 import {
   savedWorkflowSource, sourceRefusal, WORKFLOW_ENDED_REFUSAL, WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_OF_ANOTHER_REFUSAL, WORKFLOW_UNREADABLE_REFUSAL, NESTED_AT_TOP_REFUSAL,
+  WORKFLOW_ERASED_REFUSAL, WORKFLOW_ERASED_UNREAD_REFUSAL, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_MID_RUN_ERROR, WORKFLOW_ERASED_CHECK_FAILED_ERROR,
   type RunSource,
 } from './run-source.js';
 import { createToolContext } from '../core/tool-context.js';
@@ -75,6 +76,8 @@ let liveThrows = false;
 let wroteChats: string[] = [];
 /** What the run wrote as its run row's end (`pipeline_runs`), in order. */
 let runUpdates: Array<Record<string, unknown>> = [];
+/** Whether a store connection's erasure recorded the workflow (`RunHistory.workflowIsErased`), or a read that throws. */
+let erased: boolean | 'throws' = false;
 
 function planned(): PlannedPipeline {
   return {
@@ -100,6 +103,10 @@ function engineContext(): ReturnType<typeof createToolContext> {
     getWorkflowAuthorship: (id: string) => {
       if (authorship === 'throws') throw new Error('engine.db is gone');
       return id === WF ? authorship : undefined;
+    },
+    workflowIsErased: (id: string) => {
+      if (erased === 'throws') throw new Error('no such table: erased_workflows');
+      return id === WF && erased;
     },
   } as Record<string, unknown>, { get: (t, k) => (typeof k === 'string' && k in t ? t[k] : () => undefined) }) as unknown as NonNullable<typeof ctx.runHistory>;
   ctx.mandateEnds = live === null ? null : { isLive: (id: string) => { if (liveThrows) throw new Error('engine.db is gone'); return live!.has(id); } };
@@ -137,6 +144,7 @@ beforeEach(() => {
   liveThrows = false;
   wroteChats = [];
   runUpdates = [];
+  erased = false;
 });
 
 describe("a saved workflow a mandate shaped runs only while that mandate's grant is live", () => {
@@ -300,7 +308,7 @@ describe('runManifest refuses a source that may not run, before the run exists',
     manifest_version: '1.1' as const, name: 'probe', triggered_by: 'test', context: {},
     agents: [{ id: 'a', agent: 'a', runtime: 'mock' as const }], gate_points: [], on_failure: 'stop' as const,
   };
-  const endedBea: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => false } };
+  const endedBea: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => false } };
 
   it('an ended author: no step runs, no hook fires', async () => {
     const onRunStart = vi.fn();
@@ -345,12 +353,12 @@ describe('savedWorkflowSource — whom a saved workflow depends on', () => {
     ['a mandate changed it last: that mandate, with its grant', EDITED_BY_BEA, [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }]],
     ['a mark without a grant id: the mandate without one', { ...BEAS, createdMandateId: null }, [{ kind: 'mandate', email: 'bea@example.test' }]],
   ])('%s', (_label, a, authors) => {
-    expect(savedWorkflowSource(WF, () => a, ends)).toEqual({ kind: 'saved', workflowId: WF, authors, ends });
+    expect(savedWorkflowSource(WF, () => a, ends, null)).toEqual({ kind: 'saved', erased: null, workflowId: WF, authors, ends });
   });
 
   it('reads the authorship of exactly this id', () => {
     const read = vi.fn(() => OWNERS);
-    savedWorkflowSource(WF, read, ends);
+    savedWorkflowSource(WF, read, ends, null);
     expect(read).toHaveBeenCalledWith(WF);
   });
 
@@ -359,15 +367,15 @@ describe('savedWorkflowSource — whom a saved workflow depends on', () => {
     ['a read that throws', () => { throw new Error('gone'); }],
     ['no store to read', undefined],
   ])('unreadable for %s', (_label, read) => {
-    expect(savedWorkflowSource(WF, read, ends)).toMatchObject({ authors: 'unreadable' });
+    expect(savedWorkflowSource(WF, read, ends, null)).toMatchObject({ authors: 'unreadable' });
   });
 
   it('a missing store of mandate ends is carried as none', () => {
-    expect(savedWorkflowSource(WF, () => OWNERS, undefined)).toMatchObject({ ends: null });
+    expect(savedWorkflowSource(WF, () => OWNERS, undefined, null)).toMatchObject({ ends: null });
   });
 
   it('a mandate without a grant id counts as ended, even with every grant live', () => {
-    const src = savedWorkflowSource(WF, () => ({ ...BEAS, createdMandateId: null }), { isLive: () => true });
+    const src = savedWorkflowSource(WF, () => ({ ...BEAS, createdMandateId: null }), { isLive: () => true }, null);
     expect(sourceRefusal(src, 0)).toBe(WORKFLOW_ENDED_REFUSAL);
   });
 });
@@ -476,7 +484,7 @@ describe('an access that ends mid-run ends the run before its next step (1100)',
 
 // 1100: the check before a step keeps an end the run already has, as the owner's stop does.
 describe('stopForEndedAuthor keeps a cause the run already ended on', () => {
-  const ended: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => false } };
+  const ended: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => false } };
   const state = (status: 'running' | 'failed', error?: string) => ({ runId: 'r', status, outputs: new Map(), startedAt: new Date().toISOString(), ...(error ? { error } : {}) }) as unknown as Parameters<typeof stopForEndedAuthor>[1];
 
   it('a run that already failed on a step halts, and keeps that step\'s error', () => {
@@ -511,7 +519,7 @@ describe('a sub-run stops before its next step when a maker\'s access ends durin
     gate_points: [], on_failure: 'stop' as const,
   };
   function beaSource(liveSet: Set<string>): RunSource {
-    return { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: (id) => liveSet.has(id) } };
+    return { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: (id) => liveSet.has(id) } };
   }
 
   it("B's grant ends during the sub-run's first step: its second never reaches the provider, and the run says why", async () => {
@@ -535,7 +543,7 @@ describe('a sub-run stops before its next step when a maker\'s access ends durin
     // The read before the sub-run's second step throws once; a second read by the outer run
     // would succeed and could not tell what the sub-run stopped on.
     let throwOnce = false;
-    const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }],
+    const source: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }],
       ends: { isLive: () => { if (throwOnce) { throwOnce = false; throw new Error('engine.db busy'); } return true; } } };
     mockProcess.mockImplementationOnce(() => { throwOnce = true; return Promise.resolve(endTurnResponse('Report written.')); });
     mockProcess.mockImplementation(() => Promise.resolve(endTurnResponse('Report sent.')));
@@ -550,7 +558,7 @@ describe('a sub-run stops before its next step when a maker\'s access ends durin
 describe("a sibling's later failure keeps the access stop (1184)", () => {
   it.each(['stop', 'continue'] as const)('sub-run stops for the end, then a sibling in the same phase fails under %s: the run keeps the end', async (onFailure) => {
     const liveSet = new Set(['grant-b']);
-    const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: (id) => liveSet.has(id) } };
+    const source: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: (id) => liveSet.has(id) } };
     let siblingFailedAt = 0;
     let stopSeenAt = 0;
     // The sibling's turn is under way before the grant ends (so its own check before the step
@@ -603,7 +611,7 @@ describe("a capped phase starts no sibling after the run ended for its makers' a
 
   it('the check before the sub-run\'s second step throws once: the sibling the pool hands out next never reaches the provider', async () => {
     let throwOnce = false;
-    const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }],
+    const source: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }],
       ends: { isLive: () => { if (throwOnce) { throwOnce = false; throw new Error('engine.db busy'); } return true; } } };
     mockProcess.mockImplementation((_s: unknown, name: string) => {
       if (name === 'inner-write') throwOnce = true;
@@ -615,7 +623,7 @@ describe("a capped phase starts no sibling after the run ended for its makers' a
   });
 
   it("control: a step that fails on its own under continue leaves the pool's next sibling to run", async () => {
-    const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => true } };
+    const source: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => true } };
     mockProcess.mockImplementation((_s: unknown, name: string) => name === 'inner-write'
       ? Promise.reject(new Error('the API answered 500'))
       : Promise.resolve(endTurnResponse('done')));
@@ -625,7 +633,7 @@ describe("a capped phase starts no sibling after the run ended for its makers' a
   });
 
   it("a step that fails on its own under stop: the pool starts no sibling it still holds, and the cause stays the sub-run's own failure", async () => {
-    const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => true } };
+    const source: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => true } };
     mockProcess.mockImplementation((_s: unknown, name: string) => name === 'inner-write'
       ? Promise.reject(new Error('the API answered 500'))
       : Promise.resolve(endTurnResponse('done')));
@@ -641,7 +649,7 @@ describe("a capped phase starts no sibling after the run ended for its makers' a
 describe("a step's own failure keeps its outcome (1184)", () => {
   it('the last step fails under continue while the read of the access would throw: the run completes', async () => {
     let reads = 0;
-    const source: RunSource = { kind: 'saved', workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }],
+    const source: RunSource = { kind: 'saved', erased: null, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }],
       // Live for the start and the check before the step; any read after it throws.
       ends: { isLive: () => { reads++; if (reads > 2) throw new Error('engine.db busy'); return true; } } };
     mockProcess.mockImplementation(() => Promise.reject(new Error('the API answered 500')));
@@ -653,5 +661,143 @@ describe("a step's own failure keeps its outcome (1184)", () => {
     expect(mockProcess, 'the step reached the provider and failed there').toHaveBeenCalled();
     expect(state.status).toBe('completed');
     expect(state.error).toBeUndefined();
+  });
+});
+
+// A saved workflow a store connection's erasure deletes (`erased_workflows`) runs from nowhere
+// while its row is still there: not from a chat's run_workflow or its retry, not from the library's
+// Run, the HTTP route or a plan's run (runSavedWorkflow), and a run going when the erasure records
+// it stops before its next step, a sub-run's step too.
+describe('a workflow a store erasure deletes does not run', () => {
+  function twoSteps(): void {
+    storePipeline(WF, { ...planned(), steps: [{ id: 'write', task: 'Write the report.' }, { id: 'send', task: 'Send the report.', input_from: ['write'] }] });
+  }
+  function runtime() {
+    const ctx = engineContext();
+    return { tools: ctx.tools, toolContext: ctx, principal: OWNER_PRINCIPAL };
+  }
+
+  it.each([
+    ['recorded', true, WORKFLOW_ERASED_REFUSAL],
+    ['not readable', 'throws', WORKFLOW_ERASED_UNREAD_REFUSAL],
+  ] as const)('a chat\'s run_workflow: refused while the record is %s, and no step reaches the provider', async (_what, state, refusal) => {
+    erased = state;
+    const out = await runWorkflowTool.handler({ workflow_id: WF }, chat());
+    expect(out).toBe(`Error: ${refusal}`);
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it('a chat\'s run_workflow inside the run of another plan: refused the same way', async () => {
+    erased = true;
+    const out = await runAsRunOfPlan('p-other', () => runWorkflowTool.handler({ workflow_id: WF }, chat()));
+    expect(out).toBe(`Error: ${WORKFLOW_ERASED_REFUSAL}`);
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it('a retry after the erasure recorded it does not re-run the failed step', async () => {
+    const parent = chat();
+    mockProcess.mockImplementationOnce(() => Promise.reject(new Error('provider down')));
+    await runWorkflowTool.handler({ workflow_id: WF }, parent);
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    erased = true;
+    const out = await runWorkflowTool.handler({ workflow_id: WF, retry: true }, parent);
+    expect(out).toBe(`Error: ${WORKFLOW_ERASED_REFUSAL}`);
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['recorded', true, WORKFLOW_ERASED_REFUSAL],
+    ['not readable', 'throws', WORKFLOW_ERASED_UNREAD_REFUSAL],
+  ] as const)('runSavedWorkflow (the library, the HTTP route, a plan\'s run): refused while the record is %s', async (_what, state, refusal) => {
+    erased = state;
+    const ctx = engineContext();
+    const result = await runSavedWorkflow(WF, ctx.runHistory, config, undefined, runtime());
+    expect(result).toEqual({ ok: false, error: refusal });
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it('refused before its parameters bind, whose refusal would name them: run_workflow and runSavedWorkflow', async () => {
+    storePipeline(WF, { ...planned(), parameters: [{ name: 'supplier-secret', description: 'x', type: 'string', source: 'user_input' }] });
+    // Control: without the record, the binding refuses and names the parameter.
+    const bound = await runWorkflowTool.handler({ workflow_id: WF, params: {} }, chat());
+    expect(bound).toContain('supplier-secret');
+    erased = true;
+    expect(await runWorkflowTool.handler({ workflow_id: WF, params: {} }, chat())).toBe(`Error: ${WORKFLOW_ERASED_REFUSAL}`);
+    const ctx = engineContext();
+    expect(await runSavedWorkflow(WF, ctx.runHistory, config, {}, runtime())).toEqual({ ok: false, error: WORKFLOW_ERASED_REFUSAL });
+    expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['recorded', true, WORKFLOW_ERASED_MID_RUN_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_CHECK_FAILED],
+    ['not readable', 'throws', WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_MID_RUN],
+  ] as const)('a run going when the record becomes %s stops before its next step: the chat is told its cause and not to start it again, and gets none of its words', async (_what, state, error, told, notTold) => {
+    twoSteps();
+    mockProcess.mockImplementationOnce(() => { erased = state; return Promise.resolve(endTurnResponse('Report written.')); });
+    scriptStep();
+    const out = await runWorkflowTool.handler({ workflow_id: WF }, chat());
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    expect(out).toContain(told);
+    expect(out).not.toContain(notTold);
+    expect(out).not.toContain('Report written.');
+    // Nor the workflow's name.
+    expect(out).not.toContain('"Report"');
+    expect(runUpdates.some((u) => u['error'] === error)).toBe(true);
+  });
+
+  it('a step that failed before the stop: its error text is withheld as well', async () => {
+    // A run that goes on past a failed step: the next step's check finds the record.
+    storePipeline(WF, { ...planned(), steps: [{ id: 'side', task: 'Look up the supplier.' }, { id: 'send', task: 'Send the report.', input_from: ['side'] }] });
+    mockProcess.mockImplementationOnce(() => { erased = true; return Promise.reject(new Error('supplier Kunde-Geheim not found')); });
+    const out = await runWorkflowTool.handler({ workflow_id: WF, on_failure: 'continue' }, chat());
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    expect(out).toContain(WORKFLOW_ERASED_MID_RUN);
+    expect(out).not.toContain('Kunde-Geheim');
+  });
+
+  it('the same for runSavedWorkflow, whatever its makers\' access says', async () => {
+    authorship = BEAS;
+    twoSteps();
+    mockProcess.mockImplementationOnce(() => { erased = true; live!.delete('grant-b'); return Promise.resolve(endTurnResponse('Report written.')); });
+    scriptStep();
+    const ctx = engineContext();
+    const result = await runSavedWorkflow(WF, ctx.runHistory, config, undefined, { tools: ctx.tools, toolContext: ctx, principal: { kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' } });
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: true, status: 'failed', error: WORKFLOW_ERASED_MID_RUN_ERROR });
+  });
+
+  it('a sub-run stops before its next step, and the run that holds it ends with that cause', async () => {
+    let recorded = false;
+    const source: RunSource = { kind: 'saved', erased: () => recorded, workflowId: WF, authors: [], ends: null };
+    const nestedManifest = {
+      manifest_version: '1.1' as const, name: 'probe', triggered_by: 'test', context: {},
+      agents: [{
+        id: 'outer', agent: 'outer', runtime: 'pipeline' as const,
+        pipeline: [{ id: 'inner-write', task: 'Write the report.' }, { id: 'inner-send', task: 'Send the report.', input_from: ['inner-write'] }],
+      }],
+      gate_points: [], on_failure: 'stop' as const,
+    };
+    mockProcess.mockImplementationOnce(() => { recorded = true; return Promise.resolve(endTurnResponse('Report written.')); });
+    mockProcess.mockImplementation(() => Promise.resolve(endTurnResponse('Report sent.')));
+    const state = await runManifest(nestedManifest, config, { source });
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    expect([state.status, state.error]).toEqual(['failed', WORKFLOW_ERASED_MID_RUN_ERROR]);
+  });
+
+  it('control: a workflow no erasure recorded runs both steps', async () => {
+    twoSteps();
+    scriptStep();
+    scriptStep();
+    const out = await runWorkflowTool.handler({ workflow_id: WF }, chat());
+    expect(out).not.toMatch(/^Error/);
+    expect(mockProcess).toHaveBeenCalledTimes(2);
+    expect(out).not.toContain(WORKFLOW_ERASED_MID_RUN);
+    expect(out).toContain('Report written.');
+  });
+
+  it('sourceRefusal: the erasure is told before an ended access, and a source without a reader is not refused for it', () => {
+    const ended: RunSource = { kind: 'saved', erased: () => true, workflowId: WF, authors: [{ kind: 'mandate', email: 'bea@example.test', mandateId: 'grant-b' }], ends: { isLive: () => false } };
+    expect(sourceRefusal(ended, 0)).toBe(WORKFLOW_ERASED_REFUSAL);
+    expect(sourceRefusal({ kind: 'saved', erased: null, workflowId: WF, authors: [], ends: null }, 0)).toBeUndefined();
   });
 });

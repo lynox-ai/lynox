@@ -2163,6 +2163,19 @@ const MIGRATIONS: string[] = [
    INSERT OR IGNORE INTO erased_plans_unknown (erasure_id)
      SELECT id FROM erased_plans_v106 WHERE NOT reads;
    DROP TABLE erased_plans_v106;`,
+  // v107: the saved workflows a store erasure deletes, recorded before it deletes anything, as its
+  // plans are in v106 (`erased-plans.ts`). Every run of a saved workflow reads it at its start and
+  // before each step (`run-source.ts`), so a workflow the erasure deletes does not run from a chat,
+  // the library or another run while its row is still there. Nothing is copied: an erasure's record
+  // never listed its workflows. An erasure still open at this version records them on its next
+  // attempt, before it deletes anything.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (107);
+   CREATE TABLE IF NOT EXISTS erased_workflows (
+     erasure_id  TEXT NOT NULL,
+     workflow_id TEXT NOT NULL CHECK (workflow_id <> ''),
+     PRIMARY KEY (erasure_id, workflow_id)
+   ) WITHOUT ROWID;
+   CREATE INDEX IF NOT EXISTS idx_erased_workflows_workflow ON erased_workflows (workflow_id);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

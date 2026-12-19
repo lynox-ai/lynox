@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
-import { ERASED_PLANS, erasedPlanIds, planIsErased, plansOfErasure, recordErasedPlanIds } from './erased-plans.js';
+import { ERASED_PLANS, erasedPlanIds, planIsErased, plansOfErasure, recordErasedPlanIds, recordErasedWorkflowIds, workflowIsErased, workflowsOfErasure } from './erased-plans.js';
+import { WorkflowStore } from './workflow-store.js';
 
 /**
  * The plans a store erasure deletes, in a table of their own (`erased_plans`), apart from the
@@ -122,7 +123,7 @@ describe('the plans move from the erasures\' records into their own table (v106)
     expect(planIsErased(d, 'p-1')).toBe(true);
     expect(planIsErased(d, 'p-4')).toBe(true);
     expect(() => planIsErased(d, 'p-9')).toThrow('does not read (erasure f-non-string)');
-    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(106);
+    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(107);
     expect(d.prepare("SELECT name FROM sqlite_temp_master WHERE name = 'erased_plans_v106'").get()).toBeUndefined();
   });
 
@@ -146,5 +147,45 @@ describe('the plans move from the erasures\' records into their own table (v106)
     engine.close();
     engine = new EngineDb(path, '');
     expect({ plans: plans(engine.getDb()), unknown: unknown(engine.getDb()) }).toEqual(before);
+  });
+});
+
+describe('the record of erased workflows', () => {
+  it('keeps each erasure\'s workflows; workflowIsErased is true for a recorded one only, and an empty id is never stored', () => {
+    recordErasedWorkflowIds(db(), 'er-1', ['wf-2', '', 'wf-1']);
+    recordErasedWorkflowIds(db(), 'er-2', ['wf-2']);
+    expect(workflowsOfErasure(db(), 'er-1')).toEqual(['wf-1', 'wf-2']);
+    expect(workflowsOfErasure(db(), 'er-2')).toEqual(['wf-2']);
+    expect(workflowIsErased(db(), 'wf-1')).toBe(true);
+    expect(workflowIsErased(db(), 'wf-3')).toBe(false);
+    expect(workflowIsErased(db(), '')).toBe(false);
+    expect(() => db().prepare("INSERT INTO erased_workflows (erasure_id, workflow_id) VALUES ('er-1', '')").run()).toThrow(/CHECK constraint failed/);
+  });
+
+  it('the two records do not hide each other: an erasure whose plans are unknown holds no workflow back, and a workflow record that does not read refuses while the plans read', () => {
+    recordErasedPlanIds(db(), 'er-1', ['p-1']);
+    recordErasedWorkflowIds(db(), 'er-1', ['wf-1']);
+    markUnknown('er-2');
+    // The plans' mark: every unrecorded plan is held, no workflow is.
+    expect(() => planIsErased(db(), 'p-2')).toThrow();
+    expect(workflowIsErased(db(), 'wf-2')).toBe(false);
+    expect(workflowIsErased(db(), 'wf-1')).toBe(true);
+    db().prepare('DELETE FROM erased_plans_unknown').run();
+    // The workflows' record cannot be read: the workflow's read throws, the plans' still answers.
+    db().exec('ALTER TABLE erased_workflows RENAME TO erased_workflows_gone');
+    expect(() => workflowIsErased(db(), 'wf-2')).toThrow(/erased_workflows/);
+    expect(planIsErased(db(), 'p-1')).toBe(true);
+    expect(planIsErased(db(), 'p-2')).toBe(false);
+    // And the other way round: the plans' record cannot be read, the workflows' still answers.
+    db().exec('ALTER TABLE erased_workflows_gone RENAME TO erased_workflows; ALTER TABLE erased_plans RENAME TO erased_plans_gone');
+    expect(workflowIsErased(db(), 'wf-1')).toBe(true);
+    expect(() => planIsErased(db(), 'p-1')).toThrow(/erased_plans/);
+  });
+
+  it('the workflow store reads the same record (what a run reads through its run history)', () => {
+    const store = new WorkflowStore(engine);
+    recordErasedWorkflowIds(db(), 'er-1', ['wf-1']);
+    expect(store.isErased('wf-1')).toBe(true);
+    expect(store.isErased('wf-2')).toBe(false);
   });
 });

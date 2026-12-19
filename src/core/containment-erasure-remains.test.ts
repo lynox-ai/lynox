@@ -23,7 +23,9 @@ import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { ContainedSinkRegistry } from './contained-sinks.js';
 import { registerThreadContentSinks } from './thread-erasure.js';
 import { registerStoreErasureSinks } from './store-erasure-sinks.js';
-import { TriggerStore } from './trigger-store.js';
+import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
+import { TaskManager } from './task-manager.js';
+import { LYNOX_END_SENTENCES, WAIT_EXPIRED_RESULT } from './worker-notices.js';
 import { setErasureOnDeleteForTests } from './connection-erasure.js';
 import { ERASED_STORE_TEXT, erasedStoreHosts } from './store-host-remains.js';
 import { BULK_LEASE_WAIT_MS, ContainmentErasure, E6_MAX_ATTEMPTS, REMAINS_WAIT, setContainmentErasureForTests, type ErasureApiStore, type ErasureBulkFence } from './containment-erasure.js';
@@ -843,5 +845,84 @@ describe('a step that cannot run keeps the mark until a later attempt gets throu
     expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
     expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
     expect(othersSnapshot()).toEqual(before);
+  });
+});
+
+describe('a run a store erasure overlapped books no result of its own', () => {
+  const resultOf = (id: string): { last_run_result: string | null; last_run_cause: string | null; last_run_member_notes: string | null; last_run_status: string | null } =>
+    db().prepare('SELECT last_run_result, last_run_cause, last_run_member_notes, last_run_status FROM triggers WHERE id = ?').get(id) as never;
+  const taskManager = (): TaskManager => { history.setVerbGraph(engine); return new TaskManager(history); };
+  const cause = { kind: 'http', url: `https://${X_HOST}/admin/products.json` } as never;
+  // The run's lease, as the worker takes it before the run reads anything.
+  const leased = (id: string, since: string): void => {
+    db().prepare('UPDATE triggers SET lease_holder = ?, lease_until = ?, lease_since = ? WHERE id = ?').run('loop-1', '2999-01-01T00:00:00.000Z', since, id);
+  };
+
+  it('(j) a run that took its lease before the erasure and ends after it books the fixed sentence, without its cause or member lines', async () => {
+    leased('keep-y', new Date(Date.now() - 1_000).toISOString());
+    await eraseX();
+    taskManager().recordTaskRun('keep-y', `Updated 3 products on ${X_HOST}.`, 'success', { cause, memberNotes: [`note on ${X_HOST}`] });
+    expect(resultOf('keep-y')).toEqual({ last_run_result: STORE_ERASED_RESULT, last_run_cause: null, last_run_member_notes: null, last_run_status: 'success' });
+    expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
+  });
+
+  it('(j) a question\'s wait that ran out in a run an erasure overlapped books its sentence without the parked run\'s cause or member lines', async () => {
+    leased('keep-y', new Date(Date.now() - 1_000).toISOString());
+    await eraseX();
+    taskManager().recordTaskRun('keep-y', WAIT_EXPIRED_RESULT, 'failed', { cause, memberNotes: [`profile of ${X_HOST}`] });
+    expect(resultOf('keep-y')).toMatchObject({ last_run_result: WAIT_EXPIRED_RESULT, last_run_cause: null, last_run_member_notes: null });
+  });
+
+  it('(j) lynox\'s own sentence for a run\'s end is booked as it is, even when an erasure overlapped the run', async () => {
+    leased('keep-y', new Date(Date.now() - 1_000).toISOString());
+    await eraseX();
+    for (const own of LYNOX_END_SENTENCES) {
+      taskManager().recordTaskRun('keep-y', own, 'stopped', { keepSchedule: true, cause, memberNotes: [`profile of ${X_HOST}`] });
+      // The sentence stays; the run's own cause and member lines still go: they can name the shop.
+      expect(resultOf('keep-y')).toMatchObject({ last_run_result: own, last_run_cause: null, last_run_member_notes: null });
+    }
+  });
+
+  it('(j) a run that took its lease after the erasure was released, and an end with no run, book their own result', async () => {
+    await eraseX();
+    const tm = taskManager();
+    tm.recordTaskRun('keep-y', `Updated 3 products on ${Y_HOST}.`, 'success', { cause, memberNotes: ['a line'] });
+    expect(resultOf('keep-y')).toMatchObject({ last_run_result: `Updated 3 products on ${Y_HOST}.`, last_run_cause: JSON.stringify(cause) });
+    leased('keep-y', new Date(Date.now() + 1_000).toISOString());
+    tm.recordTaskRun('keep-y', `Updated 4 products on ${Y_HOST}.`, 'success', { memberNotes: ['a line'] });
+    expect(resultOf('keep-y').last_run_result).toBe(`Updated 4 products on ${Y_HOST}.`);
+    expect(resultOf('keep-y').last_run_member_notes).not.toBeNull();
+  });
+
+  it('(j) an erasure going on now overlaps every run; one that failed before the run started and was never released does not', () => {
+    const t = new TriggerStore(engine);
+    const mark = db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline)
+      VALUES (?, 'store', ?, 'owner_remove', 'marked', 0, ?, ?, ?, ?)`);
+    const longAgo = '2026-01-01T00:00:00.000Z';
+    const since = new Date().toISOString();
+    const after = new Date(Date.parse(since) + 1).toISOString();
+    mark.run('e-failed', 'c-1', 'failed', longAgo, null, longAgo);
+    mark.run('e-done', 'c-2', 'done', longAgo, longAgo, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(false);
+    // Marked after the run started, then failed: it may have cleared the shop before it failed.
+    mark.run('e-late', 'c-3', 'failed', after, null, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(true);
+    db().prepare("DELETE FROM containment_erasures WHERE id = 'e-late'").run();
+    // Released after the run started.
+    db().prepare("UPDATE containment_erasures SET released_at = ? WHERE id = 'e-done'").run(after);
+    expect(t.erasureOverlaps(since)).toBe(true);
+    db().prepare("UPDATE containment_erasures SET released_at = ? WHERE id = 'e-done'").run(longAgo);
+    mark.run('e-running', 'c-4', 'running', longAgo, null, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(true);
+    // The record of a profile that could not be read marked nothing and erased nothing.
+    db().prepare("DELETE FROM containment_erasures WHERE id = 'e-running'").run();
+    db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, failed_step, marked_at, released_at, deadline)
+      VALUES ('e-unreadable', 'store', 'c-5', 'owner_remove', 'marked', 0, 'failed', 'profile_unreadable', ?, ?, ?)`).run(after, after, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(false);
+    mark.run('e-running', 'c-4', 'running', longAgo, null, longAgo);
+    // Read from the run's lease: a trigger no run holds was not overlapped.
+    expect(t.erasureOverlapsRun('keep-y')).toBe(false);
+    leased('keep-y', since);
+    expect(t.erasureOverlapsRun('keep-y')).toBe(true);
   });
 });
