@@ -668,12 +668,39 @@ describe('the registry', () => {
     artifact_restore: ['artifacts-stamped', 'run-content'],
   };
 
-  it('names a sink for every table and report tool behind the switch, and every sink named exists', () => {
+  /**
+   * What engine.ts hands its contained sink registry, read from the syntax tree: a sink passed by
+   * name (`register(keywordCardsSink)`) or built in place (`register(datastoreStampedSink(…))`, by
+   * the name of the function that builds it). The stamped table and report sinks and the keyword
+   * card sink are registered there and nowhere else, so a sink missing from this list is one an
+   * erasure never runs.
+   */
+  const engineRegisteredSinks = (): string[] => {
+    const sf = parseSource(readFileSync(join(import.meta.dirname, 'engine.ts'), 'utf8'), 'engine.ts');
+    const registered: string[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'register'
+        && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+        && n.expression.expression.name.text === '_containedSinks' && n.arguments.length === 1) {
+        const arg = n.arguments[0]!;
+        if (ts.isIdentifier(arg)) registered.push(arg.text);
+        else if (ts.isCallExpression(arg) && ts.isIdentifier(arg.expression)) registered.push(arg.expression.text);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return registered;
+  };
+
+  it('names a sink for every table and report tool behind the switch, and every sink named is registered by the engine', () => {
     expect(Object.keys(STORE_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_STORE_TOOLS].sort());
+    const registered = engineRegisteredSinks();
+    expect(registered).toContain('datastoreStampedSink');
+    expect(registered).toContain('artifactsStampedSink');
     const names = new Set([
       ...registry().names(),
-      artifactsStampedSink(() => null, () => null, { stampedDir: () => join(dir, 'none'), historyDb: () => join(dir, 'none-history.db') }).name,
-      datastoreStampedSink(() => null, () => join(dir, 'none.db')).name,
+      ...(registered.includes('artifactsStampedSink') ? [artifactsStampedSink(() => null, () => null, { stampedDir: () => join(dir, 'none'), historyDb: () => join(dir, 'none-history.db') }).name] : []),
+      ...(registered.includes('datastoreStampedSink') ? [datastoreStampedSink(() => null, () => join(dir, 'none.db')).name] : []),
     ]);
     for (const [tool, sinks] of Object.entries(STORE_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
   });
@@ -691,17 +718,8 @@ describe('the registry', () => {
   it('names a sink for every keyword list tool behind the switch, and every sink named exists', () => {
     expect(Object.keys(KEYWORD_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_KEYWORD_TOOLS].sort());
     // The keyword card sink is registered by the engine, not with the chat's own sinks: it exists
-    // only if engine.ts registers it with its contained sink registry, read from the syntax tree.
-    const sf = parseSource(readFileSync(join(import.meta.dirname, 'engine.ts'), 'utf8'), 'engine.ts');
-    const registered: string[] = [];
-    const visit = (n: ts.Node): void => {
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'register'
-        && ts.isPropertyAccessExpression(n.expression.expression) && n.expression.expression.expression.kind === ts.SyntaxKind.ThisKeyword
-        && n.expression.expression.name.text === '_containedSinks'
-        && n.arguments.length === 1 && ts.isIdentifier(n.arguments[0]!)) registered.push(n.arguments[0].text);
-      ts.forEachChild(n, visit);
-    };
-    visit(sf);
+    // only if engine.ts registers it with its contained sink registry.
+    const registered = engineRegisteredSinks();
     expect(registered).toContain('keywordCardsSink');
     expect(keywordCardsSink.name).toBe(KEYWORD_CARDS_SINK);
     const names = new Set([...registry().names(), ...(registered.includes('keywordCardsSink') ? [keywordCardsSink.name] : [])]);
