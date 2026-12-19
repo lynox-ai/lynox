@@ -152,8 +152,17 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
 
   it('CONTROL: a save whose base_url host is a listed sub-processor asks without the sentence, though the batch is not clean', async () => {
     const store = new ApiStore(); const asked: string[] = [];
-    await apiSetupTool.handler({ action: 'create', profile: profile('vetted', 'https://api.anthropic.com/v1') }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' }, asked));
+    // Its token endpoint lies outside the list, so the save is asked about and an acceptance is
+    // recorded; the read a later call checks is the base_url host, which the acceptance does not name.
+    const vetted = profile('vetted', 'https://api.anthropic.com/v1', {
+      auth: { type: 'oauth2', vault_keys: ['V_ID', 'V_SECRET'], oauth: { grant_type: 'client_credentials', token_url: 'https://auth.vetted-token.example/token', client_id_key: 'V_ID', client_secret_key: 'V_SECRET' } },
+    } as Partial<ApiProfile>);
+    await apiSetupTool.handler({ action: 'create', profile: vetted }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' }, asked));
+    const saveQuestion = asked.filter((q) => q.includes('Accept and save this connection?'));
+    expect(saveQuestion, 'the save is asked about').toHaveLength(1);
+    expect(saveQuestion[0]).toContain('auth.vetted-token.example');
     for (const q of asked) expect(q).not.toContain('Your acceptance counts only in this chat');
+    expect(store.get('vetted')?.custom_endpoint_ack?.hosts).toEqual(['auth.vetted-token.example']);
   });
 
   for (const missing of ['batchStartedTainted', 'heldProviderSearch'] as const) {
