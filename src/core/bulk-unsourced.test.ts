@@ -299,7 +299,12 @@ describe('the marks read a text as the page shows it', () => {
     for (const dash of ['\u2014', '\u2015', '\u2E3A', '\u2E3B', '\uFE58']) {
       expect(claimsOf(`Reines Leinen${dash}kleine Unebenheiten`), JSON.stringify(dash)).toEqual(['linen|#w']);
       expect(claimsOf(`Aus Glas${dash}glazed finish`), JSON.stringify(dash)).toEqual(['glass|#w']);
+      expect(claimsOf(`Bio${dash}graf`), JSON.stringify(dash)).toEqual(['organic|#w']);
     }
+  });
+
+  it('a character without width inside a word is read past when the claim words are read directly', () => {
+    expect(claimIdsOf('B\u200Bio')).toEqual(['organic']);
   });
 
   it('a part keeps its claim where the not-part of the whole word stands in another part', () => {
@@ -312,6 +317,7 @@ describe('the marks read a text as the page shows it', () => {
     expect(claimIdsOf('Plastik-freie')).toEqual(['plastic_free']);
     expect(claimIdsOf('Plastik-freier')).toEqual(['plastic_free']);
     expect(claimIdsOf('Bio-grafie')).toEqual([]);
+    expect(claimIdsOf('Bio-graf-Bio-graf')).toEqual([]);
     expect(claimIdsOf('Bio-logisch-abbaubare')).toEqual([]);
     expect(claimIdsOf('\u00D6ko-nomie')).toEqual([]);
     // So a read that says "Plastik-freie" carries no plastic claim, and a new "Plastik" is marked.
