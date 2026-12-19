@@ -1564,13 +1564,14 @@ export function bulkLanguageName(locale: string, uiLang: string): string {
 }
 
 /** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, with „ · <Sprache>“ on a
- *  translation target where the page's language is given, else its key. */
+ *  translation target where the page's language is given, else its key. The dot and the language are
+ *  joined by a no-break space: a line breaks only before the dot (U-782). */
 export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
 	const name = bulkTargetName(targetSystem, target);
 	// A key is a name: every hidden character marked, as the target list shows it (U-610).
 	if (name.number === null) return bulkVisibleName(target.key);
 	const product = i18n.tf('bulk.target.product', { n: name.number });
-	return name.locale !== undefined && uiLang !== undefined ? `${product} · ${bulkLanguageName(name.locale, uiLang)}` : product;
+	return name.locale !== undefined && uiLang !== undefined ? `${product} ·\u00A0${bulkLanguageName(name.locale, uiLang)}` : product;
 }
 
 /** Whether a run's key may be read as a WooCommerce address: only on an external run
@@ -1651,10 +1652,11 @@ export function bulkNameWords(name: string): string[] {
 /** The room the probe's name box leaves on its last line for what is bound to it (U-550): the no-break
  *  space, the text glued to the box (`glued` of {@link bulkProbeNameAfterParts}, never the whole of a
  *  variation's ids) and one character more for its letters, some wider than a digit, and one
- *  punctuation mark. „(ID 11)“ takes nine, a variation's „(Variante“ eleven. Null: none, the box may
- *  take the full width. */
-export function bulkProbeNameRoom(after: string | null, bound: boolean): string | null {
-	const chars = (after !== null ? after.length + 2 : 0) + (bound ? 1 : 0);
+ *  punctuation mark. „(ID 11)“ takes nine, a variation's „(Variante“ eleven. A translation target's
+ *  „ · <Sprache>“ (`language`) is held on that line too: its space, dot and no-break space, its letters
+ *  and one more (U-782). Null: none, the box may take the full width. */
+export function bulkProbeNameRoom(after: string | null, bound: boolean, language: string | null = null): string | null {
+	const chars = (after !== null ? after.length + 2 : 0) + (bound ? 1 : 0) + (language !== null ? language.length + 4 : 0);
 	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
 }
 
