@@ -2354,9 +2354,11 @@ export function bulkShownAsChange(target: Pick<BulkTarget, 'change' | 'unwritten
 	return target.change !== 'unchanged' || (target.unwritten?.length ?? 0) > 0;
 }
 
-/** The i18n key of the reason a field was left unwritten (U-785); an unknown reason reads as not found. */
-export function bulkUnwrittenReasonKey(reason: string): string {
-	return `bulk.preview.unwritten.${(BULK_UNWRITTEN_REASONS as readonly string[]).includes(reason) ? reason : 'not_found'}`;
+/** The i18n key of the reason a field was left unwritten (U-785); an unknown reason reads as not
+ *  found. A table run's target is a row: a value not found is said of the row's data, not of a product. */
+export function bulkUnwrittenReasonKey(reason: string, dataStore = false): string {
+	const known = (BULK_UNWRITTEN_REASONS as readonly string[]).includes(reason) ? reason : 'not_found';
+	return `bulk.preview.unwritten.${known === 'not_found' && dataStore ? 'not_found_row' : known}`;
 }
 export const BULK_FOLLOW_MAX_MS = 10 * 60 * 1000;
 export const BULK_FOLLOW_BACKOFF_MAX_MS = 60_000;

@@ -538,6 +538,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.preview.unwritten': { de: 'Nicht geschrieben, der bisherige Wert bleibt:', en: 'Not written, the current value stays:' },
 	'bulk.preview.unwritten.omitted': { de: 'lynox hat keinen Wert vorgeschlagen', en: 'lynox proposed no value' },
 	'bulk.preview.unwritten.not_found': { de: 'steht nicht wörtlich in den Produktdaten', en: 'not found word for word in the product data' },
+	'bulk.preview.unwritten.not_found_row': { de: 'steht nicht wörtlich in den Daten dieser Zeile', en: "not found word for word in this row's data" },
 	'bulk.preview.unwritten.source_unread': { de: 'steht nur in formatiertem Text oder einem zusammengesetzten Feld wie Masse oder Attributen, das lynox hier nicht liest', en: 'appears only in formatted text or a compound field such as dimensions or attributes, which lynox does not read here' },
 	'bulk.preview.show_all': { de: 'Alle {n} anzeigen', en: 'Show all {n}' },
 	'bulk.preview.show_unchanged': { de: '{n} unveränderte Produkte anzeigen', en: 'Show {n} unchanged products' },

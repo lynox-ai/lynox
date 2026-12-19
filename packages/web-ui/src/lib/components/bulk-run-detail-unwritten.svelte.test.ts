@@ -134,6 +134,21 @@ describe('a target the verdict left a field unwritten on', () => {
 		expect(hints()[1]!.text.startsWith(`${t('bulk.field.shopify.seo_title')} — `)).toBe(true);
 	});
 
+	it('says a value not found of the row\'s data on a table run', async () => {
+		run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, targetSystem: 'data_store', targetCollection: 'produkte', total: 1, applied: 0,
+			changes: { update: 0, create: 0, delete: 0, unchanged: 1, invalid: 0 }, judge: { tier: 'standard', unjudged: 0, judged: 1, sourceUnread: 0 } });
+		targets = [{ ...unchangedAt(1, [{ field: 'material', reason: 'not_found' }, { field: 'pflege', reason: 'source_unread' }]), key: 'A-1' } as BulkTarget];
+		await render();
+		expect(hints().map((h) => [h.reason, h.text.replace(/^.* — /u, '')])).toEqual([
+			['not_found', 'steht nicht wörtlich in den Daten dieser Zeile'],
+			['source_unread', t('bulk.preview.unwritten.source_unread')],
+		]);
+		setLocale('en');
+		flushSync();
+		await tick();
+		expect(hints()[0]!.text.endsWith("not found word for word in this row's data")).toBe(true);
+	});
+
 	it('shows nothing of it where no field was left unwritten', async () => {
 		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, targetSystem: SHOP, total: 1, applied: 1,
 			changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 },

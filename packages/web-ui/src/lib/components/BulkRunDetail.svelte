@@ -1784,7 +1784,7 @@
 													<div>{t('bulk.preview.unwritten')}</div>
 													<ul class="list-none">
 														{#each target.unwritten as u (u.field)}
-															<li data-testid="bulk-unwritten-field" data-reason={u.reason}>{@render fieldName(u.field, '', wooOf(target.key))} — {t(bulkUnwrittenReasonKey(u.reason))}</li>
+															<li data-testid="bulk-unwritten-field" data-reason={u.reason}>{@render fieldName(u.field, '', wooOf(target.key))} — {t(bulkUnwrittenReasonKey(u.reason, run.targetSystem === 'data_store'))}</li>
 														{/each}
 													</ul>
 												</div>
