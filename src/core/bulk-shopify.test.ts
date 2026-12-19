@@ -1286,17 +1286,53 @@ describe('who mints a Shopify read grant', () => {
   const NAME = 'withShopifyRead';
   /** `access`: every way into a watched module other than a named import or export, or a lazy
    *  load whose members are taken by name; every dynamic import or require whose path is not
-   *  written out; and every use of `require` other than a direct call, and of `createRequire` at
-   *  all. Through those, a call needs no name (a namespace's computed property, a loaded module's,
-   *  a require that was renamed), so a name count cannot see it. Watched: the grant's definition,
-   *  the two wrappers that call it, and Node's `module`, which hands out a require of any name.
+   *  written out; and every loader word outside the forms listed in `LOADER_FORMS`. Through those,
+   *  a call needs no name (a namespace's computed property, a loaded module's, a require that was
+   *  renamed), so a name count cannot see it. Watched: the grant's definition and the two wrappers
+   *  that call it. The loader words are `require`, `createRequire`, `module`, Node's module
+   *  specifier, which hands out a require of any name, and `getBuiltinModule`, which hands out
+   *  Node's module by a name it is given: each is refused by default, so a new spelling (a wrapped
+   *  computed key, a named import of the module's default) is refused too.
    *  `named`: for each wrapper, how often the file names it — as code, never in a comment, an
    *  escape decoded. */
   interface Found { mint: number; phase: number; access: string[]; named: Record<Wrapper, number> }
   const WRAPPERS = ['bulkRunContract', 'catalogPageReader'] as const;
   type Wrapper = typeof WRAPPERS[number];
-  const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$|^(?:node:)?module$/;
-  const LOADERS = new Set(['require', 'createRequire']);
+  const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$/;
+  /** The words that reach a module loader, as a name, a string or a module specifier. */
+  const LOADER_WORDS = new Set(['require', 'createRequire', 'module', 'node:module', 'getBuiltinModule']);
+  /** The import that takes `createRequire` from Node's module, and nothing else from it. */
+  const importsCreateRequireOnly = (n: ts.ImportDeclaration): boolean => {
+    const clause = n.importClause;
+    return clause !== undefined && clause.name === undefined && clause.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings)
+      && clause.namedBindings.elements.length > 0
+      && clause.namedBindings.elements.every((e) => e.propertyName === undefined && e.name.text === 'createRequire');
+  };
+  /**
+   * The forms a loader word may take, each by its literal and its syntax node, and what each counts
+   * as (`null`: not counted). Every other place a loader word stands is refused by default.
+   * - `require`, called directly: the path decides (see the call check below).
+   * - `require` or `createRequire`, as a name a declaration gives (a local, a parameter, a member):
+   *   every read of such a member is refused, as it names the word again.
+   * - `createRequire`, taken by name from Node's module, or called directly: counted, so the tree's
+   *   uses are read where they are.
+   * - Node's module, as the specifier of an import that takes `createRequire` and nothing else.
+   * - `module`, as the string value of a property named `type` (a package.json's).
+   * - `getBuiltinModule`, called directly as a method with the module's name written out: the name
+   *   is then a string this scan reads, and Node's module by any spelling is refused above.
+   */
+  const LOADER_FORMS: ReadonlyArray<{ word: string; is: (n: ts.Node) => boolean; counts: string | null }> = [
+    { word: 'require', is: (n) => ts.isIdentifier(n) && ts.isCallExpression(n.parent) && n.parent.expression === n, counts: null },
+    { word: 'require', is: (n) => ts.isIdentifier(n) && declares(n), counts: null },
+    { word: 'createRequire', is: (n) => ts.isIdentifier(n) && declares(n), counts: null },
+    { word: 'createRequire', is: (n) => ts.isIdentifier(n) && ts.isImportSpecifier(n.parent) && n.parent.name === n && n.parent.propertyName === undefined
+      && ts.isImportDeclaration(n.parent.parent.parent.parent) && importsCreateRequireOnly(n.parent.parent.parent.parent), counts: 'createRequire' },
+    { word: 'createRequire', is: (n) => ts.isIdentifier(n) && ts.isCallExpression(n.parent) && n.parent.expression === n, counts: 'createRequire' },
+    { word: 'node:module', is: (n) => ts.isStringLiteral(n) && ts.isImportDeclaration(n.parent) && n.parent.moduleSpecifier === n && importsCreateRequireOnly(n.parent), counts: null },
+    { word: 'module', is: (n) => ts.isStringLiteral(n) && ts.isPropertyAssignment(n.parent) && n.parent.initializer === n && nameOf(n.parent.name) === 'type', counts: null },
+    { word: 'getBuiltinModule', is: (n) => ts.isIdentifier(n) && ts.isPropertyAccessExpression(n.parent) && n.parent.name === n
+      && ts.isCallExpression(n.parent.parent) && n.parent.parent.expression === n.parent && written(n.parent.parent.arguments[0]) !== null, counts: null },
+  ];
   const written = (n: ts.Node | undefined): string | null =>
     n !== undefined && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null;
   /** A name that declares something (a variable, a parameter, a member), not one that reads a value. */
@@ -1340,11 +1376,11 @@ describe('who mints a Shopify read grant', () => {
         else if (ts.isNamespaceExport(node.exportClause)) found.access.push('export * as');
       }
       if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && WATCHED_MODULE.test(written(node.moduleReference.expression) ?? '')) found.access.push('import = require');
-      if (ts.isIdentifier(node) && LOADERS.has(node.text) && !declares(node)) {
-        const direct = node.text === 'require' && ts.isCallExpression(node.parent) && node.parent.expression === node;
-        if (!direct) found.access.push(node.text === 'require' ? 'require taken as a value' : 'createRequire');
+      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && LOADER_WORDS.has(node.text)) {
+        const form = LOADER_FORMS.find((f) => f.word === node.text && f.is(node));
+        if (form === undefined) found.access.push(`${node.text} outside a loader form`);
+        else if (form.counts !== null) found.access.push(form.counts);
       }
-      if (ts.isStringLiteralLike(node) && LOADERS.has(node.text) && ts.isElementAccessExpression(node.parent)) found.access.push(`${node.text} by a computed name`);
       if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
         const kind = node.expression.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require';
         const path = written(node.arguments[0]);
@@ -1426,21 +1462,41 @@ describe('who mints a Shopify read grant', () => {
       ['const pg = await import(`../tools/permission-guard`)', 'import of a watched module'],
       ["const pg = await import('../tools/permission-guard.js?v=2')", 'import of a watched module'],
       ["const pg = require('./permission-guard.ts')", 'require of a watched module'],
-      ["const pg = (0, require)('./permission-guard.js')", 'require taken as a value'],
-      ["const pg = module.require('./permission-guard.js')", 'require taken as a value'],
-      ["const pg = (require as any)('./permission-guard.js')", 'require taken as a value'],
-      ['const pg = require.call(null, p)', 'require taken as a value'],
-      ["const pg = module['require']('./permission-guard.js')", 'require by a computed name'],
+      ["const pg = (0, require)('./permission-guard.js')", 'require outside a loader form'],
+      ["const pg = (require as any)('./permission-guard.js')", 'require outside a loader form'],
+      ['const pg = require.call(null, p)', 'require outside a loader form'],
       ["const { [k]: f } = await import('./bulk-external-writer.js')", 'import of a watched module'],
       ["const { a, ...rest } = await import('./bulk-external-writer.js')", 'import of a watched module'],
-      ["import * as m from 'node:module'; m[k](u)", 'namespace import'],
-      ["import { createRequire as cr } from 'node:module'", 'createRequire'],
-      ["const mk = nm['createRequire']", 'createRequire by a computed name'],
+      ["import * as m from 'node:module'; m[k](u)", 'node:module outside a loader form'],
+      ["import M from 'node:module'", 'node:module outside a loader form'],
+      ["import { default as M } from 'node:module'", 'node:module outside a loader form'],
+      ["import { Module } from 'node:module'", 'node:module outside a loader form'],
+      ["import type { Module } from 'node:module'", 'node:module outside a loader form'],
+      ["const m = require('module')", 'module outside a loader form'],
+      ["const m = await import('node:module')", 'node:module outside a loader form'],
+      ["const mk = nm['createRequire']", 'createRequire outside a loader form'],
+      ["const mk = nm[('createRequire')]", 'createRequire outside a loader form'],
+      ["const r = nm['require' as const]", 'require outside a loader form'],
+      ["const r = nm['require' satisfies string]", 'require outside a loader form'],
+      ["const r = nm[<string>'require']", 'require outside a loader form'],
+      ["const r = nm[(0, 'require')]", 'require outside a loader form'],
+      ['const r = nm[`require`]', 'require outside a loader form'],
+      ["const k = 'require'; nm[k](p)", 'require outside a loader form'],
+      ["const r = process.mainModule?.require", 'require outside a loader form'],
+      ["const m = process.getBuiltinModule('node:mod' + 'ule')", 'getBuiltinModule outside a loader form'],
+      ["const o = { type: 'module' }; const m = process.getBuiltinModule(o.type)", 'getBuiltinModule outside a loader form'],
+      ['const m = process.getBuiltinModule(`node:${n}`)', 'getBuiltinModule outside a loader form'],
+      ["const m = process.getBuiltinModule('node:module')", 'node:module outside a loader form'],
+      ["const m = process.getBuiltinModule('module')", 'module outside a loader form'],
+      ["const m = process['getBuiltinModule']('node:fs')", 'getBuiltinModule outside a loader form'],
+      ["const { getBuiltinModule: g } = process", 'getBuiltinModule outside a loader form'],
+      ['const g = process.getBuiltinModule; g(n)', 'getBuiltinModule outside a loader form'],
+      ["const o = { spec: 'module' }", 'module outside a loader form'],
       ["import * as w from './bulk-external-writer.js'; w[k](a)", 'namespace import'],
       ["export * from '../../core/shop-catalog-terms.js'", 'export *'],
       ["const w = await import('./bulk-external-writer.js')", 'import of a watched module'],
       ['const r = createRequire(import.meta.url); r(p)', 'createRequire'],
-      ["const r = nodeModule.createRequire(u)", 'createRequire'],
+      ["const r = nodeModule.createRequire(u)", 'createRequire outside a loader form'],
       ['const m = await import(p); m[k](a)', 'import of a path not written out'],
       ['await import(`../tools/${n}.js`)', 'import of a path not written out'],
       ['require(p)', 'require of a path not written out'],
@@ -1452,7 +1508,8 @@ describe('who mints a Shopify read grant', () => {
       "import type * as T from '../tools/permission-guard.js'", "export type * from '../tools/permission-guard.js'", "import '../tools/permission-guard.js'",
       "type G = typeof import('../tools/permission-guard.js')", "await import('./bulk-ledger.js')", "import * as p from './permission-guard-notes.js'",
       "import { catalogPageReader } from './shop-catalog-terms.js'", "const x = { require: 1, createRequire: 2 }", 'const require = make(u)',
-      "require('../package.json')", "import { readFileSync } from 'node:fs'"]) {
+      "require('../package.json')", "import { readFileSync } from 'node:fs'", "JSON.stringify({ type: 'module' })",
+      "const fs = process.getBuiltinModule('node:fs')"]) {
       expect(scan('x.ts', text).access, text).toEqual([]);
     }
     // A lazy load whose members are all taken by a name written out is what the name count sees;
@@ -1460,7 +1517,32 @@ describe('who mints a Shopify read grant', () => {
     for (const text of ["const { externalRunWriter } = await import('./bulk-external-writer.js')", "const { a, b: c } = await import('../tools/permission-guard.js')"]) {
       expect(scan('x.ts', text).access, text).toEqual(['named load of a watched module']);
     }
-    expect(scan('x.ts', "const { createRequire: mk } = await import('node:module')").access).toEqual(['createRequire', 'named load of a watched module']);
+    // Each word outside its form is listed where it stands: a way into Node's module that takes more
+    // than `createRequire`, or takes it under another name, is refused for both.
+    for (const [text, access] of [
+      ["const { createRequire: mk } = await import('node:module')", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["import { createRequire as cr } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["export { createRequire } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["import { Module, createRequire } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["import M, { createRequire } from 'node:module'", ['createRequire outside a loader form', 'node:module outside a loader form']],
+      ["const pg = module.require('./permission-guard.js')", ['module outside a loader form', 'require outside a loader form']],
+      ["const pg = module['require']('./permission-guard.js')", ['module outside a loader form', 'require outside a loader form']],
+    ] as const) {
+      expect(scan('x.ts', text).access, text).toEqual(access);
+    }
+    // The entry point's way to its package.json, in every form it takes: the import, the call that
+    // makes the local require, and the call of that require with a path written out.
+    expect(scan('x.ts', "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nconst pkg = require('../package.json');").access)
+      .toEqual(['createRequire', 'createRequire']);
+  });
+
+  it('lists the forms a loader word may take, and refuses every other one by default', () => {
+    // The allowlist itself: a new form is added here, read, and given its own test row above.
+    expect(LOADER_FORMS.map((f) => `${f.word}${f.counts === null ? '' : ` (counted as ${f.counts})`}`)).toEqual([
+      'require', 'require', 'createRequire', 'createRequire (counted as createRequire)', 'createRequire (counted as createRequire)', 'node:module', 'module',
+      'getBuiltinModule',
+    ]);
+    expect([...LOADER_WORDS]).toEqual(['require', 'createRequire', 'module', 'node:module', 'getBuiltinModule']);
   });
 
   it('is named by its definition, the worker\'s bulk client contract and the catalog page read, and nothing else', () => {
