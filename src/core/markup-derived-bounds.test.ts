@@ -1,21 +1,23 @@
 import { describe, it, expect } from 'vitest';
-import { canonicalWithinBounds, checkMarkup } from './bulk-html.js';
+import { CANONICAL_MAX_BYTES, canonicalWithinBounds, checkMarkup } from './bulk-html.js';
 import { translatedBodyPasses, translatedBodyRefusal } from './bulk-translation-checks.js';
-import { canonicalHtml, withinReadingBounds } from './html-tree.js';
+import { MARKUP_MAX_BYTES, MARKUP_MAX_TAGS, canonicalHtml, withinReadingBounds } from './html-tree.js';
 
-// The parser copies an open formatting element into every new block, and serialising writes each
-// copy out as its own tag. A value within the reading bounds can so have a serialised form far
-// past them, and a tree whose copies carry a long attribute far more attribute text than bytes.
-// What parses such a text again, or reads its attributes per element, asks the bounds first.
+// Serialising writes each element the parser closed or copied with its own end tag and escapes its
+// text, so a value within the reading bounds can serialise to more tags and more bytes than they
+// allow. Parsed again, the form is read within the bounds of its tree and its work, not of those.
+// A body whose copied elements carry a long attribute is past the bounds before it is serialised.
 
 const HOST = 'shop.example.com';
 const check = (after: string, before: string | null = null) =>
   checkMarkup({ before, after, storeHost: HOST, startDomains: [], runsShortcodes: false });
 
-/** One formatting element left open before many blocks: few tags as written, one copy per block once serialised. */
+/** A formatting element left open before many paragraphs: each paragraph gets a copy, each copy and paragraph an end tag. */
 const OPEN_BEFORE_BLOCKS = `<p><b>a${'<p>a'.repeat(2000)}</b></p>`;
-/** One formatting element with a long attribute before many blocks: each copy holds the attribute. */
+/** As above, the formatting element with a long attribute: each copy holds the attribute. */
 const COPIED_ATTRIBUTE = `<p><b title="${'t'.repeat(200_000)}">a${'<p>a'.repeat(2400)}</b></p>`;
+
+const tagsOf = (value: string): number => (value.match(/<\/?[a-z]/g) ?? []).length;
 
 const timed = <T>(f: () => T): [T, number] => {
   const start = performance.now();
@@ -23,37 +25,43 @@ const timed = <T>(f: () => T): [T, number] => {
   return [out, performance.now() - start];
 };
 
-describe('a serialised form past the reading bounds', () => {
-  it('is what a value within them can serialise to (the amplification the checks below meet)', () => {
+describe('a serialised form parsed again', () => {
+  it('is handed out where its tags exceed the bound the value is read within', () => {
     expect(withinReadingBounds(OPEN_BEFORE_BLOCKS)).toBe(true);
-    expect(withinReadingBounds(canonicalHtml(OPEN_BEFORE_BLOCKS))).toBe(false);
+    const canonical = canonicalHtml(OPEN_BEFORE_BLOCKS);
+    expect(tagsOf(canonical)).toBeGreaterThan(MARKUP_MAX_TAGS);
+    expect(canonicalWithinBounds(OPEN_BEFORE_BLOCKS)).toBe(canonical);
   });
 
-  it('is not handed out to be parsed again, and a form within them is', () => {
-    expect(canonicalWithinBounds(OPEN_BEFORE_BLOCKS)).toBeNull();
-    // CONTROL: a value whose form stays within the bounds gets that form.
-    const plain = '<p><b>x</b> y</p>';
-    expect(canonicalWithinBounds(plain)).toBe(canonicalHtml(plain));
+  it('is handed out where escaping makes it larger than the bytes the value is read within', () => {
+    const value = `<p>${'&'.repeat(900_000)}</p>`;
+    expect(withinReadingBounds(value)).toBe(true);
+    expect(Buffer.byteLength(canonicalHtml(value))).toBeGreaterThan(MARKUP_MAX_BYTES);
+    expect(canonicalWithinBounds(value)).toBe(canonicalHtml(value));
   });
 
-  it('makes the markup check refuse the value, within a time bound', () => {
-    const [result, ms] = timed(() => check(OPEN_BEFORE_BLOCKS));
-    expect(result.ok).toBe(false);
-    expect(result.ok ? null : [result.reason, result.detail]).toEqual(['not_canonical', 'The value or its before-image is larger or nested deeper than this check reads once serialised.']);
+  it('is not handed out past the bytes a form of a value within the bounds can reach, nor past the bounds of its tree', () => {
+    // Neither value is within the bounds, which a caller asks first: the stop holds without that.
+    const bytes = '&'.repeat(Math.ceil(CANONICAL_MAX_BYTES / 5) + 1);
+    expect(Buffer.byteLength(canonicalHtml(bytes))).toBeGreaterThan(CANONICAL_MAX_BYTES);
+    expect(canonicalWithinBounds(bytes)).toBeNull();
+    // CONTROL: one character fewer of the same, and the form stays under the stop.
+    expect(canonicalWithinBounds('&'.repeat(Math.floor(CANONICAL_MAX_BYTES / 5)))).not.toBeNull();
+    const [deep, ms] = timed(() => canonicalWithinBounds('<div>'.repeat(600)));
+    expect(deep).toBeNull();
     expect(ms).toBeLessThan(3000);
-  });
+  }, 60_000);
 
-  it('makes the markup check refuse a value whose before-image serialises past them, within a time bound', () => {
-    const [result, ms] = timed(() => check('<p>y</p>', OPEN_BEFORE_BLOCKS));
-    expect(result.ok ? null : [result.reason, result.detail]).toEqual(['not_canonical', 'The value or its before-image is larger or nested deeper than this check reads once serialised.']);
-    expect(ms).toBeLessThan(3000);
-    // CONTROL: the same value against a before-image within them passes.
-    expect(check('<p>y</p>', '<p>z</p>').ok).toBe(true);
+  it('passes the markup check for a value and a before-image whose forms exceed those bounds', () => {
+    const changed = OPEN_BEFORE_BLOCKS.replace('<p>a</b>', '<p>b</b>');
+    expect(changed).not.toBe(OPEN_BEFORE_BLOCKS);
+    expect(check(changed, OPEN_BEFORE_BLOCKS)).toMatchObject({ ok: true });
   });
 });
 
 describe('a translated body checked before the markup check', () => {
   it('does not pass where the source or the translation holds more attribute text than the bounds, within a time bound', () => {
+    expect(Buffer.byteLength(COPIED_ATTRIBUTE)).toBeLessThan(MARKUP_MAX_BYTES);
     expect(withinReadingBounds(COPIED_ATTRIBUTE)).toBe(false);
     const [fromSource, msSource] = timed(() => translatedBodyPasses(COPIED_ATTRIBUTE, '<p>Hallo Welt</p>'));
     const [fromTarget, msTarget] = timed(() => translatedBodyPasses('<p>Hello world</p>', COPIED_ATTRIBUTE));

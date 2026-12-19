@@ -21,7 +21,7 @@
 import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
-import { canonicalHtml, htmlEqual, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
+import { MARKUP_MAX_BYTES, canonicalHtml, htmlEqual, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
 
 export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
@@ -554,15 +554,26 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
 export const MARKUP_RULE_VERSION = 2;
 
 /**
- * The serialised form of a value, or `null` where it lies beyond the reading bounds
- * ({@link withinReadingBounds}). Serialising writes every copy of a formatting element the parser
- * made out as its own tag, so the form can be far larger than the value it comes from; a caller
- * that parses it again asks this, as `checkTranslatedMarkup` asks of its serialisation. Ask it of a
- * value within the bounds.
+ * The bytes a serialised form may have where {@link canonicalWithinBounds} parses it again. A value
+ * within the reading bounds serialises to at most about 23 times its bound: text escaped up to
+ * six times its bytes (`&` and a no-break space as entities), attribute text up to six times
+ * (`"` as `&quot;`, copies counted in it already), and per element at most two names of
+ * `MARKUP_MAX_NAME_LENGTH` and five characters of tag syntax, of at most `MARKUP_MAX_NODES`
+ * elements. The bound above that is a stop, not a size a value reaches.
+ */
+export const CANONICAL_MAX_BYTES = 32 * MARKUP_MAX_BYTES;
+
+/**
+ * The serialised form of a value within the reading bounds, or `null` where parsing it again would
+ * leave them. The tree, the attribute text and the parse work are bounded as for the value; the
+ * tag count and the bytes are not, since serialising writes each element the parser closed or
+ * copied with its own end tag and escapes its text: those grow by a bounded factor
+ * ({@link CANONICAL_MAX_BYTES}), and a value of up to 5,000 tags may serialise to many more.
+ * A caller that parses the form again asks this.
  */
 export function canonicalWithinBounds(value: string): string | null {
   const canonical = canonicalHtml(value);
-  return withinReadingBounds(canonical) ? canonical : null;
+  return withinReadingBounds(canonical, { bytes: CANONICAL_MAX_BYTES, tags: Number.POSITIVE_INFINITY }) ? canonical : null;
 }
 
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */

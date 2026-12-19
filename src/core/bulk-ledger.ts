@@ -3877,11 +3877,16 @@ export class BulkLedger {
           // as for a product: the ledger may have marked that value since the undo was planned.
           if (html.includes(field) && !this.restoresUnmarkedSourceBefore(run, r.source_seq, key, field, after, value)) continue;
         } else {
-          if (!this.translationPassesSource(target.key, before.sources?.[field], value)) continue;
+          const source = before.sources?.[field];
+          if (html.includes(field) && typeof source === 'string' && (!withinReadingBounds(source) || !withinReadingBounds(value))) {
+            // Beyond the reading bounds: what the markup check below refuses, and counted as its refusal.
+            if (r.to_send === 1) ruleRefused = true;
+            continue;
+          }
+          if (!this.translationPassesSource(target.key, source, value)) continue;
           if (html.includes(field)) {
             // The markup check once more, against the source the read stored, on the bytes that are
             // sent: the serialisation it checked, unchanged.
-            const source = before.sources?.[field];
             const checked = typeof source === 'string' ? checkTranslatedMarkup(source, value) : null;
             if (checked === null || !checked.ok || checked.serialized !== value) {
               if (r.to_send === 1) ruleRefused = true;
@@ -4046,7 +4051,8 @@ export class BulkLedger {
    * verdict's raw bytes. The fragment parser drops what it cannot place (a `<body onload>`), so raw
    * bytes could carry to the page what the check never saw. Done where the after-state is stored,
    * so what is checked, stored, compared and sent is one value. A value whose canonical form is
-   * not stable is left as it is: the check refuses it (`not_canonical`), and so does the send.
+   * not stable, or would leave the bounds parsed again (`canonicalWithinBounds`), is left as it is:
+   * the check refuses it (`not_canonical`), and so does the send.
    * A field equal to its before-image is the store's own value and stays byte for byte: the check
    * skips it, and rewriting it would turn an unchanged field into a write.
    * Comments and text keep their characters (a block comment, a shortcode); text is re-escaped.
