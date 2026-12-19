@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { CANONICAL_MAX_BYTES, canonicalWithinBounds, checkMarkup } from './bulk-html.js';
+import { CANONICAL_MAX_BYTES, canonicalBeforeWithinBounds, canonicalWithinBounds, checkMarkup } from './bulk-html.js';
 import { translatedBodyPasses, translatedBodyRefusal } from './bulk-translation-checks.js';
 import { MARKUP_MAX_BYTES, MARKUP_MAX_TAGS, canonicalHtml, withinReadingBounds } from './html-tree.js';
 
 // Serialising writes each element the parser closed or copied with its own end tag and escapes its
 // text, so a value within the reading bounds can serialise to more tags and more bytes than they
-// allow. Parsed again, the form is read within the bounds of its tree and its work, not of those.
-// A body whose copied elements carry a long attribute is past the bounds before it is serialised.
+// allow. A value is stored in that form and read later within the bounds, so it is refused where
+// it is checked. A before-image is stored as the shop holds it; only its form is parsed again, and
+// that within the bounds of its tree and its work. A body whose copied elements carry a long
+// attribute is past the bounds before it is serialised.
 
 const HOST = 'shop.example.com';
 const check = (after: string, before: string | null = null) =>
@@ -26,36 +28,44 @@ const timed = <T>(f: () => T): [T, number] => {
 };
 
 describe('a serialised form parsed again', () => {
-  it('is handed out where its tags exceed the bound the value is read within', () => {
+  it('of a value, is not handed out where its tags exceed the bounds the stored value is read within', () => {
     expect(withinReadingBounds(OPEN_BEFORE_BLOCKS)).toBe(true);
-    const canonical = canonicalHtml(OPEN_BEFORE_BLOCKS);
-    expect(tagsOf(canonical)).toBeGreaterThan(MARKUP_MAX_TAGS);
-    expect(canonicalWithinBounds(OPEN_BEFORE_BLOCKS)).toBe(canonical);
+    expect(tagsOf(canonicalHtml(OPEN_BEFORE_BLOCKS))).toBeGreaterThan(MARKUP_MAX_TAGS);
+    expect(canonicalWithinBounds(OPEN_BEFORE_BLOCKS)).toBeNull();
+    // CONTROL: a value whose form stays within them gets that form.
+    const plain = '<p><b>x</b> y</p>';
+    expect(canonicalWithinBounds(plain)).toBe(canonicalHtml(plain));
   });
 
-  it('is handed out where escaping makes it larger than the bytes the value is read within', () => {
+  it('of a before-image, is handed out where its tags exceed the bound the value is read within', () => {
+    expect(canonicalBeforeWithinBounds(OPEN_BEFORE_BLOCKS)).toBe(canonicalHtml(OPEN_BEFORE_BLOCKS));
+  });
+
+  it('of a before-image, is handed out where escaping makes it larger than the bytes the value is read within', () => {
     const value = `<p>${'&'.repeat(900_000)}</p>`;
     expect(withinReadingBounds(value)).toBe(true);
     expect(Buffer.byteLength(canonicalHtml(value))).toBeGreaterThan(MARKUP_MAX_BYTES);
-    expect(canonicalWithinBounds(value)).toBe(canonicalHtml(value));
+    expect(canonicalBeforeWithinBounds(value)).toBe(canonicalHtml(value));
   });
 
-  it('is not handed out past the bytes a form of a value within the bounds can reach, nor past the bounds of its tree', () => {
+  it('of a before-image, is not handed out past the bytes a form of one within the bounds can reach, nor past the bounds of its tree', () => {
     // Neither value is within the bounds, which a caller asks first: the stop holds without that.
-    const bytes = '&'.repeat(Math.ceil(CANONICAL_MAX_BYTES / 5) + 1);
+    const bytes = '&'.repeat(Math.ceil(CANONICAL_MAX_BYTES / 5));
     expect(Buffer.byteLength(canonicalHtml(bytes))).toBeGreaterThan(CANONICAL_MAX_BYTES);
-    expect(canonicalWithinBounds(bytes)).toBeNull();
-    // CONTROL: one character fewer of the same, and the form stays under the stop.
-    expect(canonicalWithinBounds('&'.repeat(Math.floor(CANONICAL_MAX_BYTES / 5)))).not.toBeNull();
-    const [deep, ms] = timed(() => canonicalWithinBounds('<div>'.repeat(600)));
+    expect(canonicalBeforeWithinBounds(bytes)).toBeNull();
+    // CONTROL: a little fewer of the same, and the form stays under the stop.
+    expect(canonicalBeforeWithinBounds('&'.repeat(Math.floor(CANONICAL_MAX_BYTES / 5)))).not.toBeNull();
+    const [deep, ms] = timed(() => canonicalBeforeWithinBounds('<div>'.repeat(600)));
     expect(deep).toBeNull();
     expect(ms).toBeLessThan(3000);
   }, 60_000);
 
-  it('passes the markup check for a value and a before-image whose forms exceed those bounds', () => {
-    const changed = OPEN_BEFORE_BLOCKS.replace('<p>a</b>', '<p>b</b>');
-    expect(changed).not.toBe(OPEN_BEFORE_BLOCKS);
-    expect(check(changed, OPEN_BEFORE_BLOCKS)).toMatchObject({ ok: true });
+  it('refuses in the markup check a value whose form exceeds the bounds, and passes it against a before-image whose form does', () => {
+    const [refused, ms] = timed(() => check(OPEN_BEFORE_BLOCKS, OPEN_BEFORE_BLOCKS.replace('<p>a</b>', '<p>b</b>')));
+    expect(refused.ok ? null : [refused.reason, refused.detail]).toEqual(['not_canonical', 'The value or its before-image is larger or nested deeper than this check reads once serialised.']);
+    expect(ms).toBeLessThan(3000);
+    // CONTROL: the before-image may serialise past them; a value within them passes against it.
+    expect(check('<p><b>neu</b></p>', OPEN_BEFORE_BLOCKS)).toMatchObject({ ok: true });
   });
 });
 

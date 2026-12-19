@@ -554,24 +554,35 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
 export const MARKUP_RULE_VERSION = 2;
 
 /**
- * The bytes a serialised form may have where {@link canonicalWithinBounds} parses it again. A value
- * within the reading bounds serialises to at most about 23 times its bound: text escaped up to
- * six times its bytes (`&` and a no-break space as entities), attribute text up to six times
- * (`"` as `&quot;`, copies counted in it already), and per element at most two names of
- * `MARKUP_MAX_NAME_LENGTH` and five characters of tag syntax, of at most `MARKUP_MAX_NODES`
- * elements. The bound above that is a stop, not a size a value reaches.
+ * The serialised form of a value, or `null` where it lies beyond the reading bounds
+ * ({@link withinReadingBounds}): the bounds every later reader of a stored value reads it within
+ * (the grant's markup check, the send). Serialising writes each element the parser closed or
+ * copied with its own end tag and escapes its text, so a value within the bounds can have a form
+ * beyond them; it is refused where it is checked, not stored to halt the run where it is sent.
+ */
+export function canonicalWithinBounds(value: string): string | null {
+  const canonical = canonicalHtml(value);
+  return withinReadingBounds(canonical) ? canonical : null;
+}
+
+/**
+ * The bytes a serialised before-image may have where {@link canonicalBeforeWithinBounds} parses it
+ * again. A value within the reading bounds serialises to at most about 16 times their bytes: text
+ * at most 5 times its bytes (`&` as `&amp;`), attribute text, copies counted in it, at most 7
+ * times (`"` as `&quot;`, with the syntax around each attribute), and the tags at most about 3 MB
+ * (up to 5,000 written ones with names of up to 192 bytes, and up to 50,000 elements the parser
+ * made, with short names). The bound above that is a stop, not a size a value reaches.
  */
 export const CANONICAL_MAX_BYTES = 32 * MARKUP_MAX_BYTES;
 
 /**
- * The serialised form of a value within the reading bounds, or `null` where parsing it again would
- * leave them. The tree, the attribute text and the parse work are bounded as for the value; the
- * tag count and the bytes are not, since serialising writes each element the parser closed or
- * copied with its own end tag and escapes its text: those grow by a bounded factor
- * ({@link CANONICAL_MAX_BYTES}), and a value of up to 5,000 tags may serialise to many more.
- * A caller that parses the form again asks this.
+ * The serialised form of a before-image within the reading bounds, or `null` where parsing it again
+ * would leave them. A before-image is the shop's own value, stored and read later as it is: only
+ * its form is parsed again, here. The tree, the attribute text and the parse work are bounded as
+ * for the value; the tag count and the bytes are not, since they grow by serialising
+ * ({@link CANONICAL_MAX_BYTES}): a shop's text of many paragraphs does not lock its field.
  */
-export function canonicalWithinBounds(value: string): string | null {
+export function canonicalBeforeWithinBounds(value: string): string | null {
   const canonical = canonicalHtml(value);
   return withinReadingBounds(canonical, { bytes: CANONICAL_MAX_BYTES, tags: Number.POSITIVE_INFINITY }) ? canonical : null;
 }
@@ -582,9 +593,10 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     if (!withinReadingBounds(input.after) || (input.before !== null && !withinReadingBounds(input.before))) {
       return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads.');
     }
-    // The serialised forms are parsed again below, each only within the bounds (`canonicalWithinBounds`).
+    // The serialised forms are parsed again below: the value's within the bounds it is stored and
+    // sent within, the before-image's within those of its tree (`canonicalBeforeWithinBounds`).
     const canonical = canonicalWithinBounds(input.after);
-    const canonicalBefore = canonicalWithinBounds(input.before ?? '');
+    const canonicalBefore = canonicalBeforeWithinBounds(input.before ?? '');
     if (canonical === null || canonicalBefore === null) {
       return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads once serialised.');
     }
