@@ -377,7 +377,7 @@ function nameRunAt(value: string, i: number, close: number): number {
  * no name longer than the longest opening one, which no opening tag could match: a value of one
  * closing tag with a name of a million characters costs no memory for it.
  */
-function shortcodeEnclosedOf(value: string): string[] {
+function shortcodeEnclosedOf(value: string, names?: string[]): string[] {
   // Every `[` the pairs below may open at, with the run of its name.
   const openAt: number[] = [];
   const openClose: number[] = [];
@@ -469,6 +469,8 @@ function shortcodeEnclosedOf(value: string): string[] {
       const end = firstAtOrAfter(closers.get(name)!, shut + 1);
       if (end === undefined) continue;
       out.push(value.slice(shut + 1, end));
+      // The opening tag's name, as `names` is asked for: the pair it encloses is that shortcode's.
+      names?.push(value.slice(i + 1, i + 1 + run));
       next = end + name.length + 3;
       break;
     }
@@ -942,8 +944,10 @@ const SHORTCODE_ATTRIBUTE = /([\w-]+)\s*=\s*"([^"]*)"(?:\s|$)|([\w-]+)\s*=\s*'([
 const ENCLOSED_DEPTH = 8;
 
 /** The text right before a closing tag, after the tag before it: what a pair such as
- *  `[embed]…[/embed]` hands its handler, at whatever depth it sits. */
-const BEFORE_CLOSER = /\]([^[\]]*)\[\//g;
+ *  `[embed]…[/embed]` hands its handler, at whatever depth it sits. The second group, read ahead
+ *  without taking it, is the closing tag's name: the place the text is read at. It stops at a
+ *  bracket, so each match reads on at most to the next one. */
+const BEFORE_CLOSER = /\]([^[\]]*)\[\/(?=(?:([^[\]]*)\])?)/g;
 
 /** WordPress's `autoembed`: a URL on its own line, or alone in a paragraph, which it embeds — by
  *  oEmbed discovery for any site, so an unknown host can still put a frame on the page. A URL
@@ -959,42 +963,55 @@ function enclosedText(text: string): string {
   return text.replace(/<[^<>]*>/g, '').trim();
 }
 
-/** The text a pair encloses, at each depth down to `ENCLOSED_DEPTH`. */
-function enclosedTextsOf(value: string, depth: number, out: string[]): void {
+/** The text a pair encloses, at each depth down to `ENCLOSED_DEPTH`, at the place of its pair. */
+function enclosedTextsOf(value: string, depth: number, out: LinkCandidate[]): void {
   if (depth === 0) return;
-  for (const enclosed of shortcodeEnclosedOf(value)) {
-    out.push(enclosedText(enclosed));
+  const names: string[] = [];
+  const enclosedTexts = shortcodeEnclosedOf(value, names);
+  enclosedTexts.forEach((enclosed, k) => {
+    out.push({ value: enclosedText(enclosed), place: `pair ${names[k]!}` });
     if (enclosed.includes('[')) enclosedTextsOf(enclosed, depth - 1, out);
-  }
+  });
 }
 
 /** A value of a shortcode or of the page that the shop may print as a link: an attribute's value,
- *  or a text (what a pair encloses, a URL `autoembed` reads). Both are read the same way. */
-type LinkCandidate = { value: string };
+ *  or a text (what a pair encloses, a URL `autoembed` reads). Both are read the same way. `place`
+ *  is where the shop reads it: the attribute of a shortcode by name or position, the text of a pair
+ *  or before a closing tag by the shortcode's name, a URL on its own line or alone in a paragraph.
+ *  A shortcode's handler decides what it prints at each place, so a value the before-image holds
+ *  is the owner's own only where it held it. */
+type LinkCandidate = { value: string; place: string };
 
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
  *  shortcode tag, the text each pair encloses and the text before each closing tag, and each URL
  *  `autoembed` embeds. */
 function linkCandidatesOf(value: string): LinkCandidate[] {
   const out: LinkCandidate[] = [];
-  const add = (v: string): void => { if (v !== '') out.push({ value: v }); };
+  const add = (v: string, place: string): void => { if (v !== '') out.push({ value: v, place }); };
   for (const tag of shortcodeTagsOf(value)) {
     // WordPress reads a no-break and a zero-width space as a space, the name included: in
     // `[video\u200bsrc="…"]` the name is `video` and `src` an attribute.
     const spaced = tag.replace(/[\u00a0\u200b]/g, ' ');
     if (spaced.startsWith('[/')) continue;
-    const rest = spaced.slice(1 + nameRunAt(spaced, 0, spaced.length - 1), -1).replace(/\/\s*$/, '');
+    const run = nameRunAt(spaced, 0, spaced.length - 1);
+    const name = spaced.slice(1, 1 + run);
+    const rest = spaced.slice(1 + run, -1).replace(/\/\s*$/, '');
+    let position = 0;
     for (const m of rest.matchAll(SHORTCODE_ATTRIBUTE)) {
       const v = m[2] ?? m[4] ?? m[6] ?? m[7] ?? m[8] ?? m[9];
-      if (v !== undefined && v.trim() !== '') add(v);
+      // WordPress lower-cases a named attribute (`shortcode_parse_atts`); a positional one is read
+      // by its index.
+      const key = m[1] ?? m[3] ?? m[5];
+      const place = key === undefined ? `attribute ${name} #${String(position++)}` : `attribute ${name} ${key.toLowerCase()}`;
+      if (v !== undefined && v.trim() !== '') add(v, place);
     }
   }
-  const texts: string[] = [];
+  const texts: LinkCandidate[] = [];
   enclosedTextsOf(value, ENCLOSED_DEPTH, texts);
-  for (const m of value.matchAll(BEFORE_CLOSER)) texts.push(enclosedText(m[1]!));
-  for (const t of texts) add(t);
-  for (const m of value.matchAll(OWN_LINE_URL)) add(m[1]!);
-  for (const m of value.matchAll(OWN_PARAGRAPH_URL)) add(m[1]!);
+  for (const m of value.matchAll(BEFORE_CLOSER)) texts.push({ value: enclosedText(m[1]!), place: `closer ${m[2] ?? ''}` });
+  for (const t of texts) add(t.value, t.place);
+  for (const m of value.matchAll(OWN_LINE_URL)) add(m[1]!, 'line');
+  for (const m of value.matchAll(OWN_PARAGRAPH_URL)) add(m[1]!, 'paragraph');
   return out;
 }
 
@@ -1120,7 +1137,7 @@ function linkForms(candidate: LinkCandidate): string[] {
   const forms = printedForms(candidate);
   if (candidate.value.includes('&')) {
     const decoded = textBelow(parseHtmlFragment(candidate.value.replace(/</g, '&lt;')));
-    forms.push(...printedForms({ value: decoded }));
+    forms.push(...printedForms({ value: decoded, place: candidate.place }));
   }
   return [...new Set(forms)];
 }
@@ -1128,13 +1145,16 @@ function linkForms(candidate: LinkCandidate): string[] {
 /**
  * Whether every link a shortcode of the value may print points where an HTML link may: the store,
  * a start domain, or a domain the before-image already links to, in HTML, in a shortcode or as a URL
- * WordPress embeds, each naming its host itself. A value the before-image's shortcodes hold as
- * often is the owner's own and passes as it stands.
+ * WordPress embeds, each naming its host itself. A value the before-image holds as often at the
+ * same place is the owner's own and passes as it stands; moved to another place (into another
+ * pair, onto a line of its own) it is checked, since that place's handler may print it as a link
+ * where the first did not.
  */
 function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const before = input.before ?? '';
   const beforeCandidates = linkCandidatesOf(before);
-  const held = counts(beforeCandidates.map((c) => c.value));
+  const heldKey = (c: LinkCandidate): string => `${c.place}\n${c.value}`;
+  const held = counts(beforeCandidates.map(heldKey));
   const linked = linkedDomains(markupOf(parseHtmlFragment(before)).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
@@ -1144,8 +1164,8 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
     }
   }
   for (const c of linkCandidatesOf(input.after)) {
-    const n = held.get(c.value) ?? 0;
-    if (n > 0) { held.set(c.value, n - 1); continue; }
+    const n = held.get(heldKey(c)) ?? 0;
+    if (n > 0) { held.set(heldKey(c), n - 1); continue; }
     for (const form of linkForms(c)) {
       const link = checkLink(form, input, linked);
       if (!link.ok) return link;

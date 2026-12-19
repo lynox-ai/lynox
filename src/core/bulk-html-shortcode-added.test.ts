@@ -175,6 +175,43 @@ describe('a link a text field of such a target may print', () => {
   });
 });
 
+describe('a value the before-image holds, by the place it holds it at', () => {
+  const run = { listForm: null, storeHost: STORE, startDomains: [], runsShortcodes: true };
+  const before = 'Danke [b]evil.example/x[/b] [embed]https://shop.example.com/v[/embed]';
+
+  it('refuses a value held as a pair\'s text when it moves into another pair that prints it as a link', () => {
+    expect(verdictTextRefusalOf({ purchase_note: 'Danke [b]Brot[/b] [embed]evil.example/x[/embed]' }, { purchase_note: before }, run))
+      .toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
+    expect(reason(`<p>${before}</p>`, '<p>Danke [b]Brot[/b] [embed]evil.example/x[/embed]</p>', true)).toBe('new_link_domain');
+  });
+
+  it('passes the same value where the before-image holds it, its text changed around it', () => {
+    expect(verdictTextRefusalOf({ purchase_note: 'Merci [b]evil.example/x[/b] [embed]https://shop.example.com/v[/embed]' }, { purchase_note: before }, run)).toBeNull();
+    expect(reason(`<p>${before}</p>`, '<p>Merci [b]evil.example/x[/b] [embed]https://shop.example.com/v[/embed]</p>', true)).toBe('ok');
+  });
+
+  it('reads an attribute by its shortcode and name: a held value under another attribute is checked', () => {
+    expect(reason('<p>[x title="evil.example/a" src="/a.mp4"]</p>', '<p>[x title="evil.example/a" src="/a.mp4"] neu</p>', true)).toBe('ok');
+    expect(checkMarkup({ before: '<p>[x title="evil.example/a"][y src="/a.mp4"]</p>', after: '<p>[x title="evil.example/a"][y src="evil.example/a"]</p>', storeHost: STORE, startDomains: [], runsShortcodes: false }))
+      .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
+  });
+});
+
+describe('a target address with a query', () => {
+  const key = `https://${STORE}/blog/?rest_route=/wc/v3/products/7`;
+
+  it('counts as one whose shop runs shortcodes: WordPress routes by a rest_route in it', () => {
+    expect(runsShortcodesOf(null, key)).toBe(true);
+    expect(runsShortcodesOf(null, `https://${STORE}/blog/?x=1`)).toBe(true);
+    expect(runsShortcodesOf(null, `https://${STORE}/api/notes/7`)).toBe(false);
+  });
+
+  it('is not planned at all: a run\'s target carries no query', () => {
+    const [planned] = planExternal([{ target: key, after: { purchase_note: 'Danke' } }], STORE, detectSecretInContent);
+    expect(planned).toMatchObject({ invalid: 'bad_url' });
+  });
+});
+
 describe('a judged run without a list', () => {
   let dir: string;
   let engineDb: EngineDb;
