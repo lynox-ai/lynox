@@ -667,7 +667,7 @@ export function presetParamDescribe(describe: string, language: DialogLanguage):
 export interface ApiSetupDialog {
   /** `changes`: what the save changes, one line each (`securityChanges`, in this language); `disclosure` may be empty. */
   /** `listsAll`: a new profile whose secrets may already go to its addresses; `changes` is then everything it may do. */
-  /** `bound`: when the save is not from the owner's clean batch, so the acceptance counts for a read after foreign content only where `after_foreign_thread` says: the host of the
+  /** `bound`: when the save is not from the owner's clean batch and the acceptance covers the host of the profile's `base_url`, so it counts for a read after foreign content only where `after_foreign_thread` says: the host of the
    *  profile's `base_url`, and whether the save runs in a chat, where it counts, or outside any, where it counts in none. */
   readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean, bound?: { host: string; inChat: boolean }) => PromptText;
   readonly redirect: (hosts: string[]) => string;
