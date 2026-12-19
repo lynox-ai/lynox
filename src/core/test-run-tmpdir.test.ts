@@ -296,6 +296,15 @@ describe('sweepStaleRunRoots removes only roots a killed run left', () => {
   const me = typeof process.getuid === 'function' ? process.getuid() : null;
   const asRoot = me === 0;
 
+  /** A pid no process can hold: one above the kernel's limit where Linux names it, so a busy box
+   *  cannot reuse it during the test; elsewhere a child that has just exited. */
+  function deadPid(): number {
+    try {
+      return Number(readFileSync('/proc/sys/kernel/pid_max', 'utf8').trim()) + 1;
+    } catch {
+      return spawnSync(process.execPath, ['-e', '0']).pid as number;
+    }
+  }
   /** A fresh base, removed afterwards even when an assertion fails. */
   function inBase(body: (b: string) => void): void {
     const b = mkdtempSync(join(tmpdir(), 'sweep-base-'));
@@ -508,10 +517,10 @@ describe('sweepStaleRunRoots removes only roots a killed run left', () => {
     const before = process.env.TMPDIR;
     const beforeToken = process.env[RUN_MARKER_ENV];
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const child = spawnSync(process.execPath, ['-e', '0']);
+    const gone = deadPid();
     let shm: string | undefined;
     inBase((b) => {
-      const stale = root(b, `${RUN_ROOT_PREFIX}killed`, `${String(child.pid)} ${String(Date.now() - STALE_AFTER_MS - 60_000)} ${H}\n`);
+      const stale = root(b, `${RUN_ROOT_PREFIX}killed`, `${String(gone)} ${String(Date.now() - STALE_AFTER_MS - 60_000)} ${H}\n`);
       inMount(() => {
         try {
           process.env.TMPDIR = b;
@@ -537,10 +546,10 @@ describe('sweepStaleRunRoots removes only roots a killed run left', () => {
     const before = process.env.TMPDIR;
     const beforeToken = process.env[RUN_MARKER_ENV];
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const child = spawnSync(process.execPath, ['-e', '0']);
+    const gone = deadPid();
     let shm: string | undefined;
     inMount((m) => {
-      const stale = root(m, `${RUN_ROOT_PREFIX}killed`, `${String(child.pid)} ${String(Date.now() - STALE_AFTER_MS - 60_000)} ${H}\n`);
+      const stale = root(m, `${RUN_ROOT_PREFIX}killed`, `${String(gone)} ${String(Date.now() - STALE_AFTER_MS - 60_000)} ${H}\n`);
       try {
         const teardown = setup();
         shm = process.env[RUN_SHM_ENV];
@@ -565,10 +574,10 @@ describe('sweepStaleRunRoots removes only roots a killed run left', () => {
     const before = process.env.TMPDIR;
     const beforeToken = process.env[RUN_MARKER_ENV];
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const child = spawnSync(process.execPath, ['-e', '0']);
+    const gone = deadPid();
     let shm: string | undefined;
     inMount((m) => {
-      const stuck = root(m, `${RUN_ROOT_PREFIX}stuck`, `${String(child.pid)} ${String(Date.now() - STALE_AFTER_MS - 60_000)} ${H}\n`);
+      const stuck = root(m, `${RUN_ROOT_PREFIX}stuck`, `${String(gone)} ${String(Date.now() - STALE_AFTER_MS - 60_000)} ${H}\n`);
       chmodSync(join(stuck, 'left'), 0o500);
       try {
         const teardown = setup();
@@ -592,6 +601,8 @@ describe('sweepStaleRunRoots removes only roots a killed run left', () => {
       delete process.env[RUN_SHM_MOUNT_ENV];
       expect(shmMount()).toBe(RUN_SHM_MOUNT);
       process.env[RUN_SHM_MOUNT_ENV] = '';
+      expect(shmMount()).toBe(RUN_SHM_MOUNT);
+      process.env[RUN_SHM_MOUNT_ENV] = ' \t';
       expect(shmMount()).toBe(RUN_SHM_MOUNT);
       // A directory that is gone is still the answer: falling back would hand the shared mount back.
       const gone = join(tmpdir(), 'no-such-shm-mount');

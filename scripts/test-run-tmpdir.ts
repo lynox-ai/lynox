@@ -133,12 +133,12 @@ export const RUN_SHM_MIN_FREE = 64 * 1024 * 1024;
 export const RUN_SHM_MOUNT_ENV = 'LYNOX_TEST_SHM_MOUNT';
 
 /**
- * The tmpfs mount for this run: the variable when it is set and not empty, else `/dev/shm`.
+ * The tmpfs mount for this run: the variable when it is set and not blank, else `/dev/shm`.
  * ⚠ A set variable is used even when its directory is gone. Falling back to `/dev/shm` then would
  * hand a mutant the shared mount again; a missing mount only means no tmpfs root and nothing swept.
  */
 export function shmMount(): string {
-  const named = process.env[RUN_SHM_MOUNT_ENV];
+  const named = process.env[RUN_SHM_MOUNT_ENV]?.trim();
   return named ? resolve(named) : RUN_SHM_MOUNT;
 }
 
