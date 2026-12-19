@@ -152,9 +152,12 @@ describe('a link a text field of such a target may print', () => {
       .toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
   });
 
-  it('refuses a text field of such a target without a host the links could resolve against', () => {
-    expect(verdictTextRefusalOf({ purchase_note: 'Merci' }, { purchase_note: 'Danke' }, { ...run, storeHost: null }))
-      .toEqual({ reason: 'not_canonical' });
+  it('passes a workspace row keyed by a WordPress-shaped address, whose run has no host and writes no shop', () => {
+    const key = 'https://firma.example/';
+    const rows = { listForm: null, storeHost: null, startDomains: [], runsShortcodes: runsShortcodesOf(null, key) };
+    expect(rows.runsShortcodes).toBe(true);
+    expect(verdictTextRefusalOf({ note: 'Merci' }, { note: 'Danke' }, rows)).toBeNull();
+    expect(verdictTextRefusalOf({ note: 'Danke\nhttps://evil.example/x' }, { note: 'Danke' }, rows)).toBeNull();
   });
 
   it('CONTROL: passes the same foreign links where the shop runs no shortcodes', () => {

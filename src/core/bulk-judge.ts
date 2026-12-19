@@ -883,11 +883,11 @@ export function verdictTextRefusalOf(
       continue;
     }
     if ((run.listForm !== null || run.storeHost !== null) && !plainTextMarkupOf(was, value).ok) return { reason: 'markup_in_text' };
-    if (run.runsShortcodes) {
-      // A shop that runs shortcodes prints a link from a text field too: a shortcode's, or a URL on
-      // its own line it embeds. Held to the HTML field's domains, and before `shortcode_added`, so
-      // the owner is told the link's domain. Without a host, links cannot be resolved: refused.
-      if (run.storeHost === null) return { reason: 'not_canonical' };
+    // A shop that runs shortcodes prints a link from a text field too: a shortcode's, or a URL on
+    // its own line it embeds. Held to the HTML field's domains, and before `shortcode_added`, so
+    // the owner is told the link's domain. Only a run with a host writes to a shop: a run without
+    // one writes rows of the workspace, whose key may still read as a WordPress address.
+    if (run.runsShortcodes && run.storeHost !== null) {
       const links = checkPlainTextShortcodeLinks({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
       if (!links.ok) {
         return links.reason === 'new_link_domain'
