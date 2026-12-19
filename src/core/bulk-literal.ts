@@ -119,27 +119,104 @@ export function couldStandAsLiteral(value: string): boolean {
 /** How deep a record or a text sent as JSON is read for {@link unreadTextsOf}. */
 const UNREAD_DEPTH = 32;
 
+/** Elements whose text is never shown. */
+const UNSHOWN_ELEMENTS: ReadonlySet<string> = new Set(['script', 'style']);
+
+/** Attributes whose value a reader is shown (an image's text, a hover title). */
+const SHOWN_ATTRIBUTES: ReadonlySet<string> = new Set(['alt', 'title']);
+
+const JSON_ESCAPES: Readonly<Record<string, string>> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+
 /**
- * The texts of the context the check does not read, each as the words it shows: the text nodes of
- * a text with markup or an entity (never a tag, an attribute or a comment), and the texts in a
- * record, in a list holding one, and in a text sent as JSON (never a key, and a line break in
- * them as a line break, not as its JSON escape). Read only to name why a value was not found
- * ({@link literalMissReason}), never to confirm one; a text that cannot be read gives nothing.
+ * The string values of a JSON text that does not parse, mostly one cut to its limit: each string
+ * that is not a key (no `:` follows it), its escapes resolved. A string the cut ends in loses its
+ * last, cut word, as a cut plain text does. No full parse: a string with an escape it cannot read,
+ * or a word outside a string, makes the whole text `null`, and the caller reads it raw.
+ */
+function cutJsonStrings(text: string): string[] | null {
+  const plain = text.replace(/\p{Cf}/gu, '');
+  const body = plain.endsWith(CONTEXT_CUT) ? plain.slice(0, -CONTEXT_CUT.length) : plain;
+  const out: string[] = [];
+  let outside = '';
+  let i = 0;
+  while (i < body.length) {
+    if (body[i] !== '"') { outside += body[i]; i += 1; continue; }
+    let value = '';
+    let j = i + 1;
+    let closed = false;
+    while (j < body.length) {
+      const c = body[j]!;
+      if (c === '"') { closed = true; break; }
+      if (c !== '\\') { value += c; j += 1; continue; }
+      const e = body[j + 1];
+      if (e === undefined) break;
+      if (e === 'u') {
+        const hex = body.slice(j + 2, j + 6);
+        if (hex.length < 4) break;
+        if (!/^[0-9a-fA-F]{4}$/u.test(hex)) return null;
+        value += String.fromCharCode(parseInt(hex, 16));
+        j += 6;
+        continue;
+      }
+      const resolved = JSON_ESCAPES[e];
+      if (resolved === undefined) return null;
+      value += resolved;
+      j += 2;
+    }
+    if (!closed) {
+      // The cut: the value ends in a word that may be cut.
+      out.push(value.trimEnd().replace(/\S*$/u, ''));
+      break;
+    }
+    let k = j + 1;
+    while (k < body.length && /\s/u.test(body[k]!)) k += 1;
+    if (body[k] !== ':') out.push(value);
+    i = j + 1;
+  }
+  // A word outside a string (other than true, false, null): no JSON, so no reading of it is sure.
+  return /\p{L}/u.test(outside.replace(/\b(?:true|false|null)\b/gu, '')) ? null : out;
+}
+
+/**
+ * The texts of the context the check does not read, each as the words it shows: the text of a
+ * text with markup or an entity, with an image's `alt` and an element's `title` (never a tag, any
+ * other attribute, a comment, or a script's or style's text), and the texts in a record, in a list
+ * holding one, and in a text sent as JSON, also one cut to its limit (never a key, and a line break
+ * in them as a line break, not as its JSON escape). Read only to name why a value was not found
+ * ({@link literalMissReason}), never to confirm one. Where a text cannot be read so, it is read
+ * raw, which can only name a value unread, never found.
  */
 function unreadTextsOf(context: Record<string, unknown>): string[] {
   const out: string[] = [];
   const shown = (text: string): void => {
     if (isPlain(text)) { out.push(uncut(text)); return; }
     const fragment = readWithinBounds(text);
-    if (fragment === null) return;
-    for (const node of walkHtml(fragment)) if (node.kind === 'text') out.push(node.value);
+    if (fragment === null) { out.push(text); return; }
+    let unshownBelow: number | null = null;
+    for (const node of walkHtml(fragment)) {
+      if (unshownBelow !== null && node.depth > unshownBelow) continue;
+      unshownBelow = null;
+      if (node.kind === 'element') {
+        if (UNSHOWN_ELEMENTS.has(node.name)) { unshownBelow = node.depth; continue; }
+        for (const a of node.attrs) if (a.namespace === null && SHOWN_ATTRIBUTES.has(a.name)) out.push(a.value);
+      } else if (node.kind === 'text') {
+        out.push(node.value);
+      }
+    }
   };
   const leaves = (value: unknown, depth: number): void => {
     if (depth > UNREAD_DEPTH) return;
     if (typeof value === 'string') {
       if (/^\s*[[{]/u.test(value)) {
         let parsed: unknown;
-        try { parsed = JSON.parse(value); } catch { shown(value); return; }
+        try {
+          parsed = JSON.parse(value);
+        } catch {
+          const strings = cutJsonStrings(value);
+          if (strings === null) out.push(value);
+          else for (const t of strings) leaves(t, depth + 1);
+          return;
+        }
         leaves(parsed, depth + 1);
         return;
       }

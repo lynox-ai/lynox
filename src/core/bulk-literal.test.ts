@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { literalMissReason, standsInContext } from './bulk-literal.js';
+import { CONTEXT_CUT, literalMissReason, standsInContext } from './bulk-literal.js';
 
 describe('standsInContext \u2014 a literal field\'s value against the plain text the judge read', () => {
   const ctx = {
@@ -211,9 +211,14 @@ describe('literalMissReason \u2014 why a literal value the check did not find wa
     expect(literalMissReason('', { descriptionHtml: '<p></p>' })).toBe('not_found');
   });
 
-  it('reads the text of formatted text, never a tag, an attribute or a comment', () => {
+  it('reads the text of formatted text and an alt or title, never a tag, another attribute, a comment, a script or a style', () => {
     expect(literalMissReason('strong', { descriptionHtml: '<strong>Eschenholz</strong>' })).toBe('not_found');
-    expect(literalMissReason('blau', { descriptionHtml: '<p style="color: blue" title="blau">Eiche</p>' })).toBe('not_found');
+    expect(literalMissReason('blue', { descriptionHtml: '<p style="color: blue" data-note="blue">Eiche</p>' })).toBe('not_found');
+    expect(literalMissReason('Esche', { descriptionHtml: '<p>Tisch <img src="t.jpg" alt="Esche"></p>' }), 'alt').toBe('source_unread');
+    expect(literalMissReason('Nussbaum', { descriptionHtml: '<p><span title="Nussbaum">Holz</span></p>' }), 'title').toBe('source_unread');
+    expect(literalMissReason('blue', { descriptionHtml: '<style>p { color: blue }</style><p>Eiche</p>' }), 'style').toBe('not_found');
+    expect(literalMissReason('Esche', { descriptionHtml: '<script>var holz = "Esche";</script><p>Eiche</p>' }), 'script').toBe('not_found');
+    expect(literalMissReason('Esche', { descriptionHtml: '<style>p {}</style><p>Esche</p>' }), 'text after a style').toBe('source_unread');
     expect(literalMissReason('Carbon', { descriptionHtml: '<p>Eiche<!-- Carbon --></p>' })).toBe('not_found');
     expect(literalMissReason('Eichenholz', { body: 'Kern aus Eichenholz &amp; Carbon' })).toBe('source_unread');
   });
@@ -224,6 +229,25 @@ describe('literalMissReason \u2014 why a literal value the check did not find wa
     expect(literalMissReason('Esche', { specs: { pflege: 'Kern:\nEsche' } })).toBe('source_unread');
     expect(literalMissReason('Esche', { specs: '{"pflege":"Kern:\\tEsche"}' })).toBe('source_unread');
     expect(literalMissReason('Esche', { options: [{ values: [{ name: '<b>Esche</b>' }] }] }), 'markup in a record').toBe('source_unread');
+  });
+
+  it('reads a record sent cut to its limit by its texts, never a key, a line break as one', () => {
+    // As the judge is sent a product with many variants: its JSON text, cut, the cut marked.
+    const record = {
+      pflege: 'Kern:\nEsche',
+      options: [{ name: 'Farbe', values: ['Rot', 'Grün'] }],
+      variants: Array.from({ length: 60 }, (_, i) => ({ id: `gid://shopify/ProductVariant/${i}`, Farbe: i % 2 ? 'Rot' : 'Grün', sku: `T-${i}`, title: `Tisch ${i}` })),
+    };
+    const sent = `${JSON.stringify(record).slice(0, 3990)}${CONTEXT_CUT}`;
+    expect(() => JSON.parse(sent)).toThrow();
+    expect(literalMissReason('Esche', { product: sent }), 'a value after a line break').toBe('source_unread');
+    expect(literalMissReason('Farbe', { product: sent.replace('"name":"Farbe"', '"name":"Holz"') }), 'only a key').toBe('not_found');
+    expect(literalMissReason('Grün', { product: sent }), 'a value').toBe('source_unread');
+  });
+
+  it('drops the cut word of the string a cut record ends in', () => {
+    expect(literalMissReason('Esch', { product: `{"pflege":"Kern aus Esch${CONTEXT_CUT}` })).toBe('not_found');
+    expect(literalMissReason('Kern', { product: `{"pflege":"Kern aus Esch${CONTEXT_CUT}` })).toBe('source_unread');
   });
 
   it('gives no reason from a text sent as JSON that does not parse, other than its words', () => {
