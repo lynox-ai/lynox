@@ -9,13 +9,15 @@
  * Also provides per-API rate limiting via hostname matching.
  */
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { compose, engineText, wrapUntrustedData, renderFence } from './data-boundary.js';
 import { SUGGESTED_API_CATALOG, type SuggestedApiCatalog } from './suggested-apis.js';
 import type { CustomEndpointAck } from './llm/endpoint-allowlist.js';
 import type { OAuthAccount } from './oauth-account.js';
-import { ConnectionStore, newApiTrailId, type ConnectionRow } from './connection-store.js';
+import { ConnectionStore, newApiTrailId, type ConnectionRow, type FlatImportState } from './connection-store.js';
+import { restoreLockState } from './restore-lock.js';
+import { listSetAsideStores } from './set-aside-stores.js';
 import type { GrantLedger, GrantMintReason } from './grant-ledger.js';
 import { auditProviderCancels, cancelHeldProviderRecords, mayCancelProviderErasure, writeConnectionRecord, type ConnectionRecordKind } from './connection-erasure.js';
 import type { AuditLog } from './audit-log.js';
@@ -766,11 +768,98 @@ function migrateV1Profile(profile: ApiProfile): ApiProfile {
 // columns) so the ConnectionStore stays type-agnostic and no `any` leaks there;
 // the typed shape is reconstructed on read HERE, at the api layer.
 
-/** Filename sentinel marking that the one-shot flat-JSON → connections import ran. */
+/**
+ * Left in the profile directory by builds that kept the import's state there: the import ran.
+ * Read only by {@link mapFlatImportState}, from its one listing; nothing writes it any more.
+ */
 const IMPORT_SENTINEL = '.imported-to-connections';
-/** Written when the import could not read every file; while it stands, rows saved meanwhile do
- *  not end the import (see `importFromDirectoryIfNeeded`). */
+/**
+ * Left there by the same builds: the import waited on a file, and rows saved meanwhile did not end
+ * it. Read only by {@link mapFlatImportState}; nothing writes it any more.
+ */
 const IMPORT_PENDING = '.import-pending';
+
+/**
+ * The `*.json` names in the profile directory, sorted. `[]` when it does not exist, `null` when it
+ * cannot be listed. `dirs: false` leaves out directories.
+ */
+function jsonNamesIn(dir: string, dirs: boolean): string[] | null {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch (err: unknown) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+  }
+  return entries.filter((e) => e.name.endsWith('.json') && (dirs || !e.isDirectory())).map((e) => e.name).sort();
+}
+
+/**
+ * The state of the one-shot import of the API profile files for this start, mapped once from what
+ * the data directory holds when engine.db records none, and recorded there. Called only by the
+ * boot, directly after engine.db opened. It reads names and rows only, never what a file holds.
+ *
+ * A recorded `open` or `done` is returned as it is. A recorded `lost` becomes `done` once the
+ * profile directory holds no `*.json` and no marker; otherwise it stays.
+ *
+ * Without a recorded state, in this order:
+ * - a restore holds the data directory (or its lock cannot be checked), or the profile directory
+ *   or the data directory cannot be listed: nothing is recorded, and this start takes `lost`;
+ * - `*.json` files, and engine.db is new because the one before was corrupt (this open set it
+ *   aside, or a set-aside copy lies in the data directory): `lost`, since the rows the files would
+ *   join are gone and it can no longer be told which files were imported;
+ * - the marker of an import that waited (`.import-pending`): `open`;
+ * - the marker of an import that ran: `done` when engine.db holds an API row or a removal record;
+ *   otherwise `lost` when there are `*.json` files (engine.db was replaced since), else `done`;
+ * - `*.json` files and an API row: `done`; without an API row: `open`;
+ * - neither files nor markers: nothing is recorded (null), and the next start maps again.
+ *
+ * A state that cannot be recorded is `lost` for this start. A wrong state costs at most an import:
+ * nothing here or in the import deletes a file.
+ */
+export function mapFlatImportState(dataDir: string, apisDir: string, engineDb: EngineDb): FlatImportState | null {
+  try {
+    const store = new ConnectionStore(engineDb);
+    const recorded = store.flatImportState();
+    if (recorded === 'open' || recorded === 'done') return recorded;
+    const lock = restoreLockState(dataDir);
+    if (lock !== 'free') return 'lost';
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(apisDir, { withFileTypes: true });
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return 'lost';
+      entries = [];
+    }
+    const engineSetAside = listSetAsideStores(dataDir).some((s) => s.database === 'engine.db');
+    const names = new Set(entries.map((e) => e.name));
+    const json = entries.some((e) => e.name.endsWith('.json') && !e.isDirectory());
+    const pending = names.has(IMPORT_PENDING);
+    const sentinel = names.has(IMPORT_SENTINEL);
+    const db = engineDb.getDb();
+    const apiRow = (): boolean => db.prepare("SELECT 1 FROM connections WHERE kind = 'api' LIMIT 1").get() !== undefined;
+    const removalRecord = (): boolean => db.prepare('SELECT 1 FROM connection_records LIMIT 1').get() !== undefined;
+    let state: FlatImportState;
+    if (recorded === 'lost') {
+      if (json || pending || sentinel) return 'lost';
+      state = 'done';
+    } else if (json && (engineDb.recreated || engineSetAside)) {
+      state = 'lost';
+    } else if (pending) {
+      state = 'open';
+    } else if (sentinel) {
+      state = apiRow() || removalRecord() ? 'done' : json ? 'lost' : 'done';
+    } else if (json) {
+      state = apiRow() ? 'done' : 'open';
+    } else {
+      return null;
+    }
+    store.setFlatImportState(state, new Date());
+    return state;
+  } catch (err: unknown) {
+    process.stderr.write(`[lynox:api-store] The state of the import of the API profile files could not be mapped; nothing is imported on this start: ${processErrorText(err)}\n`);
+    return 'lost';
+  }
+}
 
 /**
  * Whether a revocation verdict is on record for a profile it still applies to:
@@ -1689,8 +1778,14 @@ function unreadableEntry(source: string, deleteId: string, parsed: unknown, raw:
   return { source, deleteId, ids, names, all, unread: unseen };
 }
 
-/** Why the import of the flat-JSON profiles waits on a file. */
-export type ImportWaitReason = 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id';
+/** Thrown by a removal on engine.db that names no record: a row goes only with its record. */
+const REMOVE_NEEDS_RECORD = 'An API profile on engine.db is removed with the record of its removal.';
+
+/**
+ * Why the import of the flat-JSON profiles waits on a file, or, `not_imported`, that the import
+ * will not take the file in (its state is `lost`; {@link ApiStore.importNotImported}).
+ */
+export type ImportWaitReason = 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id' | 'not_imported';
 
 /** A file the import of the flat-JSON profiles waits on, and the id `api_setup delete` takes for it. */
 export interface ImportWait {
@@ -1705,6 +1800,7 @@ const IMPORT_WAIT_REASON: Record<ImportWaitReason, string> = {
   malformed: 'is not valid JSON',
   not_a_profile: 'is no API profile that can be read (it needs an id and a base_url that are text, a name that is text or a number, and a description)',
   invalid_id: 'has an id that is not valid',
+  not_imported: 'was not imported, and a later start does not import it',
 };
 
 /**
@@ -1832,12 +1928,11 @@ export class ApiStore {
    */
   private readonly importWaiting = new Map<string, { readonly file: string; readonly profile: ApiProfile }>();
   /**
-   * The marker (`.import-pending`) the waiting import could not write, or null. Without it the next
-   * start takes any api row as the end of the import, so every save is refused while it is missing
-   * ({@link _saveAdmit}); connections then holds no api row, and the next start runs the import
-   * again. Each save first tries to write it once more.
+   * The profile files the import will not take in (its state is `lost`), each under the reason
+   * `not_imported` ({@link importNotImported}). Names only: they hold no entry and no name, so no
+   * save is refused because of them.
    */
-  private importMarkerUnwritten: string | null = null;
+  private readonly notImported: ImportWait[] = [];
   /**
    * Every profile a running boot read, set while its loader admits them (`_loadAll`). The boot
    * decides token-slot admission over the whole persisted set, not over the profiles loaded so far.
@@ -2641,26 +2736,26 @@ export class ApiStore {
 
   /**
    * One-shot migration of the legacy flat-JSON profiles into `connections` (S4b
-   * single-authority cutover). Idempotent, guarded three ways so it never
-   * double-imports or clobbers post-cutover data:
-   * - a `.imported-to-connections` sentinel in the dir (durable "already ran"),
-   * - a skip when `connections` already holds api rows (re-provision / racy boot),
-   *   unless an earlier boot could not read every file (`.import-pending`): then the
-   *   files are imported, each under an id no row holds yet,
+   * single-authority cutover). It runs only while engine.db records it `open`
+   * (`api_flat_import`, mapped at the boot by {@link mapFlatImportState}); `done` and `lost`
+   * import nothing, so it never double-imports or clobbers post-cutover data:
+   * - a file whose id a row holds (saved while the import was open) is passed over,
+   * - so is a file whose id was removed (`api_removed_ids`): the removal stands,
    * - files are left in place (never deleted here).
    *
-   * While connections holds no api row (or the import is already open), a file that
-   * cannot be read, is not valid JSON or is no profile with a valid id keeps the
-   * import open: it holds its names (an unreadable entry, as on the boot without
-   * engine.db; one not read at all holds every name), it is listed for the owner
-   * ({@link importWaitsOn}), and nothing is imported and no sentinel written until
-   * it is repaired or deleted (`api_setup delete`, or by hand when its name is no id).
-   * Saves are refused while its marker cannot be written ({@link importMarkerUnwritten}).
+   * A file that cannot be read, is not valid JSON or is no profile with a valid id keeps the
+   * import open: it holds its names (an unreadable entry, as on the boot without engine.db; one
+   * not read at all holds every name), it is listed for the owner ({@link importWaitsOn}), and
+   * nothing is imported until it is repaired or deleted (`api_setup delete`, or by hand when its
+   * name is no id). The state stays `open` in engine.db meanwhile, so a row saved meanwhile does
+   * not end it.
    *
-   * The write is ATOMIC (one `upsertMany` transaction): a transient DB failure
-   * rolls the whole batch back and leaves the sentinel unwritten, so the import
-   * retries cleanly next boot rather than silently dropping the un-imported
-   * profiles.
+   * In `lost` the `*.json` files are listed for the owner as not imported
+   * ({@link importNotImported}); nothing reads them, and no save is refused because of them.
+   *
+   * The write is ATOMIC: the rows and the `done` state go in one transaction, so a transient DB
+   * failure rolls both back and the import retries cleanly next boot rather than silently
+   * dropping the un-imported profiles.
    *
    * Returns the number of profiles imported (0 if nothing to do). The retained
    * flat files are a PRE-CUTOVER snapshot (a pre-S4b image reboot re-reads them):
@@ -2669,28 +2764,25 @@ export class ApiStore {
    * the latest. They are no longer an edit surface (hand-edits are ignored;
    * author via `api_setup`).
    */
-  importFromDirectoryIfNeeded(dir: string, store: ConnectionStore): number {
-    const sentinel = join(dir, IMPORT_SENTINEL);
-    if (existsSync(sentinel)) return 0;
-    if (!existsSync(dir)) return 0; // fresh install — no legacy profiles ever existed
+  importFromDirectoryIfNeeded(dir: string, store: ConnectionStore, state: FlatImportState | null): number {
+    if (state === 'lost') {
+      // Names only: what the files hold is not read, and none of them is imported.
+      for (const file of jsonNamesIn(dir, false) ?? []) this.notImported.push({ file, reason: 'not_imported', deleteId: null });
+      return 0;
+    }
+    if (state !== 'open') return 0;
     // Sorted for the same reason as the load above, but it matters once rather
     // than every boot: this import runs a single time, and whichever of a
     // colliding pair it admits is the one that keeps the slot from then on.
-    const files = readdirSync(dir).filter(f => f.endsWith('.json')).sort();
-    if (files.length === 0) return 0; // nothing to import; re-checked cheaply next boot
-    const pending = join(dir, IMPORT_PENDING);
-    // Files exist but connections already has api rows → those are authoritative;
-    // mark imported (stop re-scanning) without clobbering them. Not while an earlier boot
-    // could not read every file (the marker): then the rows were saved while the import was
-    // open, the files were never imported, and are once every one of them can be read.
-    const reopened = existsSync(pending);
-    if (store.count('api') > 0 && !reopened) {
-      this._writeImportSentinel(sentinel);
+    const files = jsonNamesIn(dir, true);
+    if (files === null) {
+      // Not listed, nothing read: the import stays open and runs at the next start.
+      process.stderr.write('[lynox:api-store] Import waits — the API profile directory could not be listed, will retry next boot\n');
       return 0;
     }
     // Every file is read before anything is imported: a file that cannot be read at all
-    // (EACCES, a link to nothing) may carry any name, and from here on the sentinel is not
-    // written while one is unread.
+    // (EACCES, a link to nothing) may carry any name, and from here on nothing is imported while
+    // one is unread.
     const read: Array<{ file: string; raw: string }> = [];
     const unread: string[] = [];
     for (const file of files) {
@@ -2708,8 +2800,10 @@ export class ApiStore {
     }
     // Parse + validate every file FIRST; only well-formed rows enter the atomic write. A file
     // that does not parse or is no profile holds its import as an unread one does.
-    // The rows saved while the import was open; none when it was not.
-    const rowIds = new Set(reopened ? store.getByKind('api').map((r) => r.id) : []);
+    // The rows saved while the import was open, and the ids removed: a file under either is
+    // passed over and stays on disk.
+    const rowIds = new Set(store.getByKind('api').map((r) => r.id));
+    const removedIds = store.removedApiIds();
     const rows: ConnectionRow[] = [];
     const ready: Array<{ file: string; profile: ApiProfile }> = [];
     const broken: Array<{ file: string; reason: ImportWaitReason; parsed: unknown; raw: string }> = [];
@@ -2740,8 +2834,14 @@ export class ApiStore {
           process.stderr.write(`[lynox:api-store] Skipping ${file} on import: a connection with the id ${JSON.stringify(profile.id)} was saved meanwhile\n`);
           continue;
         }
+        // A connection removed under this id stays removed: the file is not imported, and is no
+        // reason to wait.
+        if (removedIds.has(profile.id)) {
+          process.stderr.write(`[lynox:api-store] Skipping ${file} on import: the connection with its id was removed\n`);
+          continue;
+        }
         // Not checked for another kind's row, unlike every other api write: the import runs
-        // once, its sentinel ends it, and a skipped file would never be read again — the user's
+        // once, its `done` ends it, and a skipped file would never be read again — the user's
         // API would be gone for good. The only other kind it can meet is the Google row, which
         // nothing reads yet and which yields an id an api profile holds (see engine.ts).
         const migrated = migrateV1Profile(profile);
@@ -2757,9 +2857,9 @@ export class ApiStore {
       // Nothing is imported until every file can be read as a profile, or is deleted: the
       // import runs once, and a file it passed over would be gone for good with all it named.
       // Each such file holds its names meanwhile (an unread one every name), as in the boot
-      // without engine.db, and is listed for the owner ({@link importWaitsOn}). The marker keeps
-      // this import open once connections holds a row, so a profile saved meanwhile (one without
-      // those names; any other is refused while the entry stands) cannot end it.
+      // without engine.db, and is listed for the owner ({@link importWaitsOn}). The import stays
+      // `open` in engine.db, so a profile saved meanwhile (one without those names; any other is
+      // refused while the entry stands) cannot end it.
       const hold = (file: string, reason: ImportWaitReason, entry: UnreadableEntry): void => {
         this.unreadable.set(entry.source, entry);
         this.importWaits.set(entry.source, { file, reason, deleteId: clearedByHand(entry) ? null : entry.deleteId });
@@ -2776,22 +2876,18 @@ export class ApiStore {
       // The files that can be read wait too, and a save meanwhile is asked against them as against
       // a stored profile ({@link importWaiting}): one that took such a file's id would make the
       // import pass the file over, and one on its vault slot would lose to it, or it to them.
-      this._holdImportOpen(pending, ready);
+      this._holdImportOpen(ready);
       return 0;
     }
     try {
-      store.upsertMany(rows); // atomic — all-or-nothing
+      // Atomic — the rows and `done`, all or nothing. With no file left to import, `done` alone.
+      store.importFlatRows(rows, new Date());
     } catch (err: unknown) {
-      // Transient failure: nothing committed, sentinel unwritten → retry next boot. Held open as
-      // when it waits on a file: a profile saved before then would otherwise end it, and none of
-      // the files would ever be imported.
+      // Transient failure: nothing committed, the import stays open → retry next boot. The files
+      // read wait as when it waits on a file.
       process.stderr.write(`[lynox:api-store] Import transaction failed, will retry next boot: ${err instanceof Error ? err.message : String(err)}\n`);
-      this._holdImportOpen(pending, ready);
+      this._holdImportOpen(ready);
       return 0;
-    }
-    this._writeImportSentinel(sentinel);
-    if (reopened) {
-      try { unlinkSync(pending); } catch { /* the sentinel already ends the import */ }
     }
     process.stderr.write(`[lynox:api-store] Imported ${String(rows.length)} api profile(s) into connections (flat JSON retained as a pre-cutover backup)\n`);
     return rows.length;
@@ -2801,27 +2897,10 @@ export class ApiStore {
    * Keep the import open until the next start: the profiles it read wait, and a save meanwhile is
    * asked against them as against a stored profile ({@link importWaiting}): one that took such a
    * file's id would make the import pass the file over, and one on its vault slot would lose to it,
-   * or it to them. Without the marker a save meanwhile would end the import at the next start
-   * ({@link importMarkerUnwritten}). One written at an earlier start still stands.
+   * or it to them. The import's state stays `open` in engine.db; nothing is written here.
    */
-  private _holdImportOpen(pending: string, ready: ReadonlyArray<{ file: string; profile: ApiProfile }>): void {
+  private _holdImportOpen(ready: ReadonlyArray<{ file: string; profile: ApiProfile }>): void {
     for (const r of ready) this.importWaiting.set(r.profile.id, r);
-    if (!this._writeImportSentinel(pending) && !existsSync(pending)) {
-      process.stderr.write('[lynox:api-store] Import is not done, and its marker could not be written in apis/: saving API profiles is refused until it can be\n');
-      this.importMarkerUnwritten = pending;
-    }
-  }
-
-  /** Whether the file was written. */
-  private _writeImportSentinel(path: string): boolean {
-    try {
-      writeFileSync(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
-      return true;
-    } catch {
-      // A missing sentinel only costs a re-scan next boot (guarded by the
-      // connections-count check) — never fatal. The marker's caller acts on the answer.
-      return false;
-    }
   }
 
   /**
@@ -3321,7 +3400,7 @@ export class ApiStore {
   }
 
   private _saveAdmit(profile: ApiProfile, dryRun: boolean): string | null {
-    // First, before anything below writes (the import's sentinel) or registers.
+    // First, before anything below registers.
     const engineLess = this.engineLessRefusal('save', 'model');
     if (engineLess !== null) return engineLess;
     // What the boot would not read as a profile is not stored: it would come back as an entry
@@ -3331,17 +3410,6 @@ export class ApiStore {
     }
     const other = this._otherKindAt(profile.id);
     if (other !== null) return `A ${other} connection already uses the id "${profile.id}". Save this API under another id.`;
-    // Written here in a dry run too: the marker is the import's state, not the save's.
-    const marker = this.importMarkerUnwritten;
-    if (marker !== null) {
-      if (!this._writeImportSentinel(marker)) {
-        // Held open by a file it waits on, or with no file listed: its write failed, or every file
-        // it waited on was deleted since.
-        const why = this.importWaitsOn().length > 0 ? 'waits on a file' : 'did not finish';
-        return `The import of the API profiles saved before the move to engine.db ${why}, and the note that keeps it open could not be written in the API profile directory (apis/). Nothing was saved. Tell the owner: make apis/ writable, then save again or restart.`;
-      }
-      this.importMarkerUnwritten = null;
-    }
     return this._admit(profile, 'save', this.profiles.has(profile.id), dryRun);
   }
 
@@ -3354,14 +3422,17 @@ export class ApiStore {
    *
    * `options.record` writes the record of the removal into engine.db in the delete's transaction
    * (PRD source-connection R8-3): `erasure` only from the `api_setup` delete, which asked the
-   * person (a source guard pins that), `closing` from the settings route. Without it nothing is
-   * recorded. The flat-JSON path records nothing.
+   * person (a source guard pins that), `closing` from the settings route. On engine.db it is
+   * required: a row goes only with its record, which also keeps the removed id, so that the import
+   * of the profile files never brings it back; without it this throws before anything changes.
+   * The flat-JSON path records nothing.
    */
   remove(id: string, apisDir?: string, options?: { readonly record?: ConnectionRecordKind | undefined }): boolean {
     // The entrances ask `engineLessRefusal('remove', …)` first and answer with it; this throws only
     // for one that did not, so that it removes nothing either.
     const engineLess = this.engineLessRefusal('remove', 'model');
     if (engineLess !== null) throw new SaveRefused(engineLess);
+    if (this.connStore && options?.record === undefined) throw new Error(REMOVE_NEEDS_RECORD);
     // Before the profile goes, while it still names its slots. A write that throws keeps it in place.
     this._markLapsedReaders(id, apisDir);
     const gone = this.onProfileRemoved === null ? undefined : this.knownProfiles().find((p) => p.id === id);
@@ -3410,16 +3481,17 @@ export class ApiStore {
   private _removeStored(id: string, apisDir: string | undefined, record: ConnectionRecordKind | undefined): boolean {
     const conn = this.connStore;
     if (conn) {
+      if (record === undefined) throw new Error(REMOVE_NEEDS_RECORD);
       const inMemory = this.unregister(id); // no apisDir → in-memory only, no file unlink
       // Kind-scoped so a cross-kind id collision (once mail/google/push land)
       // can never delete a neighbour's connection.
       // Only the owner starts an erasure (api_setup), so the owner is the actor of a supersede.
       // The supersede's audit rows are written before the row goes, so they name its opaque id.
-      const inStore = record === undefined ? conn.remove(id, 'api')
-        : conn.removeApiWithRecord(id, record, new Date(), (ids) => { auditProviderCancels(this.auditLog, conn.recordDb(), OWNER_PRINCIPAL, ids, 'owner_delete'); });
+      const inStore = conn.removeApiWithRecord(id, record, new Date(), (ids) => { auditProviderCancels(this.auditLog, conn.recordDb(), OWNER_PRINCIPAL, ids, 'owner_delete'); });
       if (inMemory || inStore) return true;
       // A file the import could not read is deleted as a file: it holds the import open until it
-      // is read or gone, and there is no row of it to remove.
+      // is read or gone, and there is no row of it to remove. No removed id is kept for it: no
+      // profile was removed, and a readable file with the same id still waits to be imported.
       const unreadFile = [...this.unreadable.entries()].some(([source, e]) => e.deleteId === id && source.startsWith('file '));
       return unreadFile && this._unlinkProfileFile(id, apisDir);
     }
@@ -3475,7 +3547,7 @@ export class ApiStore {
     this.unreadable.clear();
     this.importWaits.clear();
     this.importWaiting.clear();
-    this.importMarkerUnwritten = null;
+    this.notImported.length = 0;
     return gone;
   }
 
@@ -3544,6 +3616,15 @@ export class ApiStore {
    */
   importWaitsOn(): ImportWait[] {
     return [...this.importWaits].filter(([source]) => this.unreadable.has(source)).map(([, w]) => w);
+  }
+
+  /**
+   * The profile files the import will not take in, because its state is `lost`: each with the
+   * reason `not_imported`, by name only. Apart from {@link importWaitsOn}: nothing waits on them,
+   * and no save or erasure is held because of them. They stay on disk.
+   */
+  importNotImported(): ImportWait[] {
+    return [...this.notImported];
   }
 
   /** Whether a stored entry the boot could not read or register names `name` ({@link unreadable}). */

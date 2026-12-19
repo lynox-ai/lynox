@@ -95,11 +95,11 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
     expect(store.count('api')).toBe(3);
   });
 
-  it('remove(id, kind) is kind-scoped — never deletes a same-id row of another kind', () => {
+  it('the api delete is kind-scoped — never deletes a same-id row of another kind — and remove(id, kind) deletes its own kind', () => {
     const { store } = make();
     store.upsert(baseRow({ id: 'shared', kind: 'mail', name: 'Mailbox' }));
-    // A kind-scoped api delete must NOT touch the mail row that happens to share the id.
-    expect(store.remove('shared', 'api')).toBe(false);
+    // The api delete must NOT touch the mail row that happens to share the id.
+    expect(store.removeApiWithRecord('shared', 'closing', new Date())).toBe(false);
     expect(store.get('shared')?.kind).toBe('mail');
     // The correctly-scoped delete works.
     expect(store.remove('shared', 'mail')).toBe(true);
@@ -123,13 +123,13 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
     store.upsert(baseRow({ id: 'a' }));
     store.upsert(baseRow({ id: 'b' }));
     expect(store.count('api')).toBe(2);
-    store.remove('a');
+    store.removeApiWithRecord('a', 'closing', new Date());
     expect(store.count('api')).toBe(1);
   });
 
   it('remove returns true when a row existed, false otherwise', () => {
     const { store } = make();
-    store.upsert(baseRow());
+    store.upsert(baseRow({ kind: 'mail' }));
     expect(store.remove('cn1')).toBe(true);
     expect(store.get('cn1')).toBeUndefined();
     expect(store.remove('cn1')).toBe(false);
@@ -181,7 +181,7 @@ describe('ConnectionStore (Foundation Rework v2 — S4b)', () => {
       "INSERT INTO triggers (id, title, source_connection_id) VALUES ('tr1','Webhook','cn-src')",
     ).run();
     expect((engine.getDb().prepare("SELECT source_connection_id AS s FROM triggers WHERE id='tr1'").get() as { s: string | null }).s).toBe('cn-src');
-    store.remove('cn-src');
+    store.removeApiWithRecord('cn-src', 'closing', new Date());
     expect((engine.getDb().prepare("SELECT source_connection_id AS s FROM triggers WHERE id='tr1'").get() as { s: string | null }).s).toBeNull();
   });
 

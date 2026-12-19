@@ -1865,6 +1865,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'apis.import_waiting_not_a_profile': { de: 'ist keine lesbare API-Verbindung (nötig sind id und base_url als Text, name als Text oder Zahl und description)', en: 'is no API connection that can be read (it needs an id and a base_url that are text, a name that is text or a number, and a description)' },
 	'apis.import_waiting_invalid_id': { de: 'hat eine ungültige id', en: 'has an id that is not valid' },
 	'apis.import_waiting_delete': { de: 'Löschen im Chat mit der ID {id}.', en: 'Delete it in the chat by the id {id}.' },
+	'apis.import_lost': { de: 'Diese Dateien im Ordner der API-Verbindungen stammen aus einer älteren lynox-Version und wurden nicht übernommen. Die Verbindungen darin fehlen in lynox, und ein späterer Start holt sie nicht nach. Lege eine Verbindung, die du brauchst, neu an. Die Dateien liegen weiter im Ordner.', en: 'These files in the API connections folder are from an older lynox version and were not taken over. The connections in them are missing from lynox, and a later start does not bring them in. Set up a connection you need again. The files remain in the folder.' },
+	'apis.import_not_imported': { de: 'nicht übernommen', en: 'not taken over' },
 	'apis.import_waiting_by_hand': { de: 'Der Dateiname ist keine ID: die Datei von Hand aus dem Ordner entfernen.', en: 'The file name is no id: remove the file from the directory by hand.' },
 	'apis.endpoints': { de: 'Endpunkte', en: 'Endpoints' },
 	'apis.connected_by_you': { de: 'Verbunden von dir', en: 'Connected by you' },

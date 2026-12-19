@@ -16744,7 +16744,8 @@ export class LynoxHTTPApi {
             ...(end === null ? {} : { store_access_ends: { host: end.host, ended: end.ended, ...(end.until === null ? {} : { at: new Date(end.until).toISOString() }) } }),
           };
         }),
-        importWaiting: store.importWaitsOn(),
+        // The files the import waits on, then those it will not take in (`not_imported`).
+        importWaiting: [...store.importWaitsOn(), ...store.importNotImported()],
       });
     }, READS);
 
@@ -16916,10 +16917,11 @@ export class LynoxHTTPApi {
         // The store refuses a remove without engine.db by throwing; asked above, so not reached.
         if (err instanceof SaveRefused) { errorResponse(res, 409, store.engineLessRefusal('remove', 'client') ?? err.reason, 'engine_less'); return; }
         if (err instanceof ApiProfileUnlinkError) {
-          // The in-memory side already happened; report the partial state
-          // so the operator sees a 500 instead of a misleading 404 + a
-          // silent file that would resurrect on next restart. The tokens
-          // stay, so a profile that resurrects comes back working.
+          // Thrown when a profile file could not be unlinked: on the flat-JSON
+          // path, or for a file the import waits on that has no row. Report the
+          // partial state so the operator sees a 500 instead of a misleading 404;
+          // the file is still there. The tokens stay, so a profile that comes
+          // back from it comes back working.
           errorResponse(res, 500, 'Profile removed from memory but on-disk delete failed; restart will resurrect it');
           return;
         }

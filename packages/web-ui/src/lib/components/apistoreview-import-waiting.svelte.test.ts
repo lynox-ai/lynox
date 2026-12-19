@@ -68,6 +68,26 @@ describe('the API page shows the files the import waits on', () => {
 		expect(box?.textContent).toContain('Der Dateiname ist keine ID: die Datei von Hand aus dem Ordner entfernen.');
 	});
 
+	it('files the import will not take in: their own block with the heading and "nicht übernommen" per file and no delete hint, and the waiting block keeps only the file the import waits on', async () => {
+		serve({ profiles: [], importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }, { file: 'shop.json', reason: 'malformed', deleteId: 'shop' }] });
+		const waiting = await render();
+		const lost = target.querySelector<HTMLElement>('[data-testid="api-import-lost"]');
+		expect(lost?.textContent).toContain('Diese Dateien im Ordner der API-Verbindungen stammen aus einer älteren lynox-Version und wurden nicht übernommen.');
+		expect(lost?.textContent).toContain('old.json nicht übernommen');
+		expect(lost?.textContent).not.toContain('Löschen im Chat');
+		expect(lost?.textContent).not.toContain('von Hand');
+		expect(lost?.textContent).not.toContain('shop.json');
+		// The waiting block keeps the file the import waits on, and not the one it will not take in.
+		expect(waiting?.textContent).toContain('shop.json ist kein gültiges JSON. Löschen im Chat mit der ID shop.');
+		expect(waiting?.textContent).not.toContain('old.json');
+	});
+
+	it('only files the import will not take in: no waiting notice at all', async () => {
+		serve({ profiles: [], importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }] });
+		expect(await render()).toBeNull();
+		expect(target.querySelector('[data-testid="api-import-lost"]')).not.toBeNull();
+	});
+
 	it('nothing listed, or a server without the field: no notice', async () => {
 		serve({ profiles: [], importWaiting: [] });
 		expect(await render()).toBeNull();

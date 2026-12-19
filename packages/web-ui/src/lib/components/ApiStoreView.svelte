@@ -104,17 +104,23 @@
 			&& !viewLinks(revocationView(p.oauth_grant, notices.get(p.id), now));
 	}
 
-	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`).
-	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id'; deleteId: string | null; }
+	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`), or, with the
+	// reason `not_imported`, one it will not take in (`ApiStore.importNotImported`).
+	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id' | 'not_imported'; deleteId: string | null; }
 	const WAIT_REASON: Record<ImportWait['reason'], string> = {
 		unread: 'apis.import_waiting_unread',
 		malformed: 'apis.import_waiting_malformed',
 		not_a_profile: 'apis.import_waiting_not_a_profile',
 		invalid_id: 'apis.import_waiting_invalid_id',
+		not_imported: 'apis.import_not_imported',
 	};
 
 	let profiles = $state<ApiProfile[]>([]);
 	let importWaiting = $state<ImportWait[]>([]);
+	// Apart from the files the import waits on: nothing in lynox removes these yet, so no line
+	// offers a delete.
+	const importLost = $derived(importWaiting.filter((w) => w.reason === 'not_imported'));
+	const importWaitingOn = $derived(importWaiting.filter((w) => w.reason !== 'not_imported'));
 	let loading = $state(true);
 	let expanded = $state<string | null>(null);
 	let deleting = $state<string | null>(null);
@@ -248,12 +254,24 @@
 	{/if}
 
 	<!-- Repairing or deleting the waiting files is the owner's; only the owner's session is asked to. -->
-	{#if importWaiting.length > 0 && isOwnerSession()}
+	{#if importWaitingOn.length > 0 && isOwnerSession()}
 		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-waiting">
 			<p>{t('apis.import_waiting')}</p>
 			<ul class="list-disc pl-5 space-y-1">
-				{#each importWaiting as w (w.file)}
+				{#each importWaitingOn as w (w.file)}
 					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason] ?? 'apis.import_waiting_not_a_profile')}. {w.deleteId === null ? t('apis.import_waiting_by_hand') : tf('apis.import_waiting_delete', { id: w.deleteId })}</li>
+				{/each}
+			</ul>
+		</div>
+	{/if}
+
+	<!-- Files the import will not take in: the owner's to know; no line offers a delete. -->
+	{#if importLost.length > 0 && isOwnerSession()}
+		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-lost">
+			<p>{t('apis.import_lost')}</p>
+			<ul class="list-disc pl-5 space-y-1">
+				{#each importLost as w (w.file)}
+					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason])}</li>
 				{/each}
 			</ul>
 		</div>

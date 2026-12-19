@@ -584,6 +584,8 @@ export class Engine {
     driveUploadOptedIn: (c: { backup_gdrive?: boolean | undefined }) => boolean;
   } | null = null;
   private _apiStore: import('./api-store.js').ApiStore | null = null;
+  /** The state of the import of the API profile files for this start (`mapFlatImportState`), or null when there is none. */
+  private _flatImportState: import('./connection-store.js').FlatImportState | null = null;
   /** Set once every stored API profile is loaded; until then {@link resolveGuard} cannot tell which vault names hold a connection's token. */
   private _profilesKnown = false;
   private _artifactStore: import('./artifact-store.js').ArtifactStore | null = null;
@@ -1508,6 +1510,14 @@ export class Engine {
       process.stderr.write(`[lynox] EngineDb init failed: ${err instanceof Error ? err.message : String(err)} — subject-graph store unavailable\n`);
       this.engineDb = null;
     }
+    // Where the one-shot import of the API profile files stands, mapped directly after the open:
+    // whether this open replaced a corrupt engine.db is known only now, and a start stopped before
+    // the import must not leave the next one to take files as new that were imported into the
+    // database that was lost. Recorded in engine.db; the import reads it (`_initCoreTools`).
+    if (this.engineDb !== null) {
+      const { mapFlatImportState } = await import('./api-store.js');
+      this._flatImportState = mapFlatImportState(getLynoxDir(), join(getLynoxDir(), 'apis'), this.engineDb);
+    }
 
     // Onboarding Wave 1: the flag store rides engine.db unconditionally (it does NOT
     // gate on `durable_memory_enabled` — onboarding runs regardless of DK). Null only
@@ -2077,8 +2087,8 @@ export class Engine {
       let loaded: number;
       if (this.engineDb) {
         // S4b single-authority: engine.db `connections` is the source of truth
-        // for api profiles. Import the legacy flat-JSON profiles once (idempotent,
-        // sentinel-guarded), project them into the in-memory store, and wire the
+        // for api profiles. Import the legacy flat-JSON profiles once (only while
+        // engine.db records the import `open`), project them into the in-memory store, and wire the
         // ConnectionStore so future save/remove persist to engine.db (the flat
         // JSON files remain on disk as a rollback backup).
         const { ConnectionStore } = await import('./connection-store.js');
@@ -2097,7 +2107,7 @@ export class Engine {
         } catch (err: unknown) {
           process.stderr.write(`[lynox] API profile id fill failed: ${processErrorText(err)}\n`);
         }
-        this._apiStore.importFromDirectoryIfNeeded(apisDir, connStore);
+        this._apiStore.importFromDirectoryIfNeeded(apisDir, connStore, this._flatImportState);
         loaded = this._apiStore.loadFromConnections(connStore);
         this._apiStore.setConnectionStore(connStore);
         // The grant ledger (PRD connection-attribution A1), its boot backfill and the credential
@@ -2144,11 +2154,12 @@ export class Engine {
           process.stderr.write(`[lynox:api-store] Grant host recompute failed, retried next boot: ${err instanceof Error ? err.message : String(err)}\n`);
         }
       } else {
-        // Degraded (engine.db unavailable): fall back to the flat-JSON directory,
-        // exactly as before S4b.
-        loaded = this._apiStore.loadFromDirectory(apisDir);
-        // What a person changes from here on would land only in those files, which the next boot
-        // with engine.db does not read: refused with a plain reason instead.
+        // Degraded (engine.db unavailable): no profile is loaded. The files in the profile
+        // directory are from before the move to engine.db, and what they hold is no longer what
+        // the owner kept (a profile removed since would come back), so they are not read here.
+        loaded = 0;
+        // What a person changes from here on would land nowhere the next boot reads: refused with
+        // a plain reason instead.
         this._apiStore.refuseChangesWithoutStore();
       }
       // Wire the in-memory store into tool context unconditionally — otherwise

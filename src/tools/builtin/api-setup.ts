@@ -3589,10 +3589,11 @@ ${draftJson}
             removed = w.run('removal', () => apiStore.remove(id, apisDir, { record: 'closing' }), ifTrue);
           }
         } catch (err) {
-          // remove() throws ApiProfileUnlinkError only on the flat-JSON fallback
-          // when a non-ENOENT unlink fails — the profile is already gone from
-          // memory. Surface it so the agent doesn't retry blindly. The tokens stay:
-          // a profile that resurrects on restart should come back working.
+          // remove() throws ApiProfileUnlinkError when a non-ENOENT unlink of a
+          // profile file fails: on the flat-JSON fallback, or for a file the import
+          // waits on that has no row. Surface it so the agent doesn't retry blindly.
+          // The tokens stay: a profile that comes back from the file should come
+          // back working.
           return `Error: deleted "${id}" from memory but on-disk file removal failed (${err instanceof Error ? err.message : String(err)}). Restart may resurrect the profile.`;
         }
         if (!removed) return `API profile "${id}" not found.`;

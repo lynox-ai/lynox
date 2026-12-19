@@ -2176,6 +2176,28 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (erasure_id, workflow_id)
    ) WITHOUT ROWID;
    CREATE INDEX IF NOT EXISTS idx_erased_workflows_workflow ON erased_workflows (workflow_id);`,
+  // v108: where the one-shot import of the API profile files from before the move to engine.db
+  // stands (`api_flat_import`, one row), kept here instead of as marker files in the profile
+  // directory, and the ids of the API connections that were removed (`api_removed_ids`), so that a
+  // file left from before the move is not imported under one of them. No state row is written: the
+  // boot maps it from what the directory holds (`mapFlatImportState`). The removed ids are seeded
+  // from the owner's removal records of API connections whose row is gone: only those records
+  // come from a removal of the row; a provider's record does not, and a connection set up again
+  // under the same id is live, not removed. `left_count`/`left_code` stay at their defaults here.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (108);
+   CREATE TABLE IF NOT EXISTS api_flat_import (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     state TEXT NOT NULL CHECK (state IN ('open','done','lost')),
+     left_count INTEGER NOT NULL DEFAULT 0,
+     left_code TEXT,
+     changed_at TEXT NOT NULL
+   );
+   CREATE TABLE IF NOT EXISTS api_removed_ids (id TEXT PRIMARY KEY, removed_at TEXT NOT NULL);
+   INSERT OR IGNORE INTO api_removed_ids (id, removed_at)
+     SELECT connection_id, MIN(created_at) FROM connection_records
+     WHERE connection_kind = 'api' AND cause = 'owner_delete' AND kind IN ('erasure', 'closing')
+       AND connection_id NOT IN (SELECT id FROM connections WHERE kind = 'api')
+     GROUP BY connection_id;`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */
