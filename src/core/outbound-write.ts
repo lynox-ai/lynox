@@ -1607,16 +1607,13 @@ const WORDPRESS_SHAPED = /(?:^|\/)(?:wp-json|index\.php)(?:\/|$)|(?:^|\/)xmlrpc\
  * Whether a bulk target's address is one a WordPress site may serve, read as
  * {@link readWriteRequest} reads a path: {@link WORDPRESS_SHAPED} on the path as sent and as
  * {@link normalizeWritePath} gives it, under any REST prefix, any WooCommerce namespace and in any
- * case. A path whose routing is not known here counts, and so does a key with a query: WordPress
- * dispatches by a `rest_route` in it over the path, on any path (`/blog/?rest_route=/wc/v3/…`). A
- * planned key carries no query (`externalTargetKey` refuses one), so this only holds where one gets
- * through. A key that is no https address (a row of the workspace, a Shopify GID) does not.
+ * case. A path whose routing is not known here counts. A key that is no https address (a row of the
+ * workspace, a Shopify GID) does not.
  */
 export function isWordPressShapedKey(key: string): boolean {
   let parsed: URL;
   try { parsed = new URL(key); } catch { return false; }
   if (parsed.protocol !== 'https:') return false;
-  if (parsed.search !== '' || key.includes('?')) return true;
   const { path, ambiguous } = normalizeWritePath(parsed.pathname);
   if (ambiguous) return true;
   let decoded: string;

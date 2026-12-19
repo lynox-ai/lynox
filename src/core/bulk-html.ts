@@ -469,8 +469,11 @@ function shortcodeEnclosedOf(value: string, pairNames?: string[]): string[] {
       const end = firstAtOrAfter(closers.get(name)!, shut + 1);
       if (end === undefined) continue;
       out.push(value.slice(shut + 1, end));
-      // The opening tag's name, where `pairNames` asks for it: the pair it encloses is that shortcode's.
-      pairNames?.push(value.slice(i + 1, i + 1 + run));
+      // Where `pairNames` asks for it, the pair's place: its opening tag as written, which hands the
+      // handler its name and attributes with the text, and whether `[[…]]` escapes the pair, which
+      // WordPress then prints as it stands.
+      const escaped = value[i - 1] === '[' && value[end + name.length + 3] === ']';
+      pairNames?.push(`${escaped ? 'escaped ' : ''}${value.slice(i, shut + 1)}`);
       next = end + name.length + 3;
       break;
     }
@@ -553,7 +556,7 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * when they are previewed or judged, so one previewed under an older rule is written as approved.
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 2;
+export const MARKUP_RULE_VERSION = 3;
 
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
@@ -977,9 +980,11 @@ function enclosedTextsOf(value: string, depth: number, out: LinkCandidate[]): vo
 /** A value of a shortcode or of the page that the shop may print as a link: an attribute's value,
  *  or a text (what a pair encloses, a URL `autoembed` reads). Both are read the same way. `place`
  *  is where the shop reads it: the attribute of a shortcode by name or position, the text of a pair
- *  or before a closing tag by the shortcode's name, a URL on its own line or alone in a paragraph.
- *  A shortcode's handler decides what it prints at each place, so a value the before-image holds
- *  is the owner's own only where it held it. */
+ *  by its opening tag as written and whether `[[…]]` escapes it, the text before a closing tag by
+ *  that tag's name, a URL on its own line or alone in a paragraph. A shortcode's handler decides
+ *  what it prints at each place, so a value the before-image holds passes unchecked only where it
+ *  held it. The place does not see what encloses it: a pair moved out of a parent whose handler
+ *  prints its text as it stands, or out of an HTML comment, keeps its place. */
 type LinkCandidate = { value: string; place: string };
 
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
@@ -1002,6 +1007,8 @@ function linkCandidatesOf(value: string): LinkCandidate[] {
       // WordPress lower-cases a named attribute (`shortcode_parse_atts`); a positional one is read
       // by its index.
       const key = m[1] ?? m[3] ?? m[5];
+      // WordPress skips an empty positional value; it takes no index.
+      if (key === undefined && (v === undefined || v === '')) continue;
       const place = key === undefined ? `attribute ${name} #${String(position++)}` : `attribute ${name} ${key.toLowerCase()}`;
       if (v !== undefined && v.trim() !== '') add(v, place);
     }
@@ -1153,7 +1160,7 @@ function linkForms(candidate: LinkCandidate): string[] {
 function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const before = input.before ?? '';
   const beforeCandidates = linkCandidatesOf(before);
-  const heldKey = (c: LinkCandidate): string => `${c.place}\n${c.value}`;
+  const heldKey = (c: LinkCandidate): string => JSON.stringify([c.place, c.value]);
   const held = counts(beforeCandidates.map(heldKey));
   const linked = linkedDomains(markupOf(parseHtmlFragment(before)).triples, input.storeHost);
   for (const c of beforeCandidates) {
