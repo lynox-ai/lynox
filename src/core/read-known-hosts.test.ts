@@ -57,20 +57,45 @@ describe('ApiStore.readKnownHosts', () => {
     expect([...store.readKnownHosts()].sort()).toEqual(['api.acked.example', 'api.clean.example']);
     expect([...store.profileHosts()].sort()).toEqual(['api.acked.example', 'api.ackother.example', 'api.clean.example', 'api.mandate.example', 'api.moved.example', 'api.plain.example']);
   });
+
+  it('counts an acceptance given after foreign content only in the conversation it was given in, and one from before that mark everywhere', () => {
+    const ack = (extra: object) => ({ custom_endpoint_ack: { accepted: true as const, hosts: ['api.bound.example'], accepted_at: '2026-12-19T00:00:00Z', ...extra } });
+    const bound = new ApiStore();
+    bound.register(profile('bound', 'https://api.bound.example/v1', ack({ after_foreign_thread: 'thread-a' })));
+    expect(bound.readKnownHosts('thread-a').has('api.bound.example')).toBe(true);
+    expect(bound.readKnownHosts('thread-b').has('api.bound.example')).toBe(false);
+    expect(bound.readKnownHosts().has('api.bound.example')).toBe(false);
+    expect(bound.readKnownHosts('').has('api.bound.example')).toBe(false);
+
+    const nowhere = new ApiStore();
+    nowhere.register(profile('bound', 'https://api.bound.example/v1', ack({ after_foreign_thread: '' })));
+    expect(nowhere.readKnownHosts('').has('api.bound.example')).toBe(false);
+    expect(nowhere.readKnownHosts('thread-a').has('api.bound.example')).toBe(false);
+
+    const unmarked = new ApiStore();
+    unmarked.register(profile('bound', 'https://api.bound.example/v1', ack({})));
+    expect(unmarked.readKnownHosts('thread-b').has('api.bound.example')).toBe(true);
+    expect(unmarked.readKnownHosts().has('api.bound.example')).toBe(true);
+
+    // A stamp from a clean save still counts everywhere, whatever the acceptance is bound to.
+    const stamped = new ApiStore();
+    stamped.register(profile('bound', 'https://api.bound.example/v1', { ...ack({ after_foreign_thread: 'thread-a' }), owner_clean_host: 'api.bound.example' }));
+    expect(stamped.readKnownHosts('thread-b').has('api.bound.example')).toBe(true);
+  });
 });
 
 describe('api_setup stamps a save the owner made in a batch that began clean', () => {
   beforeEach(() => { lynoxDir = mkdtempSync(join(tmpdir(), 'lynox-read-known-')); });
   afterEach(() => { rmSync(lynoxDir, { recursive: true, force: true }); });
 
-  function agentFor(store: ApiStore, tainted: boolean, run: { writeAuthor?: string; sendOrigin?: unknown } = { writeAuthor: 'owner' }) {
+  function agentFor(store: ApiStore, tainted: boolean, run: { writeAuthor?: string; sendOrigin?: unknown; currentThreadId?: string; dialogLanguage?: 'en' | 'de' } = { writeAuthor: 'owner' }, asked: string[] = []) {
     return {
       principal: OWNER_PRINCIPAL,
       batchStartedTainted: () => tainted,
       heldProviderSearch: () => false,
       ...run,
       sessionCounters: { httpRequests: 0 },
-      promptUser: async () => 'allow',
+      promptUser: async (q: string | PromptText) => { asked.push(flattenPrompt(q)); return 'allow'; },
       secretStore: { resolve: (): string | null => null, listNames: (): string[] => [] },
       toolContext: { ...createToolContext({}), auditLog: testAuditLog().log, apiStore: store, vaultNameBindings: bindingsAsMigrated(store) },
     } as never;
@@ -83,11 +108,52 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
     expect(store.get('crm')?.owner_clean_host).toBe('api.crm.example');
     expect(store.readKnownHosts().has('api.crm.example')).toBe(true);
 
-    const forged = await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1', { owner_clean_host: 'api.crm.example' }) }, agentFor(store, true)) as string;
+    const forged = await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1', { owner_clean_host: 'api.crm.example' }) }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' })) as string;
     expect(forged).toContain('API profile');
     expect(store.get('crm')?.owner_clean_host).toBeUndefined();
-    // The host still counts, by the acceptance the owner answered at this save, not by the stamp.
+    // The acceptance the owner answered at this save counts, but in this conversation only: it was
+    // given after foreign content, and it is persisted for the whole engine.
     expect(store.get('crm')?.custom_endpoint_ack?.accepted).toBe(true);
+    expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('thread-a');
+    expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(true);
+    expect(store.readKnownHosts('thread-b').has('api.crm.example')).toBe(false);
+    expect(store.readKnownHosts().has('api.crm.example')).toBe(false);
+  });
+
+  const CHAT_ONLY_EN = 'Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from api.crm.example, and scheduled runs that have read such content leave that read out.\n\nAccept and save this connection?';
+  const CHAT_ONLY_DE = 'Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von api.crm.example liest, und geplante Läufe mit solchem Inhalt lassen dieses Lesen aus.\n\nDiese Verbindung annehmen und speichern?';
+
+  for (const [language, sentence] of [['en', CHAT_ONLY_EN], ['de', CHAT_ONLY_DE]] as const) {
+    it(`the save question says the acceptance counts in this chat only, in ${language}, exactly when it will`, async () => {
+      const tainted = new ApiStore(); const askedTainted: string[] = [];
+      await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(tainted, true, { writeAuthor: 'owner', currentThreadId: 'thread-a', dialogLanguage: language }, askedTainted));
+      expect(askedTainted).toHaveLength(1);
+      expect(askedTainted[0]).toContain(sentence);
+      expect(tainted.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('thread-a');
+
+      const clean = new ApiStore(); const askedClean: string[] = [];
+      await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(clean, false, { writeAuthor: 'owner', currentThreadId: 'thread-a', dialogLanguage: language }, askedClean));
+      expect(askedClean).toHaveLength(1);
+      expect(askedClean[0]).not.toContain(sentence.split('.')[0]);
+      expect(clean.get('crm')?.custom_endpoint_ack?.accepted).toBe(true);
+      expect(clean.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBeUndefined();
+      expect(clean.readKnownHosts('thread-b').has('api.crm.example')).toBe(true);
+    });
+  }
+
+  it('an acceptance given after foreign content outside any conversation counts nowhere, and a mark in the input is not taken', async () => {
+    const store = new ApiStore();
+    const forgedMark = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-12-19T00:00:00Z' } };
+    await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1', forgedMark) }, agentFor(store, true));
+    expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('');
+    expect(store.readKnownHosts('').has('api.crm.example')).toBe(false);
+    expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
+  });
+
+  it('CONTROL: a save whose base_url host is a listed sub-processor asks without the sentence, though the batch is not clean', async () => {
+    const store = new ApiStore(); const asked: string[] = [];
+    await apiSetupTool.handler({ action: 'create', profile: profile('vetted', 'https://api.anthropic.com/v1') }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' }, asked));
+    for (const q of asked) expect(q).not.toContain('Your acceptance counts only in this chat');
   });
 
   for (const missing of ['batchStartedTainted', 'heldProviderSearch'] as const) {
@@ -127,7 +193,7 @@ function http(): ToolEntry & { sent: string[] } {
   } as unknown as ToolEntry & { sent: string[] };
 }
 
-function agentWith(tool: ToolEntry, store: ApiStore, asked: string[]): Agent {
+function agentWith(tool: ToolEntry, store: ApiStore, asked: string[], thread?: string): Agent {
   const agent = new Agent({
     name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en',
     tools: [tool],
@@ -137,6 +203,7 @@ function agentWith(tool: ToolEntry, store: ApiStore, asked: string[]): Agent {
     toolContext: { ...createToolContext({}), apiStore: store },
   } as ConstructorParameters<typeof Agent>[0]);
   agent.restoreConversationTaint();
+  if (thread !== undefined) agent.currentThreadId = thread;
   return agent;
 }
 
@@ -182,5 +249,26 @@ describe('a GET to a connected API after foreign content', () => {
     await call(agentWith(tool, store, asked), { url: 'https://elsewhere.example/p' });
     expect(asked).toHaveLength(1);
     expect(asked[0]).not.toContain('saved connection');
+  });
+});
+
+describe('a GET after foreign content to a host the owner accepted in another conversation', () => {
+  const store = new ApiStore();
+  store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['api.crm.example'], accepted_at: '2026-12-19T00:00:00Z', after_foreign_thread: 'thread-a' } }));
+
+  it('is sent without a question in the conversation the acceptance was given in', async () => {
+    const tool = http(); const asked: string[] = [];
+    await call(agentWith(tool, store, asked, 'thread-a'), { url: 'https://api.crm.example/v1/items' });
+    expect(asked).toEqual([]);
+    expect(tool.sent).toEqual(['https://api.crm.example/v1/items']);
+  });
+
+  it('is asked about in any other conversation, and in a run without one', async () => {
+    for (const thread of ['thread-b', undefined]) {
+      const tool = http(); const asked: string[] = [];
+      await call(agentWith(tool, store, asked, thread), { url: 'https://api.crm.example/v1/items' });
+      expect(asked).toHaveLength(1);
+      expect(tool.sent).toEqual([]);
+    }
   });
 });
