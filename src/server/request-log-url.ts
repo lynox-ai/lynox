@@ -70,7 +70,9 @@ function namedSegmentPath(rawPath: string): string | null {
     return `/api/${contact[1] ?? ''}crm/contacts/${CONTACT}${rest}`;
   }
   // The router reaches the table route only with the table as the last segment; a longer path
-  // reaches no route, but the line would still write the name, so it is replaced as well.
+  // below a non-empty first segment reaches no route, but the line would still write the name,
+  // so it is replaced as well. An empty first segment (`/api/datastore//x`) is kept as sent; it
+  // reaches no table either.
   const table = DATASTORE_TABLE_ROUTE.exec(pathname);
   if (table !== null) {
     const rest = table[3] ?? '';
