@@ -286,6 +286,8 @@ describe('stamped tables on the HTTP routes', () => {
       asMandate();
       const res = await fetch(`${baseUrl}/api/artifacts/abcdef12`, { method: 'DELETE', headers: { Authorization: `Bearer ${SECRET}` } });
       expect(res.status).toBe(403);
+      // The route's own owner-only refusal, not some other 403 on the way.
+      expect(((await res.json()) as { error: string }).error).toBe('Only the owner of this instance can delete an artifact.');
       api.setPrincipalResolverForTesting(() => ({ kind: 'owner' }));
       const read = await get('/api/artifacts/abcdef12');
       expect(read.status).toBe(200);
