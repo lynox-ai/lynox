@@ -31,6 +31,8 @@ function harness(opts: { reason: string | null; plannedBy: 'owner' | 'mandate' |
   const engine = {
     config: { language: 'de' },
     getTaskManager: vi.fn(() => ({ recordTaskRun: vi.fn((_id: string, result: string, status: string, o?: { memberNotes?: readonly string[] }) => { recorded.push(result); recordedNotes.push(o?.memberNotes); recordedStatus.push(status); return true; }) })),
+    // No engine.db: no erasure record, so a push about the plan goes out (`#erasedNow`).
+    getEngineDb: () => null,
     getBulkLedger: vi.fn(() => ({
       getRunForApply: vi.fn(() => {
         if (opts.row === 'throws') throw new Error('SQLITE_BUSY');

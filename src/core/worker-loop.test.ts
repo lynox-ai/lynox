@@ -900,6 +900,49 @@ describe('WorkerLoop', () => {
     expect(opts.title).toBe(`\uD83D\uDD0D ${title}`);
   });
 
+  it.each([
+    ['recorded while the page was analysed', 'recorded'],
+    ['might have recorded: its plans are unknown', 'unknown'],
+    ['control, not recorded', 'none'],
+  ] as const)('executeWatch escalates no change of a watch a store erasure %s, opens no thread under its title, and records no escalation start', async (_what, erased) => {
+    vi.useRealTimers();
+    const dir = mkdtempSync(join(tmpdir(), 'lynox-watch-erased-'));
+    const engineDb = new EngineDb(join(dir, 'engine.db'));
+    onTestFinished(() => { engineDb.close(); rmSync(dir, { recursive: true, force: true }); });
+    const { recordErasedPlanIds } = await import('./erased-plans.js');
+    // The erasure records the plan while its check runs, after the run's start gate let it in.
+    const analysisSession = { run: vi.fn(async () => {
+      if (erased === 'recorded') recordErasedPlanIds(engineDb.getDb(), 'er-watch', ['t-erased']);
+      if (erased === 'unknown') engineDb.getDb().prepare('INSERT INTO erased_plans_unknown (erasure_id) VALUES (?)').run('er-watch');
+      return 'Price changed.';
+    }), _recreateAgent: vi.fn(), promptUser: undefined } as unknown as Session;
+    const taskManager = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
+    const engine = {
+      getToolContext: vi.fn(() => ({ containment: null })),
+      getTaskManager: vi.fn(() => taskManager),
+      getUserConfig: vi.fn(() => ({})),
+      createSession: vi.fn(() => analysisSession),
+      // The engine's escalation pushes, and opens or bumps the plan's thread: called or not is the subject.
+      escalateToUser: vi.fn(() => null), workerRunModelOverride: vi.fn(() => ({})),
+      getEngineDb: () => engineDb,
+      getMandateEnds: () => null,
+    } as unknown as Engine;
+    const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
+    const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
+    mockFetchPinned.mockResolvedValueOnce(new Response('CONTENT v2', { status: 200 }));
+    await fire(makeTask({ id: 't-erased', title: 'Prices at the Kim shop', source: 'watch', effect: 'run_agent', watch_config: JSON.stringify({ url: 'https://x.test', interval_minutes: 60, last_hash: 'old' }) }));
+    expect(analysisSession.run).toHaveBeenCalledTimes(1);
+    if (erased !== 'none') {
+      expect(engine.escalateToUser).not.toHaveBeenCalled();
+      // The report is not built either: building it records on the plan that an escalation started.
+      expect(taskManager.startEscalation).not.toHaveBeenCalled();
+    } else {
+      expect(engine.escalateToUser).toHaveBeenCalledTimes(1);
+      expect(taskManager.startEscalation).toHaveBeenCalledTimes(1);
+      expect((vi.mocked(engine.escalateToUser).mock.calls[0]![0] as { title: string }).title).toBe('\uD83D\uDD0D Prices at the Kim shop');
+    }
+  });
+
   it('executeWatch records on the trigger whether its finding reached anyone', async () => {
     vi.useRealTimers();
     const analysisSession = { run: vi.fn().mockResolvedValue('Price changed.'), _recreateAgent: vi.fn(), promptUser: undefined } as unknown as Session;
