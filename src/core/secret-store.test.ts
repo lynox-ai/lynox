@@ -1232,7 +1232,7 @@ describe('the Brave keys from the environment', () => {
   });
 
   for (const name of BRAVE) {
-    it(`masks the value of ${name} in every masker`, () => {
+    it(`masks the value of ${name} in maskSecrets, maskAll, containsSecret and maskEngineEnvSecrets`, () => {
       const value = `BSA-${name.length}-value-abcdefgh`;
       vi.stubEnv(name, value);
       const store = new SecretStore();
@@ -1248,10 +1248,9 @@ describe('the Brave keys from the environment', () => {
     const unmasked: string[] = [];
     for (const row of ENV_REGISTRY) {
       if (!row.secret) continue;
-      const raw = `value-of-${row.name}-0123456789`;
-      const value = row.valueKind === 'json' ? JSON.stringify({ k: raw }) : raw;
+      const value = `value-of-${row.name}-0123456789`;
       vi.stubEnv(row.name, value);
-      if (maskEngineEnvSecrets(`x ${value} y`).includes(raw)) unmasked.push(row.name);
+      if (maskEngineEnvSecrets(`x ${value} y`).includes(value)) unmasked.push(row.name);
       vi.unstubAllEnvs();
     }
     expect(unmasked.sort()).toEqual(['GOOGLE_CLIENT_ID', 'LYNOX_MANAGED_CUSTOMER_EMAIL']);

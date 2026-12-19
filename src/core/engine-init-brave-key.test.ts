@@ -121,7 +121,7 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     expect(braveKeySource()).toBe('vault');
   });
 
-  it('masks lynox\'s key in any text the store masks, also once the environment no longer holds it', () => {
+  it('keeps masking lynox\'s key after the environment no longer holds it', () => {
     const { store: secrets } = initSecrets({} as LynoxUserConfig);
     expect(secrets).not.toBeNull();
     // The registry row masks the value while it is in the environment; the start holds it on its own as well.

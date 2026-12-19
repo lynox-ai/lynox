@@ -3209,7 +3209,7 @@ describe('Agent', () => {
           await agent.send('Show the environment');
           const toolResults = agent.getMessages()[2] as { content: Array<{ content: string }> };
           expect(toolResults.content[0]!.content).not.toContain(braveValue);
-          expect(toolResults.content[0]!.content).toContain('LYNOX_MANAGED_BRAVE_SEARCH_API_KEY=***');
+          expect(toolResults.content[0]!.content).toContain('LYNOX_MANAGED_BRAVE_SEARCH_API_KEY=***1234');
         }
       } finally {
         if (saved === undefined) delete process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY']; else process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = saved;
