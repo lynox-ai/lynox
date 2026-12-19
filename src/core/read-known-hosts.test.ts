@@ -280,6 +280,7 @@ describe('a GET to a connected API after foreign content', () => {
       await call(agentWith(toolElse, store, askedElse, undefined, lang), { url: 'https://elsewhere.example/p' });
       expect(askedOld).toHaveLength(1);
       expect(askedElse).toHaveLength(1);
+      expect(askedOld[0]).toMatch(lang === 'de' ? /^Seite auf „api\.old\.example“ lesen\? / : /^Read the page on "api\.old\.example"\? /);
       expect(askedOld[0]!.replaceAll('api.old.example', 'elsewhere.example')).toBe(askedElse[0]);
       expect(askedOld[0]).not.toMatch(/saved connection|save that connection|gespeicherten Verbindung|noch einmal zu speichern/);
       expect(toolOld.sent).toEqual([]);
