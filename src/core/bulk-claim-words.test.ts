@@ -96,8 +96,8 @@ describe('claimWordsIn', () => {
   it('reads a word in markup as the page shows it, at its place in the raw text', () => {
     const text = '<p>Aus <b>Edel&shy;stahl</b></p>';
     const words = placesOf(text, true).filter((t) => t.unit === CLAIM_UNIT);
-    // A tag reads as a blank, so "Edel" and "stahl" are two words, and neither is on a stem.
-    expect(words).toEqual([]);
+    // A soft hyphen takes no room, so the page shows one word, marked over the reference.
+    expect(words.map((t) => [t.value, text.slice(t.start, t.end)])).toEqual([['stainless_steel', 'Edel&shy;stahl']]);
     const plain = '<p>Aus <b>Edelstahl</b>, 1&nbsp;l</p>';
     const found = placesOf(plain, true);
     expect(found.map((t) => plain.slice(t.start, t.end))).toEqual(['Edelstahl', '1&nbsp;l']);
