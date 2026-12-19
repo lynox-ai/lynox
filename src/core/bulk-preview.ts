@@ -66,7 +66,7 @@ const WOO_NAMED_ENTITIES: Readonly<Record<string, string>> = {
 export function decodeNameEntities(name: string): string {
   return name.replace(/&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/g,
     (m, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
-      if (named !== undefined) return WOO_NAMED_ENTITIES[named] ?? m;
+      if (named !== undefined) return Object.hasOwn(WOO_NAMED_ENTITIES, named) ? WOO_NAMED_ENTITIES[named]! : m;
       const cp = hex !== undefined ? parseInt(hex, 16) : parseInt(dec!, 10);
       if (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return m;
       return String.fromCodePoint(cp);

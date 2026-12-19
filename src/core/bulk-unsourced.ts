@@ -215,7 +215,7 @@ function shownOf(text: string): { shown: string; from: number[]; to: number[] } 
         const cp = name.startsWith('#x') || name.startsWith('#X') ? parseInt(name.slice(2), 16) : name.startsWith('#') ? parseInt(name.slice(1), 10) : -1;
         // A number as a browser reads it: one of 128 to 159 names the character of Windows-1252
         // (`&#150;` is a dash); one a browser shows as a replacement sign reads as a blank.
-        const c = cp >= 0 ? (cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(replaceCodePoint(cp)) : ' ') : NAMED_REFS[name] ?? ' ';
+        const c = cp >= 0 ? (cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(replaceCodePoint(cp)) : ' ') : (Object.hasOwn(NAMED_REFS, name) ? NAMED_REFS[name]! : ' ');
         put(c, i, i + m[0].length);
         i += m[0].length;
         continue;

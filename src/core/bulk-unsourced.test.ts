@@ -245,6 +245,7 @@ describe('targetUnsourced', () => {
     expect(out[0]!.claims).toEqual(['250|g', '250|ml']);
     expect(out[0]!.spans.map(([a, b]) => text.slice(a, b))).toEqual(['&#50;&#53;&#48; ml', '2&#53;0 g']);
     expect(placesOf('&#x32;&#x35; cm &amp; 3&nbsp;kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['25|cm', '3|kg']);
+    expect(placesOf('Bis 30&deg;C', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['30|°c']);
     // Leading zeros, as a browser reads them.
     expect(placesOf('&#x0000035; l und &#00052; kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['5|l', '4|kg']);
     // A number that ends in a reference is marked to that reference's end.
@@ -407,6 +408,14 @@ describe('the marks read a text as the page shows it', () => {
     expect(claimsOf('<span style="display:none">x</span>Bio', true)).toEqual(['organic|#w']);
     expect(placed('<svg><template>5 kg</template></svg>', true)).toEqual(['5|kg@15-19']);
     expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|m@0-4', '2|@9-10']);
+  });
+
+  it('a reference named like a property every object has reads as one blank, on the new side and the reading side', () => {
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
+      expect(placesOf(`Bio &${name}; 5 ml`, true).map((t) => `${t.value}|${t.unit}`), name).toEqual(['organic|#w', '5|ml']);
+      expect(claimsOf(`Bio &${name}; 5 ml`, true), name).toEqual(['5|ml', 'organic|#w']);
+      expect(sourceTokensOf({ d: `<p>&${name}; 5 ml</p>` }), name).toContain('5|ml');
+    }
   });
 
   it('a tag reads as one blank on the reading side too, so an attribute or a comment carries no claim', () => {
