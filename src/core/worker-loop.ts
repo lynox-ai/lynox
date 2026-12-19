@@ -490,16 +490,6 @@ function haltOf(outcome: { readonly haltReason?: string }): { readonly haltReaso
   return outcome.haltReason === undefined ? undefined : { haltReason: outcome.haltReason };
 }
 
-/**
- * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
- * error the loop ended on, reduced (`errorText`): its class and HTTP status, or the fixed text
- * lynox wrote for it, never what it carries. Its record was refused, so this line is the one
- * local trace of it besides the error tracker.
- */
-function logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
-  process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
-}
-
 /** What a run's end is recorded as (`TaskManager.recordTaskRun`). */
 export type RunEndStatus = 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run';
 
@@ -1279,7 +1269,7 @@ export class WorkerLoop {
       if (saidAt === undefined && this.#blockedSaidAt.size >= NOT_RUN_KEYS_MAX) this.#blockedSaidAt.clear();
       this.#blockedSaidAt.set(task.id, now);
       const why = isErrorTextReducedForProcess() ? `stopped by ${cause.kind}` : said;
-      process.stderr.write(`[lynox:worker] Did not run: ${scheduleInLog(task.title, task.id)} — ${why}\n`);
+      process.stderr.write(`[lynox:worker] Did not run: ${this.#planInLog(task.title, task.id)} — ${why}\n`);
     }
     this.#recordNotRun(task, cause, 'run', runAs, firstCheck);
   }
@@ -1435,7 +1425,7 @@ export class WorkerLoop {
     try {
       if (pausePlanNow(db, task.id, (id) => ends.endRow(id), this.#closedPromptOf(task.id)) !== true) return false;
     } catch (err: unknown) {
-      process.stderr.write(`[lynox:worker] could not pause ${scheduleInLog(task.title, task.id)}, refused without it: ${processErrorText(err)}\n`);
+      process.stderr.write(`[lynox:worker] could not pause ${this.#planInLog(task.title, task.id)}, refused without it: ${processErrorText(err)}\n`);
       return false;
     }
     this.#recordRun(tm, task.id, PLAN_ENDED_RESULT, 'stopped', undefined, { keepSchedule: true });
@@ -1875,7 +1865,7 @@ export class WorkerLoop {
               else this.#dueOnlyByAnswer.delete(parked.id);
             }
             process.stderr.write(
-              `[lynox:worker] ${scheduleInLog(parked.title, parked.id)} got its answer — due again\n`,
+              `[lynox:worker] ${this.#planInLog(parked.title, parked.id)} got its answer — due again\n`,
             );
           }
         }
@@ -1967,7 +1957,7 @@ export class WorkerLoop {
               );
             }
             process.stderr.write(
-              `[lynox:worker] ${scheduleInLog(parked.title, parked.id)} waited past ${parked.waiting_until ?? '?'} without an answer — ended\n`,
+              `[lynox:worker] ${this.#planInLog(parked.title, parked.id)} waited past ${parked.waiting_until ?? '?'} without an answer — ended\n`,
             );
           }
         }
@@ -2066,7 +2056,7 @@ export class WorkerLoop {
           if (delayMs > 10 * 60_000) {
             const delayMin = Math.round(delayMs / 60_000);
             process.stderr.write(
-              `[lynox:worker] Missed run: ${scheduleInLog(task.title, task.id)} was due ${String(delayMin)}min ago\n`,
+              `[lynox:worker] Missed run: ${this.#planInLog(task.title, task.id)} was due ${String(delayMin)}min ago\n`,
             );
           }
         }
@@ -2340,7 +2330,7 @@ export class WorkerLoop {
           releaseReservation(reservation);
           if (lease === 'interrupted') {
             // Fails closed: never read as `claimed`. The lease is ours now; give it back.
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(trigger.title, triggerId)} webhook trigger reported a lost run on its lease; no event run\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(trigger.title, triggerId)} webhook trigger reported a lost run on its lease; no event run\n`);
             try { taskManager.releaseLease(triggerId, this.leaseHolder); } catch { /* it lapses on its own */ }
           }
           continue;
@@ -2410,7 +2400,7 @@ export class WorkerLoop {
    * trigger read, or a mark that does not name that person whole, and the owner alone hears it.
    */
   #sayEvent(triggerId: string, title: string, sentence: string, trigger: TriggerRecord | undefined): void {
-    process.stderr.write(`[lynox:worker] ${scheduleInLog(title, triggerId)} ${sentence}\n`);
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(title, triggerId)} ${sentence}\n`);
     if (!this.notificationRouter.hasChannels()) return;
     const message = { title: `\u26a0 ${title}`, body: sentence, taskId: triggerId, priority: 'normal' as const };
     void this.#notify({ ...message, audience: 'owner' });
@@ -2475,7 +2465,7 @@ export class WorkerLoop {
     const again = saidAt === undefined ? '' : ' (still)';
     this.deferredSaidAt.set(task.id, now);
     process.stderr.write(
-      `[lynox:worker] Not started${again}: ${scheduleInLog(task.title, task.id)} — ${reason}\n`,
+      `[lynox:worker] Not started${again}: ${this.#planInLog(task.title, task.id)} — ${reason}\n`,
     );
   }
 
@@ -2488,7 +2478,7 @@ export class WorkerLoop {
   private sayBudgetAdmitted(task: TriggerRecord): void {
     if (!this.deferredSaidAt.delete(task.id)) return;
     process.stderr.write(
-      `[lynox:worker] Budget freed: ${scheduleInLog(task.title, task.id)} is admitted again\n`,
+      `[lynox:worker] Budget freed: ${this.#planInLog(task.title, task.id)} is admitted again\n`,
     );
   }
 
@@ -2526,7 +2516,7 @@ export class WorkerLoop {
     const starter = grant?.principal;
     if (!handRun || !grant) return this.#executeTask(task, capUSD, false, starter, hold, capBy);
     // One line per hand start, naming who started it. A process log, not a record.
-    process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} test run by hand by ${principalTag(grant.principal)}\n`);
     return runAsHandRun(task.id, () => runAsTestRun(task.id, () => this.#executeTask(task, capUSD, true, grant.principal, hold, capBy)));
   }
 
@@ -2635,9 +2625,9 @@ export class WorkerLoop {
         if (tm?.renewLease(task.id, this.leaseHolder, until) === false) {
           if (!tm.getTrigger(task.id)) {
             scheduleGone = true;
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was deleted while it ran; the run continues and its end is not recorded on the schedule\n`);
           } else {
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} lost its run lease to another engine process\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} lost its run lease to another engine process\n`);
           }
         }
       } catch { /* best-effort: a missed renewal only shortens the lease */ }
@@ -2965,7 +2955,7 @@ export class WorkerLoop {
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
       const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry, runCause === undefined ? undefined : { cause: runCause });
-      if (displaced) logDisplaced(task, err);
+      if (displaced) this.#logDisplaced(task, err);
 
       // If the task was parked on a human it was interrupted while waiting.
       // It used to be RESOLVED with 'Task failed while waiting for your
@@ -3062,7 +3052,7 @@ export class WorkerLoop {
           try {
             event.settle(entry);
           } catch (err: unknown) {
-            process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} could not record the outcome of event ${event.eventId}: ${processErrorText(err)}\n`);
+            process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} could not record the outcome of event ${event.eventId}: ${processErrorText(err)}\n`);
           }
         }
       } finally {
@@ -3129,7 +3119,7 @@ export class WorkerLoop {
    */
   #endOperatorStop(task: TriggerRecord, result: string): void {
     if (this.#recordRun(this.engine.getTaskManager(), task.id, result, 'stopped').displaced) {
-      logDisplaced(task);
+      this.#logDisplaced(task);
       return;
     }
     if (this.#operatorOffTold || !this.notificationRouter.hasChannels()) return;
@@ -3220,7 +3210,7 @@ export class WorkerLoop {
       // The run's lease is no longer this loop's: a loop of another engine process holds it and
       // carries the run on, or the lease was released, or the schedule was deleted. This one
       // neither books the trigger nor tells the owner, since the run's end is not this loop's.
-      logDisplaced(task);
+      this.#logDisplaced(task);
       return;
     }
     if (outcome.status === 'stopped' && stopCause === 'operator') {
@@ -3235,7 +3225,7 @@ export class WorkerLoop {
       return;
     }
     if (outcome.status === 'pending') {
-      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) this.#logDisplaced(task);
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
         nextRunAt: new Date(Date.now() + BULK_RETRY_DELAY_MS).toISOString(),
@@ -3296,7 +3286,7 @@ export class WorkerLoop {
       } catch (haltErr: unknown) {
         void import('./error-reporting.js').then(({ captureError }) => captureError(haltErr)).catch(() => {});
       }
-      if (displaced) { logDisplaced(task, err); return; }
+      if (displaced) { this.#logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
       this.recordAndNotify(task, reason ? say.halted('preview', reason) : say.previewEnded, false, undefined, reason ? { haltReason: reason } : undefined);
       return;
@@ -3346,11 +3336,11 @@ export class WorkerLoop {
       }
       if (signal.aborted && ownerStopped()) {
         halt(BULK_HALT_REASONS.stoppedByOwner);
-        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk preview stopped on your instruction.', 'stopped').displaced) this.#logDisplaced(task);
         return;
       }
       // A loop another engine process took the trigger over from books nothing and says so once.
-      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) this.#logDisplaced(task);
       // Under this loop's lease, as `executeBulk` re-arms: a loop another engine process took
       // the trigger over from does not set the trigger that loop runs under.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
@@ -3360,7 +3350,7 @@ export class WorkerLoop {
       return;
     }
     // A halt the pass did not write: another engine process holds the trigger and reads the run on.
-    if (outcome.displaced === true) { logDisplaced(task); return; }
+    if (outcome.displaced === true) { this.#logDisplaced(task); return; }
     if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'preview', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff, outcome.haltReason); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done', undefined, haltOf(outcome));
   }
@@ -3442,7 +3432,7 @@ export class WorkerLoop {
       } catch (haltErr: unknown) {
         void import('./bulk-judge.js').then(({ judgeErrorForTracker }) => capture(judgeErrorForTracker(haltErr))).catch(() => {});
       }
-      if (displaced) { logDisplaced(task, err); return; }
+      if (displaced) { this.#logDisplaced(task, err); return; }
       const say = this.#bulkNotices();
       this.recordAndNotify(task, reason ? say.halted('judge', reason) : say.judgeEnded, false, undefined, reason ? { haltReason: reason } : undefined);
       return;
@@ -3465,10 +3455,10 @@ export class WorkerLoop {
       }
       if (signal.aborted && ownerStopped()) {
         halt(BULK_HALT_REASONS.stoppedByOwner);
-        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) logDisplaced(task);
+        if (this.#recordRun(this.engine.getTaskManager(), task.id, 'Bulk judge stopped on your instruction.', 'stopped').displaced) this.#logDisplaced(task);
         return;
       }
-      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) logDisplaced(task);
+      if (this.#recordRun(this.engine.getTaskManager(), task.id, outcome.summary, 'success').displaced) this.#logDisplaced(task);
       // Under this loop's lease: see `executeBulkPreview`.
       this.engine.getRunHistory()?.updateTrigger(task.id, {
         status: 'open',
@@ -3476,7 +3466,7 @@ export class WorkerLoop {
       }, { leaseHolder: this.leaseHolder });
       return;
     }
-    if (outcome.displaced === true) { logDisplaced(task); return; }
+    if (outcome.displaced === true) { this.#logDisplaced(task); return; }
     if (outcome.gone === true) { this.#endGonePass(task, outcome.summary, 'judge', BULK_HALT_REASONS.stoppedByOwner, BULK_HALT_REASONS.bulkRunsOff, outcome.haltReason); return; }
     this.recordAndNotify(task, outcome.summary, outcome.status === 'done', undefined, haltOf(outcome));
   }
@@ -3645,7 +3635,7 @@ export class WorkerLoop {
       // asker who is a member of the plan paused it above, for the owner's "Run now" too.)
       if (!isStartedByHand(task.id)) {
         this.#recordRun(this.engine.getTaskManager(), task.id, MANDATE_ENDED_RESULT, 'failed', { starter: asker });
-        process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was answered under an access that has since ended — not run\n`);
+        process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was answered under an access that has since ended — not run\n`);
         return;
       }
       // Without the answer, the run is not the asker's either: the owner's "Run now" would
@@ -3679,7 +3669,7 @@ export class WorkerLoop {
       if (this.activeTasks.get(task.id)?.dueOnlyByAnswer === true) {
         const ownSchedule = Boolean(task.schedule_cron) || Boolean(task.watch_config);
         this.#recordRun(this.engine.getTaskManager(), task.id, ownSchedule ? FOREIGN_ANSWER_STOPPED_SCHEDULED : FOREIGN_ANSWER_STOPPED_ONE_SHOT, 'stopped');
-        process.stderr.write(`[lynox:worker] ${scheduleInLog(task.title, task.id)} was made due only by an answer from another chat, which it does not take — not run\n`);
+        process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} was made due only by an answer from another chat, which it does not take — not run\n`);
         return;
       }
       answered = undefined;
@@ -5026,7 +5016,7 @@ export class WorkerLoop {
       // end or to tell: nothing was booked here, and nothing is told from here either.
       const recorded = this.#recordRun(taskManager, task.id, recordAs?.record ?? resultSummary, look.status, undefined, opts?.noRetry === true || opts?.runId !== undefined ? { ...(opts?.noRetry === true ? { noRetry: true } : {}), ...(opts?.runId !== undefined ? { runId: opts.runId } : {}) } : undefined);
       if (recorded.displaced) {
-        logDisplaced(task);
+        this.#logDisplaced(task);
         return;
       }
       // `toldOnLastAttempt`: told only when no retry comes, as a thrown failure is (the catch's
@@ -5130,7 +5120,34 @@ export class WorkerLoop {
    */
   #notify(msg: NotificationMessage): Promise<NotifyReport> {
     if (inAnyTestRun() && msg.audience !== 'mandates') return Promise.resolve([]);
+    // A push about a plan an erasure recorded, or might have (`#erasedNow`), is not sent, to
+    // anyone: it names the plan by its title or carries its words, which are what the erasure
+    // deletes. Here and not at each push, since every push about a plan names it by `taskId`:
+    // a refusal at admission, a lost run, an event's report, the end of a run the erasure stopped
+    // and of one that ended before the stop reached it, a question, a reminder. Its report names no
+    // channel, as a push dropped in a test run.
+    if (msg.taskId !== undefined && this.#erasedNow(msg.taskId) !== false) return Promise.resolve([]);
     return this.notificationRouter.notify(msg);
+  }
+
+  /**
+   * A plan as the worker names it in the container log: by its id alone when an erasure recorded
+   * it, or might have (`#erasedNow`), as its title is what the erasure deletes; else as
+   * `scheduleInLog` names it. An instance that held a store connection names it by id already,
+   * but not after a restart that came after the connection was removed and before its erasure ended.
+   */
+  #planInLog(title: string, id: string): string {
+    return this.#erasedNow(id) === false ? scheduleInLog(title, id) : id;
+  }
+
+  /**
+   * A bulk loop that no longer holds its run lease stops here, in one log line. `failedWith`: the
+   * error the loop ended on, reduced (`errorText`): its class and HTTP status, or the fixed text
+   * lynox wrote for it, never what it carries. Its record was refused, so this line is the one
+   * local trace of it besides the error tracker.
+   */
+  #logDisplaced(task: TriggerRecord, failedWith?: unknown): void {
+    process.stderr.write(`[lynox:worker] ${this.#planInLog(task.title, task.id)} no longer holds its run lease; this loop stopped writing the run${failedWith === undefined ? '' : ` (ended on ${errorText(failedWith, true)})`}\n`);
   }
 
   /**
@@ -5216,7 +5233,7 @@ export class WorkerLoop {
     if (row !== null && row.phase === 'planned' && row.haltReason === teamOff) {
       const taskManager = this.engine.getTaskManager();
       const said = phase === 'preview' ? 'Bulk preview stopped: bulk runs turned off by the lynox team.' : 'Bulk judge stopped: bulk runs turned off by the lynox team.';
-      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) this.#logDisplaced(task);
       return;
     }
     // The owner's stop, written by a loop another engine process ran this run in before this one
@@ -5226,7 +5243,7 @@ export class WorkerLoop {
     if (row !== null && row.phase === 'planned' && row.haltReason === stoppedByOwner) {
       const taskManager = this.engine.getTaskManager();
       const said = phase === 'preview' ? 'Bulk preview stopped on your instruction.' : 'Bulk judge stopped on your instruction.';
-      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) logDisplaced(task);
+      if (taskManager && this.#recordRun(taskManager, task.id, said, 'stopped').displaced) this.#logDisplaced(task);
       return;
     }
     if (row !== null && row.haltReason !== null && (row.phase === 'aborted' || row.phase === 'planned')) {
@@ -5237,7 +5254,7 @@ export class WorkerLoop {
     const taskManager = this.engine.getTaskManager();
     // The pass's own halt, told as every recorded halt is: an owner-only cause by its fixed sentence.
     const recorded = bulkHaltForReaders(haltReason ?? null, summary, noticeLanguage(this.engine.config?.language))?.record ?? summary;
-    if (taskManager && this.#recordRun(taskManager, task.id, recorded, 'failed').displaced) logDisplaced(task);
+    if (taskManager && this.#recordRun(taskManager, task.id, recorded, 'failed').displaced) this.#logDisplaced(task);
   }
 
   /**
