@@ -208,7 +208,9 @@ export function adminCaller(baseUrl: string, secret: string): AdminCall {
 }
 
 const REASON_TEXT: Record<DenialReason, string> = {
-  'not-in-set': 'not reachable from shell commands under the current network policy. Ask the owner instead of trying other spellings',
+  'not-in-set': 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat '
+    + 'may reach it from then on, sending data to it included, so the owner should write it only if they trust that host',
   'plain-http': 'only HTTPS is allowed; use https://',
   'port': 'only HTTPS on port 443 is allowed',
   'bad-target': 'not a host the proxy can connect to',
@@ -218,6 +220,19 @@ const REASON_TEXT: Record<DenialReason, string> = {
   'bad-hello': 'the TLS connection did not start properly',
   'hello-timeout': 'the TLS connection did not start in time',
 };
+
+/**
+ * Under `allow-list` a host the owner writes in the chat joins nothing (`computeShellSet` takes no
+ * typed hosts there): the operator's list alone decides, and the line says so (U-779).
+ */
+const NOT_ON_LIST_TEXT = 'not on the operator\'s list of allowed hosts, and only that list decides. Writing this host name in the chat does not add it. '
+  + 'Do not try other spellings. Tell the user in one sentence that only the operator of this instance can add this host to that list';
+
+/** The reason a line gives: a host outside the set says what would let a shell call reach it, by policy. */
+function reasonText(reason: DenialReason, policy: NetworkPolicy | undefined): string {
+  if (reason === 'not-in-set' && policy === 'allow-list') return NOT_ON_LIST_TEXT;
+  return REASON_TEXT[reason];
+}
 
 function shownHost(raw: string): string {
   // For plain http and a bad target the proxy keeps the raw target; show only its host.
@@ -231,9 +246,10 @@ function shownHost(raw: string): string {
   return host.length > MAX_SHOWN_HOST ? `${host.slice(0, MAX_SHOWN_HOST)}…` : host;
 }
 
-/** The lines the model reads about refused connections, from the proxy's `GET /denials` body.
- *  Anything that is not exactly the denial shape is left out, not passed through. */
-export function denialLines(body: string): string[] {
+/** The lines the model reads about refused connections, from the proxy's `GET /denials` body, for
+ *  the call's network policy (`policy`, as `computeShellSet` read it). Anything that is not exactly
+ *  the denial shape is left out, not passed through. */
+export function denialLines(body: string, policy: NetworkPolicy | undefined): string[] {
   let raw: unknown;
   try {
     raw = JSON.parse(body);
@@ -251,7 +267,7 @@ export function denialLines(body: string): string[] {
     const key = `${shown}\0${String(port)}\0${reason}`;
     if (!seen.has(key)) {
       const target = port === 0 ? JSON.stringify(shown) : `${JSON.stringify(shown)} port ${String(port)}`;
-      seen.set(key, `- refused ${target}: ${REASON_TEXT[reason as DenialReason]}.`);
+      seen.set(key, `- refused ${target}: ${reasonText(reason as DenialReason, policy)}.`);
     }
   }
   const lines = [...seen.values()];
@@ -365,7 +381,7 @@ export async function openShellEgress(opts: OpenEgressOptions): Promise<ShellEgr
     if (registered) {
       try {
         const res = await admin('GET', `/denials/${cred}`);
-        if (res.status === 200) lines.push(...denialLines(res.body));
+        if (res.status === 200) lines.push(...denialLines(res.body, opts.policy.networkPolicy));
         else if (res.status === 404) lines.push('- the egress proxy lost this command\'s credential (restarted?); its connections were refused.');
         else lines.push(`- the egress proxy did not say which connections it refused (HTTP ${String(res.status)}).`);
       } catch {

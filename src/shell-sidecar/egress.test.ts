@@ -86,29 +86,44 @@ describe('the credential', () => {
 describe('the denial lines', () => {
   const d = (over: Record<string, unknown>): Record<string, unknown> => ({ host: 'evil.example', port: 443, at: 1, reason: 'not-in-set', ...over });
 
+  /** The two texts a host outside the set gets, verbatim (U-779). */
+  const TYPED_GRANTS = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat may reach it from then on, sending data to it included, so the owner should write it only if they trust that host.';
+  const LIST_DECIDES = 'not on the operator\'s list of allowed hosts, and only that list decides. Writing this host name in the chat does not add it. Do not try other spellings. Tell the user in one sentence that only the operator of this instance can add this host to that list.';
+
   it('names each refused host once, with the reason', () => {
-    expect(denialLines(JSON.stringify([d({}), d({ at: 2 }), d({ reason: 'port', port: 8443 })]))).toEqual([
-      '- refused "evil.example" port 443: not reachable from shell commands under the current network policy. Ask the owner instead of trying other spellings.',
+    expect(denialLines(JSON.stringify([d({}), d({ at: 2 }), d({ reason: 'port', port: 8443 })]), 'guarded')).toEqual([
+      `- refused "evil.example" port 443: ${TYPED_GRANTS}`,
+      '- refused "evil.example" port 8443: only HTTPS on port 443 is allowed.',
+    ]);
+  });
+
+  it.each(['guarded', 'allow-all', undefined] as const)('under %s says that a host the owner writes in the chat reaches every tool, sending included', (policy) => {
+    expect(denialLines(JSON.stringify([d({})]), policy)).toEqual([`- refused "evil.example" port 443: ${TYPED_GRANTS}`]);
+  });
+
+  it('under allow-list says that only the operator\'s list decides and that writing the host adds nothing', () => {
+    expect(denialLines(JSON.stringify([d({}), d({ reason: 'port', port: 8443 })]), 'allow-list')).toEqual([
+      `- refused "evil.example" port 443: ${LIST_DECIDES}`,
       '- refused "evil.example" port 8443: only HTTPS on port 443 is allowed.',
     ]);
   });
 
   it('shows only the host of a raw URL, and nothing that is not printable', () => {
-    expect(denialLines(JSON.stringify([d({ host: 'http://plain.example/p?token=1', port: 0, reason: 'plain-http' })])))
+    expect(denialLines(JSON.stringify([d({ host: 'http://plain.example/p?token=1', port: 0, reason: 'plain-http' })]), 'guarded'))
       .toEqual(['- refused "plain.example": only HTTPS is allowed; use https://.']);
-    const [line] = denialLines(JSON.stringify([d({ host: 'a\nb\u202Ec' })]));
+    const [line] = denialLines(JSON.stringify([d({ host: 'a\nb\u202Ec' })]), 'guarded');
     expect(line).toContain('"a?b?c"');
   });
 
   it('leaves out anything that is not the denial shape', () => {
-    expect(denialLines(JSON.stringify([d({ reason: 'made-up' }), d({ port: 70000 }), d({ port: 1.5 }), d({ host: 5 }), null, 'x']))).toEqual([]);
-    expect(denialLines('not json')[0]).toContain('could not be read');
-    expect(denialLines('{"a":1}')[0]).toContain('could not be read');
+    expect(denialLines(JSON.stringify([d({ reason: 'made-up' }), d({ port: 70000 }), d({ port: 1.5 }), d({ host: 5 }), null, 'x']), 'guarded')).toEqual([]);
+    expect(denialLines('not json', 'guarded')[0]).toContain('could not be read');
+    expect(denialLines('{"a":1}', 'guarded')[0]).toContain('could not be read');
   });
 
   it('counts what it does not show', () => {
     const many = Array.from({ length: MAX_DENIAL_LINES + 3 }, (_, i) => d({ host: `h${String(i)}.example` }));
-    const lines = denialLines(JSON.stringify(many));
+    const lines = denialLines(JSON.stringify(many), 'guarded');
     expect(lines).toHaveLength(MAX_DENIAL_LINES + 1);
     expect(lines.at(-1)).toBe('- and 3 more');
   });
