@@ -264,7 +264,6 @@ describe('wooVariationLabelOf', () => {
 describe('decodeNameEntities (U-550)', () => {
   it('decodes a name exactly once, named and numeric entities alike', () => {
     expect(decodeNameEntities('Kanne &amp; Becher')).toBe('Kanne & Becher');
-    expect(decodeNameEntities('Tasche &constructor; &toString;')).toBe('Tasche &constructor; &toString;');
     expect(decodeNameEntities('Kanne &amp;amp; Becher')).toBe('Kanne &amp; Becher');
     expect(decodeNameEntities('&#38;amp;')).toBe('&amp;');
     expect(decodeNameEntities('Tee &#8211; Set')).toBe('Tee \u2013 Set');
@@ -280,6 +279,7 @@ describe('decodeNameEntities (U-550)', () => {
     expect(decodeNameEntities('&foo; &#0; &#xD800; &#1114112; <b>x</b>')).toBe('&foo; &#0; &#xD800; &#1114112; <b>x</b>');
     expect(decodeNameEntities('&lt;b&gt;x&lt;/b&gt;')).toBe('<b>x</b>');
     expect(decodeNameEntities('AT&T & Co')).toBe('AT&T & Co');
+    expect(decodeNameEntities('Tasche &constructor; &toString;')).toBe('Tasche &constructor; &toString;');
   });
 
   it('wooProductNameOf decodes the name and drops one that is blank after decoding', () => {
