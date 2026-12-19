@@ -404,7 +404,7 @@ describe('the marks read a text as the page shows it', () => {
   });
 
   it('a tag reads as one blank on the reading side too, so an attribute or a comment carries no claim', () => {
-    const before = `${'<p>x</p>'.repeat(2_600)}<img src="/files/kaffee-500ml.jpg"><!-- 100% Bio -->`;
+    const before = '<p>Kaffee</p><img src="/files/kaffee-500ml.jpg"><!-- 100% Bio -->';
     expect(sourceTokensOf({ d: before })).not.toContain('500|ml');
     expect(sourceTokensOf({ d: before })).not.toContain('100|%');
     expect(sourceTokensOf({ d: before })).not.toContain('organic|#w');

@@ -143,8 +143,8 @@ const REF_RE = /&(#0*\d{1,7}|#[xX]0*[\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y
 
 /**
  * The numbers, measures and claim words a text holds where a reader of the page meets them, each at its place in
- * the raw text (UTF-16 offsets, end excluded). Markup reads as the page shows it ({@link shownOf}): a
- * character reference as the character it names, spanning the whole reference, so `&#50;&#53;&#48; ml`
+ * the raw text (UTF-16 offsets, end excluded). In markup a tag reads as one blank ({@link shownOf}), and a
+ * character reference as the character it names, spanning the whole reference: `&#50;&#53;&#48; ml`
  * is the 250 ml the page shows, marked where it is written. In any text a hidden character reads as
  * {@link readAs} reads it; every other character as it stands.
  */
