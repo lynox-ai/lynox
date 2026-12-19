@@ -423,6 +423,11 @@ describe('translationRefusal: the number reading, case by case from the reviews'
     expect(translationRefusal('title', 'Vitamin D 60 Einheiten', 'Vitamine D 60 UI')).toBe('new_number');
   });
 
+  it('reads a word named like a property every object has as no unit, and such a reference as text', () => {
+    expect(translationRefusal('title', '5 Stück Tasche', '5 constructor bag')).toBeNull();
+    expect(translationRefusal('title', 'Tasche 5 kg &constructor;', 'Bag 5 kg &constructor;')).toBeNull();
+  });
+
   it('reads in before a number as no inch, so 2-in-1 is two numbers', () => {
     expect(translationRefusal('title', 'Shampoo 2-in-1', 'Shampooing 2 en 1')).toBeNull();
     expect(translationRefusal('title', 'Kabel 3-in-1', 'Câble 3 in')).toBe('new_number');

@@ -409,6 +409,13 @@ describe('the marks read a text as the page shows it', () => {
     expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|m@0-4', '2|@9-10']);
   });
 
+  it('a reference named like a property every object has reads as one blank, on the new side and the reading side', () => {
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(claimsOf(`Bio &${name}; 5 ml`, true), name).toEqual(['5|ml', 'organic|#w']);
+      expect(sourceTokensOf({ d: `<p>&${name}; 5 ml</p>` }), name).toContain('5|ml');
+    }
+  });
+
   it('a tag reads as one blank on the reading side too, so an attribute or a comment carries no claim', () => {
     const before = '<p>Kaffee</p><img src="/files/kaffee-500ml.jpg"><!-- 100% Bio -->';
     expect(sourceTokensOf({ d: before })).not.toContain('500|ml');
