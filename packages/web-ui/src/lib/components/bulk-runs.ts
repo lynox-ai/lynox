@@ -1616,17 +1616,19 @@ export function bulkWooVariationIds(targetSystem: string, key: string): { produc
  *  product's id does (`variation`, {@link bulkProbeNameAfter}): no word of lynox's stands before the
  *  store's text. Every text is made visible (control and bidi characters shown). */
 export type BulkProbeTarget =
-	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined }
+	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
-export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): BulkProbeTarget {
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
 	if (target.title !== undefined && target.title.trim() !== '') {
 		const variation = name.adminUrl === null ? bulkWooVariationIds(targetSystem, target.key) : null;
 		if (variation !== null) return { kind: 'name', name: bulkVisibleText(target.title), id: null, variation };
-		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(targetSystem, target.key) : null };
+		// A translation target's language follows its product's title, as in the target list.
+		const language = name.locale !== undefined && uiLang !== undefined ? { language: bulkLanguageName(name.locale, uiLang) } : {};
+		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(targetSystem, target.key) : null, ...language };
 	}
-	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
+	if (name.number !== null) return { kind: 'product', text: bulkTargetLabel(targetSystem, target, i18n, uiLang) };
 	// A key is a name: every hidden character marked, and the box shows it in storage order (U-610).
 	return { kind: 'key', key: bulkVisibleName(target.key) };
 }

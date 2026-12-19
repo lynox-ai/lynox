@@ -806,14 +806,15 @@ export function shopifyTranslationListItems(items: readonly ListPageItem[], afte
  * The product's title (`title`, primary language) comes from the same read, to name the target by.
  */
 export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
-  { value: Record<string, string | null>; digests: Record<string, string>; sources: Record<string, string | null>; outdated: boolean; title: string | null } | { invalid: BulkInvalidReason } {
+  { value: Record<string, string | null>; digests: Record<string, string>; sources: Record<string, string | null>; outdated: boolean; title: string | null } | { invalid: BulkInvalidReason; title?: string | null } {
   const target = shopifyTranslationTargetOf(targetKey);
   if (target === null) return { invalid: 'bad_key' };
   const answer = shopifyTranslationReadAnswer(data, target.gid, target.key, target.locale);
   switch (answer.kind) {
     case 'not_found': return { invalid: 'not_found' };
     case 'unreadable': return { invalid: 'before_not_object' };
-    case 'no_source': return { invalid: 'field_missing' };
+    // A text the product does not have leaves the target out; the product is still named.
+    case 'no_source': return { invalid: 'field_missing', title: answer.title };
     case 'ok': {
       const field = shopifyTranslationField(target.key);
       return { value: { [field]: answer.translation }, digests: { [field]: answer.digest }, sources: { [field]: answer.source }, outdated: answer.outdated, title: answer.title };

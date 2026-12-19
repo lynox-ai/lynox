@@ -448,7 +448,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       // after-state is narrowed to the target's own text: a list holds one template for all of them.
       const image = shopifyTranslationBeforeImage(read.value, target.key);
       const field = 'invalid' in image ? undefined : Object.keys(image.value)[0];
-      if ('invalid' in image) ledger.recordRead(runId, seq, image);
+      if ('invalid' in image) ledger.recordRead(runId, seq, { invalid: image.invalid }, null, undefined, image.title ?? undefined);
       else if (field === undefined) ledger.recordRead(runId, seq, { invalid: 'before_not_object' });
       else {
         const after = { [field]: Object.hasOwn(target.after, field) ? target.after[field] : undefined };

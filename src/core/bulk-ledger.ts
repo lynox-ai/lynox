@@ -2611,18 +2611,24 @@ export class BulkLedger {
   /**
    * The titles two or more of a run's targets share, as {@link bulkSharedTitleForm} folds them: the
    * page tells those targets apart by their handle (U-685). Over the whole run, not a page of it, so
-   * a target whose namesake stands on another page is told apart too. Only titles are decrypted.
+   * a target whose namesake stands on another page is told apart too. Only titles are decrypted,
+   * and on a translation run the keys: its texts of one product all hold that product's title, and
+   * a title is shared only where two products hold it.
    */
   sharedTitlesOf(runId: string): ReadonlySet<string> {
-    const seen = new Set<string>();
+    const translations = this.writesTranslations(runId);
+    const seen = new Map<string, string>();
     const shared = new Set<string>();
     const rows = this.engineDb.getDb()
-      .prepare('SELECT target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL')
-      .iterate(runId) as IterableIterator<{ target_title: string }>;
+      .prepare('SELECT seq, target_key, target_title FROM bulk_targets WHERE run_id = ? AND target_title IS NOT NULL')
+      .iterate(runId) as IterableIterator<{ seq: number; target_key: string; target_title: string }>;
     for (const r of rows) {
       const form = bulkSharedTitleForm(this.engineDb.dec(r.target_title));
-      if (seen.has(form)) shared.add(form);
-      else seen.add(form);
+      // Every target is its own product, except a translation target: its product's gid.
+      const product = (translations ? shopifyTranslationTargetOf(this.engineDb.dec(r.target_key))?.gid : undefined) ?? `#${r.seq}`;
+      const first = seen.get(form);
+      if (first === undefined) seen.set(form, product);
+      else if (first !== product) shared.add(form);
     }
     return shared;
   }

@@ -134,8 +134,8 @@ export type ShopifyTranslationReadAnswer =
   | { readonly kind: 'not_found' }
   /** Not the answer to this product, or not in the shape assumed. */
   | { readonly kind: 'unreadable' }
-  /** The product has no translatable text of the key. */
-  | { readonly kind: 'no_source' }
+  /** The product has no translatable text of the key; its title as in `ok`, to name it by. */
+  | { readonly kind: 'no_source'; readonly title: string | null }
   | {
     readonly kind: 'ok';
     /** The digest of the text translated, as a write of it must send it. */
@@ -171,8 +171,9 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   const content = resource['translatableContent'];
   const translations = resource['translations'];
   if (!Array.isArray(content) || !Array.isArray(translations)) return { kind: 'unreadable' };
+  const title = productTitleOfContent(content);
   const sources = content.filter((c) => isObject(c) && c['key'] === key);
-  if (sources.length === 0) return { kind: 'no_source' };
+  if (sources.length === 0) return { kind: 'no_source', title };
   const source = sources[0];
   if (sources.length > 1 || !isObject(source) || !isShopifyTranslationDigest(source['digest'])) return { kind: 'unreadable' };
   const sourceText = typeof source['value'] === 'string' ? source['value'] : null;
@@ -180,7 +181,6 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   const found = translations.filter((t) => isObject(t) && t['key'] === key);
   if (found.length > 1) return { kind: 'unreadable' };
   const translation = found[0];
-  const title = productTitleOfContent(content);
   if (translation === undefined) return { kind: 'ok', digest: source['digest'], source: sourceText, translation: null, outdated: false, title };
   if (!isObject(translation) || translation['locale'] !== locale || typeof translation['value'] !== 'string' || typeof translation['outdated'] !== 'boolean') return { kind: 'unreadable' };
   return { kind: 'ok', digest: source['digest'], source: sourceText, translation: translation['value'], outdated: translation['outdated'], title };

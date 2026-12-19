@@ -428,7 +428,7 @@ describe('the reads of a translation run', () => {
   it('reads a target\'s before-image as its one text, its digest, the text it translates, its mark and its product\'s title', () => {
     const data = { translatableResource: { resourceId: P1, translatableContent: [{ key: 'title', value: 'Olivenöl', digest: D1 }], translations: [{ key: 'title', value: 'Huile', outdated: false, locale: 'fr' }] } };
     expect(shopifyTranslationBeforeImage(data, `${P1}#fr/title`)).toEqual({ value: { tr_title: 'Huile' }, digests: { tr_title: D1 }, sources: { tr_title: 'Olivenöl' }, outdated: false, title: 'Olivenöl' });
-    expect(shopifyTranslationBeforeImage(data, `${P1}#fr/meta_title`)).toEqual({ invalid: 'field_missing' });
+    expect(shopifyTranslationBeforeImage(data, `${P1}#fr/meta_title`)).toEqual({ invalid: 'field_missing', title: 'Olivenöl' });
     expect(shopifyTranslationBeforeImage({ translatableResource: null }, `${P1}#fr/title`)).toEqual({ invalid: 'not_found' });
     expect(shopifyTranslationBeforeImage({}, `${P1}#fr/title`)).toEqual({ invalid: 'before_not_object' });
     expect(shopifyTranslationBeforeImage(data, P1)).toEqual({ invalid: 'bad_key' });
