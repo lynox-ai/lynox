@@ -192,7 +192,7 @@ describe('a value the before-image holds, by the place it holds it at', () => {
 
   it('reads an attribute by its shortcode and name: a held value under another attribute is checked', () => {
     expect(reason('<p>[x title="evil.example/a" src="/a.mp4"]</p>', '<p>[x title="evil.example/a" src="/a.mp4"] neu</p>', true)).toBe('ok');
-    expect(checkMarkup({ before: '<p>[x title="evil.example/a"][y src="/a.mp4"]</p>', after: '<p>[x title="evil.example/a"][y src="evil.example/a"]</p>', storeHost: STORE, startDomains: [], runsShortcodes: false }))
+    expect(checkMarkup({ before: '<p>[x title="evil.example/a"]</p>', after: '<p>[x src="evil.example/a"]</p>', storeHost: STORE, startDomains: [], runsShortcodes: false }))
       .toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'evil.example' });
   });
 });

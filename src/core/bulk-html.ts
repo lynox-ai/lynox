@@ -377,7 +377,7 @@ function nameRunAt(value: string, i: number, close: number): number {
  * no name longer than the longest opening one, which no opening tag could match: a value of one
  * closing tag with a name of a million characters costs no memory for it.
  */
-function shortcodeEnclosedOf(value: string, names?: string[]): string[] {
+function shortcodeEnclosedOf(value: string, pairNames?: string[]): string[] {
   // Every `[` the pairs below may open at, with the run of its name.
   const openAt: number[] = [];
   const openClose: number[] = [];
@@ -469,8 +469,8 @@ function shortcodeEnclosedOf(value: string, names?: string[]): string[] {
       const end = firstAtOrAfter(closers.get(name)!, shut + 1);
       if (end === undefined) continue;
       out.push(value.slice(shut + 1, end));
-      // The opening tag's name, as `names` is asked for: the pair it encloses is that shortcode's.
-      names?.push(value.slice(i + 1, i + 1 + run));
+      // The opening tag's name, where `pairNames` asks for it: the pair it encloses is that shortcode's.
+      pairNames?.push(value.slice(i + 1, i + 1 + run));
       next = end + name.length + 3;
       break;
     }
