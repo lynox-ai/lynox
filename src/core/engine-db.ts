@@ -2116,6 +2116,66 @@ const MIGRATIONS: string[] = [
               AND (t.read_connection_id = h.connection_id OR t.write_connection_id = h.connection_id)))
         AND NOT EXISTS (SELECT 1 FROM containment_erasures e
                          WHERE e.kind = h.kind AND e.connection_id = h.connection_id AND e.released_at IS NULL);`,
+  // v105: a keyword card's fan-out (`keyword-cards.ts`). `fanout_json` is the fan-out the owner
+  // decided with the card, bound by its checksum; `rounds_json` the rounds the run that used the
+  // card sent, so every term that went out can be shown; `candidates_json` the new terms those
+  // rounds brought back. The card's view shows the three to the owner only, and no tool result
+  // carries them. All three stay NULL on a card without a fan-out, so a card decided before this
+  // version reads and checks as it did. They live in the card's own row, so the card's erasure
+  // takes them with it and no other sink is needed.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (105);
+   ALTER TABLE keyword_cards ADD COLUMN fanout_json TEXT;
+   ALTER TABLE keyword_cards ADD COLUMN rounds_json TEXT;
+   ALTER TABLE keyword_cards ADD COLUMN candidates_json TEXT;`,
+  // v106: the plans a store erasure deletes move out of its progress record (`sinks_json`, step
+  // `erased-plans`) into a table of their own, which the queue and the worker look up by plan id
+  // (`erased-plans.ts`). Each erasure's plans are copied from its record as it reads now. An erasure
+  // whose step does not read (the record does not parse, the step is not an object, or its `held`
+  // is not a list of plan ids) is marked in `erased_plans_unknown`: its plans are unknown, so every
+  // plan is held back as today, until the mark is cleared by hand once its plans are in
+  // `erased_plans`. The ids such a `held` does hold are copied all the same, so they are not lost
+  // with the record. Damage elsewhere in the record marks nothing. `CASE` keeps a record that does
+  // not parse away from every JSON function. A record with a key twice is read by its first; no
+  // writer makes one (each writes `JSON.stringify` of an object).
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (106);
+   CREATE TABLE IF NOT EXISTS erased_plans (
+     erasure_id TEXT NOT NULL,
+     plan_id    TEXT NOT NULL CHECK (plan_id <> ''),
+     PRIMARY KEY (erasure_id, plan_id)
+   ) WITHOUT ROWID;
+   CREATE INDEX IF NOT EXISTS idx_erased_plans_plan ON erased_plans (plan_id);
+   CREATE TABLE IF NOT EXISTS erased_plans_unknown (
+     erasure_id TEXT PRIMARY KEY
+   ) WITHOUT ROWID;
+   CREATE TEMP TABLE erased_plans_v106 AS
+     SELECT id, j,
+            coalesce(j IS NOT NULL AND json_type(j) = 'object'
+            AND (json_type(j, '$."erased-plans"') IS NULL
+                 OR (json_type(j, '$."erased-plans"') = 'object'
+                     AND json_type(j, '$."erased-plans".held') = 'array'
+                     AND NOT EXISTS (SELECT 1 FROM json_each(j, '$."erased-plans".held') x
+                                      WHERE x.type <> 'text' OR x.value = ''))), 0) AS reads
+       FROM (SELECT id, CASE WHEN json_valid(sinks_json) THEN sinks_json END AS j FROM containment_erasures);
+   INSERT OR IGNORE INTO erased_plans (erasure_id, plan_id)
+     SELECT r.id, x.value FROM erased_plans_v106 r, json_each(r.j, '$."erased-plans".held') x
+      WHERE json_type(r.j) = 'object' AND json_type(r.j, '$."erased-plans"') = 'object'
+        AND json_type(r.j, '$."erased-plans".held') = 'array' AND x.type = 'text' AND x.value <> '';
+   INSERT OR IGNORE INTO erased_plans_unknown (erasure_id)
+     SELECT id FROM erased_plans_v106 WHERE NOT reads;
+   DROP TABLE erased_plans_v106;`,
+  // v107: the saved workflows a store erasure deletes, recorded before it deletes anything, as its
+  // plans are in v106 (`erased-plans.ts`). Every run of a saved workflow reads it at its start and
+  // before each step (`run-source.ts`), so a workflow the erasure deletes does not run from a chat,
+  // the library or another run while its row is still there. Nothing is copied: an erasure's record
+  // never listed its workflows. An erasure still open at this version records them on its next
+  // attempt, before it deletes anything.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (107);
+   CREATE TABLE IF NOT EXISTS erased_workflows (
+     erasure_id  TEXT NOT NULL,
+     workflow_id TEXT NOT NULL CHECK (workflow_id <> ''),
+     PRIMARY KEY (erasure_id, workflow_id)
+   ) WITHOUT ROWID;
+   CREATE INDEX IF NOT EXISTS idx_erased_workflows_workflow ON erased_workflows (workflow_id);`,
 ];
 
 /** The migration index (0-based) of v72, which moves relationships to the end of their chain. */

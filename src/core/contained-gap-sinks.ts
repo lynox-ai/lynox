@@ -9,7 +9,7 @@ import type Database from 'better-sqlite3';
 import type { ContainedSink, ContainedSinkCtx, ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
 import { APPROVAL_CLAIM_STALE_MS } from './approval-store.js';
 import type { ContentChatKind } from './content-chats.js';
-import { erasedPlanIds } from './erased-plans.js';
+import { erasedPlanIds, workflowIsErased } from './erased-plans.js';
 
 /** The names of these sinks, in the order they are registered. */
 export const CONTAINED_GAP_SINKS = ['approvals', 'contained-plans'] as const;
@@ -173,8 +173,9 @@ function containedGapSinks(stores: ContainedGapStores): ContainedSink[] {
       // every reader but the owner, as a gone chat that wrote them hides them (`planChatUnreadable`).
       // The link rows never go on their own: that would show the words again. A trigger a run
       // holds now is deleted all the same; the run's later writes to it find no row, and the queue
-      // refuses its mails. Only plans the erasure recorded before (`erasedPlanIds`) go: one found
-      // here that it did not record fails the step, and the next attempt records it first.
+      // refuses its mails. Only plans and workflows the erasure recorded before (`erasedPlanIds`,
+      // `erased_workflows`) go: one found here that it did not record fails the step, and the next
+      // attempt records it first.
       name: 'contained-plans',
       reads: ['threads'],
       connectionOnly: true,
@@ -184,6 +185,10 @@ function containedGapSinks(stores: ContainedGapStores): ContainedSink[] {
         if (only.length === 0) return 0;
         const recorded = erasedPlanIds(tx);
         if (planIds.some((p) => !recorded.has(p))) throw new Error('a plan to erase was not recorded');
+        // The same for its workflows (`erased_workflows`): no run of one may start or take a step
+        // from the moment it is recorded until its row goes, so one found here that was not recorded
+        // first fails the step too.
+        if (only.some((r) => r.kind === 'workflow' && !workflowIsErased(tx, r.id))) throw new Error('a workflow to erase was not recorded');
         const triggers = stores.triggers();
         const workflows = stores.workflows();
         if (triggers === null || workflows === null) throw new Error('the plans are not open');

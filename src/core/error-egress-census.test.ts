@@ -277,6 +277,8 @@ const JUDGED_SINKS: Record<string, { marker: string; count: number; forms: strin
   'core/managed-hook.ts': [
     { marker: 'Managed usage report error', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the fetch of the control plane usage endpoint and the parse of its answer: a network errno, a timeout, or the parse error quoting what the control plane answered; the body sent is lynox counts' },
     { marker: 'Managed usage DROP', count: 1, forms: ['${reason}'], why: 'reason is one of four lynox literals; the rest are counts' },
+    { marker: 'Managed setup-pot report error', count: 1, forms: ['msg = err.message', 'msg = String(err)'], why: 'the POST to the control plane setup-pot route and the parse of its answer: a network errno, a timeout, or the parse error quoting what the control plane answered; the batch sent holds only run ids, model tiers and cent counts' },
+    { marker: 'Managed setup-pot report DROP', count: 1, forms: ['${reason}'], why: 'reason is one of five lynox literals (pot-report-expired, pot-queue-full, pot-binding-expired, pot-named-without-admission, shutdown-unflushed); the rest are counts' },
   ],
   'core/knowledge-store.ts': [
     { marker: 'could not drop the retired line', count: 1, forms: ['err.message', 'String(err)'], why: 'BlockOverLimitError names the block id and lengths; otherwise SQLite' },
@@ -477,7 +479,7 @@ const FROZEN: Record<string, number> = {
   'core/knowledge-layer.ts': 8,
   'core/knowledge-store.ts': 2,
   'core/llm-wire-rules.ts': 1,
-  'core/managed-hook.ts': 2,
+  'core/managed-hook.ts': 4,
   'core/memory-graph-store.ts': 1,
   'core/mistral-health-check.ts': 1,
   'core/onboarding-promotion.ts': 2,

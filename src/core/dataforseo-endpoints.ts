@@ -69,7 +69,7 @@ const LABS_PRICE_SOURCE = 'https://dataforseo.com/pricing/dataforseo-labs/datafo
 /** Keyword Suggestions and Keyword Ideas carry the term and its data at the top of an item. */
 const LABS_ITEM_FIELDS = ['keyword', 'keyword_info'] as const;
 /** Billed items per Labs task: the engine always asks for this many and prices for this many. */
-const LABS_LIMIT = 100;
+export const LABS_LIMIT = 100;
 
 export const DATAFORSEO_ENDPOINTS: Readonly<Record<DataForSeoEndpointId, DataForSeoEndpoint>> = deepFreeze({
   search_volume: {

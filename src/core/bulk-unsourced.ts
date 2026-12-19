@@ -46,12 +46,32 @@ function fold(digits: string): string {
   return digits.normalize('NFKC').replace(/'/g, '').replace(/,/g, '.');
 }
 
+/** `text` with each letter that folds (NFKC) to plain Latin letters folded to them (a fullwidth or a
+ *  mathematical "ml"); every other character as it stands, so that a letter stays a letter and a
+ *  sign stays no letter, and the bounds of words and numbers are those of the raw text. Each folded
+ *  UTF-16 unit keeps the raw place it came from. */
+function unitsFolded(text: string): { folded: string; from: number[]; to: number[] } {
+  let folded = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  let i = 0;
+  for (const c of text) {
+    const f = c.normalize('NFKC');
+    const r = f !== c && /^\p{L}$/u.test(c) && /^[A-Za-z]+$/.test(f) ? f : c;
+    folded += r;
+    for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
+    i += c.length;
+  }
+  return { folded, from, to };
+}
+
 /** The numbers and measures `text` holds, in order, where they stand. */
 export function numbersIn(text: string): TokenAt[] {
   const out: TokenAt[] = [];
-  for (const m of text.matchAll(NUMBER_RE)) {
+  const { folded, from, to } = unitsFolded(text);
+  for (const m of folded.matchAll(NUMBER_RE)) {
     const unit = m[2] === undefined ? '' : UNIT_FORM.get(m[2].toLowerCase()) ?? '';
-    out.push({ value: fold(m[1]!), unit, start: m.index, end: m.index + m[0].length });
+    out.push({ value: fold(m[1]!), unit, start: from[m.index]!, end: to[m.index + m[0].length - 1]! });
   }
   return out;
 }

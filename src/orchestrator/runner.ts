@@ -24,7 +24,7 @@ import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
 import { maxStepsFor, parallelStepCapFor, PRE_APPROVE_REMOVED } from './validate.js';
-import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR, heldSource, isAuthorStop, sourceRefusal, type RunSource } from './run-source.js';
+import { NestedRunEndedError, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN_ERROR, authorRefusal, erasedSource, heldSource, isAuthorStop, sourceRefusal, type RunSource } from './run-source.js';
 import { childFilingContext } from '../core/approval-filing.js';
 import { OWNER_PRINCIPAL } from '../core/request-principal.js';
 
@@ -902,11 +902,16 @@ export async function retryManifest(
 export function stopForEndedAuthor(options: RunManifestOptions, state: RunState): boolean {
   const saved = heldSource(options.source);
   if (saved === undefined) return false;
-  let error: string | undefined;
-  try {
-    error = sourceRefusal(saved, options.depth ?? 0) !== undefined ? WORKFLOW_ENDED_MID_RUN_ERROR : undefined;
-  } catch {
-    error = WORKFLOW_END_CHECK_FAILED_ERROR;
+  // First whether a store connection's erasure deletes the workflow: then it stops for that, with
+  // its own sentence, whatever its makers' access says.
+  const erased = erasedSource(saved);
+  let error: string | undefined = erased === 'erased' ? WORKFLOW_ERASED_MID_RUN_ERROR : erased === 'unread' ? WORKFLOW_ERASED_CHECK_FAILED_ERROR : undefined;
+  if (error === undefined) {
+    try {
+      error = authorRefusal(saved) !== undefined ? WORKFLOW_ENDED_MID_RUN_ERROR : undefined;
+    } catch {
+      error = WORKFLOW_END_CHECK_FAILED_ERROR;
+    }
   }
   if (error === undefined) return false;
   if (state.status !== 'running') return true;

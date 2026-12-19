@@ -72,13 +72,14 @@ import { buildTierPresetSignal } from '../core/tier-preset-signal.js';
 import { readEnvAlias } from '../core/env.js';
 import { shellIsolation, type ShellIsolation } from '../core/shell-isolation.js';
 import { billingTierSet, eraseRefusal, importRefusal } from '../core/sidecar-refusals.js';
+import { RESTORE_STAMPED_REFUSAL } from '../core/stamped-presence.js';
 import { isProvisionedInstance } from '../core/wire-capture.js';
 import { APPROVAL_DRAFT_UNAVAILABLE, resolveChatContext, closeLoadedContext, type ChatApprovalReader, type ChatContextRef, type ContainedWayOutState } from '../core/chat-context.js';
 import { bulkRunsSource, bulkRunsTurnedOnBy } from '../core/bulk-switch.js';
 import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } from '../core/bulk-shopify.js';
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
-import type { KeywordCard, KeywordCardRefusal, KeywordSettingsShown } from '../core/keyword-cards.js';
+import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -267,9 +268,14 @@ const readsThread = (thread: ThreadNamer): MandateStance => ({ kind: 'reads', th
 
 /** A mandate may not; `what` completes "Only the owner of this instance can …". */
 const ownerOnly = (what: string): MandateStance => ({ kind: 'owner-only', what });
-/** What a keyword card shows: never its stamp, its checksum or the run that used it. */
-function keywordCardView(card: KeywordCard): Record<string, unknown> {
-  return {
+/**
+ * What a keyword card shows: never its stamp, its checksum or the run that used it. The fan-out,
+ * the terms each round sent and the candidates it brought back are shown only when `owner` is
+ * true: the candidates are terms the owner has not approved, so whoever else may read the chat (a
+ * mandate that started it) does not get them, and they are never in a tool result either.
+ */
+function keywordCardView(card: KeywordCard, owner: boolean): Record<string, unknown> {
+  const base = {
     id: card.id,
     state: card.state,
     version: card.version,
@@ -281,6 +287,13 @@ function keywordCardView(card: KeywordCard): Record<string, unknown> {
     createdAt: card.createdAt,
     decidedAt: card.decidedAt,
     consumedAt: card.consumedAt,
+  };
+  if (!owner) return base;
+  return {
+    ...base,
+    fanout: card.fanout,
+    sentRounds: card.sentRounds.map((r) => ({ endpoint: r.endpoint, sent: r.sent })),
+    candidates: card.candidates,
   };
 }
 
@@ -294,6 +307,7 @@ const KEYWORD_CARD_REFUSALS: Readonly<Record<KeywordCardRefusal, readonly [numbe
   checksum: [409, 'This keyword list has changed. Reload it and decide again.'],
   owner_absent: [409, 'This keyword list can only be used while you are watching.'],
   too_many: [400, 'This keyword list holds more terms than one list may.'],
+  fanout_invalid: [400, 'The expansion settings are outside what one list allows.'],
 };
 
 /** Rows one page of the access trail reads at most. */
@@ -8348,11 +8362,13 @@ export class LynoxHTTPApi {
 
     // The keyword cards of a chat (`keyword-cards.ts`): read by the owner and by whoever may read
     // the chat (`readsThread`; a contained chat only by the owner and whoever started it). Only
-    // what the card shows goes out: never the stamp, the checksum or the run that used it.
-    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (_req, res, params) => {
+    // what the card shows goes out: never the stamp, the checksum or the run that used it; the
+    // fan-out, the sent rounds and the candidates only to the owner.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'GET', '/api/threads/:id/keyword-cards', async (req, res, params) => {
       const cards = engine.getKeywordCardStore();
       if (!requireService(res, cards, 'Keyword cards')) return;
-      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map(keywordCardView) });
+      const owner = isOwnerPrincipal(this._principalOf(req));
+      jsonResponse(res, 200, { cards: cards.listForThread(params['id']!).map((c) => keywordCardView(c, owner)) });
     }, readsThread((p) => ({ thread: p['id'] ?? '' }))));
 
     // The owner decides a keyword card: which of its accepted terms go out, bound to the owner's
@@ -8381,16 +8397,31 @@ export class LynoxHTTPApi {
         }
         shown = { locationCode, languageCode };
       }
+      // The fan-out the owner saw, if any. Only its shape is checked here; whether its values are
+      // within bounds is the store's decision (`fanout_invalid`), so no other caller can skip it.
+      const fanoutRaw = b['fanout'];
+      let fanout: KeywordFanout | null = null;
+      if (fanoutRaw !== undefined) {
+        const f = (typeof fanoutRaw === 'object' && fanoutRaw !== null && !Array.isArray(fanoutRaw) ? fanoutRaw : null) as Record<string, unknown> | null;
+        const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v);
+        if (f === null || typeof f['endpoint'] !== 'string' || typeof f['rule'] !== 'string' || !whole(f['rounds']) || !whole(f['perRound']) || !whole(f['capCents'])) {
+          errorResponse(res, 400, 'Send "fanout" as an endpoint, rounds, terms per round, a cap in cents and a rule.', 'bad_request');
+          return;
+        }
+        // The endpoint and rule are strings of any value here; the store refuses one off its lists.
+        fanout = { endpoint: f['endpoint'], rounds: f['rounds'], perRound: f['perRound'], capCents: f['capCents'], rule: f['rule'] } as KeywordFanout;
+      }
       const card = cards.get(params['cardId']!);
       // A card of another chat answers as one that is not there.
       if (card === null || card.threadId !== params['id']) { errorResponse(res, 404, 'This keyword list is not there.', 'not_found'); return; }
-      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown);
+      const out = cards.decide(card.id, version, selected, engine.getKeywordCardSettings(), shown, fanout);
       if (!out.ok) {
         const [status, message] = KEYWORD_CARD_REFUSALS[out.refusal];
         errorResponse(res, status, message, out.refusal);
         return;
       }
-      jsonResponse(res, 200, { card: keywordCardView(out.card) });
+      // The route is owner only (`ownerOnly` below), so the owner's view.
+      jsonResponse(res, 200, { card: keywordCardView(out.card, true) });
     }, ownerOnly('approve a keyword list')));
 
     // The owner's location and language for keyword searches, as the keyword card shows them and a
@@ -12563,6 +12594,9 @@ export class LynoxHTTPApi {
         // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
         wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
+        // The run's HTML fields, as the engine knows them (never from a key's name): a value of one
+        // is markup, which a page may read as the words the shop shows.
+        htmlFields: ledger.htmlFieldsOf(params['id']!),
         // The page asks for the confirmation up front by this: at the approval, at the probe and
         // at writing on.
         writeFormAsks,
@@ -14148,7 +14182,7 @@ export class LynoxHTTPApi {
       const sttSpends = getActiveTranscribeProvider()?.name !== 'whisper-cpp';
       const sttGate = sttSpends
         ? await fireBeforeRunGate(engine, 'fast')
-        : { runId: randomUUID(), blockedReason: null, capReached: null, refusedWithinBalance: false };
+        : { runId: randomUUID(), blockedReason: null, capReached: null, refusedWithinBalance: false, pot: null };
       if (sttGate.blockedReason) {
         errorResponse(res, 402, sttGate.refusedWithinBalance ? VOICE_HOLD_REFUSAL : sttGate.blockedReason);
         return;
@@ -19267,6 +19301,15 @@ export class LynoxHTTPApi {
           importer.cleanup();
           this._migrationImporter = null;
           jsonResponse(res, 409, { error: importRefusal(), code: 'workspace_sidecar_mode' });
+          return;
+        }
+        // Stamped data (what a chat read through a store connection) is not kept on an instance whose
+        // shell does not run apart from lynox: refused on the decrypted bundle, before the lock and
+        // before `_restoring`, so nothing is shut down and nothing changes.
+        if (shellIsolation().kind !== 'sidecar' && importer.bundleCarriesStampedData()) {
+          importer.cleanup();
+          this._migrationImporter = null;
+          jsonResponse(res, 409, { error: RESTORE_STAMPED_REFUSAL, code: 'stamped_without_isolation' });
           return;
         }
         // The restore lock is taken here, synchronously, before the shutdown: while a backup restore

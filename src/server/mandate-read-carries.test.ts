@@ -52,7 +52,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     end_iso entityCount entityType entries executable executedAt expiresAt expiresInMs fail_count
     failed failedCount failedOnce failureLimit firstSeenAt firstSessionAt foundAsPlanned grantEnabled grant_id haltKey
     haltReason hard_limits hasChanges hasConfig heads held hiddenAddsTargets hiddenUncheckedTargets hostRewrote
-    importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
+    htmlFields importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
     is_error is_favorite is_unread item itemCount itemId items judge judgeModel judgeOwnKey judgeRule judgeRuleHash
     judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
     lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm

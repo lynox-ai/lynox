@@ -21,6 +21,8 @@ import type {
   UsageStatusResponse,
   UsageStatusRequestHeaders,
   UsageSummaryResponse,
+  SetupPotFlushRequest,
+  SetupPotFlushResponse,
   HealthBody,
   MagicLinkVerifyRequest,
   MandateRenewRequest,
@@ -62,6 +64,17 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
       { run_id: 'TEST-RUN-0003', model: 'deep', cost_cents: 12 },
     ],
   } satisfies UsageFlushRequest,
+  // Calls lynox pays for, on the setup pot's own route; a helper of the first run in its group.
+  'setup-pot-flush-request.json': {
+    runs: [
+      { run_id: 'TEST-RUN-0001', model: 'fast', cost_cents: 7 },
+      { run_id: 'TEST-RUN-0002', model: 'fast', cost_cents: 4, run_group_id: 'TEST-RUN-0001' },
+    ],
+  } satisfies SetupPotFlushRequest,
+  'setup-pot-flush-response.json': {
+    accepted: 2,
+    setup_pot_remaining_cents: 7639,
+  } satisfies SetupPotFlushResponse,
   'usage-flush-response.json': {
     accepted: 2,
     balance_cents: 2985,
@@ -81,6 +94,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'balance',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   // A comp account: metered (the balance is a real, here negative, number) but
   // never refused for money — `spend_gate: 'none'` is what tells the engine
@@ -92,6 +106,7 @@ export const TYPED_MIRRORS: Record<string, unknown> = {
     spend_gate: 'none',
     tier: 'managed',
     exact_held: false,
+    setup_pot_remaining_cents: 7650,
   } satisfies UsageStatusResponse,
   'usage-status-response.hosted.json': {
     balance_cents: null,

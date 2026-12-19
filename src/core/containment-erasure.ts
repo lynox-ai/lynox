@@ -15,7 +15,7 @@ import { CONTAINED_SUBJECTS_SINK, type ContainedSinkIds, type ContainedSinkRegis
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
 import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
-import { ERASED_PLANS } from './erased-plans.js';
+import { ERASED_PLANS, plansOfErasure, recordErasedPlanIds, recordErasedWorkflowIds } from './erased-plans.js';
 import { clearStoreHostRemains, erasedStoreHosts, uncontainedRunsOn } from './store-host-remains.js';
 
 /**
@@ -983,16 +983,27 @@ export class ContainmentErasure {
 
   /**
    * Before anything is deleted: records the plans whose runs carry what the sinks erase (a plan
-   * they delete, or one that runs a workflow they delete) in `ERASED_PLANS`. From then on the queue
-   * refuses a mail that names one of them, filed or approved, and the sinks remove the ones queued,
-   * by this record. The record only grows; a plan it holds is never released.
+   * they delete, or one that runs a workflow they delete) in `erased_plans`, and their count in
+   * `ERASED_PLANS`, in one transaction. From then on the queue refuses a mail that names one of
+   * them, filed or approved, and the sinks remove the ones queued, by this record. The record only
+   * grows; a plan it holds is never released. It is not read from the progress record, so a
+   * progress record that does not read loses no plan. The step lists them too (`held`): an image
+   * from before the table reads them there, if one is put back. What that list holds is taken into
+   * the table as well, and only ever added: an image put back may have recorded a plan there alone,
+   * and the list is then written anew from the table. The saved workflows the sinks delete go into
+   * `erased_workflows` in the same transaction: from then on no run of one starts or takes another
+   * step, from a chat, the library or another run (`run-source.ts`).
    */
   private recordErasedPlans(id: string, ids: ContainedSinkIds): void {
-    const { planIds } = containedPlanRows(this.deps.db, ids.threads);
-    const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
-    const held = [...new Set([...before, ...planIds])].sort();
-    if (held.length === before.length) return;
-    this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
+    const { planIds, only } = containedPlanRows(this.deps.db, ids.threads);
+    this.deps.db.transaction(() => {
+      recordErasedWorkflowIds(this.deps.db, id, only.filter((r) => r.kind === 'workflow').map((r) => r.id));
+      const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+      recordErasedPlanIds(this.deps.db, id, [...planIds, ...before]);
+      const held = plansOfErasure(this.deps.db, id);
+      if (held.length === before.length && held.every((p, i) => p === before[i])) return;
+      this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
+    })();
   }
 
   /**
@@ -1005,7 +1016,7 @@ export class ContainmentErasure {
    */
   private async stopErasedPlanRuns(id: string): Promise<void> {
     const runs = this.deps.planRuns?.() ?? null;
-    const held = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+    const held = plansOfErasure(this.deps.db, id);
     if (runs === null || held.length === 0) return;
     const running = (): string[] => held.filter((planId) => runs.isPlanRunning(planId));
     await waitUntil(() => {

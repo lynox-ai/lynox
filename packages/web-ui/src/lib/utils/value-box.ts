@@ -1,4 +1,39 @@
+import { hiddenCharIndexes, printCodePoint } from '../hidden-chars.js';
 import { CLOSING_MARKS, valueSegments } from './value-breaks.js';
+
+/**
+ * A private-use code point: it means nothing a reader can rely on, and many fonts draw it as
+ * nothing. The renderers of a question also put two of them in a value's place while they read the
+ * frame (`VALUE_SLOT` in `prompt-markdown.ts`, `BLOCK_SLOT` in `prompt-bar.ts`). A value that
+ * carries one cannot keep it there, and it cannot lose it either: the engine's card and the mail
+ * still carry it, so a card that dropped it would show another value than the one asked about.
+ */
+const PRIVATE_USE = /\p{Co}/u;
+/** The direction marks: in prose they stand as their code point wherever they stand, since one
+ *  before a digit or a space can reorder what follows (`IBAN`, a mark, then two groups of digits). */
+const DIRECTION_MARK = /[\u200E\u200F\u061C]/u;
+const DRAWS_NOTHING = /[\s\p{Co}]/u;
+const MARK_OPEN = '\u27E8';
+
+/**
+ * A value's text as every place that shows a question shows it, through the one printer of
+ * `hidden-chars.ts` (`⟨U+XXXX⟩`), applied once:
+ * - a private-use character stands as its code point. A `⟨` in a boxed value stays as it is: the
+ *   engine's mail confirmation prints its own marks into the values it sends (the same printer),
+ *   and marking their opener again would change the engine's text;
+ * - `prose` (a value that is the whole question, the model's own words): every character that
+ *   draws nothing stands as its code point too, as `visibleText` marks it, and a direction mark
+ *   wherever it stands;
+ * - a value with no character a reader sees (white space only, or only characters that draw
+ *   nothing) stands as the code point of each of its characters, so its box is never empty or
+ *   empty-looking: it says what the value is.
+ */
+export function promptValueShown(text: string, prose = false): string {
+	const chars = Array.from(text);
+	const hidden = new Set(hiddenCharIndexes(text, { inPlace: prose }));
+	if (!chars.some((c, i) => !hidden.has(i) && !DRAWS_NOTHING.test(c))) return chars.map((c) => printCodePoint(c, true)).join('');
+	return chars.map((c, i) => (!prose && c === MARK_OPEN ? c : printCodePoint(c, PRIVATE_USE.test(c) || (prose && (hidden.has(i) || DIRECTION_MARK.test(c)))))).join('');
+}
 
 /**
  * The box every value of a question stands in, and the rules that come with it, for each place a
@@ -154,7 +189,7 @@ export interface BoxedSegment {
  * mark is never `&quot;` here.
  */
 export function boxedSegments(segments: readonly PlainSegment[]): BoxedSegment[] {
-	const out: BoxedSegment[] = segments.map((s, i) => (s.kind === 'value' && quotedValue(segments, i) ? { kind: s.kind, text: s.text, quoted: true } : { kind: s.kind, text: s.text }));
+	const out: BoxedSegment[] = segments.map((s, i) => (s.kind !== 'value' ? { kind: s.kind, text: s.text } : quotedValue(segments, i) ? { kind: s.kind, text: promptValueShown(s.text), quoted: true } : { kind: s.kind, text: promptValueShown(s.text) }));
 	out.forEach((s, i) => {
 		if (s.kind !== 'value') return;
 		const before = out[i - 1];

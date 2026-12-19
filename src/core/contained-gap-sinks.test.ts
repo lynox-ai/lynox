@@ -26,7 +26,7 @@ import { APPROVAL_CLAIM_STALE_MS } from './approval-store.js';
 import { CONTAINED_GAP_SINKS, registerContainedGapSinks } from './contained-gap-sinks.js';
 import { APPROVALS_WAIT, ContainmentErasure, setContainmentErasureForTests, type ErasurePlanRunStopper } from './containment-erasure.js';
 import { ApprovalStore } from './approval-store.js';
-import { ERASED_PLANS, erasedPlanIds } from './erased-plans.js';
+import { ERASED_PLANS, erasedPlanIds, plansOfErasure, workflowIsErased, workflowsOfErasure } from './erased-plans.js';
 import { runAsRunOfPlan } from './plan-run-context.js';
 import { madeFromChatOf } from '../tools/builtin/private-thread.js';
 import type { SecretStoreLike } from '../types/index.js';
@@ -230,6 +230,8 @@ describe('the mails a contained chat\'s runs queued', () => {
     for (const gone of [byRun, byRoot, byThread, unknownX]) expect(approvals()).not.toContain(gone);
     expect(e.view(id)!.steps['approvals']).toEqual({ state: 'done', count: 4 });
     expect(e.view(id)!.approvalsRemovedAfterSending).toBe(0);
+    // No plan to record: no step for it either.
+    expect(e.view(id)!.steps[ERASED_PLANS]).toBeUndefined();
   });
 
   it('waits while one of them is being sent, then removes it and counts it', async () => {
@@ -304,7 +306,8 @@ describe('the mails a contained chat\'s runs queued', () => {
     const e = erasure();
     const id = await erase(e);
     expect(state(id)).toBe('done');
-    expect(e.readSinks(id)[ERASED_PLANS]).toMatchObject({ held: ['plan-x'] });
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
+    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 1, held: ['plan-x'] });
     expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
     expect(approvals()).toEqual([]);
     // The plan's run is still going: what it files now names the erased plan.
@@ -315,6 +318,110 @@ describe('the mails a contained chat\'s runs queued', () => {
     const shown = store.get(late);
     expect(shown).not.toBeNull();
     expect(store.decide(late, { action: 'approve', checksum: shown!.checksum }, 'owner')).toEqual({ ok: false, reason: 'plan_erased' });
+  });
+
+  it('an earlier erasure whose plans are unknown holds up no later one: it deletes the plans and mails, while the queue still refuses another plan\'s mail', async () => {
+    // An earlier, finished erasure whose record did not read when the plans moved to their table,
+    // and whose progress record does not read either.
+    engine.getDb().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, sinks_json)
+      VALUES ('er-old', 'api', ?, 'owner_remove', 'own_done', 5, 'done', '2026-11-01T08:00:00.000Z', '2026-12-01T08:00:00.000Z', '{"erased-plans":')`).run(Y);
+    engine.getDb().prepare("INSERT INTO erased_plans_unknown (erasure_id) VALUES ('er-old')").run();
+    const run = containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const ofPlan = queuedMail({ runId: 'run-of-plan', threadId: 'plan-run-thread', triggerId: 'plan-x' });
+    const ofChat = queuedMail({ runId: run });
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('done');
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
+    for (const gone of [ofPlan, ofChat]) expect(approvals()).not.toContain(gone);
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
+    expect([...erasedPlanIds(engine.getDb())]).toEqual(['plan-x']);
+    // The gates hold every plan back that is not recorded: the earlier erasure's plans are unknown.
+    const queue = new ApprovalStore(engine);
+    expect(() => queue.file({
+      filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },
+      origin: { source: 'task', triggerId: 'plan-other', runId: 'run-other', rootRunId: 'run-other', threadId: 'plan-run-thread' }, createdBy: 'owner', mandateId: null,
+    })).toThrow('does not read');
+  });
+
+  it('its own progress record that does not read from the start costs no plan: it records the plans, stops their runs, deletes, and the plans stay refused', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const queued = queuedMail({ runId: 'run-of-plan', threadId: 'plan-run-thread', triggerId: 'plan-x' });
+    const runs = planRunsInFlight(['plan-x']);
+    const e = erasure(runs);
+    const begun = e.begin(X);
+    if (begun.kind !== 'started') throw new Error(`fixture: begin answered ${begun.kind}`);
+    engine.getDb().prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run('{"bulk-stop":null,"erased-plans":', begun.id);
+    await e.runOnce(begun.id);
+    expect(state(begun.id)).toBe('done');
+    expect(plansOfErasure(engine.getDb(), begun.id)).toEqual(['plan-x']);
+    expect(runs.stops).toEqual(['plan-x']);
+    expect(runs.rowAtStop).toEqual({ 'plan-x': 1 });
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
+    expect(approvals()).not.toContain(queued);
+    const queue = new ApprovalStore(engine);
+    expect(queue.file({
+      filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },
+      origin: { source: 'task', triggerId: 'plan-x', runId: 'run-after', rootRunId: 'run-after', threadId: 'plan-run-thread' }, createdBy: 'owner', mandateId: null,
+    })).toEqual({ ok: false, reason: 'plan_erased' });
+  });
+
+  it('its own progress record that stops reading after it recorded a plan loses no plan: the next attempt deletes, writes the progress anew, and the plan stays refused', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    // A send of the plan's mail keeps the first attempt waiting after it recorded the plan.
+    const sending = queuedMail({ runId: 'run-of-plan', threadId: 'plan-run-thread', triggerId: 'plan-x' }, 'executing', '2026-12-15T08:59:00.000Z');
+    const queued = queuedMail({ runId: 'run-of-plan-2', threadId: 'plan-run-thread', triggerId: 'plan-x' });
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('running');
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
+    // Damage that leaves the plans' step parseable but the steps before it not.
+    engine.getDb().prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?')
+      .run(JSON.stringify({ 'approvals-wait': null, [ERASED_PLANS]: { state: 'done', count: 1, held: ['plan-x'] } }), id);
+    // The send ends; the next attempt goes on to delete.
+    engine.getDb().prepare("UPDATE approval_entries SET status = 'done' WHERE id = ?").run(sending);
+    await e.runOnce(id);
+    expect(state(id)).toBe('done');
+    expect(count("SELECT COUNT(*) AS n FROM triggers WHERE id = 'plan-x'")).toBe(0);
+    expect(approvals()).not.toContain(queued);
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
+    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 1, held: ['plan-x'] });
+    const queue = new ApprovalStore(engine);
+    expect(queue.file({
+      filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },
+      origin: { source: 'task', triggerId: 'plan-x', runId: 'run-after', rootRunId: 'run-after', threadId: 'plan-run-thread' }, createdBy: 'owner', mandateId: null,
+    })).toEqual({ ok: false, reason: 'plan_erased' });
+  });
+
+  it('a plan an older image put back recorded in the step alone is taken into the table on the next attempt: its approved mail is not claimed, and the list only grows', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const store = new ApprovalStore(engine);
+    const filed = store.file({
+      filing: { kind: 'mail_send', payload: { accountId: 'acc-1', fromAddress: 'owner@example.invalid', to: [{ address: 'kunde@example.invalid' }], cc: [], bcc: [], subject: MAIL, bodyText: MAIL, trackFollowup: null } },
+      origin: { source: 'task', triggerId: 'plan-old', runId: 'run-old', rootRunId: 'run-old', threadId: 'plan-run-thread' }, createdBy: 'owner', mandateId: null,
+    });
+    if (!filed.ok) throw new Error('fixture: filing refused');
+    expect(store.decide(filed.id, { action: 'approve', checksum: store.get(filed.id)!.checksum }, 'owner')).toEqual({ ok: true });
+    // A send of plan-x's mail keeps every attempt waiting after it recorded the plans.
+    queuedMail({ runId: 'run-of-plan', threadId: 'plan-run-thread', triggerId: 'plan-x' }, 'executing', '2026-12-15T08:59:00.000Z');
+    const e = erasure();
+    const id = await erase(e);
+    expect(state(id)).toBe('running');
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-x']);
+    // An image from before the table, put back in between, recorded plan-old in the step alone and
+    // deleted its row; the image put forward again finds it nowhere else.
+    engine.getDb().prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?')
+      .run(JSON.stringify({ ...e.readSinks(id), [ERASED_PLANS]: { state: 'done', count: 2, held: ['plan-old', 'plan-x'] } }), id);
+    await e.runOnce(id);
+    expect(state(id)).toBe('running');
+    expect(plansOfErasure(engine.getDb(), id)).toEqual(['plan-old', 'plan-x']);
+    expect(e.readSinks(id)[ERASED_PLANS]).toEqual({ state: 'done', count: 2, held: ['plan-old', 'plan-x'] });
+    expect(store.claim(filed.id)).toEqual({ ok: false, reason: 'not_claimable' });
+    expect(store.get(filed.id)!.status).toBe('approved');
   });
 
   it('stops the running runs of the plans it records before the sinks delete, and no run of another plan', async () => {
@@ -481,6 +588,64 @@ describe('the plans and workflows a contained chat wrote', () => {
     const view = e.view(id)!;
     expect(view.steps['contained-plans']).toEqual({ state: 'done', count: 2 });
     expect(view.plansKept).toBe(1);
+  });
+
+  it('a workflow it deletes is recorded before anything is deleted, while its row is still there; one another chat also wrote is not', async () => {
+    containedChat('t-x', X);
+    freeChat('t-free');
+    workflow('wf-x', ['t-x']);
+    workflow('wf-shared', ['t-x', 't-free']);
+    // A plan that runs the erased workflow: the erasure asks its run to stop after it recorded
+    // and before the sinks delete, which is when this looks.
+    plan('plan-runs-wf', ['t-free'], 'wf-x');
+    const seen: Array<{ erased: boolean; shared: boolean; row: number }> = [];
+    const stopper: ErasurePlanRunStopper = {
+      stopPlanRuns: () => [],
+      isPlanRunning: () => {
+        seen.push({ erased: workflowIsErased(engine.getDb(), 'wf-x'), shared: workflowIsErased(engine.getDb(), 'wf-shared'), row: count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-x'") });
+        return false;
+      },
+    };
+    const e = erasure(stopper);
+    const id = await erase(e);
+    expect(state(id)).toBe('done');
+    expect(seen[0]).toEqual({ erased: true, shared: false, row: 1 });
+    expect(workflowsOfErasure(engine.getDb(), id)).toEqual(['wf-x']);
+    expect(count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-x'")).toBe(0);
+    // The record outlives the row, as the plans' does.
+    expect(workflowIsErased(engine.getDb(), 'wf-x')).toBe(true);
+  });
+
+  it('a workflow that comes to be deleted only after the record fails the step and stays; the next attempt records it first, then deletes it', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    // After the record and before the sinks: a contained chat writes a new workflow, which the
+    // sink would delete although nothing refused its runs.
+    let wrote = false;
+    const stopper: ErasurePlanRunStopper = {
+      stopPlanRuns: () => [],
+      isPlanRunning: () => {
+        if (!wrote) { wrote = true; workflow('wf-late', ['t-x']); }
+        return false;
+      },
+    };
+    const e = erasure(stopper);
+    const id = await erase(e);
+    expect(state(id)).not.toBe('done');
+    expect(count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-late'")).toBe(1);
+    expect(workflowIsErased(engine.getDb(), 'wf-late')).toBe(false);
+    await e.runOnce(id);
+    expect(state(id)).toBe('done');
+    expect(workflowsOfErasure(engine.getDb(), id)).toEqual(['wf-late']);
+    expect(count("SELECT COUNT(*) AS n FROM workflows WHERE id = 'wf-late'")).toBe(0);
+  });
+
+  it('an erasure that deletes no workflow records none', async () => {
+    containedChat('t-x', X);
+    plan('plan-x', ['t-x']);
+    const id = await erase(erasure());
+    expect(state(id)).toBe('done');
+    expect(workflowsOfErasure(engine.getDb(), id)).toEqual([]);
   });
 
   it('a workflow erased hands its chats to a plan that runs it and stays', async () => {

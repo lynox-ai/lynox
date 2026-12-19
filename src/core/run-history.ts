@@ -3929,6 +3929,13 @@ export class RunHistory {
     return this._workflowStore?.authorship(id);
   }
 
+  /** Whether a store connection's erasure deletes the workflow with exactly this id
+   *  (`WorkflowStore.isErased`). Throws without engine.db or when the record cannot be read: a run
+   *  that cannot tell does not start. */
+  workflowIsErased(id: string): boolean {
+    return this._requireWorkflowStore().isErased(id);
+  }
+
   /**
    * List planned pipelines (engine.db workflow definitions), newest first. Backs
    * the Saved-Workflows library (PRD §6.8 / D13) — the caller filters on the

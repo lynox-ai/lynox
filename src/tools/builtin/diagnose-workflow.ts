@@ -2,7 +2,7 @@ import type { ToolEntry } from '../../types/index.js';
 import { CONTAINED_READ_REFUSAL, containThreadFrom, threadIsContained } from '../../core/containment.js';
 import { chatThreadOf, noteRunWordsRead, RUN_WORDS_UNNOTED } from './private-thread.js';
 import { stripHidden } from '../../core/hidden-text.js';
-import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR } from '../../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN_ERROR } from '../../orchestrator/run-source.js';
 import { WORKFLOW_QUESTION_NOT_ASKED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR, WORKFLOW_QUESTION_UNANSWERED_ERROR, WORKFLOW_STOPPED_ERROR, WORKFLOW_CALLER_ENDED_ERROR } from '../../orchestrator/workflow-stop.js';
 import { GateExpiredError, GateSkippedError, GateRejectedError } from '../../types/orchestration.js';
 import { shownRunStepId, storedSteps } from '../../orchestrator/step-id.js';
@@ -84,6 +84,8 @@ export const OWN_RUN_ERRORS: ReadonlySet<string> = new Set([
   WORKFLOW_QUESTION_THREAD_DELETED_ERROR,
   WORKFLOW_ENDED_MID_RUN_ERROR,
   WORKFLOW_END_CHECK_FAILED_ERROR,
+  WORKFLOW_ERASED_MID_RUN_ERROR,
+  WORKFLOW_ERASED_CHECK_FAILED_ERROR,
 ]);
 
 /**

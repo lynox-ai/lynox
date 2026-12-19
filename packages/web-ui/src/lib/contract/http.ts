@@ -65,6 +65,34 @@ export interface UsageFlushResponse {
   overrun_hold?: boolean | undefined;
 }
 
+// === Setup pot — POST /internal/usage/:instanceId/setup-pot (engine → CP) ===
+
+/**
+ * The route that books calls lynox pays for (setup and translation runs) on the
+ * instance's setup pot, appended to `/internal/usage/:instanceId`. These reports
+ * never go to the usage route: a control plane books everything there on the
+ * customer's balance. A control plane that predates the pot does not know this
+ * route and answers 404, so a pot report can never land on the balance; the
+ * engine keeps it queued for a bounded time and then drops it as its own cost.
+ */
+export const SETUP_POT_PATH = '/setup-pot';
+
+/**
+ * A batch of pot reports, each shaped as a usage report and booked once per `run_id`. The
+ * batch may be empty: the engine sends one to ask whether the route is back after it did not
+ * take a batch, and the answer states what is left as for any other batch.
+ */
+export interface SetupPotFlushRequest {
+  runs: UsageReportRun[];
+}
+
+export interface SetupPotFlushResponse {
+  /** How many of the batch's runs were newly booked on the pot (dedup skips excluded). */
+  accepted: number;
+  /** What is left of the pot after this batch, as on the status answer. */
+  setup_pot_remaining_cents: number;
+}
+
 // === Provider incident — POST /internal/usage/:instanceId/incident (engine → CP) ===
 
 /**
@@ -190,6 +218,14 @@ export interface UsageStatusResponse {
    * the control plane made none.
    */
   overrun_hold?: boolean | undefined;
+  /**
+   * What is left of this instance's setup pot (see {@link SETUP_POT_PATH})
+   * in the current calendar month (UTC), in whole cents; zero or below means it
+   * is spent. Only a safe integer is a statement ({@link readSetupPotRemaining}).
+   * Absent means the control plane made none, and the engine then admits no run
+   * on the pot: such a run waits, it is never moved onto the customer's balance.
+   */
+  setup_pot_remaining_cents?: number | undefined;
 }
 
 // === Usage status — request headers of GET /internal/usage/:instanceId/status (engine → CP) ===
@@ -299,6 +335,16 @@ export function readExactHeld(body: unknown): boolean | null {
 export function readOverrunHold(body: unknown): boolean | null {
   const value = ownDataField(body, 'overrun_hold');
   return typeof value === 'boolean' ? value : null;
+}
+
+/**
+ * Reads `setup_pot_remaining_cents` off a parsed usage-status or setup-pot body. Only a
+ * safe integer is a statement; anything else (absent, a string, a fraction, `NaN` sent as
+ * `null`, a body that is not an object) is `null`, no statement.
+ */
+export function readSetupPotRemaining(body: unknown): number | null {
+  const value = ownDataField(body, 'setup_pot_remaining_cents');
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
 }
 
 /**
