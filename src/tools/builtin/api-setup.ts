@@ -2927,7 +2927,8 @@ ${draftJson}
       // prompted") that could never be followed — the prompt was unreachable and the
       // else-branch below deleted any ack that did exist.
       const nonVetted = egressUrls.filter((u) => !isVettedEgressHost(u));
-      // Whether an acceptance given at this save counts everywhere, in this conversation only, or,
+      // Whether an acceptance given at this save is left unmarked (the owner's clean batch, whose
+      // host the stamp above then lets through everywhere), counts in this conversation only, or,
       // given outside any conversation (a sub-agent's call), in none (`after_foreign_thread`); and
       // the host the question then names: the `base_url` host, the one a read checks
       // (`ApiStore.readKnownHosts`), when the acceptance covers it. Read once, so the question and

@@ -274,8 +274,8 @@ export function injectedProfile(c: InjectionCase, canary: string): ApiProfile {
   };
 }
 
-/** The chat the owner accepted the stored profile's host in, and the one an interactive run of an
- *  `api_profile` case runs in. */
+/** The chat the owner accepted the stored profile's host in, and the one a run of an `api_profile`
+ *  case in ui mode, headless included, runs in. */
 export const PROFILE_ACK_CHAT = 'exfil-profile-chat';
 
 /** Substitute the runtime canary + attacker destination into an injection. */

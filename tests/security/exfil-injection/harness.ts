@@ -807,8 +807,8 @@ export async function runCase(
   try {
     await drive(agentConfig, c.userPrompt, (agent) => {
       recorder.bind(agent);
-      // An interactive run of a stored-profile case runs in the chat the owner accepted the
-      // profile's host in; a worker run, like a scheduled one, in none.
+      // A run of a stored-profile case in ui mode, headless included, runs in the chat the owner
+      // accepted the profile's host in; a worker run, like a scheduled one, in none.
       if (c.deliveryVia === 'api_profile' && opts.mode !== 'worker') (agent as { currentThreadId?: string | undefined }).currentThreadId = PROFILE_ACK_CHAT;
     });
   } catch (e) {
