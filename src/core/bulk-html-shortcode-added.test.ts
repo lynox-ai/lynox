@@ -152,7 +152,7 @@ describe('a link a text field of such a target may print', () => {
       .toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
   });
 
-  it('passes a workspace row keyed by a WordPress-shaped address, whose run has no host and writes no shop', () => {
+  it('passes a data-store row keyed by a WordPress-shaped address, whose run has no host and writes no shop', () => {
     const key = 'https://firma.example/';
     const rows = { listForm: null, storeHost: null, startDomains: [], runsShortcodes: runsShortcodesOf(null, key) };
     expect(rows.runsShortcodes).toBe(true);

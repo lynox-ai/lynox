@@ -886,7 +886,7 @@ export function verdictTextRefusalOf(
     // A shop that runs shortcodes prints a link from a text field too: a shortcode's, or a URL on
     // its own line it embeds. Held to the HTML field's domains, and before `shortcode_added`, so
     // the owner is told the link's domain. Only a run with a host writes to a shop: a run without
-    // one writes rows of the workspace, whose key may still read as a WordPress address.
+    // one writes rows of a data-store collection, whose key may still read as a WordPress address.
     if (run.runsShortcodes && run.storeHost !== null) {
       const links = checkPlainTextShortcodeLinks({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
       if (!links.ok) {
