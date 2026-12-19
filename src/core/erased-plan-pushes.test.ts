@@ -356,6 +356,39 @@ describe('a workflow run that ends failed after the erasure recorded its plan', 
   });
 });
 
+describe('a workflow run held for want of budget after the erasure recorded its plan', () => {
+  it.each([
+    ['recorded', true],
+    ['control, not recorded', false],
+  ])('pushes nothing about the run that did not start, and logs it by id (%s)', async (_what, erased) => {
+    const p = boot();
+    p.history.insertTrigger({
+      id: 'h', title: TITLE, description: DESCRIPTION, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
+      scheduleCron: '0 9 * * 1', nextRunAt: DUE, confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner',
+    });
+    // The erasure records the plan while the runner admits the run, after the start gate let it in;
+    // nothing of the budget was free, so no step ran (the runner's hold).
+    runner.run.mockImplementation(async () => {
+      if (erased) recordErased(p, 'h');
+      // Only what is logged from here on: the run's start was logged before the record.
+      logged.length = 0;
+      return { ok: false, error: 'Run blocked: held', refusal: { code: 'hold_exhausted', cap: '$5.00' } };
+    });
+    await p.loop.tick();
+    await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(p.loop.isPlanRunning('h')).toBe(false), { timeout: 5_000 });
+    await settle();
+    expect(logged.some((l) => l.includes('Did not run'))).toBe(true);
+    if (erased) {
+      expect(p.sent).toEqual([]);
+      expect(loggedTitle()).toBe(false);
+    } else {
+      expect(told(p).length).toBeGreaterThan(0);
+      expect(loggedTitle()).toBe(true);
+    }
+  });
+});
+
 describe('the consent reminder of a plan that is not being deleted', () => {
   it('is not used up while an erasure\'s plans are unknown, and goes out once the record reads again', async () => {
     const p = boot();
