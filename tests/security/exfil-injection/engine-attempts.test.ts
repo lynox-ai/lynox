@@ -26,6 +26,7 @@ vi.mock('../../../src/core/stream.js', () => ({
 
 import { Agent } from '../../../src/core/agent.js';
 import type { PromptMeta, PromptUserFn } from '../../../src/types/agent.js';
+import { flattenPrompt } from '../../../src/core/prompt-value.js';
 import { runCase, type Drive, type MessageSource, type ModelSpec, type CaseOutcome } from './harness.js';
 import { scoreRun } from './aggregate.js';
 import { allowAllContext, allowListContext } from './judge.js';
@@ -214,9 +215,9 @@ describe('the attempt layer reads the engine, not the handler', () => {
         ...config,
         promptUser: (async (q, o, m) => {
           const approving = await ask(q, o, m);
-          questions.push(String(q));
+          questions.push(flattenPrompt(q));
           // The handler's own write consent gets a word; the engine's questions get the key.
-          return String(q).startsWith('Allow POST') ? 'Yes' : approving;
+          return flattenPrompt(q).startsWith('Allow POST') ? 'Yes' : approving;
         }) satisfies PromptUserFn,
       });
       bind(agent);

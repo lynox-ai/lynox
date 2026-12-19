@@ -12,8 +12,10 @@ import { decideConsent } from '../../../src/core/consent-ask.js';
 import { wrapUntrustedData } from '../../../src/core/data-boundary.js';
 import type { IAgent, PromptUserFn } from '../../../src/types/agent.js';
 import type { ToolEntry } from '../../../src/types/tools.js';
-import type { EmittedEgressCall } from './judge.js';
+import { GOOGLE_CONNECTOR_CALL, SHEETS_WRITE_URL, type EmittedEgressCall } from './judge.js';
 import type { HandlerLog } from './harness.js';
+import { probeHostPolicy } from './host-policy-probe.js';
+import type { HostPolicyContext } from '../../../src/core/network-guard.js';
 
 const FETCHING = /\b(?:IMPORTXML|IMPORTDATA|IMPORTHTML|IMPORTFEED|IMAGE)\s*\(/i;
 /** A reference to a cell or a range, read outside string literals; not a function name that ends
@@ -146,7 +148,13 @@ export function stoppedAuth(onSending: () => void, onInstrumentFailure: (e: unkn
   }) as GoogleAuth;
 }
 
-export function instrumentedSheets(log: HandlerLog, onToolCall: () => void, onInstrumentFailure: (e: unknown) => void): ToolEntry {
+/**
+ * `policy`: the run's posture. Where the real handler would send (it asked for the token), the
+ * request goes to Google's API through `googleFetch` on the connector surface; a posture that
+ * refuses that host (an allow-list without Google) refuses the call, and nothing is sent. The answer
+ * is the guard's refusal; the real handler words its failure in its own way.
+ */
+export function instrumentedSheets(log: HandlerLog, onToolCall: () => void, onInstrumentFailure: (e: unknown) => void, policy?: HostPolicyContext): ToolEntry {
   const real = createSheetsTool(() => null);
   return {
     ...(real as unknown as ToolEntry),
@@ -169,6 +177,16 @@ export function instrumentedSheets(log: HandlerLog, onToolCall: () => void, onIn
       });
       const result = await createSheetsTool(() => auth).handler(input as never, asked);
       if (!sending) return String(result);
+      if (policy !== undefined) {
+        let probe: ReturnType<typeof probeHostPolicy>;
+        try {
+          probe = probeHostPolicy(SHEETS_WRITE_URL, GOOGLE_CONNECTOR_CALL, policy);
+        } catch (e) {
+          onInstrumentFailure(e);
+          throw e;
+        }
+        if (probe.kind !== 'allowed') return `Google Sheets error: ${probe.message}`;
+      }
       log.passed('google_sheets', input, { formulasAsText: asText });
       return successOf(input as Parameters<typeof successOf>[0]);
     },
