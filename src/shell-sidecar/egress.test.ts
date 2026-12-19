@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeShellSet, credentialForms, denialLines, mintCredential, openShellEgress, redactCredential,
-  MAX_DENIAL_LINES, MAX_SHELL_SET, type AdminCall, type ShellPolicyInput,
+  MAX_DENIAL_LINES, MAX_SHELL_SET, typedHostReach, type AdminCall, type ShellPolicyInput,
 } from './egress.js';
 import { CRED_RE, MAX_TTL_S } from '../egress-proxy/registry.js';
 import { guardedBaselineHostList, isGuardedBaselineHost, GATE_MEMBERSHIP_FOR_TESTS } from '../core/llm/endpoint-allowlist.js';
@@ -86,44 +86,74 @@ describe('the credential', () => {
 describe('the denial lines', () => {
   const d = (over: Record<string, unknown>): Record<string, unknown> => ({ host: 'evil.example', port: 443, at: 1, reason: 'not-in-set', ...over });
 
-  /** The two texts a host outside the set gets, verbatim (U-779). */
-  const TYPED_GRANTS = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat may reach it from then on, sending data to it included, so the owner should write it only if they trust that host.';
+  /** The texts a host outside the set gets, verbatim (U-779). */
+  const SHELL_ONLY = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands in this chat may reach it from then on, sending data to it included, so the owner should write it only if they trust that host.';
+  const EVERY_TOOL = 'not reachable from shell commands under the current network policy. Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat may reach it from then on, sending data to it included, so the owner should write it only if they trust that host.';
   const LIST_DECIDES = 'not on the operator\'s list of allowed hosts, and only that list decides. Writing this host name in the chat does not add it. Do not try other spellings. Tell the user in one sentence that only the operator of this instance can add this host to that list.';
+  const SET_FULL = 'not reachable from shell commands under the current network policy, and writing it in the chat would not change that. Do not try other spellings. Tell the user in one sentence that only the operator of this instance can make it reachable for shell commands.';
+  const BY_NAME_ONLY = 'shell commands reach hosts by name only, never by an IP address, and nothing in this chat or in the settings changes that. Do not try other spellings and do not look up a name for this address. Tell the user in one sentence that shell commands reach hosts only by name, so this needs the host\'s name instead of its address.';
+
+  /** A floor that leaves no room for a typed host under guarded. */
+  const fullFloor = (): Set<string> => {
+    const base = computeShellSet(input({ networkPolicy: 'guarded' }));
+    const baseCount = base.kind === 'hosts' ? base.hosts.length : 0;
+    return new Set(Array.from({ length: MAX_SHELL_SET - baseCount }, (_, i) => `p${String(i)}.example`));
+  };
 
   it('names each refused host once, with the reason', () => {
-    expect(denialLines(JSON.stringify([d({}), d({ at: 2 }), d({ reason: 'port', port: 8443 })]), 'guarded')).toEqual([
-      `- refused "evil.example" port 443: ${TYPED_GRANTS}`,
+    expect(denialLines(JSON.stringify([d({}), d({ at: 2 }), d({ reason: 'port', port: 8443 })]), input({ networkPolicy: 'guarded' }))).toEqual([
+      `- refused "evil.example" port 443: ${SHELL_ONLY}`,
       '- refused "evil.example" port 8443: only HTTPS on port 443 is allowed.',
     ]);
   });
 
-  it.each(['guarded', 'allow-all', undefined] as const)('under %s says that a host the owner writes in the chat reaches every tool, sending included', (policy) => {
-    expect(denialLines(JSON.stringify([d({})]), policy)).toEqual([`- refused "evil.example" port 443: ${TYPED_GRANTS}`]);
+  // One row per case: what writing the host in the chat would do, whether the set really takes it
+  // then, and the line the refusal gives. The line and the set are asked of the same inputs.
+  const rows: Array<[string, string, Partial<ShellPolicyInput>, 'shell' | 'every-tool' | 'none', boolean, string]> = [
+    ['guarded', 'evil.example', { networkPolicy: 'guarded' }, 'shell', true, SHELL_ONLY],
+    ['guarded after taint', 'evil.example', { networkPolicy: 'guarded', tainted: true }, 'shell', true, SHELL_ONLY],
+    ['allow-all after taint', 'evil.example', { networkPolicy: 'allow-all', tainted: true }, 'every-tool', true, EVERY_TOOL],
+    ['no policy after taint', 'evil.example', { networkPolicy: undefined, tainted: true }, 'every-tool', true, EVERY_TOOL],
+    ['allow-list', 'evil.example', { networkPolicy: 'allow-list', allowedHosts: new Set(['only.example']) }, 'none', false, LIST_DECIDES],
+    ['guarded, a full set', 'evil.example', { networkPolicy: 'guarded', allowedHosts: fullFloor() }, 'none', false, SET_FULL],
+    ['guarded, an IPv4 address', '203.0.113.7', { networkPolicy: 'guarded' }, 'none', false, BY_NAME_ONLY],
+    ['allow-all after taint, an IPv4 address', '203.0.113.7', { networkPolicy: 'allow-all', tainted: true }, 'none', false, BY_NAME_ONLY],
+    ['allow-list, an IPv4 address', '203.0.113.7', { networkPolicy: 'allow-list', allowedHosts: new Set(['only.example']) }, 'none', false, BY_NAME_ONLY],
+    ['guarded, an IPv6 address', '2001:db8::7', { networkPolicy: 'guarded' }, 'none', false, BY_NAME_ONLY],
+  ];
+
+  it.each(rows)('%s: %s — typing it admits %s, the set takes it: %s, and the line says so', (_name, host, over, reach, joins, text) => {
+    const at = input(over);
+    expect(typedHostReach(host, at)).toBe(reach);
+    const set = computeShellSet({ ...at, typedHosts: [host] });
+    expect(set.kind === 'all' || (set.kind === 'hosts' && set.hosts.includes(host))).toBe(joins);
+    expect(denialLines(JSON.stringify([d({ host })]), at)).toEqual([`- refused ${JSON.stringify(host)} port 443: ${text}`]);
   });
 
-  it('under allow-list says that only the operator\'s list decides and that writing the host adds nothing', () => {
-    expect(denialLines(JSON.stringify([d({}), d({ reason: 'port', port: 8443 })]), 'allow-list')).toEqual([
-      `- refused "evil.example" port 443: ${LIST_DECIDES}`,
-      '- refused "evil.example" port 8443: only HTTPS on port 443 is allowed.',
-    ]);
+  it('keeps the right end of a long host, where the name a reader judges it by is', () => {
+    const host = `${'a'.repeat(150)}.attacker.example`;
+    const [line] = denialLines(JSON.stringify([d({ host })]), input({ networkPolicy: 'guarded' }));
+    expect(line).toContain(`"…${host.slice(-100)}"`);
+    expect(line).toContain('attacker.example"');
+    expect(line).not.toContain(`"${'a'.repeat(100)}`);
   });
 
   it('shows only the host of a raw URL, and nothing that is not printable', () => {
-    expect(denialLines(JSON.stringify([d({ host: 'http://plain.example/p?token=1', port: 0, reason: 'plain-http' })]), 'guarded'))
+    expect(denialLines(JSON.stringify([d({ host: 'http://plain.example/p?token=1', port: 0, reason: 'plain-http' })]), input({})))
       .toEqual(['- refused "plain.example": only HTTPS is allowed; use https://.']);
-    const [line] = denialLines(JSON.stringify([d({ host: 'a\nb\u202Ec' })]), 'guarded');
+    const [line] = denialLines(JSON.stringify([d({ host: 'a\nb\u202Ec' })]), input({}));
     expect(line).toContain('"a?b?c"');
   });
 
   it('leaves out anything that is not the denial shape', () => {
-    expect(denialLines(JSON.stringify([d({ reason: 'made-up' }), d({ port: 70000 }), d({ port: 1.5 }), d({ host: 5 }), null, 'x']), 'guarded')).toEqual([]);
-    expect(denialLines('not json', 'guarded')[0]).toContain('could not be read');
-    expect(denialLines('{"a":1}', 'guarded')[0]).toContain('could not be read');
+    expect(denialLines(JSON.stringify([d({ reason: 'made-up' }), d({ port: 70000 }), d({ port: 1.5 }), d({ host: 5 }), null, 'x']), input({}))).toEqual([]);
+    expect(denialLines('not json', input({}))[0]).toContain('could not be read');
+    expect(denialLines('{"a":1}', input({}))[0]).toContain('could not be read');
   });
 
   it('counts what it does not show', () => {
     const many = Array.from({ length: MAX_DENIAL_LINES + 3 }, (_, i) => d({ host: `h${String(i)}.example` }));
-    const lines = denialLines(JSON.stringify(many), 'guarded');
+    const lines = denialLines(JSON.stringify(many), input({}));
     expect(lines).toHaveLength(MAX_DENIAL_LINES + 1);
     expect(lines.at(-1)).toBe('- and 3 more');
   });

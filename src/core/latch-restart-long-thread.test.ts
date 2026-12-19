@@ -44,6 +44,9 @@ import type { LynoxConfig } from '../types/config.js';
 import type { PromptText, ToolEntry } from '../types/index.js';
 import type { Session } from './session.js';
 
+// Booting and shutting down a whole engine runs past vitest's 10 s default on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_VAULT_KEY', 'ANTHROPIC_API_KEY', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_EMBEDDING_PROVIDER'] as const;
 const saved = new Map<string, string | undefined>();
 const dirs: string[] = [];

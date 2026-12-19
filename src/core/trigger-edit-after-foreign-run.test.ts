@@ -9,6 +9,9 @@ import type { Engine } from './engine.js';
 import type { PinnedTransportInput } from './network-guard.js';
 import type { UntrustedCause } from './untrusted-signals.js';
 
+// Booting and shutting down a whole engine runs past vitest's 10 s default on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * A trigger set up in a clean chat and later edited in a chat that had read outside content:
  * its next run counts as after outside content, for every kind of trigger whose run starts an
@@ -202,6 +205,18 @@ describe('a trigger set up clean and edited later: what its next run starts with
     await runOnce(engine, plan, { url: NAMED, method: 'GET' });
     expect(mockProcess, 'the agent made the call and was asked again after it').toHaveBeenCalledTimes(2);
     expect(sent).toEqual([NAMED]);
+  });
+
+  // The same GET as in the marked case, to the same host nobody named: after a clean edit it goes
+  // out, so the hold in the marked case comes from the mark and not from the host being unnamed.
+  it.each(PROMPT_KINDS)('control: $name edited in a clean chat sends the same GET to the host nobody named', async (kind) => {
+    const engine = await bootEngine();
+    await setUpClean(engine, kind);
+    const plan = await editThenConfirm(engine, 'none');
+    expect(plan.created_untrusted ?? 'none').toBe('none');
+    await runOnce(engine, plan, { url: UNNAMED, method: 'GET' });
+    expect(mockProcess, 'the agent made the call and was asked again after it').toHaveBeenCalledTimes(2);
+    expect(sent).toEqual([UNNAMED]);
   });
 
   it.each(WORKFLOW_KINDS)('$name edited after outside content: the edit marks it, and its next run is handed to the runner seeded as after outside content', async (kind) => {

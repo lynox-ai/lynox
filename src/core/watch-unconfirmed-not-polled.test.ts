@@ -8,6 +8,9 @@ import type { NotificationRouter } from './notification-router.js';
 import type { Engine } from './engine.js';
 import type { PinnedTransportInput } from './network-guard.js';
 
+// Booting and shutting down a whole engine runs past vitest's 10 s default on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 /**
  * A watch set up in a chat that had read outside content: nothing reads its page before the owner
  * confirms it, and after the confirmation the page is read. Through a real engine, trigger store,
@@ -93,19 +96,47 @@ describe('a watch set up after outside content, before and after the owner confi
 
   const router = (): NotificationRouter => ({ hasChannels: () => false, notify: vi.fn(async () => []) } as unknown as NotificationRouter);
 
-  /** One tick of a worker loop over the engine's own task manager, waiting until no run is left. */
-  async function tickOnce(engine: Engine, until: () => boolean): Promise<void> {
+  /**
+   * One tick of a worker loop over the engine's own task manager, which is wrapped only to count:
+   * the ids the tick's due list held and the ids it claimed a run lease for. The tick claims the
+   * lease of every due trigger before it resolves, so after `await loop.tick()` a trigger it did
+   * not claim was not started. With `until`, waits for the started run to end.
+   */
+  async function tickOnce(engine: Engine, until?: () => boolean): Promise<{ due: string[]; claimed: string[] }> {
     const { WorkerLoop } = await import('./worker-loop.js');
-    const loop = new WorkerLoop(engine, router(), 60_000);
+    const real = engine.getTaskManager()!;
+    const due: string[] = [];
+    const claimed: string[] = [];
+    const manager = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop === 'getDueTriggers') {
+          return () => { const list = target.getDueTriggers(); due.push(...list.map((t) => t.id)); return list; };
+        }
+        if (prop === 'claimLease') {
+          return (...args: Parameters<TaskManager['claimLease']>) => { claimed.push(args[0]); return target.claimLease(...args); };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const worker = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'getTaskManager') return () => manager;
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const loop = new WorkerLoop(worker, router(), 60_000);
     try {
       await loop.tick();
-      for (let i = 0; i < 300 && !until(); i++) await new Promise((r) => { setTimeout(r, 10); });
+      if (until !== undefined) for (let i = 0; i < 300 && !until(); i++) await new Promise((r) => { setTimeout(r, 10); });
     } finally {
       loop.stop();
     }
+    return { due, claimed };
   }
 
-  it('an unconfirmed watch is not due and one tick does not read its page; once the owner confirms it, it is due and the next tick reads it', async () => {
+  it('an unconfirmed watch is not due and one tick neither claims nor reads it; once the owner confirms it, it is due and the next tick claims it and reads its page', async () => {
     const engine = await bootEngine();
     const created = watchIn(engine);
     expect(created.confirmed_at ?? null, 'the watch landed without a stamp').toBeNull();
@@ -113,13 +144,16 @@ describe('a watch set up after outside content, before and after the owner confi
     const manager = engine.getTaskManager()!;
 
     expect(manager.getDueTriggers().map((t) => t.id)).not.toContain(WATCH_ID);
-    await tickOnce(engine, () => false);
+    const before = await tickOnce(engine);
+    expect(before.due, 'the tick\'s due list left the watch out').not.toContain(WATCH_ID);
+    expect(before.claimed, 'the tick claimed no run for the watch').toEqual([]);
     expect(sent, 'no page was read before the confirmation').toEqual([]);
     expect(mockProcess, 'no analysis ran before the confirmation').not.toHaveBeenCalled();
 
     manager.confirmTrigger(WATCH_ID, undefined, 'owner');
     expect(manager.getDueTriggers().map((t) => t.id)).toContain(WATCH_ID);
-    await tickOnce(engine, () => engine.getRunHistory()!.getTrigger(WATCH_ID)?.last_run_status != null);
+    const after = await tickOnce(engine, () => engine.getRunHistory()!.getTrigger(WATCH_ID)?.last_run_status != null);
+    expect(after.claimed, 'positive control: the same counting sees the confirmed watch claimed').toEqual([WATCH_ID]);
     expect(sent, 'the confirmed watch read its page once').toEqual([WATCHED]);
   });
 

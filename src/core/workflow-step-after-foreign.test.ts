@@ -39,6 +39,9 @@ import type { LynoxUserConfig, PromptMeta, PromptText, ToolEntry } from '../type
 import type { Manifest } from '../types/orchestration.js';
 import { OWNER_PRINCIPAL } from './request-principal.js';
 
+// Booting and shutting down a whole engine runs past vitest's 10 s default on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const CONFIG = { api_key: 'test-key', durable_memory_enabled: false } as unknown as LynoxUserConfig;
 
 const PAGE = 'https://news.example.org/today';

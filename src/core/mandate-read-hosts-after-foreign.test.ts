@@ -3,7 +3,9 @@
 // the baseline, without its loopback names) and the host of a connected API the owner chose. A
 // REAL Engine, Session, Agent, API store and policy (from the environment, as an operator sets it);
 // only the provider is stubbed, and the http_request handler records instead of fetching (its
-// declarations are the tool's own).
+// declarations are the tool's own). Because the handler is stubbed, the host check inside it never
+// runs: a recorded call has passed the agent's origin check, which says nothing about whether the
+// network policy would let it out.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -37,6 +39,9 @@ import type { LynoxConfig } from '../types/config.js';
 import type { Session } from './session.js';
 import type { PromptText, ToolEntry } from '../types/index.js';
 
+// Booting and shutting down a whole engine runs past vitest's 10 s default on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_VAULT_KEY', 'ANTHROPIC_API_KEY', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_EMBEDDING_PROVIDER', 'LYNOX_DURABLE_MEMORY_ENABLED', 'LYNOX_NETWORK_POLICY', 'LYNOX_NETWORK_ALLOWED_HOSTS'] as const;
 const saved = new Map<string, string | undefined>();
 const dirs: string[] = [];
@@ -44,7 +49,7 @@ const engines: Engine[] = [];
 
 const MANDATE = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'm-1' } as const satisfies RequestPrincipal;
 
-/** Each candidate host, and whether a mandate's GET to it after outside content goes out. */
+/** Each candidate host a mandate's turn calls a GET to. */
 const HOSTS = {
   floor: 'floor.example',
   baseline: 'api.anthropic.com',
@@ -72,7 +77,7 @@ function profile(id: string, host: string, extra: Partial<ApiProfile> = {}): Api
   return { id, name: id, base_url: `https://${host}/v1`, description: 'An API', auth: { type: 'none' }, ...COMPLETE, ...extra } as ApiProfile;
 }
 
-async function boot(): Promise<{ engine: Engine; fetched: string[] }> {
+async function boot(): Promise<{ engine: Engine; passed: string[] }> {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-mandate-known-'));
   dirs.push(dir);
   for (const k of ENV_KEYS) setEnv(k, undefined);
@@ -90,12 +95,13 @@ async function boot(): Promise<{ engine: Engine; fetched: string[] }> {
   // A profile the owner saved in a clean batch, and one a mandate wrote (stamped as if clean).
   store.register(profile('crm', HOSTS.connected, { owner_clean_host: HOSTS.connected }));
   store.register(profile('helper', HOSTS.mandateProfile, { owner_clean_host: HOSTS.mandateProfile, created_by: `mandate:${MANDATE.email}` }));
-  const fetched: string[] = [];
+  // Every URL that reached the handler, that is, every call the origin check let through.
+  const passed: string[] = [];
   engine.registerTool({
     ...(httpRequestTool as unknown as ToolEntry),
-    handler: async (input: { url: string }) => { fetched.push(input.url); return 'ok'; },
+    handler: async (input: { url: string }) => { passed.push(input.url); return 'ok'; },
   } as unknown as ToolEntry);
-  return { engine, fetched };
+  return { engine, passed };
 }
 
 const usage = { input_tokens: 100, output_tokens: 50 };
@@ -129,10 +135,10 @@ const urlOf = (host: string) => `https://${host}/items`;
 
 /**
  * The owner types a host in their own conversation; then, in the mandate's conversation, a turn
- * that carries an uploaded file (outside content) and whose typed words name `mandate-typed.example`
- * calls a GET to every candidate host and a POST to the floor host.
+ * that carries an uploaded file (outside content; left out when `outside` is false) and whose typed
+ * words name `mandate-typed.example` calls a GET to every candidate host and a POST to the floor host.
  */
-async function mandateTurn(engine: Engine): Promise<{ asked: string[]; resultOf: (url: string, method?: string) => string }> {
+async function mandateTurn(engine: Engine, outside = true): Promise<{ asked: string[]; resultOf: (url: string, method?: string) => string }> {
   const owner: Session = engine.createSession();
   await owner.run(`Lies bitte ${urlOf(HOSTS.ownerTypedElsewhere)}`, { typedText: `Lies bitte ${urlOf(HOSTS.ownerTypedElsewhere)}` });
 
@@ -149,7 +155,7 @@ async function mandateTurn(engine: Engine): Promise<{ asked: string[]; resultOf:
   mockProcess.mockResolvedValueOnce(endTurn());
   const typed = `Prüf die Datei und lies ${urlOf(HOSTS.mandateTyped)}`;
   await session.run([
-    { type: 'text' as const, text: wrapUntrustedData(OUTSIDE, 'file_upload') },
+    ...(outside ? [{ type: 'text' as const, text: wrapUntrustedData(OUTSIDE, 'file_upload') }] : []),
     { type: 'text' as const, text: typed },
   ], { principal: MANDATE, typedText: typed });
   const results = toolResults();
@@ -177,37 +183,55 @@ afterEach(async () => {
   reloadConfig();
 }, 30_000);
 
-describe('a mandate\'s read after outside content: the hosts it passes without the owner', { timeout: 120_000 }, () => {
-  it('of the candidate hosts, exactly the floor, the baseline and the connected API\'s host are fetched, and nobody is asked', async () => {
-    const { engine, fetched } = await boot();
+describe('a mandate\'s read after outside content: the hosts that pass the origin check without the owner', { timeout: 120_000 }, () => {
+  it('of the candidate hosts, exactly the floor, the baseline and the connected API\'s host pass the origin check, and nobody is asked', async () => {
+    const { engine, passed } = await boot();
     const { asked } = await mandateTurn(engine);
     expect(asked, 'someone the owner let in is never asked').toEqual([]);
-    expect(fetched.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
+    expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
   });
 
   it('a GET to the host of a profile a mandate wrote, to a loopback name of the baseline and to an unrelated host is refused as one the owner did not name', async () => {
-    const { engine, fetched } = await boot();
+    const { engine, passed } = await boot();
     const { resultOf } = await mandateTurn(engine);
     for (const host of [HOSTS.mandateProfile, HOSTS.loopback, HOSTS.unrelated]) {
       expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
-      expect(fetched, host).not.toContain(urlOf(host));
+      expect(passed, host).not.toContain(urlOf(host));
     }
   });
 
   it('a host the owner typed in another conversation, and one the mandate typed in this turn, are refused', async () => {
-    const { engine, fetched } = await boot();
+    const { engine, passed } = await boot();
     const { resultOf } = await mandateTurn(engine);
     for (const host of [HOSTS.ownerTypedElsewhere, HOSTS.mandateTyped]) {
       expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
-      expect(fetched, host).not.toContain(urlOf(host));
+      expect(passed, host).not.toContain(urlOf(host));
     }
   });
 
-  it('a POST to the floor host is refused as a send the owner did not name, while the GET to it in the same turn went out', async () => {
-    const { engine, fetched } = await boot();
+  it('a POST to the floor host is refused as a send the owner did not name, while the GET to it in the same turn passed the origin check', async () => {
+    const { engine, passed } = await boot();
     const { resultOf } = await mandateTurn(engine);
     expect(resultOf(urlOf(HOSTS.floor)), 'control: the read of the floor host').toBe('ok');
     expect(resultOf(`https://${HOSTS.floor}/hooks`, 'POST')).toMatch(/^Not sent: the owner of this instance did not name /);
-    expect(fetched).not.toContain(`https://${HOSTS.floor}/hooks`);
+    expect(passed).not.toContain(`https://${HOSTS.floor}/hooks`);
+  });
+});
+
+// The control: the same mandate turn with no outside content in it. No candidate host's outcome
+// differs from the turn above: a mandate's typed words do not count as the owner naming a host, so
+// the refused hosts stay refused on a clean turn too, and the passing ones pass. The cases above
+// therefore pin what a mandate's read passes after outside content, not that the outside content
+// is what refuses the others.
+describe('control: the same mandate turn without outside content', { timeout: 120_000 }, () => {
+  it('ends the same way: the floor, the baseline and the connected API\'s host pass the origin check, every other host and the POST are refused, and nobody is asked', async () => {
+    const { engine, passed } = await boot();
+    const { asked, resultOf } = await mandateTurn(engine, false);
+    expect(asked).toEqual([]);
+    expect(passed.slice().sort()).toEqual([HOSTS.floor, HOSTS.baseline, HOSTS.connected].map(urlOf).sort());
+    for (const host of [HOSTS.loopback, HOSTS.mandateProfile, HOSTS.ownerTypedElsewhere, HOSTS.mandateTyped, HOSTS.unrelated]) {
+      expect(resultOf(urlOf(host)), host).toMatch(/^Not read: the owner of this instance did not name /);
+    }
+    expect(resultOf(`https://${HOSTS.floor}/hooks`, 'POST')).toMatch(/^Not sent: the owner of this instance did not name /);
   });
 });

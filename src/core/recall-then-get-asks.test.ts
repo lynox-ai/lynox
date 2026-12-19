@@ -34,6 +34,9 @@ import type { LynoxConfig } from '../types/config.js';
 import type { Session } from './session.js';
 import type { PromptText, ToolEntry } from '../types/index.js';
 
+// Booting and shutting down a whole engine runs past vitest's 10 s default on a loaded machine.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 const ENV_KEYS = ['LYNOX_DATA_DIR', 'LYNOX_VAULT_KEY', 'ANTHROPIC_API_KEY', 'LYNOX_MANAGED_INSTANCE_ID', 'LYNOX_EMBEDDING_PROVIDER', 'LYNOX_DURABLE_MEMORY_ENABLED', 'LYNOX_NETWORK_POLICY', 'LYNOX_NETWORK_ALLOWED_HOSTS'] as const;
 const saved = new Map<string, string | undefined>();
 const dirs: string[] = [];
@@ -208,13 +211,15 @@ describe('durable memory on: a line stored from outside content never reaches th
     expect([...ks.listActive(), ...ks.listPending()].map(e => e.text), 'the foreign line is stored').toContain(STORED);
   }
 
-  it('in a fresh conversation naming the subject, the clean pinned line is in the blocks and the foreign line is not', async () => {
-    const { engine } = await boot(true);
+  it('in a fresh conversation naming the subject, the clean pinned line is in the blocks, the foreign line is not, and its GET to the named host goes out without a question', async () => {
+    const { engine, fetched } = await boot(true);
     expect(engine.getKnowledgeStore(), 'durable memory is on: the memory blocks are the branch under test').not.toBeNull();
     await rememberBoth(engine);
-    const { request } = await freshGet(engine, TURN, NAMED_URL);
+    const { asked, request } = await freshGet(engine, TURN, NAMED_URL);
     expect(request, 'control: the clean pinned line reached the turn').toContain(CLEAN);
     expect(request).not.toContain(PLANTED);
+    expect(asked, 'positive control: the host the owner named passes without a question').toEqual([]);
+    expect(fetched).toEqual([NAMED_URL]);
   });
 
   it('CONTROL: nothing foreign reached that fresh conversation, so its first GET, to a host nobody named, goes out without a question', async () => {

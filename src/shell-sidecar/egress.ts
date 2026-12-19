@@ -207,10 +207,7 @@ export function adminCaller(baseUrl: string, secret: string): AdminCall {
   });
 }
 
-const REASON_TEXT: Record<DenialReason, string> = {
-  'not-in-set': 'not reachable from shell commands under the current network policy. Do not try other spellings. '
-    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat '
-    + 'may reach it from then on, sending data to it included, so the owner should write it only if they trust that host',
+const REASON_TEXT: Record<Exclude<DenialReason, 'not-in-set'>, string> = {
   'plain-http': 'only HTTPS is allowed; use https://',
   'port': 'only HTTPS on port 443 is allowed',
   'bad-target': 'not a host the proxy can connect to',
@@ -222,16 +219,58 @@ const REASON_TEXT: Record<DenialReason, string> = {
 };
 
 /**
- * Under `allow-list` a host the owner writes in the chat joins nothing (`computeShellSet` takes no
- * typed hosts there): the operator's list alone decides, and the line says so (U-779).
+ * What the owner writing `host` in this chat would let reach it, for a call under `input`:
+ * `'shell'` (shell commands only), `'every-tool'`, or `'none'`. Decided by `computeShellSet` itself,
+ * with the host added as the newest typed host, so the line a refused host gets cannot promise
+ * what the set does not do: an IP literal, a set the policy's own hosts already fill, and
+ * `allow-list` (which takes no typed hosts) all come out `'none'`. Under `guarded` the engine's own
+ * requests still reach only the baseline, the floor and accepted hosts (`assertHostPolicy`), so a
+ * typed host opens the shell alone; under `allow-all` and no policy a typed host is known to every
+ * tool (`OwnerKnownTargets`).
  */
-const NOT_ON_LIST_TEXT = 'not on the operator\'s list of allowed hosts, and only that list decides. Writing this host name in the chat does not add it. '
-  + 'Do not try other spellings. Tell the user in one sentence that only the operator of this instance can add this host to that list';
+export function typedHostReach(host: string, input: ShellPolicyInput): 'shell' | 'every-tool' | 'none' {
+  const set = computeShellSet({ ...input, typedHosts: [...(input.typedHosts ?? []), host] });
+  const admitted = set.kind === 'all' || (set.kind === 'hosts' && set.hosts.includes(host));
+  if (!admitted) return 'none';
+  return input.networkPolicy === 'guarded' ? 'shell' : 'every-tool';
+}
 
-/** The reason a line gives: a host outside the set says what would let a shell call reach it, by policy. */
-function reasonText(reason: DenialReason, policy: NetworkPolicy | undefined): string {
-  if (reason === 'not-in-set' && policy === 'allow-list') return NOT_ON_LIST_TEXT;
-  return REASON_TEXT[reason];
+/** The lines a host outside the call's set gets, by what writing it in the chat would do (U-779). */
+const NOT_IN_SET_TEXT = {
+  shell: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands in this chat '
+    + 'may reach it from then on, sending data to it included, so the owner should write it only if they trust that host',
+  everyTool: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat '
+    + 'may reach it from then on, sending data to it included, so the owner should write it only if they trust that host',
+  notOnList: 'not on the operator\'s list of allowed hosts, and only that list decides. Writing this host name in the chat does not add it. '
+    + 'Do not try other spellings. Tell the user in one sentence that only the operator of this instance can add this host to that list',
+  setFull: 'not reachable from shell commands under the current network policy, and writing it in the chat would not change that. '
+    + 'Do not try other spellings. Tell the user in one sentence that only the operator of this instance can make it reachable for shell commands',
+  address: 'shell commands reach hosts by name only, never by an IP address, and nothing in this chat or in the settings changes that. '
+    + 'Do not try other spellings and do not look up a name for this address. '
+    + 'Tell the user in one sentence that shell commands reach hosts only by name, so this needs the host\'s name instead of its address',
+} as const;
+
+/** An IP address as the proxy reports a target: IPv6 (a colon), or a last label that is a number,
+ *  the form `isExactHostname` turns away. */
+function isAddressLiteral(host: string): boolean {
+  if (host.includes(':')) return true;
+  const last = host.slice(host.lastIndexOf('.') + 1);
+  return /^(?:[0-9]+|0x[0-9a-f]*)$/i.test(last);
+}
+
+/** The reason a line gives. A host outside the set says what would let a shell call reach it. */
+function reasonText(reason: DenialReason, host: string, input: ShellPolicyInput): string {
+  if (reason !== 'not-in-set') return REASON_TEXT[reason];
+  switch (typedHostReach(host, input)) {
+    case 'shell': return NOT_IN_SET_TEXT.shell;
+    case 'every-tool': return NOT_IN_SET_TEXT.everyTool;
+    case 'none':
+      // The set takes names only, from every source: no list and no chat makes an address reachable.
+      if (isAddressLiteral(host)) return NOT_IN_SET_TEXT.address;
+      return input.networkPolicy === 'allow-list' ? NOT_IN_SET_TEXT.notOnList : NOT_IN_SET_TEXT.setFull;
+  }
 }
 
 function shownHost(raw: string): string {
@@ -243,13 +282,14 @@ function shownHost(raw: string): string {
     } catch { /* keep the raw form, cleaned below */ }
   }
   host = host.replace(/[^\x21-\x7e]/g, '?');
-  return host.length > MAX_SHOWN_HOST ? `${host.slice(0, MAX_SHOWN_HOST)}…` : host;
+  // The right end is kept: the registrable domain, the part a reader judges a host by, is at the end.
+  return host.length > MAX_SHOWN_HOST ? `…${host.slice(-MAX_SHOWN_HOST)}` : host;
 }
 
 /** The lines the model reads about refused connections, from the proxy's `GET /denials` body, for
- *  the call's network policy (`policy`, as `computeShellSet` read it). Anything that is not exactly
- *  the denial shape is left out, not passed through. */
-export function denialLines(body: string, policy: NetworkPolicy | undefined): string[] {
+ *  the call's policy inputs (`input`, the ones its set was computed from). Anything that is not
+ *  exactly the denial shape is left out, not passed through. */
+export function denialLines(body: string, input: ShellPolicyInput): string[] {
   let raw: unknown;
   try {
     raw = JSON.parse(body);
@@ -267,7 +307,7 @@ export function denialLines(body: string, policy: NetworkPolicy | undefined): st
     const key = `${shown}\0${String(port)}\0${reason}`;
     if (!seen.has(key)) {
       const target = port === 0 ? JSON.stringify(shown) : `${JSON.stringify(shown)} port ${String(port)}`;
-      seen.set(key, `- refused ${target}: ${reasonText(reason as DenialReason, policy)}.`);
+      seen.set(key, `- refused ${target}: ${reasonText(reason as DenialReason, host, input)}.`);
     }
   }
   const lines = [...seen.values()];
@@ -381,7 +421,7 @@ export async function openShellEgress(opts: OpenEgressOptions): Promise<ShellEgr
     if (registered) {
       try {
         const res = await admin('GET', `/denials/${cred}`);
-        if (res.status === 200) lines.push(...denialLines(res.body, opts.policy.networkPolicy));
+        if (res.status === 200) lines.push(...denialLines(res.body, opts.policy));
         else if (res.status === 404) lines.push('- the egress proxy lost this command\'s credential (restarted?); its connections were refused.');
         else lines.push(`- the egress proxy did not say which connections it refused (HTTP ${String(res.status)}).`);
       } catch {
