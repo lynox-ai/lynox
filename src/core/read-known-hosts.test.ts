@@ -120,8 +120,8 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
     expect(store.readKnownHosts().has('api.crm.example')).toBe(false);
   });
 
-  const CHAT_ONLY_EN = 'Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from api.crm.example, and scheduled runs that have read such content leave that read out.\n\nAccept and save this connection?';
-  const CHAT_ONLY_DE = 'Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von api.crm.example liest, und geplante Läufe mit solchem Inhalt lassen dieses Lesen aus.\n\nDiese Verbindung annehmen und speichern?';
+  const CHAT_ONLY_EN = 'Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from api.crm.example, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\nAccept and save this connection?';
+  const CHAT_ONLY_DE = 'Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von api.crm.example liest, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\nDiese Verbindung annehmen und speichern?';
 
   for (const [language, sentence] of [['en', CHAT_ONLY_EN], ['de', CHAT_ONLY_DE]] as const) {
     it(`the save question says the acceptance counts in this chat only, in ${language}, exactly when it will`, async () => {

@@ -732,7 +732,7 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
         : pv`This save changes:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
       const chatOnlyBlock = thisChatOnly === undefined ? pv``
-        : pv`Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from ${thisChatOnly}, and scheduled runs that have read such content leave that read out.\n\n`;
+        : pv`Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from ${thisChatOnly}, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`;
       return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Accept and save this connection?`;
     },
     outsideSubProcessors: (oauth, _hosts, disclosures) => `This engine will send data${oauth ? ' — and, for its OAuth token, the managed access_token —' : ''} to host(s) outside lynox's listed sub-processors:\n\n${disclosures}`,
@@ -769,7 +769,7 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
         : pv`Das Speichern ändert:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
       const chatOnlyBlock = thisChatOnly === undefined ? pv``
-        : pv`Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von ${thisChatOnly} liest, und geplante Läufe mit solchem Inhalt lassen dieses Lesen aus.\n\n`;
+        : pv`Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von ${thisChatOnly} liest, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`;
       return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Diese Verbindung annehmen und speichern?`;
     },
     outsideSubProcessors: (oauth, hosts, disclosures) => `lynox sendet Daten${oauth ? ' – und für das OAuth-Token das verwaltete access_token –' : ''} an Hosts ausserhalb der aufgeführten Unterauftragsverarbeiter von lynox: ${hosts.join(', ')}.\n\n${disclosures}`,
