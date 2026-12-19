@@ -2927,15 +2927,17 @@ ${draftJson}
       // prompted") that could never be followed — the prompt was unreachable and the
       // else-branch below deleted any ack that did exist.
       const nonVetted = egressUrls.filter((u) => !isVettedEgressHost(u));
-      // Whether an acceptance given at this save counts everywhere or in this conversation only
-      // (`after_foreign_thread`), and the host the question then names: the `base_url` host, the
-      // one a read checks (`ApiStore.readKnownHosts`), when the acceptance covers it. Read once,
-      // so the question and the record say the same.
+      // Whether an acceptance given at this save counts everywhere, in this conversation only, or,
+      // given outside any conversation (a sub-agent's call), in none (`after_foreign_thread`); and
+      // the host the question then names: the `base_url` host, the one a read checks
+      // (`ApiStore.readKnownHosts`), when the acceptance covers it. Read once, so the question and
+      // the record say the same.
       const ackFromCleanBatch = ownersCleanBatch(agent);
+      const ackThread = agent.currentThreadId ?? '';
       const ackReadHost = profileReadHost(profile);
-      const ackThisChatOnly = !ackFromCleanBatch && ackReadHost !== null
+      const ackBound = !ackFromCleanBatch && ackReadHost !== null
         && nonVetted.some((u) => { try { return normalizeHostName(new URL(u).hostname) === ackReadHost; } catch { return false; } })
-        ? ackReadHost : undefined;
+        ? { host: ackReadHost, inChat: ackThread !== '' } : undefined;
       // What this save changes in the fields that decide where a credential goes and what it may
       // do. Any such change is asked about, on any host and for any kind of profile, and named in
       // the question: a consent to "save this profile" is not a consent to the scope a text in a
@@ -3028,7 +3030,7 @@ ${draftJson}
           }
         } else {
           const answer = await agent.promptUser(
-            API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].save(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), profile.name, changes.map((c) => c.text), disclosureIn(agent.dialogLanguage ?? 'en'), listsAll, ackThisChatOnly),
+            API_SETUP_DIALOG[agent.dialogLanguage ?? 'en'].save(toolWordFrame('api_setup', agent.dialogLanguage ?? 'en'), profile.name, changes.map((c) => c.text), disclosureIn(agent.dialogLanguage ?? 'en'), listsAll, ackBound),
             consentOptions('guard'),
             consentMeta('guard'),
           );
@@ -3074,13 +3076,13 @@ ${draftJson}
         // Given outside the owner's clean batch, the acceptance counts for a read after foreign
         // content in this conversation only (`ApiStore.readKnownHosts`): it is persisted for the
         // whole engine, and a chat that has read outside content could otherwise widen every
-        // later run with one click. The question said so (`ackThisChatOnly`).
+        // later run with one click. The question said so (`ackBound`).
         profile.custom_endpoint_ack = {
           accepted: true,
           hosts: hostsOf(nonVetted),
           ...(redirectHosts.length > 0 ? { redirect_hosts: redirectHosts } : {}),
           accepted_at: new Date().toISOString(),
-          ...(ackFromCleanBatch ? {} : { after_foreign_thread: agent.currentThreadId ?? '' }),
+          ...(ackFromCleanBatch ? {} : { after_foreign_thread: ackThread }),
         };
       } else {
         // Every egress host is vetted — no ack should ride along; strip a forged one.
