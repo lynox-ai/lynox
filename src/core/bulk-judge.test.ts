@@ -1341,7 +1341,9 @@ describe('a field the verdict leaves unwritten carries why, to the preview, the 
     expect(out.summary).toContain(BULK_NOTICES.en.sourceUnread(2));
     // Field names and fixed reasons only: no value the judge wrote is kept beside them.
     const cells = engineDb.getDb().prepare('SELECT unwritten_fields AS u FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { u: string | null }[];
-    expect(cells.map((c) => c.u)).toEqual([
+    // Encrypted at rest, as the rule its field names come from.
+    expect(cells.every((c) => c.u === null || !c.u.includes('title'))).toBe(true);
+    expect(cells.map((c) => (c.u === null ? null : engineDb.dec(c.u)))).toEqual([
       null,
       '[{"field":"title","reason":"not_found"}]',
       '[{"field":"title","reason":"source_unread"}]',
@@ -1402,7 +1404,7 @@ describe('a field the verdict leaves unwritten carries why, to the preview, the 
     expect(preview.map((t) => t.change)).toEqual(['update', 'invalid']);
     expect(preview.map((t) => t.unwritten)).toEqual([undefined, undefined]);
     // A refused target writes nothing of its own: a reason its row holds is not shown beside the refusal.
-    engineDb.getDb().prepare(`UPDATE bulk_targets SET unwritten_fields = '[{"field":"title","reason":"not_found"}]' WHERE run_id = ?`).run(id);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET unwritten_fields = ? WHERE run_id = ?').run(engineDb.enc('[{"field":"title","reason":"not_found"}]'), id);
     expect(ledger.getPreview(id).map((t) => [t.change, t.unwritten ?? null])).toEqual([['update', [{ field: 'title', reason: 'not_found' }]], ['invalid', null]]);
   });
 
@@ -1420,7 +1422,7 @@ describe('a field the verdict leaves unwritten carries why, to the preview, the 
     expect(start(id).ok).toBe(true);
     await runBulkJudge(id, harness(() => ({ data: change({ title: 'oak wood' }), costUsd: 0.01 })).deps);
     const cell = (): unknown => (engineDb.getDb().prepare('SELECT unwritten_fields AS u FROM bulk_targets WHERE run_id = ?').get(id) as { u: unknown }).u;
-    expect(cell()).toBe('[{"field":"title","reason":"not_found"}]');
+    expect(engineDb.dec(cell() as string)).toBe('[{"field":"title","reason":"not_found"}]');
     const inner = ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number };
     expect(inner.purgeFamily([id], Date.now())).toBe(1);
     expect(cell()).toBeNull();

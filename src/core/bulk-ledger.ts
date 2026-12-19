@@ -321,12 +321,6 @@ export interface BulkUnwrittenField {
   reason: UnwrittenReason;
 }
 
-/** The `unwritten_fields` cell: the list as JSON, or NULL for none. Only well-formed entries, so
- *  the cell never holds more than a field name of the rule and a known reason. */
-function unwrittenCell(unwritten: ReadonlyArray<BulkUnwrittenField> | undefined): string | null {
-  const list = (unwritten ?? []).map(unwrittenShape).filter((u): u is BulkUnwrittenField => u !== null);
-  return list.length === 0 ? null : JSON.stringify(list);
-}
 
 /** `value` as a {@link BulkUnwrittenField}, or null: a field name of at most 80 characters and a known reason. */
 function unwrittenShape(value: unknown): BulkUnwrittenField | null {
@@ -337,13 +331,6 @@ function unwrittenShape(value: unknown): BulkUnwrittenField | null {
   return { field, reason: reason as UnwrittenReason };
 }
 
-/** A stored `unwritten_fields` cell as the page reads it; a cell that does not decode reads as none. */
-function unwrittenOf(cell: string | null): BulkUnwrittenField[] {
-  if (cell === null) return [];
-  let parsed: unknown;
-  try { parsed = JSON.parse(cell); } catch { return []; }
-  return Array.isArray(parsed) ? parsed.map(unwrittenShape).filter((u): u is BulkUnwrittenField => u !== null) : [];
-}
 
 /** Every markup refusal is a reason a target can record. */
 const _markupRefusalsAreReasons: MarkupRefusal extends BulkInvalidReason ? true : never = true;
@@ -2841,8 +2828,8 @@ export class BulkLedger {
         ...(sentUnchanged !== undefined ? { sentUnchanged } : {}),
         // Only on a target whose verdict stands: a refused target writes nothing, so no field of it
         // is left unwritten for a reason of its own.
-        ...((r.change === 'update' || r.change === 'unchanged') && !pending && unwrittenOf(r.unwritten_fields).length > 0
-          ? { unwritten: unwrittenOf(r.unwritten_fields) } : {}),
+        ...((r.change === 'update' || r.change === 'unchanged') && !pending && this.unwrittenOf(r.unwritten_fields).length > 0
+          ? { unwritten: this.unwrittenOf(r.unwritten_fields) } : {}),
         ...(markupChanges.length > 0 ? { markupChanges } : {}),
         ...(refusedValues.length > 0 ? { refusedValues } : {}),
         ...(seoEntityFields.length > 0 ? { seoEntityFields } : {}),
@@ -3292,7 +3279,7 @@ export class BulkLedger {
     const rows = this.engineDb.getDb().prepare(
       `SELECT unwritten_fields FROM bulk_targets WHERE run_id = ? AND unwritten_fields IS NOT NULL AND change IN ('update', 'unchanged')`,
     ).all(runId) as { unwritten_fields: string }[];
-    return rows.reduce((n, r) => n + unwrittenOf(r.unwritten_fields).filter((u) => u.reason === 'source_unread').length, 0);
+    return rows.reduce((n, r) => n + this.unwrittenOf(r.unwritten_fields).filter((u) => u.reason === 'source_unread').length, 0);
   }
 
   /** A judged run's rule, decrypted. Only for a row whose `judge_rule` is set. */
@@ -5516,6 +5503,22 @@ export class BulkLedger {
     return run ? this.startDomainsOfRow(run) ?? [] : [];
   }
 
+  /** The `unwritten_fields` cell: the list as JSON, encrypted as `refusal_detail` is (the rule's
+   *  field names are kept as the rule is), or NULL for none. Only well-formed entries, so the cell
+   *  never holds more than a field name of the rule and a known reason. */
+  private unwrittenCellOf(unwritten: ReadonlyArray<BulkUnwrittenField> | undefined): string | null {
+    const list = (unwritten ?? []).map(unwrittenShape).filter((u): u is BulkUnwrittenField => u !== null);
+    return list.length === 0 ? null : this.engineDb.enc(JSON.stringify(list));
+  }
+
+  /** A stored `unwritten_fields` cell as the page reads it; a cell that does not decode reads as none. */
+  private unwrittenOf(cell: string | null): BulkUnwrittenField[] {
+    if (cell === null) return [];
+    let parsed: unknown;
+    try { parsed = JSON.parse(this.engineDb.dec(cell)); } catch { return []; }
+    return Array.isArray(parsed) ? parsed.map(unwrittenShape).filter((u): u is BulkUnwrittenField => u !== null) : [];
+  }
+
   /** The `refusal_detail` cell of a refused target: the field, rule and bound, encrypted, only with
    *  `verdict_invalid` and only in the shape {@link BulkRefusalDetail} has. */
   private refusalDetailCell(reason: BulkInvalidReason, refusal: BulkRefusalDetail | undefined): string | null {
@@ -5839,7 +5842,7 @@ export class BulkLedger {
       }
       return db.prepare(
         `UPDATE bulk_targets SET after_planned = ?, change = ?, error = NULL, unwritten_fields = ?, judged_at = ?, judge_claimed_at = NULL, judge_claim_token = NULL WHERE ${guard}`,
-      ).run(this.engineDb.enc(JSON.stringify(after)), classifyChange(before, after, this.comparedAsHtml(runId)), unwrittenCell(verdict.unwritten), at, runId, seq, token, runId).changes === 1;
+      ).run(this.engineDb.enc(JSON.stringify(after)), classifyChange(before, after, this.comparedAsHtml(runId)), this.unwrittenCellOf(verdict.unwritten), at, runId, seq, token, runId).changes === 1;
     })();
   }
 

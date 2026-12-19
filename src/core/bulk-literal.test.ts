@@ -211,6 +211,26 @@ describe('literalMissReason \u2014 why a literal value the check did not find wa
     expect(literalMissReason('', { descriptionHtml: '<p></p>' })).toBe('not_found');
   });
 
+  it('reads the text of formatted text, never a tag, an attribute or a comment', () => {
+    expect(literalMissReason('strong', { descriptionHtml: '<strong>Eschenholz</strong>' })).toBe('not_found');
+    expect(literalMissReason('blau', { descriptionHtml: '<p style="color: blue" title="blau">Eiche</p>' })).toBe('not_found');
+    expect(literalMissReason('Carbon', { descriptionHtml: '<p>Eiche<!-- Carbon --></p>' })).toBe('not_found');
+    expect(literalMissReason('Eichenholz', { body: 'Kern aus Eichenholz &amp; Carbon' })).toBe('source_unread');
+  });
+
+  it('reads the texts of a record or a text sent as JSON, never a key, and a line break in them as one', () => {
+    expect(literalMissReason('Farbe', { specs: { Farbe: 'rot' } })).toBe('not_found');
+    expect(literalMissReason('Farbe', { specs: '{"Farbe":"rot"}' })).toBe('not_found');
+    expect(literalMissReason('Esche', { specs: { pflege: 'Kern:\nEsche' } })).toBe('source_unread');
+    expect(literalMissReason('Esche', { specs: '{"pflege":"Kern:\\tEsche"}' })).toBe('source_unread');
+    expect(literalMissReason('Esche', { options: [{ values: [{ name: '<b>Esche</b>' }] }] }), 'markup in a record').toBe('source_unread');
+  });
+
+  it('gives no reason from a text sent as JSON that does not parse, other than its words', () => {
+    expect(literalMissReason('Esche', { specs: '{"a": Esche' })).toBe('source_unread');
+    expect(literalMissReason('Carbon', { specs: '{"a": Esche' })).toBe('not_found');
+  });
+
   it('reads a plain list of texts as the check does, so a value there is no unread source', () => {
     expect(literalMissReason('Eiche Stuhl', { tags: ['Eiche', 'Stuhl'] })).toBe('not_found');
   });

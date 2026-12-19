@@ -2180,8 +2180,9 @@ const MIGRATIONS: string[] = [
   // keep the target, each with why, as a JSON list of `{field, reason}` in the order of the rule's
   // schema (`foundOverBefore`, bulk-judge.ts): the judge left the field out, or a literal field's
   // value was not found in the context, nowhere or only in a text the check does not read. Field
-  // names of the rule and fixed reasons, no value. Written with the verdict, emptied with the run's
-  // other content; NULL on every existing row and wherever no field was left so.
+  // names of the rule and fixed reasons, no value, encrypted as `refusal_detail` is. Written with
+  // the verdict, emptied with the run's other content; NULL on every existing row and wherever no
+  // field was left so.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (108);
    ALTER TABLE bulk_targets ADD COLUMN unwritten_fields TEXT;`,
 ];

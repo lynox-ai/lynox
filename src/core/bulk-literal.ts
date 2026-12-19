@@ -31,6 +31,8 @@
  * It never throws: the check runs after a paid call, and a value it cannot read is not found.
  */
 
+import { readWithinBounds, walkHtml } from './html-tree.js';
+
 /** The mark a context text cut to its limit ends with, as sent to the judge. */
 export const CONTEXT_CUT = '[…]';
 
@@ -114,32 +116,63 @@ export function couldStandAsLiteral(value: string): boolean {
   return VALUE_END.test(points[0] ?? '') && VALUE_END.test(points[points.length - 1] ?? '');
 }
 
+/** How deep a record or a text sent as JSON is read for {@link unreadTextsOf}. */
+const UNREAD_DEPTH = 32;
+
 /**
- * The texts of the context the check does not read: a text with markup or an entity, a text sent
- * as JSON, and a record or a list holding one, as JSON. Read only to name why a value was not
- * found ({@link literalMissReason}), never to confirm one.
+ * The texts of the context the check does not read, each as the words it shows: the text nodes of
+ * a text with markup or an entity (never a tag, an attribute or a comment), and the texts in a
+ * record, in a list holding one, and in a text sent as JSON (never a key, and a line break in
+ * them as a line break, not as its JSON escape). Read only to name why a value was not found
+ * ({@link literalMissReason}), never to confirm one; a text that cannot be read gives nothing.
  */
 function unreadTextsOf(context: Record<string, unknown>): string[] {
   const out: string[] = [];
-  const visit = (value: unknown): void => {
+  const shown = (text: string): void => {
+    if (isPlain(text)) { out.push(uncut(text)); return; }
+    const fragment = readWithinBounds(text);
+    if (fragment === null) return;
+    for (const node of walkHtml(fragment)) if (node.kind === 'text') out.push(node.value);
+  };
+  const leaves = (value: unknown, depth: number): void => {
+    if (depth > UNREAD_DEPTH) return;
     if (typeof value === 'string') {
-      if (!isPlain(value) || /^\s*[[{]/u.test(value)) out.push(value);
+      if (/^\s*[[{]/u.test(value)) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(value); } catch { shown(value); return; }
+        leaves(parsed, depth + 1);
+        return;
+      }
+      shown(value);
+      return;
+    }
+    if (Array.isArray(value)) { for (const v of value) leaves(v, depth + 1); return; }
+    if (typeof value === 'object' && value !== null) for (const v of Object.values(value)) leaves(v, depth + 1);
+  };
+  const visit = (value: unknown): void => {
+    // What the check reads (a plain text, a list of plain texts and numbers) is no unread source.
+    if (typeof value === 'string') {
+      if (!isPlain(value) || /^\s*[[{]/u.test(value)) leaves(value, 0);
       return;
     }
     if (Array.isArray(value) && value.every((v) => typeof v === 'string' || typeof v === 'number')) {
       value.forEach(visit);
       return;
     }
-    if (typeof value === 'object' && value !== null) out.push(JSON.stringify(value));
+    leaves(value, 0);
   };
-  Object.values(context).forEach(visit);
+  try {
+    Object.values(context).forEach(visit);
+  } catch {
+    return [];
+  }
   return out;
 }
 
 /**
  * Why a literal field's value that does not stand in the context ({@link standsInContext}) was not
- * found: `source_unread` where its words occur in a text the check does not read (formatted text,
- * a record, a text sent as JSON), else `not_found`. It names a reason for the owner and counts it;
+ * found: `source_unread` where its words occur in a text the check does not read (the text of
+ * formatted text, a text in a record or one sent as JSON), else `not_found`. It names a reason for the owner and counts it;
  * it never makes a value found, and a value that could never stand as a literal is `not_found`.
  */
 export function literalMissReason(value: unknown, context: Record<string, unknown>): 'not_found' | 'source_unread' {
