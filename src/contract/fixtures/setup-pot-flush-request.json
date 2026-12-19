@@ -1,0 +1,6 @@
+{
+  "runs": [
+    { "run_id": "TEST-RUN-0001", "model": "fast", "cost_cents": 7 },
+    { "run_id": "TEST-RUN-0002", "model": "fast", "cost_cents": 4, "run_group_id": "TEST-RUN-0001" }
+  ]
+}

@@ -43,6 +43,7 @@ import type Database from 'better-sqlite3';
 import type { EngineDb } from './engine-db.js';
 import { isFeatureEnabled } from './features.js';
 import { planIsErased } from './erased-plans.js';
+import { processErrorText } from './error-egress.js';
 
 /** Every kind of entry; the type is read from this list, so a new kind is listed wherever it is. */
 export const APPROVAL_KINDS = ['mail_reply', 'mail_send'] as const;
@@ -555,6 +556,16 @@ export class ApprovalStore {
     this.onFiled = options.onFiled;
   }
 
+  /** {@link planIsErased}, with a record that does not read counted as naming the plan. */
+  #planErasedOrUnread(triggerId: unknown): boolean {
+    try {
+      return planIsErased(this.db, triggerId);
+    } catch (err: unknown) {
+      process.stderr.write(`[lynox:approvals] could not read whether a mail's plan is being deleted, so it is not sent now: ${processErrorText(err)}\n`);
+      return true;
+    }
+  }
+
   private checksumOf(kind: ApprovalKind, payloadJson: string, originJson: string): string {
     return this.engine.keyedHash(['approval-entry-v1', kind, payloadJson, originJson]);
   }
@@ -850,8 +861,10 @@ export class ApprovalStore {
       if (!r || r.status !== 'approved') return { ok: false, reason: 'not_claimable' };
       if (reached(r.expires_at, now)) return { ok: false, reason: 'expired' };
       const entry = this.toEntry(r);
-      // Approved before an erasure recorded its plan: not sent now. The erasure removes it.
-      if (planIsErased(this.db, entry.origin?.triggerId)) return { ok: false, reason: 'not_claimable' };
+      // Approved before an erasure recorded its plan: not sent now. The erasure removes it. A
+      // record that does not read refuses too, as an answer for this entry: thrown, it would end
+      // the executor's tick as a failure, at every tick, for as long as the record stays so.
+      if (this.#planErasedOrUnread(entry.origin?.triggerId)) return { ok: false, reason: 'not_claimable' };
       if (!entry.executable) return { ok: false, reason: 'not_executable' };
       if (cap !== undefined) {
         const since = (ms: number): number => (this.db.prepare(

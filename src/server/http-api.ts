@@ -127,7 +127,7 @@ import { sweepStaleExports } from '../core/export-archive.js';
 import { MODEL_MAP, effectiveContextWindow, resolveNativeContextWindow, FALLBACK_CAPABILITY, getModelId, getProviderDescriptor, modelCapability, normalizeTier, normalizeThreadModelSource, resolveBalancedModel, SERVED_BALANCED_SONNET_IDS, isBlockedModelId, isDurableCaptureDegraded , toMistralEuBase } from '../types/index.js';
 import { isHostedInstance, cpSuppliesLLMKey, normalizeBillingTier } from './billing-tier.js';
 import { COST_CAP_NAMES, COST_CAP_FIELDS, costCapRefusal, costCapViews } from './cost-caps.js';
-import { costCapState } from '../core/engine-init.js';
+import { costCapState, braveKeySource } from '../core/engine-init.js';
 import { checkKeylessOverCiphertext, type KeylessState, type KeylessStore } from '../core/vault-key-detect.js';
 import { CP_ADMIN_PRINCIPAL, OWNER_PRINCIPAL, isErasedMandateEmail, shownMandateEmail, shownMandateTag, shownTextBy, creatorCovered, editorCovered, isOwnerPrincipal, mandateIdOf, mandateNeedsOwnerStamp, ownedBy, planAuthorshipOf, planAuthorshipOfWorkflow, principalFromTag, principalHasEnded, principalTag, unhandledPrincipal, type RequestPrincipal, grantHasEnded } from '../core/request-principal.js';
 import { questionMandate } from '../core/workflow-questions.js';
@@ -9325,7 +9325,13 @@ export class LynoxHTTPApi {
         // The environment's URL wins at boot (config.ts), so the page cannot replace it.
         searxng_from_env: !!process.env['SEARXNG_URL'],
         // A Brave key is stored or set, but the engine does not run Brave: a restart is pending.
-        search_restart_pending: !braveRunning && (!!process.env['BRAVE_SEARCH_API_KEY'] || names.has('BRAVE_SEARCH_API_KEY')),
+        // Brave running, but on a different key than the next start will use: on lynox's managed
+        // key while the owner has stored one of their own (theirs takes over), or on the owner's
+        // key after they deleted it (lynox's managed key, or no Brave, takes over).
+        search_restart_pending: !braveRunning
+          ? (!!process.env['BRAVE_SEARCH_API_KEY'] || names.has('BRAVE_SEARCH_API_KEY'))
+          : (braveKeySource() === 'managed' && names.has('BRAVE_SEARCH_API_KEY'))
+            || (braveKeySource() === 'vault' && !names.has('BRAVE_SEARCH_API_KEY')),
       });
     }, READS);
 
@@ -12594,6 +12600,9 @@ export class LynoxHTTPApi {
         // Read only where the rule is shown (the owner's, as the rule is): it reads every target.
         wooProductsOnly: status.list === null && judgeRule !== null && ledger.wooProductsOnly(params['id']!),
         judgesHtml: ledger.judgesHtml(params['id']!),
+        // The run's HTML fields, as the engine knows them (never from a key's name): a value of one
+        // is markup, which a page may read as the words the shop shows.
+        htmlFields: ledger.htmlFieldsOf(params['id']!),
         // The page asks for the confirmation up front by this: at the approval, at the probe and
         // at writing on.
         writeFormAsks,
@@ -14179,7 +14188,7 @@ export class LynoxHTTPApi {
       const sttSpends = getActiveTranscribeProvider()?.name !== 'whisper-cpp';
       const sttGate = sttSpends
         ? await fireBeforeRunGate(engine, 'fast')
-        : { runId: randomUUID(), blockedReason: null, capReached: null, refusedWithinBalance: false };
+        : { runId: randomUUID(), blockedReason: null, capReached: null, refusedWithinBalance: false, pot: null };
       if (sttGate.blockedReason) {
         errorResponse(res, 402, sttGate.refusedWithinBalance ? VOICE_HOLD_REFUSAL : sttGate.blockedReason);
         return;

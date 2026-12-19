@@ -1067,9 +1067,31 @@ export const CONTAINED_STORE_TOOLS: ReadonlySet<string> = Object.freeze(new Set<
   'artifact_restore',
 ]));
 
-/** Whether a contained chat may use tables and reports ({@link CONTAINED_STORE_TOOLS}) now. */
+/**
+ * Keyword lists, which a contained chat may use only with the same `contained-tools` switch on:
+ * proposing a list from the store's catalog (`keyword_card_propose`) and sending a list the owner
+ * approved to DataForSEO (`keyword_lookup`). Not on {@link CONTAINED_TOOLS}: the card, not this
+ * list, holds such a chat to its rules. A card is stamped with the connections of the chat that
+ * proposed it and erased with them (`keyword-cards.ts`); it is sent only from that chat, once,
+ * while the owner watches, in the form the owner approved; and the chat that gets the numbers back
+ * is contained for every connection of the card before they are shown (`keyword-lookup.ts`).
+ */
+export const CONTAINED_KEYWORD_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string>([
+  'keyword_card_propose',
+  'keyword_lookup',
+]));
+
+/**
+ * Whether a contained chat may use tables and reports ({@link CONTAINED_STORE_TOOLS}) and keyword
+ * lists ({@link CONTAINED_KEYWORD_TOOLS}) now.
+ */
 export function containedStoreToolsOpen(): boolean {
   return isFeatureEnabled('contained-tools');
+}
+
+/** Whether `name` is one of the tools the `contained-tools` switch opens to a contained chat. */
+function switchedContainedTool(name: string): boolean {
+  return CONTAINED_STORE_TOOLS.has(name) || CONTAINED_KEYWORD_TOOLS.has(name);
 }
 
 /**
@@ -1105,7 +1127,7 @@ export interface ContainedRefusal {
  */
 export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
   if (name === 'bulk_plan') return refusedPlan(planLocked);
-  if (!CONTAINED_TOOLS.has(name)) return CONTAINED_STORE_TOOLS.has(name) && containedStoreToolsOpen() ? null : refusedCallFor(name);
+  if (!CONTAINED_TOOLS.has(name)) return switchedContainedTool(name) && containedStoreToolsOpen() ? null : refusedCallFor(name);
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
   if (typeof url !== 'string') return REFUSED_CALL;
@@ -1186,13 +1208,14 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL =
   + 'Tell the user in one sentence that this chat only reads now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
 
 /**
- * {@link CONTAINED_OTHER_SERVICE_REFUSAL} with tables and reports open to such a chat (the
- * contained-tools switch): the chat no longer only reads, so the sentence says what it does not do
- * (U-740).
+ * {@link CONTAINED_OTHER_SERVICE_REFUSAL} with tables, reports and keyword lists open to such a chat
+ * (the contained-tools switch): the chat no longer only reads, so the sentence says what it does not
+ * do (U-740), and names the one other service it reaches, DataForSEO, with search terms the owner
+ * approved on the card in this chat (U-745).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
-  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
-  + 'Tell the user in one sentence that this chat reaches no other service now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service except DataForSEO with approved search terms. '
+  + 'Tell the user in one sentence that this chat now reaches no other service except DataForSEO, and that only with search terms the owner of this instance approved on the card in this chat, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
 
 /**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only

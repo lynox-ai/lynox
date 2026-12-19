@@ -709,6 +709,40 @@ function configFileApiKeyOnDisk(): string | undefined {
   }
 }
 
+/** Where the Brave key search runs on came from: the operator's environment, the owner's vault,
+ *  or lynox's managed key. */
+export type BraveKeySource = 'env' | 'vault' | 'managed';
+/** The owner's own key in the vault: read, not stored, or stored but not readable right now. */
+export type OwnerBraveKey = { state: 'ok'; key: string } | { state: 'missing' } | { state: 'unreadable' };
+
+/**
+ * Which Brave key search runs on, decided afresh at every start from what is there now. An
+ * operator's key wins, then the owner's own; lynox's key is the last choice and never stands in
+ * for an owner's key that exists but cannot be read.
+ */
+export function resolveBraveKey(i: { operatorEnv: string | undefined; owner: OwnerBraveKey; managed: string | undefined }): { key: string; source: BraveKeySource } | null {
+  if (i.operatorEnv) return { key: i.operatorEnv, source: 'env' };
+  if (i.owner.state === 'ok') return { key: i.owner.key, source: 'vault' };
+  if (i.owner.state === 'unreadable' || !i.managed) return null;
+  return { key: i.managed, source: 'managed' };
+}
+
+let braveResolved: { key: string; source: BraveKeySource } | null | undefined;
+// The owner's key this module copied into the environment, so a later start does not read it as an operator's.
+let braveVaultCopyInEnv: string | undefined;
+
+/** The Brave key the search boot uses. Before any start resolved one: the environment's. */
+export function braveSearchKey(): string | undefined {
+  return braveResolved === undefined ? process.env['BRAVE_SEARCH_API_KEY'] || undefined : braveResolved?.key;
+}
+export function braveKeySource(): BraveKeySource | null {
+  return braveResolved?.source ?? null;
+}
+/** True while web search runs on lynox's managed Brave key (the control plane's), not on a key of the instance's own. */
+export function runsOnManagedBraveKey(): boolean {
+  return braveResolved?.source === 'managed';
+}
+
 export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   const parts: Part[] = [];
   let secretsBriefing: string | undefined;
@@ -723,6 +757,14 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
   // hoists this ahead of _initPersistence so the stores are encrypted; this
   // remains as the belt-and-suspenders call for any path that skips the hoist).
   ensureVaultKey();
+
+  // lynox's own Brave key, which the control plane emits on a managed instance. It is the last
+  // choice for search: an operator's BRAVE_SEARCH_API_KEY and the owner's own key in the vault
+  // both win over it.
+  const managedBraveKey = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] || undefined;
+  const braveEnv = process.env['BRAVE_SEARCH_API_KEY'] || undefined;
+  const operatorBraveKey = braveEnv !== undefined && braveEnv === braveVaultCopyInEnv ? undefined : braveEnv;
+  let ownerBrave: OwnerBraveKey | undefined;
 
   try {
     try {
@@ -799,14 +841,10 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
         }
       }
 
-      // Brave Search API key — the search boot reads it from process.env; a key stored in the
-      // vault is synced there when the env does not set one. Env wins if both are set.
-      if (!process.env['BRAVE_SEARCH_API_KEY']) {
-        const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
-        if (braveKey) {
-          process.env['BRAVE_SEARCH_API_KEY'] = braveKey;
-        }
-      }
+      // The owner's own Brave key; which key search runs on is decided below.
+      const braveKey = vault.get('BRAVE_SEARCH_API_KEY');
+      ownerBrave = braveKey ? { state: 'ok', key: braveKey }
+        : vault.has('BRAVE_SEARCH_API_KEY') ? { state: 'unreadable' } : { state: 'missing' };
 
       // Inform config module about vault api_key presence. On a pool tier the vault key is
       // never used; otherwise only a value that may be sent to Anthropic counts as a key.
@@ -822,6 +860,8 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
       // one-shot migration below run against an empty view and write its marker again.
       if (err instanceof VaultKeyMismatchError) throw err;
       vault = null;
+      // A vault that did not open may hold an owner's key.
+      if (ownerBrave === undefined && existsSync(join(getLynoxDir(), 'vault.db'))) ownerBrave = { state: 'unreadable' };
       // Warn if vault.db exists but vault key is missing
       if (!process.env['LYNOX_VAULT_KEY']) {
         const vaultDbPath = join(getLynoxDir(), 'vault.db');
@@ -832,6 +872,21 @@ export function initSecrets(userConfig: LynoxUserConfig): SecretResult {
     }
     store = new SecretStore(userConfig, vault ?? undefined);
     store.maskAlso(configFileApiKey);
+    // Its registry row already masks lynox's key in tool output; this is a second hold on it.
+    store.maskAlso(managedBraveKey);
+    const owner = ownerBrave ?? { state: 'missing' };
+    braveResolved = resolveBraveKey({ operatorEnv: operatorBraveKey, owner, managed: managedBraveKey });
+    if (owner.state === 'unreadable' && !operatorBraveKey) {
+      process.stderr.write('[lynox] the stored search key could not be read; web search runs without Brave\n');
+    }
+    // The owner's key is kept in the environment for the code that reads it there; lynox's key never is.
+    if (braveResolved?.source === 'vault') {
+      process.env['BRAVE_SEARCH_API_KEY'] = braveResolved.key;
+      braveVaultCopyInEnv = braveResolved.key;
+    } else if (braveVaultCopyInEnv !== undefined && braveEnv === braveVaultCopyInEnv) {
+      delete process.env['BRAVE_SEARCH_API_KEY'];
+      braveVaultCopyInEnv = undefined;
+    }
 
     // One-shot: before endpoints had their own vault slots, every
     // OpenAI-compatible one shared MISTRAL_API_KEY. A user pointing the generic

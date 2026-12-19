@@ -18,7 +18,12 @@ name: CI images to GHCR
 #   2. Change that image's `source`, `tag` and `digest` in the matrix below,
 #      merge, then start this workflow:
 #        gh workflow run ci-images.yml --repo lynox-ai/lynox --ref main
-#   3. The run fails unless the copy on GHCR has exactly that digest.
+#   3. The run fails unless the copy on GHCR has exactly that digest, and
+#      unless the package is private (an anonymous pull token is refused).
+#   4. Put the same digest where the image is used: ci.yml (greenmail job:
+#      the GHCR copy and the upstream image for pull requests from forks; smoke
+#      job: SMOKE_SEARXNG_IMAGE) and the default in docker-compose.smoke.yml.
+#      tests/ci-images-pins.test.ts fails while any of them differs.
 
 on:
   workflow_dispatch:
@@ -78,3 +83,12 @@ jobs:
             exit 1
           fi
           skopeo logout ghcr.io
+          # The package must stay private: an anonymous pull token must be refused.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 30 \
+                   "https://ghcr.io/token?scope=repository:${OWNER,,}/${NAME}:pull") \
+            || { echo "::error::could not ask ghcr.io whether ${OWNER,,}/${NAME} is private"; exit 1; }
+          if [ "$code" != 401 ] && [ "$code" != 403 ]; then
+            echo "::error::ghcr.io/${OWNER,,}/${NAME} hands out an anonymous pull token (HTTP ${code}): the package is public"
+            exit 1
+          fi
+          echo "anonymous pull token refused (HTTP ${code})"

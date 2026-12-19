@@ -157,6 +157,8 @@ import {
   initKnowledgeLayer,
   setupMemoryStoreSubscription,
   knowledgeMask,
+  runsOnManagedBraveKey,
+  braveSearchKey,
 } from './engine-init.js';
 import { submitBatch, pollBatch } from './batch.js';
 import { DataStore } from './data-store.js';
@@ -164,6 +166,7 @@ import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
 import { isKeywordSettingsValue } from './dataforseo-endpoints.js';
 import { KeywordCardStore, keywordCardsSink, type KeywordCardParams, type KeywordCardSettings } from './keyword-cards.js';
 import { createKeywordLookupTool } from '../tools/builtin/keyword-lookup.js';
+import { createKeywordExpandTool } from '../tools/builtin/keyword-expand.js';
 import { stampedArtifactsDir } from './stamped-paths.js';
 import { CRM_COLLECTIONS } from './crm-schema.js';
 import { PluginManager } from './plugins.js';
@@ -183,6 +186,9 @@ import { GOOGLE_OAUTH_TOKENS_KEY } from '../integrations/google/vault-keys.js';
 import { DEFAULT_PER_JOB_TIMEOUT_MS } from '../integrations/inbox/classifier/queue.js';
 import { inboxDisabledAccounts } from '../integrations/inbox/disabled-accounts.js';
 import { InboundMailDeferred } from '../integrations/mail/inbound-deferred.js';
+
+/** The pots a call can be paid from besides the customer's own budget: lynox's setup pot. */
+export type CostPot = 'setup';
 
 /**
  * Per-run metadata passed to lifecycle hooks.
@@ -211,6 +217,12 @@ export interface RunContext {
    * run whose spend the engine bounds itself, with the ceiling the hook hands back.
    */
   maxCostCents?: number | undefined;
+  /**
+   * Set when lynox, not the customer, pays for this call: the pot it was admitted on and
+   * is reported against. Only `fireBeforeRunGate` sets it, and only when a hook stated it
+   * funds that pot ({@link LynoxHooks.fundsPot}). Absent: the customer's own budget.
+   */
+  pot?: CostPot | undefined;
 }
 
 /**
@@ -222,6 +234,9 @@ export interface LynoxHooks {
   /** Throwing refuses the run. Returning a {@link RunAdmission} bounds what the admitted run
    *  may spend and hands over what to give back when it ends; nothing admits it unchanged. */
   onBeforeRun?(runId: string, context: RunContext): void | RunAdmission | Promise<void | RunAdmission>;
+  /** Whether lynox pays for calls on `pot` on this instance right now. A call is admitted
+   *  on the pot only when a hook says so; otherwise it runs on the customer's own budget. */
+  fundsPot?(pot: CostPot): boolean;
   onBeforeCreateAgent?(tools: ToolEntry[]): ToolEntry[];
   onAfterRun?(runId: string, costUsd: number, context: RunContext): void;
   onShutdown?(): Promise<void>;
@@ -2233,6 +2248,8 @@ export class Engine {
       // Sends a keyword list the owner approved on its card (`keyword-lookup.ts`), behind the same
       // switch: without the cards there is no list it could send.
       this.registry.register(createKeywordLookupTool({ cards: () => this.getKeywordCardStore() }));
+      // Runs the further search rounds the owner approved with a list (`keyword-expand.ts`).
+      this.registry.register(createKeywordExpandTool({ cards: () => this.getKeywordCardStore() }));
     }
 
     // Bulk runs' dry run, behind `bulkRunsOn` — registered conditionally for the
@@ -2487,7 +2504,7 @@ export class Engine {
     // Provider priority: Brave Search API (key set) > SearXNG (sidecar or self-hosted URL)
     // > DDG HTML-scrape fallback. With a Brave key, a search Brave fails is retried on the
     // healthy SearXNG, else on DDG. Tavily was removed 2026-05-24.
-    const braveKey = process.env['BRAVE_SEARCH_API_KEY'];
+    const braveKey = braveSearchKey();
     const searxngUrl = process.env['SEARXNG_URL'] ?? this.userConfig.searxng_url;
     // Default to 'none' — flipped to 'configured' / 'fallback' below
     // depending on which provider lands in the registry. Session reads
@@ -2535,10 +2552,16 @@ export class Engine {
     if (braveKey) {
       try {
         const { BraveSearchProvider, DuckDuckGoProvider, FallbackSearchProvider, createWebSearchTool } = await import('../integrations/search/index.js');
+        const { DailyQuota, MANAGED_BRAVE_DAILY_SEARCHES } = await import('../integrations/search/daily-quota.js');
         // Country and language are optional, with no default: unset means Brave decides.
+        // lynox's managed key is shared by every managed instance, so each gets a daily bound on
+        // it; an operator's or the owner's own key has none.
         const brave = new BraveSearchProvider(braveKey, {
           country: process.env['LYNOX_SEARCH_COUNTRY'],
           searchLang: process.env['LYNOX_SEARCH_LANG'],
+          quota: runsOnManagedBraveKey()
+            ? new DailyQuota(join(getLynoxDir(), 'search-quota.json'), MANAGED_BRAVE_DAILY_SEARCHES)
+            : undefined,
         });
         const provider = new FallbackSearchProvider(brave, healthySearxng ?? new DuckDuckGoProvider());
         this.registry.register(createWebSearchTool(provider));
@@ -2601,6 +2624,8 @@ export class Engine {
           // engine itself is judged by its results alone.
           observeEngines: provider.name === 'searxng' ? observeProbeEngines(probeChannels.webSearch) : undefined,
           ctx: this._toolContext,
+          // On lynox's shared key the probe spends the instance's daily bound: once a day is enough.
+          oncePerUtcDay: provider.name === 'brave' && runsOnManagedBraveKey(),
         });
         this._searchProbe.start();
       } catch (err) {

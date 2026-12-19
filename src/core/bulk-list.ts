@@ -441,8 +441,8 @@ function isShopifyMetafieldAfter(after: Readonly<Record<string, unknown>>, judge
 }
 
 /**
- * Whether `after` is a translation list's after-state: one to three of its texts
- * (`tr_title`, `tr_meta_title`, `tr_meta_description`), each a text within its key's bound, or each
+ * Whether `after` is a translation list's after-state: one or more of its texts
+ * (`tr_title`, `tr_meta_title`, `tr_meta_description`, `tr_body_html`), each a text within its key's bound, or each
  * `null` for a template a judge fills.
  */
 function isShopifyTranslationAfter(after: Readonly<Record<string, unknown>>): boolean {
@@ -455,8 +455,8 @@ function isShopifyTranslationAfter(after: Readonly<Record<string, unknown>>): bo
 }
 
 /**
- * A translation list as the planner gave it: on a store host, one of every product's title and SEO
- * texts translated into one locale the code names a language for ({@link TRANSLATION_LANGUAGES}),
+ * A translation list as the planner gave it: on a store host, one of every product's title, SEO
+ * texts and description translated into one locale the code names a language for ({@link TRANSLATION_LANGUAGES}),
  * each text decided by a judge. Never a template: one text the owner confirmed would be written
  * as the translation of every product. Planning opens no write: a run writes only once the
  * connection's grant and confirmed text cover translations (`translationWriteAccess`, bulk-apply.ts).
@@ -473,12 +473,12 @@ function parseShopifyTranslationListSource(host: string, input: Record<string, u
   }
   const checked = checkAfter(input['after'], 'id', scan);
   if (!isShopifyTranslationAfter(checked) || !Object.values(checked).every((v) => v === null)) {
-    throw new BulkSourceError('source_list.after may only name tr_title, tr_meta_title and tr_meta_description, as the judge\'s template.');
+    throw new BulkSourceError('source_list.after may only name tr_title, tr_meta_title, tr_meta_description and tr_body_html, as the judge\'s template.');
   }
   // Each text is a target of its own, and a verdict is written only for its target's own field: a
   // run of several fields would show the judge fields its target does not translate.
   if (Object.keys(checked).length !== 1) {
-    throw new BulkSourceError('A shopify_translation run translates one field: plan one run per field (tr_title, tr_meta_title or tr_meta_description), one after another.');
+    throw new BulkSourceError('A shopify_translation run translates one field: plan one run per field (tr_title, tr_meta_title, tr_meta_description or tr_body_html), one after another.');
   }
   return { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: { ...checked }, locale };
 }

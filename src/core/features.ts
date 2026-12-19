@@ -135,9 +135,11 @@ const CORE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean> = {
   // be undone or continued. Default OFF until the privacy notice that names the period is live;
   // off, the engine's sweep does not empty anything.
   'bulk-retention': false,
-  // Tables and reports in a chat that read a store (`CONTAINED_STORE_TOOLS` in
-  // `core/containment.ts`): with it on such a chat may call the data_store_* and artifact_* tools,
-  // and what it writes is stamped and erased with the store connection. Default OFF everywhere:
+  // Tables, reports and keyword lists in a chat that read a store (`CONTAINED_STORE_TOOLS` and
+  // `CONTAINED_KEYWORD_TOOLS` in `core/containment.ts`): with it on such a chat may call the
+  // data_store_* and artifact_* tools, propose a keyword list from the store's catalog and send a
+  // list the owner approved to DataForSEO; what it writes or proposes is stamped and erased with
+  // the store connection. Default OFF everywhere:
   // off, such a chat is refused them as before. To be turned on for a customer's instance only
   // once every way a store connection ends erases what it left.
   'contained-tools': false,

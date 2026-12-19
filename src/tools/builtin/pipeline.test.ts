@@ -758,7 +758,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
     });
     // The owner's stamp holds over these steps (`workflow-stamp.ts`): the run history says so.
     const stamp = { value: 'holds' as string };
-    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => stamp.value, workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampState: () => stamp.value, workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     mockRunManifest.mockResolvedValueOnce(makeRunState());
     const result = await runWorkflowTool.handler({ workflow_id: pipelineId }, agent);
     expect(result).not.toContain('first-run confirmation');
@@ -782,7 +782,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
       mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z',
     } as never);
     const digest = { value: 'digest-1' };
-    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => digest.value } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => digest.value } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, modifications: [{ step_id: 's1', action: 'remove' }] }, agent);
     expect(changed).toMatch(/only as its owner stamped it/);
     expect(mockRunManifest).not.toHaveBeenCalled();
@@ -805,7 +805,7 @@ describe('run_workflow — in-session cost is billed (money-leak fix)', () => {
       createdAt: new Date().toISOString(), executed: false, executionMode: 'tracked', template: true,
       mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', on_failure: 'stop',
     } as never);
-    agent.toolContext.runHistory = { workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+    agent.toolContext.runHistory = { workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
     const changed = await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'continue' }, agent);
     expect(changed).toMatch(/only as its owner stamped it, so what it does after a failed step cannot be changed/);
     expect(await runWorkflowTool.handler({ workflow_id: pipelineId, on_failure: 'notify' }, agent)).toMatch(/what it does after a failed step cannot be changed/);
@@ -1047,7 +1047,7 @@ describe('run_workflow — stored workflow (workflow_id)', () => {
       const agent = makePipelineAgent();
       (agent as Record<string, unknown>)['autonomy'] = 'autonomous';
       (agent as Record<string, unknown>)['promptUser'] = vi.fn();
-      agent.toolContext.runHistory = { workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
+      agent.toolContext.runHistory = { workflowIsErased: () => false, workflowStampState: () => 'holds', workflowStampDigest: () => 'digest-1' } as unknown as NonNullable<IAgent['toolContext']['runHistory']>;
       storePipeline(id, {
         id, name: 'asks', goal: 'key',
         steps: [{ id: 'k', task }],
@@ -1574,7 +1574,7 @@ describe('getPipeline — legacy mode backfill', () => {
       // No `mode`, no `template` — full legacy row.
     };
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     const planned = getPipeline(pipelineId, fakeRunHistory as never);
     expect(planned?.mode).toBe('autonomous');
@@ -1595,7 +1595,7 @@ describe('getPipeline — legacy mode backfill', () => {
       executed: false,
     };
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     const planned = getPipeline(pipelineId, fakeRunHistory as never);
     expect(planned?.mode).toBe('interactive');
@@ -1622,7 +1622,7 @@ describe('getPipeline — legacy mode backfill', () => {
       executed: false,
     };
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: pipelineId, manifest_json: JSON.stringify(legacyPlanned) }),
     };
     getPipeline(pipelineId, fakeRunHistory as never);
     getPipeline(pipelineId, fakeRunHistory as never);
@@ -1636,7 +1636,7 @@ describe('getPipeline — legacy mode backfill', () => {
     // store past MAX_PLANS — pre-fix the fallback did a raw `pipelineStore.set`,
     // bypassing the cap and leaking one entry per distinct id read.
     const fakeRunHistory = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: (id: string) => ({
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: (id: string) => ({
         id,
         manifest_json: JSON.stringify({
           id, name: 'p', goal: 'g', steps: [{ id: 'a', task: 'compute' }],
@@ -1674,7 +1674,7 @@ describe('runSavedWorkflow', () => {
   // Minimal RunHistory stub — the run row is written by runManifest (2a) and
   // the tool-layer persistStepResults fire-and-forgets the step rows.
   const fakeRunHistory = {
-    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+    workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
     insertPipelineRun: vi.fn(),
     insertPipelineStepResult: vi.fn(),
   };
@@ -2302,7 +2302,7 @@ describe('_summarizeStepOutput', () => {
 describe('template-integrity guard (T2-W1)', () => {
   const markExecutedSpy = vi.fn();
   const fakeRunHistory = {
-    workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+    workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
     insertPipelineRun: vi.fn(),
     insertPipelineStepResult: vi.fn(),
     markPipelineExecuted: markExecutedSpy,
@@ -2599,7 +2599,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
 
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
 
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(opts['autonomy']).toBe('autonomous'); // C1: the headless posture is now explicit
@@ -2625,7 +2625,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       limits: { maxParallelSteps: 3 },
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number; maxIterations?: number; maxWallClockMs?: number } | undefined;
     expect(limits?.maxParallelSteps).toBe(3); // pipeline.test.ts:<this line> — kills the symmetry regression
@@ -2652,7 +2652,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       limits: { maxParallelSteps: null as unknown as number },
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number } | undefined;
     expect(limits?.maxParallelSteps).toBe(5); // NOT 1 (serial), NOT null
@@ -2670,7 +2670,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     const limits = opts['limits'] as { maxParallelSteps?: number } | undefined;
     expect(limits?.maxParallelSteps).toBeUndefined();
@@ -2806,7 +2806,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     // Its own record of the files its create calls make, and its own set of link targets,
     // both empty: nothing from outside is in them.
@@ -2825,7 +2825,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       parameters: [],
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools, seed: 'external-tool' });
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     expect(opts['runTaint']).toMatchObject({ seeded: 'external-tool', earned: 'none', onOriginRefused: expect.any(Function) });
     // A seeded schedule writes under unknown: its creating session's grants are not stored.
@@ -2999,7 +2999,7 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
       // A stored workflow a mandate runs writes its run row first (660b): without a log it would not run.
       (agent.toolContext as Record<string, unknown>)['auditLog'] = { record: vi.fn() };
       // The owner's workflow, which a mandate runs as itself (1100): one whose authorship cannot be read it may not run.
-      (agent.toolContext as Record<string, unknown>)['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
+      (agent.toolContext as Record<string, unknown>)['runHistory'] = { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getAvgStepCostByModelTier: () => undefined, getWorkflowAuthorship: () => OWNER_AUTHORSHIP };
       return agent;
     }
 
@@ -3300,7 +3300,7 @@ describe('A1: §4.5 drift fixes', () => {
       parameters: [], on_failure: 'continue',
     });
     mockRunManifest.mockResolvedValueOnce(makeRunState());
-    await runSavedWorkflow(id, { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
+    await runSavedWorkflow(id, { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined } as never, mockConfig, undefined, { principal: OWNER_PRINCIPAL, tools: mockTools });
     const manifest = mockRunManifest.mock.calls[0]![0] as { on_failure: string };
     expect(manifest.on_failure).toBe('continue');
   });
@@ -3385,7 +3385,7 @@ describe('the run row of a stored workflow run from a chat', () => {
     // The owner's stamp, as the run history reads it (`workflow-stamp.ts`): here it holds exactly
     // when the definition carries one, so `confirmedAt` alone decides, as before the digest.
     ctx['runHistory'] = {
-      workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: marked, getWorkflowAuthorship: () => OWNER_AUTHORSHIP,
       workflowStampState: (p: { confirmedAt?: string }) => (p.confirmedAt ? 'holds' : 'unconfirmed'), workflowStampDigest: () => 'digest-1',
     };
     ctx['auditLog'] = opts.log === 'none' ? null : { record: (e: Rec) => { if (opts.log === 'throws') throw new Error('disk full'); recs.push(e); } };
@@ -3704,7 +3704,7 @@ describe('a stored workflow run from a chat follows its author (1100)', () => {
   function agentAs(principal: unknown, authorship: () => WorkflowAuthorship | undefined): IAgent {
     const agent = makePipelineAgent();
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: vi.fn() };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return agent;
@@ -3799,7 +3799,7 @@ describe('a stored workflow run from a chat follows its author: retry, log, ways
     const agent = makePipelineAgent();
     const recs: Rec[] = [];
     const ctx = agent.toolContext as Record<string, unknown>;
-    ctx['runHistory'] = { workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
+    ctx['runHistory'] = { workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, ...RAN_FROM_NO_CHAT, insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(), markPipelineExecuted: vi.fn(), getWorkflowAuthorship: authorship };
     ctx['auditLog'] = { record: (e: Rec) => { recs.push(e); } };
     (agent as unknown as Record<string, unknown>)['principal'] = principal;
     return { agent, recs };

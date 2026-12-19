@@ -70,6 +70,7 @@ import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { LOCKED_WAY } from './bulk-plan-model-lock.js';
 import { KeywordCardStore, type KeywordCardSettings } from './keyword-cards.js';
 import { createKeywordLookupTool, KEYWORD_LOOKUP_TOOL } from '../tools/builtin/keyword-lookup.js';
+import { createKeywordExpandTool, KEYWORD_EXPAND_TOOL } from '../tools/builtin/keyword-expand.js';
 
 const CHAT = 'chat-late';
 const STORE_HOST = 'acme.myshopify.com';
@@ -694,6 +695,66 @@ describe('keyword_lookup: the chat is contained while its key is attached', () =
     const r = await dispatch(agent, KEYWORD_LOOKUP_TOOL, { card_id: cardId });
     expect(r.is_error).not.toBe(true);
     expect(cards.get(cardId)!.state).toBe('consumed');
+  });
+});
+
+describe('keyword_expand: the chat is contained before the card is used or during the run', () => {
+  /** A real agent in `CHAT`, watched by the owner, with one keyword list of that chat approved with two rounds. */
+  function expandSetup(containAt: 'attach' | 'first_answer' | null): { agent: Agent; events: Array<Record<string, unknown>>; cards: KeywordCardStore; cardId: string; sends: () => number } {
+    const cards = new KeywordCardStore(engineDb.getDb());
+    const settings: KeywordCardSettings = { params: () => ({ endpoint: 'search_volume', locationCode: 2756, languageCode: 'de' }) };
+    const proposed = cards.propose(CHAT, [{ kind: 'api', connectionId: 'shop-a', host: STORE_HOST }], { accepted: [{ input: 'lampe', catalogForm: 'lampe' }], notInCatalog: [], truncated: null, nothingPublic: false });
+    if (!proposed.ok) throw new Error('propose');
+    const fanout = { endpoint: 'related_keywords' as const, rounds: 2, perRound: 1, capCents: 5, rule: 'top_volume' as const };
+    const decided = cards.decide(proposed.card.id, proposed.card.version, ['lampe'], settings, { locationCode: 2756, languageCode: 'de' }, fanout);
+    if (!decided.ok) throw new Error('decide');
+    let sends = 0;
+    const answer = { status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [{ depth: 1, keyword_data: { keyword: 'stehlampe', keyword_info: { search_volume: 9 } } }] }] }] };
+    const entry = createKeywordExpandTool({
+      cards: () => cards,
+      fetch: (async () => {
+        sends += 1;
+        if (containAt === 'first_answer') containChat();
+        return new Response(JSON.stringify(answer), { status: 200 });
+      }) as never,
+      attach: (async (_url: string, headers: Record<string, string>) => {
+        headers['Authorization'] = 'Basic eDp5';
+        if (containAt === 'attach') containChat();
+        return { ok: true as const, slot: 'authorization' };
+      }) as never,
+    }) as unknown as ToolEntry;
+    const ctx = createToolContext({});
+    (ctx as { apiStore: unknown }).apiStore = { getByHostname: () => ({ id: 'dfs', auth: { type: 'basic', basic_format: 'user_pass_split' } }) };
+    const { agent, events } = agentWith(entry, 'yes', false, ctx);
+    agent.currentRunId = 'run-x';
+    agent.ownerWatching = true;
+    return { agent, events, cards, cardId: decided.card.id, sends: () => sends };
+  }
+
+  it('answers with the refusal the dispatch gives a contained chat when the chat is contained while the key is attached, and the list stays approved', async () => {
+    const { agent, events, cards, cardId, sends } = expandSetup('attach');
+    const held = await dispatch(agent, KEYWORD_EXPAND_TOOL, { card_id: cardId });
+    const refusal = containedCallRefusal(KEYWORD_EXPAND_TOOL, { card_id: cardId })!;
+    expect(held.is_error).toBe(true);
+    expect(resultEvents(events)[0]!['result']).toBe(refusal.text);
+    expect(sends()).toBe(0);
+    expect(cards.get(cardId)!.state).toBe('decided');
+  });
+
+  it('sends no further round once the chat is contained during the run', async () => {
+    const { agent, cards, cardId, sends } = expandSetup('first_answer');
+    const r = await dispatch(agent, KEYWORD_EXPAND_TOOL, { card_id: cardId });
+    expect(sends()).toBe(1);
+    expect(String(r.content)).toContain('"stoppedBy":"contained"');
+    expect(cards.get(cardId)!.sentRounds).toHaveLength(1);
+  });
+
+  it('runs both rounds when the chat stays open (control)', async () => {
+    const { agent, cards, cardId, sends } = expandSetup(null);
+    const r = await dispatch(agent, KEYWORD_EXPAND_TOOL, { card_id: cardId });
+    expect(r.is_error).not.toBe(true);
+    expect(sends()).toBe(2);
+    expect(cards.get(cardId)!.sentRounds.map((x) => x.sent)).toEqual([['lampe'], ['stehlampe']]);
   });
 });
 

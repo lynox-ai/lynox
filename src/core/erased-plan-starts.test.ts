@@ -2,13 +2,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { WorkerLoop } from './worker-loop.js';
+import { EVENT_TRIGGER_NOT_LIVE, WorkerLoop } from './worker-loop.js';
 import { RunHistory } from './run-history.js';
 import { EngineDb } from './engine-db.js';
 import { TaskManager } from './task-manager.js';
 import { WorkflowStore } from './workflow-store.js';
 import { InboundEventStore } from './inbound-events.js';
-import { ERASED_PLANS, ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from './erased-plans.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, recordErasedPlanIds } from './erased-plans.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
 import type { Engine } from './engine.js';
 import type { Session } from './session.js';
@@ -132,9 +132,34 @@ let erasures = 0;
 /** What an erasure writes before it deletes anything: the plans it is about to delete. */
 function recordErased(p: Proc, ...planIds: string[]): void {
   erasures++;
-  p.db.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, sinks_json)
-    VALUES (?, 'api', 'shop-gone', 'owner_remove', 'own_done', 5, 'running', '2026-10-21T08:00:00.000Z', '2026-11-20T08:00:00.000Z', ?)`)
-    .run(`er-${String(erasures)}`, JSON.stringify({ [ERASED_PLANS]: { state: 'done', count: planIds.length, held: planIds } }));
+  recordErasedPlanIds(p.db, `er-${String(erasures)}`, planIds);
+}
+
+/** The owner's one-shot agent plan, due now, with no retries. */
+function oneShot(p: Proc, id = 'p'): string {
+  p.history.insertTrigger({
+    id, title: TITLE, description: `Summarise the orders of ${TITLE}`, source: 'manual', effect: 'run_agent',
+    nextRunAt: DUE, maxRetries: 0, confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner',
+  });
+  return id;
+}
+
+/** An erasure whose plans are unknown (its record did not read when they moved to their table). */
+function recordCorrupt(p: Proc): void {
+  erasures++;
+  p.db.prepare('INSERT INTO erased_plans_unknown (erasure_id) VALUES (?)').run(`er-${String(erasures)}`);
+}
+
+/** Every read of the record throws (no such table) until {@link readable}. */
+function unreadable(p: Proc): void {
+  p.db.exec('ALTER TABLE erased_plans RENAME TO erased_plans_away');
+}
+
+/** The record reads again: the table is back, and no erasure's plans are unknown. */
+function readable(p: Proc): void {
+  const away = p.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'erased_plans_away'").get();
+  if (away !== undefined) p.db.exec('ALTER TABLE erased_plans_away RENAME TO erased_plans');
+  p.db.prepare('DELETE FROM erased_plans_unknown').run();
 }
 
 function row(p: Proc, id = 'p'): { status: string; next_run_at: string | null; last_run_at: string | null; last_run_status: string | null; last_run_result: string | null; lease_holder: string | null } | undefined {
@@ -204,17 +229,59 @@ describe('a due time', () => {
     expect(row(p)!.last_run_result).toBe(ERASED_PLAN_RESULT);
   });
 
-  it('refuses when the record cannot be read: no session, no agent turn, recorded as a failure with the fixed sentence, no push with the plan words', async () => {
+  it.each([
+    ['cannot be read', (p: Proc): void => { unreadable(p); }],
+    ['names unknown plans', (p: Proc): void => { recordCorrupt(p); }],
+  ])('leaves a one-shot without retries due and untouched while the record %s, says so once, and runs it once the record reads again', async (_what, spoil) => {
+    const p = boot();
+    oneShot(p);
+    spoil(p);
+    const said: string[] = [];
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => { said.push(String(chunk)); return true; });
+    try {
+      await tick(p);
+      await tick(p);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(said.filter((l) => l.includes('could not read whether plan p is being deleted'))).toHaveLength(1);
+    expect(p.sessionsBuilt()).toBe(0);
+    expect(p.agentRuns()).toBe(0);
+    // Nothing recorded, nothing leased: still due at its time.
+    const r = row(p)!;
+    expect([r.status, r.next_run_at, r.last_run_at, r.last_run_status, r.lease_holder]).toEqual(['open', DUE, null, null, null]);
+    expect(p.sent).toEqual([]);
+    readable(p);
+    await tick(p);
+    await vi.waitFor(() => expect(p.agentRuns()).toBe(1));
+    await vi.waitFor(() => expect(row(p)!.last_run_status).toBe('success'));
+  });
+
+  it('refuses in the run frame when the record cannot be read there: no session, no agent turn, recorded as a failure with the fixed sentence, no push with the plan words', async () => {
     const p = boot();
     plan(p);
+    const due = p.manager.getTrigger('p') as TriggerRecord;
     // The read throws (no such table): the plan may be one the erasure recorded.
-    p.db.exec('DROP TABLE containment_erasures');
-    await tick(p);
+    p.db.exec('DROP TABLE erased_plans');
+    await (p.loop as unknown as { executeTask: (t: TriggerRecord, c: number | null) => Promise<void> }).executeTask(due, null);
+    await settle();
     expect(p.sessionsBuilt()).toBe(0);
     expect(p.agentRuns()).toBe(0);
     const r = row(p)!;
     expect([r.last_run_status, r.last_run_result]).toEqual(['failed', ERASED_PLANS_UNREADABLE_RESULT]);
     expect(p.sent).toEqual([]);
+    expect(pushedPlanWords(p)).toBe(false);
+  });
+
+  it('refuses in the run frame while an erasure\'s plans are unknown, as when the record cannot be read', async () => {
+    const p = boot();
+    plan(p);
+    const due = p.manager.getTrigger('p') as TriggerRecord;
+    recordCorrupt(p);
+    await (p.loop as unknown as { executeTask: (t: TriggerRecord, c: number | null) => Promise<void> }).executeTask(due, null);
+    await settle();
+    expect(p.agentRuns()).toBe(0);
+    expect(row(p)!.last_run_result).toBe(ERASED_PLANS_UNREADABLE_RESULT);
     expect(pushedPlanWords(p)).toBe(false);
   });
 
@@ -253,7 +320,17 @@ describe('Run now', () => {
   it('answers not_found and starts nothing when the record cannot be read', async () => {
     const p = boot();
     plan(p);
-    p.db.exec('DROP TABLE containment_erasures');
+    p.db.exec('DROP TABLE erased_plans');
+    expect(await p.loop.runTriggerNow('p')).toEqual({ ok: false, reason: 'not_found' });
+    await settle();
+    expect(p.sessionsBuilt()).toBe(0);
+    expect([row(p)!.last_run_status, row(p)!.lease_holder]).toEqual([null, null]);
+  });
+
+  it('answers not_found and starts nothing while an erasure\'s plans are unknown', async () => {
+    const p = boot();
+    plan(p);
+    recordCorrupt(p);
     expect(await p.loop.runTriggerNow('p')).toEqual({ ok: false, reason: 'not_found' });
     await settle();
     expect(p.sessionsBuilt()).toBe(0);
@@ -320,6 +397,53 @@ describe('an event', () => {
     expect(runner.run).not.toHaveBeenCalled();
     await tick(p);
     expect(p.sent).toEqual([]);
+  });
+
+  it.each([
+    ['cannot be read', (p: Proc): void => { unreadable(p); }],
+    ['names unknown plans', (p: Proc): void => { recordCorrupt(p); }],
+  ])('leaves an event received and does not call the workflow runner while the record %s; it runs once the record reads again', async (_what, spoil) => {
+    const p = boot();
+    const t = webhookPlan(p);
+    const id = deliver(p, t);
+    spoil(p);
+    await tick(p);
+    await tick(p);
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(eventOf(p, t, id).state).toBe('received');
+    expect([row(p, t)!.last_run_at, row(p, t)!.lease_holder]).toEqual([null, null]);
+    expect(p.sent).toEqual([]);
+    readable(p);
+    await p.loop.tick();
+    await settled(p, t, id, 'done');
+    expect(runner.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops no event of a plan switched off while the record cannot be read, so no pass reports it under the plan\'s title', async () => {
+    const p = boot();
+    const t = webhookPlan(p);
+    const id = deliver(p, t);
+    unreadable(p);
+    // Switched off by its owner: no longer accepting, which would drop the waiting event as not live.
+    p.db.prepare('UPDATE triggers SET enabled = 0 WHERE id = ?').run(t);
+    await tick(p);
+    await tick(p);
+    expect(eventOf(p, t, id).state).toBe('received');
+    expect(p.sent).toEqual([]);
+    expect(pushedPlanWords(p)).toBe(false);
+    expect(runner.run).not.toHaveBeenCalled();
+  });
+
+  it('drops the events of a plan that is gone as not live while an erasure\'s plans are unknown, as without the mark', async () => {
+    const p = boot();
+    const t = webhookPlan(p);
+    const id = deliver(p, t);
+    recordCorrupt(p);
+    // The plan itself is gone: it has no title a report could carry, so the hold has nothing to protect.
+    p.db.prepare('DELETE FROM triggers WHERE id = ?').run(t);
+    await tick(p);
+    expect(eventOf(p, t, id)).toMatchObject({ state: 'dropped', reason: EVENT_TRIGGER_NOT_LIVE });
+    expect(runner.run).not.toHaveBeenCalled();
   });
 
   it('control: the same event of a plan without the record calls the workflow runner and ends done', async () => {

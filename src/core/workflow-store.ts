@@ -4,6 +4,7 @@ import { isMandateTag, isOwnerPrincipal, planAuthorshipOfWorkflow, principalTag,
 import type { PlannedPipeline } from '../types/pipeline.js';
 import { dropContentChats, markCreatedFromChat, readContentChatRows, readContentChats, recordContentChat, type WritingChats } from './content-chats.js';
 import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
+import { workflowIsErased } from './erased-plans.js';
 import { mandateTouched, nextWorkflowStamp, stampOf, withWorkflowDefaults, workflowStampDigest, workflowStampState, type WorkflowStamp, type WorkflowStampState } from './workflow-stamp.js';
 
 /**
@@ -333,6 +334,11 @@ export class WorkflowStore {
   /** The digest the owner's stamp of `planned` would carry, with this engine's hash. */
   stampDigest(planned: PlannedPipeline): string {
     return workflowStampDigest(this.engine, planned).digest;
+  }
+
+  /** Whether a store connection's erasure recorded the workflow with exactly this id as one it deletes (`erased_workflows`). Throws when that cannot be read. */
+  isErased(id: string): boolean {
+    return workflowIsErased(this.db, id);
   }
 
   /** Whether a chat made the workflow with exactly this id (`upsert`'s `madeFromChat`, `created_from_chat`);
