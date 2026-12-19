@@ -858,12 +858,21 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
   it.each([
     // Read whole only where a break and a cell's edge part nothing.
     ['a host split at a line break', '<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>', 'new_link'],
-    // Hidden behind the dot rule where a break is a space, and read whole where it parts nothing.
+    // Read as a host only where the break parts it: as a space or as nothing, the dot rule joins
+    // it into one word with an ending no host has.
     ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil.com<br>.<br>zz</p>', 'new_link'],
     // Read as one number where a break is a space or nothing; as two where it parts.
     ['a number a line break splits in two', '<p>Inhalt 1500 g</p>', '<p>Contenu 1<br>500 g</p>', 'new_number'],
+    // Read as a host only where a break is a space: the dot rule joins the dot and its two sides.
+    ['a host whose dot a line break spaces', '<p>Mehr unter unserer Seite.</p>', '<p>Plus sur evil .<br>com</p>', 'new_link'],
   ])('refuses %s, whichever way a line break is read', (_what, source, target, reason) => {
     expect(translatedBodyRefusal(source, target)).toBe(reason);
+  });
+
+  it('refuses two numbers of the source a line break reads as one where it is a space: a false refusal, held as it stands', () => {
+    // Read where the break parts them, both numbers are the source's; read as a space, "1 500" is
+    // one number the source does not state, and a refusal on any reading refuses.
+    expect(translatedBodyRefusal('<p>Inhalt 1 und 500 g</p>', '<p>Contenu 1<br>500 g</p>')).toBe('new_number');
   });
 
   it('reads two paragraphs as two texts: a host split across them is no link a reader follows, and passes', () => {
@@ -876,5 +885,10 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     const source = '<table><tr><td>Olivenöl aus Kreta</td><td>Ernte im Herbst</td></tr></table>';
     expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète</td><td>Récolte en automne</td></tr></table>')).toBeNull();
     expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète, récolte en automne</td><td></td></tr></table>')).toBe('length_out_of_band');
+  });
+
+  it('reads nothing of a template, which the store never shows: not even its title', () => {
+    const source = '<p>Feines Olivenöl aus Kreta.</p><template>Mehr</template>';
+    expect(translatedBodyRefusal(source, `<p>Huile d'olive fine de Crète.</p><template title="B${c(0x43e)}uteille">Plus</template>`)).toBeNull();
   });
 });

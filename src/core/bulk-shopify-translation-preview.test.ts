@@ -726,4 +726,73 @@ describe('a translated description, from its preview to its undo', () => {
     expect(frenchBody()).toBe(edited);
     expect(ledger.getStatus(undo)).toMatchObject({ applied: 0, conflicts: 1 });
   });
+
+  /** The run previewed and approved for its one target, not yet applied. */
+  async function approvedRun(planned = FRENCH): Promise<string> {
+    const { id, status } = await previewed({ tr_body_html: planned });
+    expect(status).toBe('done');
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    return id;
+  }
+  /** The run's planned description replaced in the ledger since its approval. */
+  function replan(id: string, value: string): void {
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ?').run(engineDb.enc(JSON.stringify({ tr_body_html: value })), id);
+  }
+
+  it('grants the write of a description as its preview checked it', async () => {
+    store();
+    const id = await approvedRun();
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [{ op: 'register', after: { tr_body_html: FRENCH } }], markupRuleChanged: false });
+  });
+
+  it('grants no write for a description that states a number its source does not, changed since its preview', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('pressée à froid', 'pressée à froid en 2019'));
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+  });
+
+  it('grants no write for a description whose markup its source does not have, changed since its preview', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('pressée à froid', '<em>pressée</em> à froid'));
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+  });
+
+  it('grants no write for a description whose bytes are not the ones its check serialised, changed since its preview', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('<p>Pour', '<!-- note --><p>Pour'));
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+  });
+
+  it('halts a run previewed under an older markup rule at a description the current rule refuses', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('pressée à froid', '<em>pressée</em> à froid'));
+    engineDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(1, id);
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+  });
+
+  it('stores and writes a description as its check serialised it against its source: a comment dropped', async () => {
+    store();
+    const id = await written(FRENCH.replace('<p>Pour', '<!-- note --><p>Pour'));
+    const row = engineDb.getDb().prepare('SELECT after_planned FROM bulk_targets WHERE run_id = ?').get(id) as { after_planned: string };
+    expect(JSON.parse(engineDb.dec(row.after_planned))).toEqual({ tr_body_html: FRENCH });
+    expect(registers()).toEqual([{ id: product(10), k: 'body_html', v: FRENCH, l: 'fr', d: sha(GERMAN) }]);
+  });
+
+  it('takes a description with a link of its source the translation it replaces does not have: its source vouches for the markup, not its before-image', async () => {
+    const away = (t: string): string => t.replace('https://acme.myshopify.com/pages/ligurien', 'https://www.olivenhain-ligurien.it/');
+    store(away(GERMAN));
+    const { id } = await previewed({ tr_body_html: away(FRENCH) });
+    expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['update', null]]);
+  });
+
+  it('counts a description the store keeps with a stretch the parser drops as added', async () => {
+    store();
+    s.storedAs = (v) => `${v}<body onload="x()">`;
+    const id = await written();
+    expect(engineDb.getDb().prepare('SELECT shop_added_markup, host_rewrote FROM bulk_targets WHERE run_id = ?').get(id)).toEqual({ shop_added_markup: 1, host_rewrote: 0 });
+  });
 });
