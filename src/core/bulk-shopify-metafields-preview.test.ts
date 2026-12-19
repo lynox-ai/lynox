@@ -22,6 +22,7 @@ import { OWNER_PRINCIPAL } from './request-principal.js';
 import { BulkHostBudget, externalClient, parseBulkContract, type ExternalClient } from './bulk-external.js';
 import { listReadContract, parseListSource } from './bulk-list.js';
 import { runBulkPreview, type BulkPreviewDeps } from './bulk-preview.js';
+import { numbersIn } from './bulk-unsourced.js';
 import { bulkWriterFor, runBulkEffect } from './bulk-apply.js';
 import { bulkRunContract, externalRunWriter } from './bulk-external-writer.js';
 import { SHOPIFY_CONSENT_VERSION } from './oauth-presets.js';
@@ -973,8 +974,8 @@ describe('the claims a metafield run states without a source', () => {
     const id = await previewed({ [MATERIAL]: `Nr. ${digits}`, [DELIVERY]: '2026-12-24' });
     const marked = ledger.getPreview(id).map((t) => [t.key, t.unsourced?.map((u) => u.claims) ?? null]);
     expect(marked).toEqual([
-      [product(10), [[`${digits}|`]]],
-      [product(20), [[`${digits}|`]]],
+      [product(10), [[`${numbersIn(digits)[0]!.value}|`]]],
+      [product(20), [[`${numbersIn(digits)[0]!.value}|`]]],
       // The title the same read answered is a source.
       [product(30), null],
     ]);

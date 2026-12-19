@@ -86,28 +86,90 @@ export const CLAIM_STEMS: readonly ClaimStem[] = [
 /** The unit a claim word is kept and compared under, beside the numbers' units (`bulk-unsourced.ts`). */
 export const CLAIM_UNIT = '#w';
 
-/** A word as it is read: letters, marks and digits, joined by single hyphens. */
-const WORD_RE = /[\p{L}\p{M}][\p{L}\p{M}\p{Nd}]*(?:-[\p{L}\p{M}\p{Nd}]+)*/gu;
+/** What joins the parts of one word: a hyphen or dash (`-`, `\u2010`, `\u2013`, and the fullwidth and
+ *  small forms) and the minus sign `\u2212`. Each reads as nothing in the whole word. The dashes that
+ *  stand between two words as punctuation (em dash, horizontal bar, the two- and three-em dashes, the
+ *  small and vertical em dashes, the wave dashes) part words instead. */
+const JOINER = String.raw`(?![\u2014\u2015\u2e3a\u2e3b\ufe31\ufe32\ufe58\u301c\u3030])[\p{Pd}\u2212]`;
+const JOINERS = new RegExp(JOINER, 'gu');
+
+/** A word as it is read: letters, marks and digits, joined by single joiners ({@link JOINERS}). */
+const WORD_RE = new RegExp(String.raw`[\p{L}\p{M}][\p{L}\p{M}\p{Nd}]*(?:${JOINER}[\p{L}\p{M}\p{Nd}]+)*`, 'gu');
+
+/**
+ * Characters that take no room on the page: a reader sees the letters around one as one word, so the
+ * marks read past it. Every one of them is a hidden character (`hidden-chars.ts`); a hidden character
+ * not listed here may show as a blank or a break and is read as a blank (`bulk-unsourced.ts`).
+ */
+export const ZERO_WIDTH = /[\u00ad\u034f\u061c\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff0-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
+const ZERO_WIDTHS = new RegExp(ZERO_WIDTH.source, 'gu');
 
 /** A form stands inside a word only where it is this long: a shorter one would be found by chance. */
 const INNER_MIN = 4;
 
-/** The ids of the claim stems one word names, in list order. `word` as the text has it. */
-export function claimIdsOf(word: string): string[] {
-  const w = word.normalize('NFKC').toLowerCase().replace(/-/g, '');
-  const ids: string[] = [];
-  for (const stem of CLAIM_STEMS) {
-    if (stem.not?.some((n) => (n.startsWith('^') ? w.startsWith(n.slice(1)) : w.includes(n))) === true) continue;
-    const hit = stem.forms.some((f) => w.startsWith(f) || (stem.inner === true && f.length >= INNER_MIN && w.includes(f)));
-    if (hit) ids.push(stem.id);
+/** Whether one of the stem's `not` parts stands in `w` (read as {@link claimIdsOf} reads a word). */
+function ruledOut(stem: ClaimStem, w: string): boolean {
+  return stem.not?.some((n) => (n.startsWith('^') ? w.startsWith(n.slice(1)) : w.includes(n))) === true;
+}
+
+/** The stems `w` names on its own, in list order. */
+function stemsOf(w: string): ClaimStem[] {
+  return CLAIM_STEMS.filter((stem) => !ruledOut(stem, w)
+    && stem.forms.some((f) => w.startsWith(f) || (stem.inner === true && f.length >= INNER_MIN && w.includes(f))));
+}
+
+/** For each place of `w`, how many places before it a `not` part of the stem covers (a running
+ *  count, one longer than `w`): a span `[a, b)` holds one where the counts at `a` and `b` differ. */
+function notCovers(stem: ClaimStem, w: string): Int32Array {
+  const covered = new Uint8Array(w.length);
+  for (const n of stem.not ?? []) {
+    const f = n.startsWith('^') ? n.slice(1) : n;
+    if (f === '') continue;
+    for (let at = w.indexOf(f); at >= 0; at = n.startsWith('^') ? -1 : w.indexOf(f, at + 1)) {
+      if (n.startsWith('^') && at !== 0) break;
+      covered.fill(1, at, at + f.length);
+    }
   }
-  return ids;
+  const count = new Int32Array(w.length + 1);
+  for (let i = 0; i < w.length; i++) count[i + 1] = count[i]! + covered[i]!;
+  return count;
+}
+
+/**
+ * The ids of the claim stems one word names, in list order. `word` as the text has it. A word whose
+ * parts are joined ({@link JOINERS}) names what the whole names and what each part names, so a dash
+ * cannot hide a claim ("Extra-Bio", "Made-in-Germany"); a part's stem counts only where no `not` part
+ * the whole word holds covers that part, so "Plastik-frei" names no plastic and "Bio-graf" no organic
+ * claim, while "Schurwolle-Baumwolle" still names wool.
+ */
+export function claimIdsOf(word: string): string[] {
+  const folded = word.normalize('NFKC').toLowerCase().replace(ZERO_WIDTHS, '');
+  const w = folded.replace(JOINERS, '');
+  const ids = new Set(stemsOf(w).map((s) => s.id));
+  const parts = folded.split(JOINERS);
+  if (parts.length > 1) {
+    // Each stem's covered places are counted once for the whole word, so a long word costs its
+    // length, not its length for each part.
+    const covers = new Map<ClaimStem, Int32Array>();
+    let at = 0;
+    for (const p of parts) {
+      for (const stem of p === '' ? [] : stemsOf(p)) {
+        if (ids.has(stem.id)) continue;
+        let count = covers.get(stem);
+        if (count === undefined) { count = notCovers(stem, w); covers.set(stem, count); }
+        if (count[at + p.length] === count[at]) ids.add(stem.id);
+      }
+      at += p.length;
+    }
+  }
+  return CLAIM_STEMS.filter((s) => ids.has(s.id)).map((s) => s.id);
 }
 
 /**
  * Where in `word` (as the text has it, UTF-16 offsets, end excluded) the form stands that names
  * the stem `id`: the place a reader is shown for it. Read as {@link claimIdsOf} reads the word,
- * a character with its marks at a time; null where that reading finds no form.
+ * a character with its marks at a time, a form at the start of the word or of one of its parts;
+ * null where that reading finds no form.
  */
 export function stemSpanIn(word: string, id: string): [number, number] | null {
   const stem = CLAIM_STEMS.find((s) => s.id === id);
@@ -115,17 +177,22 @@ export function stemSpanIn(word: string, id: string): [number, number] | null {
   let w = '';
   const from: number[] = [];
   const to: number[] = [];
+  /** Where in `w` a part of the word starts. */
+  const starts = [0];
   // A character with the marks that follow it, read together: `u` and a combining diaeresis are the
   // `ü` the whole word's reading has.
   for (const m of word.matchAll(/\P{M}\p{M}*|\p{M}+/gsu)) {
     const c = m[0];
     const i = m.index;
-    const r = c.normalize('NFKC').toLowerCase().replace(/-/g, '');
+    const n = c.normalize('NFKC').toLowerCase().replace(ZERO_WIDTHS, '');
+    const r = n.replace(JOINERS, '');
+    if (r !== n) starts.push(w.length + r.length);
     for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
     w += r;
   }
   for (const f of stem.forms) {
-    const at = w.startsWith(f) ? 0 : stem.inner === true && f.length >= INNER_MIN ? w.indexOf(f) : -1;
+    let at = w.startsWith(f) ? 0 : stem.inner === true && f.length >= INNER_MIN ? w.indexOf(f) : -1;
+    if (at < 0) at = starts.find((s) => w.startsWith(f, s)) ?? -1;
     if (at >= 0) return [from[at]!, to[at + f.length - 1]!];
   }
   return null;

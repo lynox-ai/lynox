@@ -11,17 +11,57 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 
-import { CLAIM_UNIT, claimWordsIn, stemSpanIn } from './bulk-claim-words.js';
+import { createHash } from 'node:crypto';
+import { replaceCodePoint } from 'entities/decode';
+import { CLAIM_UNIT, claimWordsIn, stemSpanIn, ZERO_WIDTH } from './bulk-claim-words.js';
+import { UNIT_WORDS } from './bulk-translation-checks.js';
+import { printCodePoint } from './hidden-chars.js';
 
-/** Units a measure may carry, lower case, longest first so `ml` is not read as `m`. Each maps to
- *  the form it is compared in. */
-const UNITS: ReadonlyArray<readonly [string, string]> = [
+/** Units a measure may carry, lower case. Each maps to the form it is compared in. */
+const OWN_UNITS: ReadonlyArray<readonly [string, string]> = [
   ['liter', 'l'], ['litre', 'l'], ['stück', 'stk'], ['stk', 'stk'], ['pcs', 'stk'],
   ['mah', 'mah'], ['kwh', 'kwh'], ['kw', 'kw'],
   ['ml', 'ml'], ['cl', 'cl'], ['dl', 'dl'], ['mm', 'mm'], ['cm', 'cm'], ['km', 'km'], ['kg', 'kg'], ['mg', 'mg'],
   ['°c', '°c'], ['%', '%'], ['l', 'l'], ['m', 'm'], ['g', 'g'], ['w', 'w'], ['v', 'v'],
 ];
-const UNIT_FORM = new Map(UNITS);
+
+/** Words of the unit table of the translation checks that are no plain unit word in a product text:
+ *  "3 chili" is a spice, "2 livres" are books. */
+const UNIT_WORDS_AMBIGUOUS: ReadonlySet<string> = new Set(['chili', 'livre', 'livres']);
+/** Forms of that table that scale or price a number: no measure of the product. */
+const NO_MEASURE: ReadonlySet<string> = new Set(['e3', 'e6', 'e9', 'chf', '\u20ac', '$', '\u00a3']);
+
+/**
+ * Every spelling a unit is read in, lower case, longest first so `ml` is not read as `m`: the own
+ * units; the unit words of five letters or more and the micro forms of the translation checks'
+ * table (`UNIT_WORDS`), one list for both, so "500 Milliliter" and "5 \u00b5g" are measures and
+ * not a bare number any equal value carries; and the signs that are a unit in one character (`\u3396`,
+ * `\u2103`), each as the unit it folds to. A sign is matched as it stands, so the bounds of numbers
+ * and words stay those of the text.
+ */
+const UNITS: ReadonlyArray<readonly [string, string]> = (() => {
+  const all = new Map<string, string>(OWN_UNITS);
+  for (const [word, unit] of Object.entries(UNIT_WORDS)) {
+    if (all.has(word) || NO_MEASURE.has(unit) || UNIT_WORDS_AMBIGUOUS.has(word) || !/^\p{L}+$/u.test(word)) continue;
+    const micro = unit.startsWith('\u00b5');
+    if (word.length >= 5 || micro) all.set(word, unit);
+    // The micro sign and the Greek mu are two characters a reader cannot tell apart.
+    if (micro && word.includes('\u03bc')) all.set(word.replace('\u03bc', '\u00b5'), unit);
+  }
+  for (const [from, to] of [[0x2100, 0x214f], [0x3380, 0x33ff]] as const) {
+    for (let cp = from; cp <= to; cp++) {
+      const sign = String.fromCodePoint(cp);
+      if (/\p{L}/u.test(sign)) continue;
+      const unit = all.get(sign.normalize('NFKC').toLowerCase());
+      if (unit !== undefined) all.set(sign, unit);
+    }
+  }
+  return [...all].sort((a, b) => b[0].length - a[0].length || (a[0] < b[0] ? -1 : 1));
+})();
+/** Each spelling a unit is read in ({@link UNITS}) with the form it is compared in. */
+export const UNIT_FORM: ReadonlyMap<string, string> = new Map(UNITS);
+/** The spellings as one alternation of the number pattern, each as it stands. */
+const UNIT_ALTERNATION = UNITS.map(([u]) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
 
 /** A number: digits of any script, grouped by `.`, `,` or `'`; then, after blanks (a no-break space
  *  and its HTML references included), an optional unit. Not inside a word or a longer number: no
@@ -30,7 +70,7 @@ const NUMBER_RE = new RegExp(
   String.raw`(?<![\p{L}\p{Nd}.,'])(\p{Nd}+(?:[.,']\p{Nd}+)*)` +
   // Across a line break too: in HTML "500<newline>ml" reads as "500 ml", and a bare "500" would pass
   // as carried by any 500 the run read.
-  String.raw`(?:(?:\s|&nbsp;|&#160;|&#x[aA]0;)*(${UNITS.map(([u]) => u).join('|')}))?` +
+  String.raw`(?:(?:\s|&nbsp;|&#160;|&#x[aA]0;)*(${UNIT_ALTERNATION}))?` +
   String.raw`(?![\p{L}\p{Nd}])`,
   'giu',
 );
@@ -42,8 +82,15 @@ export interface NumberToken { value: string; unit: string }
 /** Where a token stands in a text, by UTF-16 offset, end excluded. */
 export interface TokenAt extends NumberToken { start: number; end: number }
 
+/** The most characters a number's value is kept in as it stands ({@link fold}). */
+export const VALUE_MAX = 32;
+
 function fold(digits: string): string {
-  return digits.normalize('NFKC').replace(/'/g, '').replace(/,/g, '.');
+  const v = digits.normalize('NFKC').replace(/'/g, '').replace(/,/g, '.');
+  if (v.length <= VALUE_MAX) return v;
+  // A longer value is kept by its start and a hash of the whole: bounded, and two values that differ
+  // stay apart, so one never carries the other.
+  return `${v.slice(0, 16)}\u2026${createHash('sha256').update(v).digest('hex').slice(0, 32)}`;
 }
 
 /** `text` with each letter that folds (NFKC) to plain Latin letters folded to them (a fullwidth or a
@@ -91,26 +138,65 @@ function claimsIn(text: string): TokenAt[] {
  *  any other named one reads as a blank, never as a digit. */
 const NAMED_REFS: Readonly<Record<string, string>> = { nbsp: '\u00a0', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", deg: '°', frac12: '½', times: '×' };
 
-/** A tag where the page has one: `<` followed by a letter, `/`, `!` or `?`, up to its `>`. A `<`
- *  before a digit or a blank is text ("<5 % Zucker", "Flasche <500 ml>"). */
-const TAG_RE = /<[A-Za-z/!?][^<>]*>/y;
 // Leading zeros as a browser reads them (`&#x0000035;` is a 5).
 const REF_RE = /&(#0*\d{1,7}|#[xX]0*[\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y;
 
 /**
  * The numbers, measures and claim words a text holds where a reader of the page meets them, each at its place in
- * the raw text (UTF-16 offsets, end excluded). In markup a tag reads as one blank, and a character
- * reference as the character it names, spanning the whole reference: `&#50;&#53;&#48; ml` is the
- * 250 ml the page shows, marked where it is written. Plain text is read as it stands.
+ * the raw text (UTF-16 offsets, end excluded). In markup a tag reads as one blank ({@link shownOf}), and a
+ * character reference as the character it names where the marks know it ({@link NAMED_REFS}, a valid
+ * number), otherwise as one blank, spanning the whole reference: `&#50;&#53;&#48; ml` is the 250 ml
+ * the page shows, marked where it is written. In any text a hidden character reads as
+ * {@link readAs} reads it; every other character as it stands.
  */
 export function placesOf(text: string, html: boolean): TokenAt[] {
-  if (!html) return claimsIn(text);
-  const { shown, from, to } = shownOf(text);
-  return claimsIn(shown).map((t) => ({ ...t, start: from[t.start]!, end: to[t.end - 1]! }));
+  const shown = html ? shownOf(text) : null;
+  const read = readable(shown?.shown ?? text);
+  return claimsIn(read.read).map((t) => {
+    const [a, b] = read.place(t.start, t.end);
+    return shown === null ? { ...t, start: a, end: b } : { ...t, start: shown.from[a]!, end: shown.to[b - 1]! };
+  });
 }
 
-/** Markup as a reader of the page meets it: a tag as one blank, a reference as its character, with
- *  each shown unit's raw place. */
+/** Hidden characters (`hidden-chars.ts`: default-ignorable, control and format characters, the line
+ *  and paragraph separators, noncharacters and the braille blank), tab, line feed and carriage
+ *  return left out: those are text. */
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\u2800]/u;
+
+/**
+ * How the marks read one character of a text a reader sees: `''` for one that takes no room on the
+ * page ({@link ZERO_WIDTH}), so the letters or digits around it read as one word or number, as the
+ * page shows them; `' '` for any other hidden character ({@link UNSEEN}), which may show as a blank
+ * or a break; the character itself for every other one.
+ */
+export function readAs(c: string): string {
+  if (!UNSEEN.test(c)) return c;
+  return ZERO_WIDTH.test(c) ? '' : ' ';
+}
+
+/** A text as the marks read it ({@link readAs}), and for a span of that reading the span of the text
+ *  it was read from (UTF-16 offsets, end excluded). A text without a hidden character reads as it is. */
+function readable(text: string): { read: string; place: (start: number, end: number) => [number, number] } {
+  if (!UNSEEN.test(text)) return { read: text, place: (a, b) => [a, b] };
+  let read = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  let i = 0;
+  for (const c of text) {
+    const r = readAs(c);
+    for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
+    read += r;
+    i += c.length;
+  }
+  return { read, place: (a, b) => [from[a]!, to[b - 1]!] };
+}
+
+/** A tag where the page has one: `<` followed by a letter, `/`, `!` or `?`, up to its `>`. A `<`
+ *  before a digit or a blank is text ("<5 % Zucker", "Flasche <500 ml>"). */
+const TAG_RE = /<[A-Za-z/!?][^<>]*>/y;
+
+/** Markup as a reader of the page meets it: a tag as one blank, a reference as the character a
+ *  browser shows for it, with each shown unit's raw place. */
 function shownOf(text: string): { shown: string; from: number[]; to: number[] } {
   let shown = '';
   const from: number[] = [];
@@ -127,7 +213,9 @@ function shownOf(text: string): { shown: string; from: number[]; to: number[] } 
       if (m !== null) {
         const name = m[1]!;
         const cp = name.startsWith('#x') || name.startsWith('#X') ? parseInt(name.slice(2), 16) : name.startsWith('#') ? parseInt(name.slice(1), 10) : -1;
-        const c = cp >= 0 ? (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : ' ') : NAMED_REFS[name] ?? ' ';
+        // A number as a browser reads it: one of 128 to 159 names the character of Windows-1252
+        // (`&#150;` is a dash); one a browser shows as a replacement sign reads as a blank.
+        const c = cp >= 0 ? (cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(replaceCodePoint(cp)) : ' ') : NAMED_REFS[name] ?? ' ';
         put(c, i, i + m[0].length);
         i += m[0].length;
         continue;
@@ -151,18 +239,36 @@ export const CLAIM_EXCERPT_MAX = 120;
  */
 export function claimExcerpts(text: string, html: boolean, ids: readonly string[]): { id: string; excerpt: string }[] {
   const shown = html ? shownOf(text).shown : text;
+  const read = readable(shown);
   const want = new Set(ids);
   const out: { id: string; excerpt: string }[] = [];
-  for (const t of claimsIn(shown)) {
+  for (const t of claimsIn(read.read)) {
     const id = tokenKey(t);
     if (!want.has(id)) continue;
     want.delete(id);
-    const raw = shown.slice(t.start, t.end);
-    let excerpt = t.unit === CLAIM_UNIT ? wordExcerpt(raw, t.value) : bounded(raw.replace(/\s+/gu, ' ').trim());
+    const raw = shown.slice(...read.place(t.start, t.end));
+    let excerpt = t.unit === CLAIM_UNIT ? wordExcerpt(raw, t.value) : bounded(raw.replace(/[\t\n\v\f\r\p{Zs}]+/gu, ' ').replace(/^ | $/g, ''));
     if (t.unit !== CLAIM_UNIT && /[^\P{Nd}0-9]/u.test(excerpt)) excerpt = `${excerpt} (${id.replace('|', ' ').trim()})`;
-    out.push({ id, excerpt });
+    out.push({ id, excerpt: printed(excerpt) });
   }
   return out;
+}
+
+/** The most hidden characters an excerpt prints ({@link printed}). */
+const EXCERPT_HIDDEN_MAX = 8;
+
+/** An excerpt with each hidden character it holds printed as its code point (`\u27e8U+200B\u27e9`),
+ *  as the bulk pages print one, so the reader sees what the marks read past; past
+ *  {@link EXCERPT_HIDDEN_MAX} of them the rest are left out and counted. */
+function printed(excerpt: string): string {
+  let n = 0;
+  let out = '';
+  for (const c of excerpt) {
+    const hidden = UNSEEN.test(c);
+    if (hidden) n++;
+    if (!hidden || n <= EXCERPT_HIDDEN_MAX) out += printCodePoint(c, hidden);
+  }
+  return n > EXCERPT_HIDDEN_MAX ? `${out} (+${String(n - EXCERPT_HIDDEN_MAX)})` : out;
 }
 
 /** A text past {@link CLAIM_EXCERPT_MAX}, kept at its start and its end (a number's unit stays). */

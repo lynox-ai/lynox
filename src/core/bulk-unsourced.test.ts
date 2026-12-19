@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import type { FieldUnsourced } from './bulk-unsourced.js';
-import { looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNSOURCED_SPANS_MAX } from './bulk-unsourced.js';
+import { claimExcerpts, looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, readAs, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNIT_FORM, UNSOURCED_SPANS_MAX, VALUE_MAX } from './bulk-unsourced.js';
+import { claimIdsOf, claimWordsIn, stemSpanIn } from './bulk-claim-words.js';
+import { hiddenCharIndexes } from './hidden-chars.js';
 
 /** How many distinct claims these fields name. */
 const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.flatMap((f) => f.claims)).size;
@@ -50,11 +52,11 @@ describe('a unit written in fullwidth or mathematical letters', () => {
     expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual([`5 ${BOLD_ML}`]);
   });
 
-  it('counter: every other character is read as before, signs included, so no number or bound changes', () => {
+  it('counter: every other character is read as before, so no bound changes; a micro unit and a unit sign are units', () => {
     // What the reading gave before letters were folded, place by place.
     const before: ReadonlyArray<readonly [string, readonly string[]]> = [
-      ['5 \u03BCg Vitamin D', ['5|@0-1']],
-      ['5 \u00B5g', ['5|@0-1']],
+      ['5 \u03BCg Vitamin D', ['5|\u00B5g@0-4']], // a micro unit is a unit now
+      ['5 \u00B5g', ['5|\u00B5g@0-4']],
       ['10 k\u03A9', ['10|@0-2']],
       ['10 k\u2126', ['10|@0-2']],
       ['2 Was\u00ADser\u00ADfla\u00ADschen', ['2|@0-1']],
@@ -64,7 +66,7 @@ describe('a unit written in fullwidth or mathematical letters', () => {
       ['Bio-Baumwolle \u00E9cologique Stra\u00DFe \u03B2-Carotin 250 ml', ['250|ml@42-48']],
       ['Kanne 250 ml\u2122', ['250|ml@6-12']],
       ['\u2116500 ml', ['500|ml@1-7']],
-      ['5\u3396\u3396', ['5|@0-1']],
+      ['5\u3396\u3396', ['5|ml@0-2']], // a unit sign is a unit now, matched as it stands
       ['250 ml\u3396', ['250|ml@0-6']],
       ['5m\u3396', ['5|m@0-2']],
       ['5%\u3396', ['5|%@0-2']],
@@ -72,8 +74,8 @@ describe('a unit written in fullwidth or mathematical letters', () => {
       ['\u216F500 ml', ['500|ml@1-7']],
       ['500\u3396Flasche', ['500|@0-3']],
       ['\u3396500', ['500|@1-4']],
-      ['20 \u2103', ['20|@0-2']],
-      ['ab 250\u3396 hier', ['250|@3-6']],
+      ['20 \u2103', ['20|\u00B0c@0-4']],
+      ['ab 250\u3396 hier', ['250|ml@3-7']],
     ];
     for (const [text, want] of before) expect(numbersIn(text).map((t) => `${t.value}|${t.unit}@${String(t.start)}-${String(t.end)}`), text).toEqual(want);
   });
@@ -276,5 +278,211 @@ describe('targetUnsourced', () => {
 
   it('reads a target whose value is one text as the field ""', () => {
     expect(targetUnsourced('alt', 'Neu mit 3 kg', [])).toEqual([{ field: '', spans: [[8, 12]], claims: ['3|kg'] }]);
+  });
+});
+
+describe('the marks read a text as the page shows it', () => {
+  const placed = (text: string, html = false): string[] => placesOf(text, html).map((t) => `${t.value}|${t.unit}@${String(t.start)}-${String(t.end)}`);
+  const claimsOf = (text: string, html = false): string[] => targetUnsourced({ d: 'Tasche' }, { d: text }, [], html ? ['d'] : []).flatMap((f) => f.claims);
+
+  it('a dash of any kind joins the parts of one word, and each part still names its claim', () => {
+    for (const dash of ['-', '\u2010', '\u2011', '\u2013', '\u2212', '\uFE63', '\uFF0D']) {
+      expect(claimIdsOf(`Extra${dash}Bio`), JSON.stringify(dash)).toEqual(['organic']);
+      expect(claimsOf(`Extra${dash}Bio Tasche`), JSON.stringify(dash)).toEqual(['organic|#w']);
+    }
+    expect(claimIdsOf('Made-in-Germany')).toEqual(['germany']);
+    expect(claimIdsOf('Made-in-Switzerland')).toEqual(['swiss']);
+    expect(stemSpanIn('Extra\u2013Bio', 'organic')).toEqual([6, 9]);
+  });
+
+  it('a dash that stands between two words as punctuation parts them, so one word cannot rule out the claim of the next', () => {
+    for (const dash of ['\u2014', '\u2015', '\u2E3A', '\u2E3B', '\uFE58']) {
+      expect(claimsOf(`Reines Leinen${dash}kleine Unebenheiten`), JSON.stringify(dash)).toEqual(['linen|#w']);
+      expect(claimsOf(`Aus Glas${dash}glazed finish`), JSON.stringify(dash)).toEqual(['glass|#w']);
+      expect(claimsOf(`Bio${dash}graf`), JSON.stringify(dash)).toEqual(['organic|#w']);
+    }
+  });
+
+  it('a character without width inside a word is read past when the claim words are read directly', () => {
+    expect(claimIdsOf('B\u200Bio')).toEqual(['organic']);
+  });
+
+  it('a part keeps its claim where the not-part of the whole word stands in another part', () => {
+    expect(claimIdsOf('Schurwolle\u2013Baumwolle')).toEqual(['cotton', 'wool']);
+    expect(claimIdsOf('Merino\u2013Baumwoll\u2013Mix')).toEqual(['cotton', 'wool']);
+    expect(claimsOf('Schurwolle\u2013Baumwolle Tasche')).toEqual(['cotton|#w', 'wool|#w']);
+    // The not-part covers the part itself: no claim, as before.
+    expect(claimIdsOf('Baum\u2013wolle')).toEqual(['cotton']);
+    // A not-part over a joiner rules out every part it covers, an inflected word included.
+    expect(claimIdsOf('Plastik-freie')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Plastik-freier')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Bio-grafie')).toEqual([]);
+    expect(claimIdsOf('Bio-graf-Bio-graf')).toEqual([]);
+    expect(claimIdsOf('Bio-logisch-abbaubare')).toEqual([]);
+    expect(claimIdsOf('\u00D6ko-nomie')).toEqual([]);
+    // So a read that says "Plastik-freie" carries no plastic claim, and a new "Plastik" is marked.
+    expect(targetUnsourced({ d: 'x' }, { d: 'Aus Plastik' }, sourceTokensOf({ d: 'Plastik-freie Versandtasche' })).flatMap((f) => f.claims)).toEqual(['plastic|#w']);
+  });
+
+  it('a word of many joined parts is read in time linear in its length', () => {
+    const long = 'bio-'.repeat(31_250);
+    expect(long.length).toBe(125_000);
+    const t = performance.now();
+    expect(claimIdsOf(long)).toEqual(['organic']);
+    expect(claimWordsIn(`${long}graf`).map((w) => w.value)).toEqual(['organic']);
+    expect(performance.now() - t).toBeLessThan(2_000);
+  });
+
+  it('a part names no claim the whole word rules out, on either side', () => {
+    expect(claimIdsOf('Plastik-frei')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Kunststoff-frei')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Plastic-free')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Bio-graf')).toEqual([]);
+    expect(claimIdsOf('Baum-wolle')).toEqual(['cotton']);
+    expect(sourceTokensOf({ d: 'Plastik-frei' })).not.toContain('plastic|#w');
+    expect(claimsOf('aus Kunststoff', false).length).toBe(1);
+    expect(targetUnsourced({ d: 'Tasche' }, { d: 'aus Kunststoff' }, sourceTokensOf({ d: 'Plastik-frei' }))).toHaveLength(1);
+  });
+
+  it('a numeric reference of 128 to 159 reads as the Windows-1252 character a browser shows', () => {
+    expect(claimsOf('Extra&#150;Bio Tasche', true)).toEqual(['organic|#w']);
+    expect(claimsOf('Extra&#x96;Bio Tasche', true)).toEqual(['organic|#w']);
+    expect(claimsOf('Extra&#151;Bio Tasche', true)).toEqual(['organic|#w']);
+    expect(claimsOf('Tasche&#149;Bio', true)).toEqual(['organic|#w']);
+    expect(placed('&#49;&#53;&#48;&#133;ml', true)).toEqual(['150|@0-15']);
+  });
+
+  it('a character without width is read past, inside a number, between a number and its unit, and inside a word', () => {
+    expect(placed('1\u200B500 ml')).toEqual(['1500|ml@0-8']);
+    expect(placed('500\u2060ml')).toEqual(['500|ml@0-6']);
+    expect(placed('5\u00AD00 g')).toEqual(['500|g@0-6']);
+    expect(placed('Bi\u200Bo')).toEqual(['organic|#w@0-4']);
+    expect(placed('B\u2060io-Ta\uFEFFsche')).toEqual(['organic|#w@0-12']);
+    // A zero-width space may break a line, but the page shows one word where it does not.
+    expect(placed('Bio\u200Bgraf')).toEqual([]);
+  });
+
+  it('a hidden character that takes room reads as a blank, so it never joins two words or numbers', () => {
+    expect(claimsOf('Extra\u3164Bio Tasche')).toEqual(['organic|#w']);
+    expect(claimsOf('Bio\u2800graf')).toEqual(['organic|#w']);
+    expect(claimsOf('Bio\u2028graf')).toEqual(['organic|#w']);
+    expect(claimsOf('Bio\u0085graf')).toEqual(['organic|#w']);
+    expect(placed('1\u2800500 ml')).toEqual(['1|@0-1', '500|ml@2-8']);
+  });
+
+  it('the characters read past are exactly the listed ones that take no room', () => {
+    const past: string[] = [];
+    let open = -1;
+    for (let cp = 0; cp <= 0x110000; cp++) {
+      const gone = cp <= 0x10ffff && readAs(String.fromCodePoint(cp)) === '';
+      if (gone && open < 0) open = cp;
+      if (!gone && open >= 0) { past.push(open === cp - 1 ? open.toString(16) : `${open.toString(16)}-${(cp - 1).toString(16)}`); open = -1; }
+    }
+    expect(past).toEqual(['ad', '34f', '61c', '17b4-17b5', '180b-180f', '200b-200f', '202a-202e', '2060-206f', 'fe00-fe0f', 'feff', 'fff0-fffb', '13430-1343f', '1bca0-1bca3', '1d173-1d17a', 'e0000-e0fff']);
+  });
+
+  it('every code point is read in exactly one way, and only a hidden one is read past or as a blank', () => {
+    const misread: string[] = [];
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      const c = String.fromCodePoint(cp);
+      const hidden = hiddenCharIndexes(c, { inPlace: false }).length > 0;
+      const as = readAs(c);
+      const ok = hidden ? as === '' || as === ' ' : as === c;
+      if (!ok) misread.push(cp.toString(16));
+    }
+    expect(misread).toEqual([]);
+    // Read past: only characters that take no room; a filler or the braille blank reads as a blank.
+    for (const c of ['\u200B', '\u200D', '\u2060', '\uFEFF', '\u00AD', '\u202E', '\u{E0041}']) expect(readAs(c), c.codePointAt(0)!.toString(16)).toBe('');
+    for (const c of ['\u3164', '\u115F', '\uFFA0', '\u2800', '\u2028', '\u0085', '\u0007']) expect(readAs(c), c.codePointAt(0)!.toString(16)).toBe(' ');
+    for (const c of ['\t', '\n', '\r', 'a', '\u00E9']) expect(readAs(c)).toBe(c);
+  });
+
+  it('a tag reads as one blank, so nothing in a tag, a comment or an attribute hides a claim the page shows', () => {
+    expect(claimsOf('Kaffee<!--x--!> 100% Bio aus Deutschland <!--y-->.', true)).toEqual(['100|%', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('<span title="<!--">100% Bio aus Deutschland</span>', true)).toEqual(['100|%', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('<style><!--</style>Made in Germany, 500 ml', true)).toEqual(['500|ml', 'germany|#w']);
+    expect(claimsOf('Kaffee <!-- 100% Bio', true)).toEqual(['100|%', 'organic|#w']);
+    expect(claimsOf('Kaffee<col>100% Bio aus Deutschland, 500 ml', true)).toEqual(['100|%', '500|ml', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('<style>b{display:none}</style>Aus Glas<b>ur</b>', true)).toEqual(['glass|#w']);
+    expect(claimsOf('<span style="display:none">x</span>Bio', true)).toEqual(['organic|#w']);
+    expect(placed('<svg><template>5 kg</template></svg>', true)).toEqual(['5|kg@15-19']);
+    expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|m@0-4', '2|@9-10']);
+  });
+
+  it('a tag reads as one blank on the reading side too, so an attribute or a comment carries no claim', () => {
+    const before = '<p>Kaffee</p><img src="/files/kaffee-500ml.jpg"><!-- 100% Bio -->';
+    expect(sourceTokensOf({ d: before })).not.toContain('500|ml');
+    expect(sourceTokensOf({ d: before })).not.toContain('100|%');
+    expect(sourceTokensOf({ d: before })).not.toContain('organic|#w');
+    expect(targetUnsourced({ d: before }, { d: 'Kaffee, 500 ml, 100% Bio' }, [], ['d']).flatMap((f) => f.claims)).toEqual(['100|%', '500|ml', 'organic|#w']);
+    expect(sourceTokensOf({ d: '<p style="display:flex;gap:1em">5<b>00</b> ml</p>' })).not.toContain('500|ml');
+  });
+
+  it('a number past the most characters is kept bounded, and two such numbers stay apart', () => {
+    const long = '1'.repeat(10_000);
+    const [a] = numbersIn(long);
+    expect(a!.value.length).toBeLessThanOrEqual(VALUE_MAX + 20);
+    expect([a!.start, a!.end]).toEqual([0, 10_000]);
+    expect(numbersIn(`${long}2`)[0]!.value).not.toBe(a!.value);
+    expect(numbersIn('1'.repeat(VALUE_MAX))[0]!.value).toBe('1'.repeat(VALUE_MAX));
+  });
+
+  it('every unit spelling, written in any case, is read as its unit', () => {
+    for (const [spelling, form] of UNIT_FORM) {
+      for (const s of new Set([spelling, spelling.toUpperCase(), spelling[0]!.toUpperCase() + spelling.slice(1)])) {
+        expect(numbersIn(`5 ${s}`).map((t) => t.unit), s).toEqual([form]);
+      }
+    }
+  });
+
+  it('a long unit word and a micro unit are a measure, carried only by the same unit', () => {
+    expect(keys('Inhalt 500 Milliliter, 2 Kilogramm, 3 centimètres, 4 litri')).toEqual(['500|ml', '2|kg', '3|cm', '4|l']);
+    expect(keys('5 \u00B5g, 5 \u03BCg, 5 mcg, 5 \u00B5l')).toEqual(['5|\u00B5g', '5|\u00B5g', '5|\u00B5g', '5|\u00B5l']);
+    expect(targetUnsourced({ d: 'x' }, { d: 'Inhalt 500 Milliliter' }, ['500|l']).flatMap((f) => f.claims)).toEqual(['500|ml']);
+    expect(targetUnsourced({ d: 'x' }, { d: 'Mit 5 \u00B5g Vitamin' }, ['5|mg']).flatMap((f) => f.claims)).toEqual(['5|\u00B5g']);
+    expect(targetUnsourced({ d: 'x' }, { d: 'Inhalt 500 Milliliter, 5 \u00B5g' }, sourceTokensOf({ d: '500 ml, 5 mcg' }))).toEqual([]);
+    // Words that name a thing counted are no unit.
+    expect(keys('3 Chili, 2 livres, 4 Farben')).toEqual(['3|', '2|', '4|']);
+  });
+
+  it('a unit sign is a unit, and a sign glued to a word leaves the bounds as they are', () => {
+    expect(keys('500 \u3396, 2 \u338F, 20 \u2103, 3\u339D')).toEqual(['500|ml', '2|kg', '20|\u00B0c', '3|cm']);
+    expect(placed('500\u3396Flasche')).toEqual(['500|@0-3']);
+    expect(targetUnsourced({ d: 'x' }, { d: 'Inhalt 500 \u3396' }, ['500|g']).flatMap((f) => f.claims)).toEqual(['500|ml']);
+  });
+
+  it('the excerpt prints each hidden character the marks read past, and counts those past the most', () => {
+    expect(claimExcerpts('Bi\u200Bo Tasche', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bi\u27E8U+200B\u27E9o' }]);
+    expect(claimExcerpts('1\u2060500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+2060\u27E9500 ml' }]);
+    expect(claimExcerpts('1\uFEFF500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+FEFF\u27E9500 ml' }]);
+    expect(claimExcerpts('Bi\u2028o', false, ['organic|#w'])).toEqual([]);
+    const many = `B${'\u200B'.repeat(12)}io`;
+    expect(claimExcerpts(many, false, ['organic|#w'])[0]!.excerpt).toBe(`B${'\u27E8U+200B\u27E9'.repeat(8)}io (+4)`);
+  });
+
+  it('counter: ordinary product text reads as before; a micro unit and a long unit word are units now', () => {
+    const ordinary: ReadonlyArray<readonly [string, boolean, readonly string[]]> = [
+      ['Bio-Baumwolle, 500 ml, Made in Germany', false, ['organic|#w', 'cotton|#w', '500|ml', 'germany|#w']],
+      ['Größe – Farbe: Blau, 40 cm', false, ['40|cm']],
+      ['Größe–Farbe', false, []],
+      ['Écologique et durable, 2 kg', false, ['durable|#w', '2|kg']],
+      ['Lavabile in lavatrice, 30 gradi', false, ['30|\u00B0']],
+      ['5 \u03BCg Vitamin D und \u03B2-Carotin', false, ['5|\u00B5g']],
+      ['10 k\u03A9 Widerstand', false, ['10|']],
+      ['Was\u00ADser\u00ADfla\u00ADsche aus Edel\u00ADstahl, 750 ml', false, ['stainless_steel|#w', '750|ml']],
+      ['<p>Kanne <b>Edelstahl</b>, 1,5&nbsp;l</p>', true, ['stainless_steel|#w', '1.5|l']],
+      ['<p>Gr&ouml;&szlig;e: 40 cm</p><p>Preis 19&euro;</p>', true, ['40|cm', '19|']],
+      ['Okoumé-Holz, 2 Stück', false, ['wood|#w', '2|stk']],
+      ['Set mit 4 Tassen, 2 in 1', false, ['4|', '2|', '1|']],
+    ];
+    for (const [text, html, want] of ordinary) expect(placesOf(text, html).map((t) => `${t.value}|${t.unit}`), text).toEqual(want);
+  });
+});
+
+describe('a letter that folds to more than one letter', () => {
+  it('keeps the raw place of a number after a ligature', () => {
+    const text = '5 ml \uFB01 7 ml';
+    expect(numbersIn(text).map((t) => `${t.value}|${t.unit}@${String(t.start)}-${String(t.end)}`)).toEqual(['5|ml@0-4', '7|ml@7-11']);
+    expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual(['5 ml', '7 ml']);
   });
 });
