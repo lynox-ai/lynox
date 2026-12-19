@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkerLoop } from './worker-loop.js';
@@ -59,6 +59,8 @@ interface Proc {
   /** Ends the agent turn that is going, with its answer. */
   finish: (answer: string) => void;
   agentRuns: () => number;
+  /** The engine's escalations: each pushes and opens or bumps the plan's own thread. */
+  escalated: () => unknown[][];
 }
 
 const dirs: string[] = [];
@@ -106,6 +108,7 @@ function boot(): Proc {
     sessionId: 'thread-erased', _recreateAgent: vi.fn(), getAgent: () => null, getLastRunStop: () => null, promptUser: undefined,
     abort: vi.fn(() => { end?.reject(new RunAbortedError()); }), run,
   };
+  const escalateToUser = vi.fn((_opts: unknown) => null);
   const engine = {
     getTaskManager: () => manager,
     getToolContext: () => ({ containment: null }),
@@ -118,7 +121,7 @@ function boot(): Proc {
     getThreadStore: () => null,
     getUserConfig: () => ({}),
     workerRunModelOverride: () => ({}),
-    escalateToUser: vi.fn(() => null),
+    escalateToUser,
     getEngineDb: () => engineDb,
     getMandateEnds: () => null,
     getAuditLog: () => null,
@@ -134,6 +137,7 @@ function boot(): Proc {
     loop, manager, history, engineDb, db: engineDb.getDb(), ledger: new InboundEventStore(engineDb), sent,
     finish: (answer) => { end?.resolve(answer); },
     agentRuns: () => run.mock.calls.length,
+    escalated: () => escalateToUser.mock.calls,
   };
 }
 
@@ -286,7 +290,7 @@ describe('a run that is going when the erasure records its plan', () => {
   it.each([
     ['recorded', true],
     ['control, not recorded', false],
-  ])('stopped through stopPlanRuns, as the erasure stops it, is told to no one, its run-again follow-up included (%s)', async (_what, erased) => {
+  ])('stopped through stopPlanRuns, as the erasure stops it, is told to no one (%s)', async (_what, erased) => {
     const p = boot();
     await going(p);
     if (erased) recordErased(p, 'p');
@@ -309,6 +313,79 @@ describe('a run that is going when the erasure records its plan', () => {
     expect(p.db.prepare('SELECT last_run_status FROM triggers WHERE id = ?').get('p')).toEqual({ last_run_status: 'success' });
     if (erased) expect(p.sent).toEqual([]);
     else expect(told(p).length).toBeGreaterThan(0);
+  });
+});
+
+describe('a workflow run that ends failed after the erasure recorded its plan', () => {
+  it.each([
+    ['recorded', true],
+    ['control, not recorded', false],
+  ])('escalates nothing, so no push and no thread under its title (%s)', async (_what, erased) => {
+    const p = boot();
+    p.history.insertTrigger({
+      id: 'w', title: TITLE, description: DESCRIPTION, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
+      scheduleCron: '0 9 * * 1', nextRunAt: DUE, confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner',
+    });
+    // The erasure records the plan while its workflow runs, after the run's start gate let it in.
+    runner.run.mockImplementation(async () => {
+      if (erased) recordErased(p, 'w');
+      // Ran, and ended failed: the end the worker escalates (a refusal before the run is `ok: false`).
+      return { ok: true, status: 'failed', runId: 'run-1' };
+    });
+    await p.loop.tick();
+    await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(p.loop.isPlanRunning('w')).toBe(false), { timeout: 5_000 });
+    await settle();
+    if (erased) {
+      expect(p.escalated()).toEqual([]);
+      expect(told(p)).toEqual([]);
+    } else {
+      expect(p.escalated()).toHaveLength(1);
+      expect(JSON.stringify(p.escalated()[0])).toContain(TITLE);
+    }
+  });
+});
+
+describe('the consent reminder of a plan that is not being deleted', () => {
+  it('is not used up while an erasure\'s plans are unknown, and goes out once the record reads again', async () => {
+    const p = boot();
+    // An agent plan the owner has not confirmed: due, held back, and reminded of once.
+    p.history.insertTrigger({ id: 'c', title: TITLE, description: DESCRIPTION, source: 'cron', effect: 'run_agent', scheduleCron: '0 9 * * 1', nextRunAt: DUE });
+    const reminded = (): unknown => (p.db.prepare('SELECT consent_reminded_at FROM triggers WHERE id = ?').get('c') as { consent_reminded_at: string | null }).consent_reminded_at;
+    // No erasure names it, but one's plans are unknown: every plan's record is unreadable until that is cleared.
+    erasures++;
+    p.db.prepare('INSERT INTO erased_plans_unknown (erasure_id) VALUES (?)').run(`er-${String(erasures)}`);
+    await tick(p);
+    expect(reminded()).toBeNull();
+    expect(p.sent).toEqual([]);
+    p.db.prepare('DELETE FROM erased_plans_unknown').run();
+    await tick(p);
+    expect(reminded()).not.toBeNull();
+    expect(told(p)).toHaveLength(1);
+  });
+});
+
+describe('the worker\'s ways to the owner (source guard)', () => {
+  // Every push about a plan goes through `#notify` and every escalation through `#escalate`, which
+  // send nothing about a plan an erasure recorded. A call of the router or of the engine's
+  // escalation anywhere else in the worker would go around both.
+  const source = readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8');
+  /** The body of the private method `name`, from its signature to the first line that closes it. */
+  const body = (name: string): string => {
+    const start = source.indexOf(`\n  ${name}(`);
+    expect(start, name).toBeGreaterThan(-1);
+    return source.slice(start, source.indexOf('\n  }\n', start) + 4);
+  };
+  const DIRECT = /\.(notificationRouter\.notify|escalateToUser)\(/g;
+
+  it('calls the router only inside #notify, and the engine\'s escalation only inside #escalate', () => {
+    const notify = body('#notify');
+    const escalate = body('#escalate');
+    const outside = source.replace(notify, '').replace(escalate, '');
+    expect(outside.match(DIRECT) ?? []).toEqual([]);
+    // The control: each gate holds the one call it guards, so the guard reads the calls it means.
+    expect(notify.match(DIRECT)).toEqual(['.notificationRouter.notify(']);
+    expect(escalate.match(DIRECT)).toEqual(['.escalateToUser(']);
   });
 });
 

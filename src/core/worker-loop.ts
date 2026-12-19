@@ -48,6 +48,7 @@ import { authorshipMovedRefusal, planOfTrigger, STAMPED_WORKFLOW_MOVED, stampFro
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, claimAdvanceWarnings, claimPauseNotices, markWarningsDelivered, pausePlanNow, pausedAtNow, planPauseOn } from './plan-pause.js';
 import { filingContextFor } from './approval-filing.js';
 import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT, planIsErased } from './erased-plans.js';
+import type { EscalateOpts } from './escalation.js';
 import { runAsWorkerRun, type WorkerRunStart } from './worker-run-start.js';
 import { HAND_TEST_EFFECTS, HandRunDoor, inAnyTestRun, isHandRunOf, isStartedByHand, runAsHandRun, runAsStartedByHand, runAsTestRun, type HandRunGrant, type HandRunMarker, type HandRunMinter } from './hand-run-door.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1299,7 +1300,7 @@ export class WorkerLoop {
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
     // Only the owner can pick the tier's model, so only the owner's devices are told.
-    void this.notificationRouter.notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
+    void this.#notify({ title: `${RUN_END_LOOK.halted.mark} ${task.title}`, body: notice, taskId: task.id, priority: RUN_END_LOOK.halted.priority, audience: 'owner' });
   }
 
   /**
@@ -1979,8 +1980,10 @@ export class WorkerLoop {
       // dispatch below.
       try {
         if (this.notificationRouter.hasChannels()) {
+          // Claimed only for a plan no erasure recorded and whose record reads (`#erasedNow`): the
+          // reminder of any other is not sent (`#notify`), and claimed it would never be sent at all.
           const claimed = taskManager.getAwaitingConsentUnreminded()
-            .filter((waiting) => taskManager.markConsentReminded(waiting.id));
+            .filter((waiting) => this.#erasedNow(waiting.id) === false && taskManager.markConsentReminded(waiting.id));
           // Only the owner confirms a plan: a person with access cannot, so is not reminded.
           for (const message of consentReminderMessages(claimed, this.#notices())) {
             void this.#notify({ ...message, audience: 'owner' });
@@ -4775,7 +4778,7 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
-    this.engine.escalateToUser({
+    this.#escalate(task, {
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
@@ -5128,6 +5131,17 @@ export class WorkerLoop {
     // channel, as a push dropped in a test run.
     if (msg.taskId !== undefined && this.#erasedNow(msg.taskId) !== false) return Promise.resolve([]);
     return this.notificationRouter.notify(msg);
+  }
+
+  /**
+   * Every escalation of the worker loop goes through here: a report to the owner that pushes, opens
+   * or bumps the plan's own chat thread and records a delivery (`escalateToUser`). None for a plan
+   * an erasure recorded, or might have (`#erasedNow`), as `#notify` sends no push about it: the
+   * report carries the plan's title and words, and the thread would keep them past the erasure.
+   */
+  #escalate(task: Pick<TriggerRecord, 'id'>, opts: EscalateOpts): void {
+    if (this.#erasedNow(task.id) !== false) return;
+    this.engine.escalateToUser(opts);
   }
 
   /**
@@ -5504,7 +5518,7 @@ export class WorkerLoop {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();
-      this.engine.escalateToUser({
+      this.#escalate(task, {
         key: task.id,
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
