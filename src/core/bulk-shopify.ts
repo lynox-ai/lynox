@@ -803,9 +803,10 @@ export function shopifyTranslationListItems(items: readonly ListPageItem[], afte
  * Shopify marks the translation as outdated, and the text it translates (`sources`). That text is
  * beside the value, never in it: a run's after-state and value hold only the translation, and the
  * checks of a translation against its source take the source from here, as this read answered it.
+ * The product's title (`title`, primary language) comes from the same read, to name the target by.
  */
 export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
-  { value: Record<string, string | null>; digests: Record<string, string>; sources: Record<string, string | null>; outdated: boolean } | { invalid: BulkInvalidReason } {
+  { value: Record<string, string | null>; digests: Record<string, string>; sources: Record<string, string | null>; outdated: boolean; title: string | null } | { invalid: BulkInvalidReason } {
   const target = shopifyTranslationTargetOf(targetKey);
   if (target === null) return { invalid: 'bad_key' };
   const answer = shopifyTranslationReadAnswer(data, target.gid, target.key, target.locale);
@@ -815,7 +816,7 @@ export function shopifyTranslationBeforeImage(data: unknown, targetKey: string):
     case 'no_source': return { invalid: 'field_missing' };
     case 'ok': {
       const field = shopifyTranslationField(target.key);
-      return { value: { [field]: answer.translation }, digests: { [field]: answer.digest }, sources: { [field]: answer.source }, outdated: answer.outdated };
+      return { value: { [field]: answer.translation }, digests: { [field]: answer.digest }, sources: { [field]: answer.source }, outdated: answer.outdated, title: answer.title };
     }
   }
 }

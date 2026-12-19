@@ -148,6 +148,9 @@ export type ShopifyTranslationReadAnswer =
     readonly translation: string | null;
     /** Whether Shopify marks that translation as older than the text it translates. */
     readonly outdated: boolean;
+    /** The product's title in the store's primary language, from the same read's `title` entry, to
+     *  name the target by; `null` where the read holds none as one string. Never the translation's. */
+    readonly title: string | null;
   };
 
 /**
@@ -177,9 +180,18 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   const found = translations.filter((t) => isObject(t) && t['key'] === key);
   if (found.length > 1) return { kind: 'unreadable' };
   const translation = found[0];
-  if (translation === undefined) return { kind: 'ok', digest: source['digest'], source: sourceText, translation: null, outdated: false };
+  const title = productTitleOfContent(content);
+  if (translation === undefined) return { kind: 'ok', digest: source['digest'], source: sourceText, translation: null, outdated: false, title };
   if (!isObject(translation) || translation['locale'] !== locale || typeof translation['value'] !== 'string' || typeof translation['outdated'] !== 'boolean') return { kind: 'unreadable' };
-  return { kind: 'ok', digest: source['digest'], source: sourceText, translation: translation['value'], outdated: translation['outdated'] };
+  return { kind: 'ok', digest: source['digest'], source: sourceText, translation: translation['value'], outdated: translation['outdated'], title };
+}
+
+/** The product's title among a read's `translatableContent`: its one `title` entry's value, in the
+ *  store's primary language; `null` for none, two, or one not a string. It names the target only. */
+function productTitleOfContent(content: readonly unknown[]): string | null {
+  const titles = content.filter((c) => isObject(c) && c['key'] === 'title');
+  const entry = titles[0];
+  return titles.length === 1 && isObject(entry) && typeof entry['value'] === 'string' ? entry['value'] : null;
 }
 
 /** How a store's locales, as {@link SHOPIFY_SHOP_LOCALES_DOCUMENT} answers them, stand to a locale a run writes. */

@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkTargetName, bulkTargetLabel } from './bulk-runs.js';
+import { bulkTargetName, bulkTargetLabel, bulkLanguageName } from './bulk-runs.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 // A Shopify target is named „Produkt <Zahl>“, linked to the product in the store's admin. Before,
@@ -636,5 +636,69 @@ describe('a Shopify run halted on a metafield\'s definition', () => {
 		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused_undo', { namespace: 'custom', link: t('bulk.resume.none_undo_link') }));
 		expect(cause?.querySelector('[data-testid="bulk-halt-source-link"]')).toBeNull();
 		expect(opened).toEqual([]);
+	});
+});
+
+// A translation target is keyed `gid://shopify/Product/<n>#<locale>/<key>` (the engine's
+// `shopifyTranslationTargetKey`). The owner approves a write into a language: the page names the
+// product by its title, else „Produkt <Zahl>“, and the language in the page's language, never the key.
+describe('a translation run\'s targets', () => {
+	const TR = (n: number, locale = 'fr', key = 'body_html'): string => `gid://shopify/Product/${n}#${locale}/${key}`;
+	const translated = (seq: number, title?: string): BulkTarget =>
+		({ seq, key: TR(seq), change: 'update', diff: { kind: 'fields', fields: [{ field: 'body_html', before: '', after: `<p>Texte ${seq}</p>` }] }, error: null,
+			deselected: false, ...(title === undefined ? {} : { title }) }) as unknown as BulkTarget;
+	const previewed = { phase: 'previewed' as const, undone: 0, undoneBy: null, applied: 0, total: 2, targetSystem: SHOP };
+
+	it('reads the product and the locale of a translation target, on a Shopify store host only', () => {
+		expect(bulkTargetName(SHOP, { key: TR(42) })).toEqual({ number: '42', adminUrl: 'https://demo.myshopify.com/admin/products/42', locale: 'fr' });
+		expect(bulkTargetName(SHOP, { key: TR(42, 'pt-BR', 'meta_title') }).locale).toBe('pt-BR');
+		expect(bulkTargetName('http:evil.example', { key: TR(42) })).toEqual({ number: null, adminUrl: null });
+		for (const key of [`${TR(42)}x/`, 'gid://shopify/Product/42#fr', 'gid://shopify/Product/42#fr/', 'gid://shopify/Product/042#fr/title',
+			'gid://shopify/Product/42#FR/title', 'gid://shopify/Product/42#fr/Title', 'gid://shopify/ProductVariant/42#fr/title']) {
+			expect(bulkTargetName(SHOP, { key })).toEqual({ number: null, adminUrl: null });
+		}
+	});
+
+	it('names a locale by its language in the page\'s language, and an unknown one by itself', () => {
+		expect(bulkLanguageName('fr', 'de')).toBe('Französisch');
+		expect(bulkLanguageName('fr', 'en')).toBe('French');
+		expect(bulkLanguageName('zz', 'de')).toBe('zz');
+	});
+
+	it('names a translation target in a sentence as „Produkt <Zahl> · <Sprache>“ where the page\'s language is given', () => {
+		expect(bulkTargetLabel(SHOP, { key: TR(42) }, i18nStub, 'de')).toBe('bulk.target.product:42 · Französisch');
+		expect(bulkTargetLabel(SHOP, { key: TR(42) }, i18nStub, 'en')).toBe('bulk.target.product:42 · French');
+		expect(bulkTargetLabel(SHOP, { key: 'gid://shopify/Product/42' }, i18nStub, 'de')).toBe('bulk.target.product:42');
+	});
+
+	it('names each target by its product\'s title or number and its language, in German and English, never by its key', async () => {
+		const before = getLocale();
+		try {
+			for (const [lang, language] of [['de', 'Französisch'], ['en', 'French']] as const) {
+				setLocale(lang);
+				run = makeRun(previewed);
+				targets = [translated(1, 'Olivenöl extra vergine'), translated(2)];
+				await render();
+				expect(target.textContent).not.toContain('gid://');
+				expect(target.textContent).not.toContain('#fr');
+				expect([...target.querySelectorAll('[data-testid="bulk-target-title"]')].map((e) => e.textContent?.replace(/\u00a0/g, ' ').trim()))
+					.toEqual([`Olivenöl extra vergine · ${language}`]);
+				const links = adminLinks();
+				expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://demo.myshopify.com/admin/products/1', 'https://demo.myshopify.com/admin/products/2']);
+				expect(links[1]!.textContent).toContain(tf('bulk.target.product', { n: '2' }));
+				expect([...target.querySelectorAll('[data-testid="bulk-target-language"]')].map((e) => e.textContent?.replace(/\u00a0/g, ' ').trim()))
+					.toEqual([`· ${language}`, `· ${language}`]);
+				unmount(component!); component = undefined; target.replaceChildren();
+			}
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('names no language beside a product a run writes in its own language', async () => {
+		run = makeRun({ ...previewed, total: 1 });
+		targets = [{ ...seoTarget(1), title: 'Teekanne' } as BulkTarget];
+		await render();
+		expect(target.querySelector('[data-testid="bulk-target-language"]')).toBeNull();
 	});
 });

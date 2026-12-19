@@ -213,6 +213,17 @@ describe('a translation run\'s preview', () => {
     ]);
   });
 
+  it('names each target by its product\'s title in the store\'s own language, from the same read, never by a translation', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Huile d’olive vierge', tr_meta_title: 'Huile' });
+    const keys = [`${product(10)}#fr/meta_title`, `${product(10)}#fr/title`, `${product(20)}#fr/title`];
+    expect(Object.fromEntries(ledger.targetTitlesOf(id, new Set(keys)))).toEqual({
+      [keys[0]!]: 'Huile d’olive', [keys[1]!]: 'Huile d’olive', [keys[2]!]: 'Olivenseife',
+    });
+    // The title costs no read of its own: every read is the translation read.
+    expect(s.requests.filter((r) => 'id' in r.variables).every((r) => r.query.includes('translatableResource'))).toBe(true);
+  });
+
   it('leaves out a translation that states what the German text it read does not, and only that one', async () => {
     fill();
     s.products.get(20)!.content['title'] = { value: 'Olivenseife 500 g', digest: digest('c') };

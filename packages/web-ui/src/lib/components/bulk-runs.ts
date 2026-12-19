@@ -1527,27 +1527,50 @@ export function bulkIsShopifyHost(host: string | null): boolean {
  *  form gets no link). */
 const SHOPIFY_PRODUCT_GID = /^gid:\/\/shopify\/Product\/(\d+)$/;
 
-/** How a target is named to the owner. On a Shopify run with a product key: its number and the
- *  link to it in the store's admin (https, the run's own host). Anything else is named by its key
- *  alone. No product title: the before-image holds only the fields a run writes, so a title is
- *  there only on a run that rewrites it — and then it is the old one, which the diff already shows. */
+/** A translation target's key, exactly as the engine builds it (`shopifyTranslationTargetKey`,
+ *  core/src/core/shopify-graphql.ts): the product, the locale it writes, and the text's key. The
+ *  key is never shown: the product is named by its title or number, the locale by its language. */
+const SHOPIFY_TRANSLATION_TARGET = /^gid:\/\/shopify\/Product\/([1-9][0-9]*)#([a-z]{2,3}(?:-(?:[A-Z]{2}|[A-Z][a-z]{3}))?)\/[a-z_]+$/;
+
+/** How a target is named to the owner. On a Shopify run with a product key, or a translation
+ *  target of one: its number and the link to it in the store's admin (https, the run's own host),
+ *  and on a translation target the locale it writes (`locale`). Anything else is named by its key
+ *  alone. The title, where the engine stored one, comes beside it from the target itself. */
 export interface BulkTargetName {
 	number: string | null;
 	adminUrl: string | null;
+	locale?: string | undefined;
 }
 
 export function bulkTargetName(targetSystem: string, target: { key: string }): BulkTargetName {
 	const host = bulkHostOf(targetSystem);
-	const m = bulkIsShopifyHost(host) ? SHOPIFY_PRODUCT_GID.exec(target.key) : null;
-	if (m === null) return { number: null, adminUrl: null };
-	return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
+	if (!bulkIsShopifyHost(host)) return { number: null, adminUrl: null };
+	const m = SHOPIFY_PRODUCT_GID.exec(target.key);
+	if (m !== null) return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
+	const tr = SHOPIFY_TRANSLATION_TARGET.exec(target.key);
+	if (tr === null) return { number: null, adminUrl: null };
+	return { number: tr[1]!, adminUrl: `https://${host}/admin/products/${tr[1]}`, locale: tr[2]! };
 }
 
-/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
-export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
+/** A locale's language in the page's language (`de`: „Französisch“, `en`: „French“), from the
+ *  browser's own names; where it has none, the locale itself. Never the target's key. */
+export function bulkLanguageName(locale: string, uiLang: string): string {
+	try {
+		const name = new Intl.DisplayNames([uiLang], { type: 'language', fallback: 'none' }).of(locale);
+		return name === undefined || name === '' ? locale : name;
+	} catch {
+		return locale;
+	}
+}
+
+/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, with „ · <Sprache>“ on a
+ *  translation target where the page's language is given, else its key. */
+export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
 	const name = bulkTargetName(targetSystem, target);
 	// A key is a name: every hidden character marked, as the target list shows it (U-610).
-	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleName(target.key);
+	if (name.number === null) return bulkVisibleName(target.key);
+	const product = i18n.tf('bulk.target.product', { n: name.number });
+	return name.locale !== undefined && uiLang !== undefined ? `${product} · ${bulkLanguageName(name.locale, uiLang)}` : product;
 }
 
 /** Whether a run's key may be read as a WooCommerce address: only on an external run
