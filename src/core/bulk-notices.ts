@@ -45,6 +45,9 @@ export interface BulkNotices {
    *  product: how many, never which (the owner's page names them; the model has its own plan). */
   titlesNotFound(missing: number, named: number): string;
   readonly judgeDone: string;
+  /** How many literal values a judged run left unwritten because they stood only in formatted text
+   *  or a compound field the check does not read (U-785); said only where it is more than none. */
+  sourceUnread(n: number): string;
   applyCounts(c: BulkApplyCounts): string;
   previewCounts(read: number, invalid: number, unread: number, total: number): string;
   judgeCounts(judged: number, invalid: number, unjudged: number, total: number): string;
@@ -191,6 +194,9 @@ const EN: BulkNotices = Object.freeze({
     : `Preview: products found, but none with the ${filters === 'product_type' ? 'product type' : 'vendor'} spelled as in the filter. Ask lynox in a chat to plan again with the spelling the store shows.`,
   titlesNotFound: (missing: number, named: number) => `${String(missing)} of the ${String(named)} titles in the filter match no product in the store. They are not in this run. The run's page names them.`,
   judgeDone: 'Bulk judge done. The run is ready for review.',
+  sourceUnread: (n: number) => n === 1
+    ? 'One value was not written because it appeared only in formatted text or a compound field that lynox does not read here.'
+    : `${String(n)} values were not written because they appeared only in formatted text or a compound field that lynox does not read here.`,
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unclear: sent without a clear answer, not sent again.`,
     applied: (a, n) => `${a} applied${n !== null ? ` (of which ${n} already as planned)` : ''}`,
@@ -465,6 +471,9 @@ const DE: BulkNotices = Object.freeze({
     : `Vorschau: Produkte gefunden, aber bei keinem ist der ${filters === 'product_type' ? 'Produkttyp' : 'Anbieter'} wie im Filter geschrieben. Bitte lynox im Chat, mit der Schreibweise aus dem Shop neu zu planen.`,
   titlesNotFound: (missing: number, named: number) => `${String(missing)} der ${String(named)} Titel aus dem Filter passen zu keinem Produkt im Shop. Sie sind nicht in diesem Lauf. Die Seite des Laufs nennt sie.`,
   judgeDone: 'Beurteilung fertig. Der Massenlauf wartet auf deine Prüfung.',
+  sourceUnread: (n: number) => n === 1
+    ? 'Ein Wert wurde nicht geschrieben, weil er nur in formatiertem Text oder einem zusammengesetzten Feld stand, das lynox hier nicht liest.'
+    : `${String(n)} Werte wurden nicht geschrieben, weil sie nur in formatiertem Text oder einem zusammengesetzten Feld standen, das lynox hier nicht liest.`,
   applyCounts: (c: BulkApplyCounts) => applyCounts(c, {
     unclear: (k) => `${k} unklar: gesendet ohne klare Antwort, nicht wiederholt.`,
     applied: (a, n) => `${a} geschrieben${n !== null ? ` (davon ${n} schon wie geplant)` : ''}`,

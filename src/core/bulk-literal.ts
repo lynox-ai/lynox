@@ -114,6 +114,40 @@ export function couldStandAsLiteral(value: string): boolean {
   return VALUE_END.test(points[0] ?? '') && VALUE_END.test(points[points.length - 1] ?? '');
 }
 
+/**
+ * The texts of the context the check does not read: a text with markup or an entity, a text sent
+ * as JSON, and a record or a list holding one, as JSON. Read only to name why a value was not
+ * found ({@link literalMissReason}), never to confirm one.
+ */
+function unreadTextsOf(context: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      if (!isPlain(value) || /^\s*[[{]/u.test(value)) out.push(value);
+      return;
+    }
+    if (Array.isArray(value) && value.every((v) => typeof v === 'string' || typeof v === 'number')) {
+      value.forEach(visit);
+      return;
+    }
+    if (typeof value === 'object' && value !== null) out.push(JSON.stringify(value));
+  };
+  Object.values(context).forEach(visit);
+  return out;
+}
+
+/**
+ * Why a literal field's value that does not stand in the context ({@link standsInContext}) was not
+ * found: `source_unread` where its words occur in a text the check does not read (formatted text,
+ * a record, a text sent as JSON), else `not_found`. It names a reason for the owner and counts it;
+ * it never makes a value found, and a value that could never stand as a literal is `not_found`.
+ */
+export function literalMissReason(value: unknown, context: Record<string, unknown>): 'not_found' | 'source_unread' {
+  if (typeof value !== 'string' || !couldStandAsLiteral(value)) return 'not_found';
+  const needle = normalizedText(value);
+  return unreadTextsOf(context).some((t) => occursAsWords(normalizedText(t), needle)) ? 'source_unread' : 'not_found';
+}
+
 /** Whether `value`, written by the judge into a literal field, stands in `context` as the judge read it. */
 export function standsInContext(value: unknown, context: Record<string, unknown>): boolean {
   // No number is checked (see the module's comment): a number is never found.
