@@ -108,8 +108,9 @@ const HTML_FIELDS: Readonly<Record<BulkListSourceForm, readonly string[]>> = Obj
   shopify_filtered: Object.freeze(['descriptionHtml']),
   // A metafield of the scalar types a run writes holds no markup Shopify renders as HTML.
   shopify_metafields: Object.freeze([]),
-  // A translation run writes the title and SEO texts only, plain text.
-  shopify_translation: Object.freeze([]),
+  // A translation run's title and SEO texts are plain text; its description is HTML, checked
+  // against the text it translates (`checkTranslatedMarkup`), never against the field's before-image.
+  shopify_translation: Object.freeze(['tr_body_html']),
   woocommerce: Object.freeze(['description', 'short_description']),
 });
 
@@ -1153,6 +1154,15 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   return { ok: true };
 }
 
+/**
+ * {@link checkShortcodeLinks} for a text field that holds no HTML, of a shop that runs shortcodes:
+ * WordPress turns a shortcode's link and a URL on its own line into an embed, a button or a frame
+ * there as in an HTML field, so they are held to the same domains.
+ */
+export function checkPlainTextShortcodeLinks(input: Omit<MarkupCheckInput, 'runsShortcodes'>): MarkupCheckResult {
+  return checkShortcodeLinks({ ...input, runsShortcodes: true });
+}
+
 // --- Plain-text fields.
 
 /** A tag, a closing tag, a comment or a processing instruction as written: from its `<` to its
@@ -1326,7 +1336,7 @@ const TRANSLATION_ELEMENTS: ReadonlySet<string> = new Set([
 /** The elements whose order and nesting a translation keeps: its block skeleton. Every other
  *  element of {@link TRANSLATION_ELEMENTS} is inline and may move inside its block, as a
  *  translation reorders words, but not out of it. */
-const TRANSLATION_BLOCKS: ReadonlySet<string> = new Set([
+export const TRANSLATION_BLOCKS: ReadonlySet<string> = new Set([
   'p', 'div', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col', 'hr',
 ]);

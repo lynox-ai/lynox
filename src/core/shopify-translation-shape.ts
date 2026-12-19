@@ -9,9 +9,15 @@
  * consent, elsewhere.
  */
 
-/** The product texts a translation run writes. Never `handle` (it would change the address) and
- *  not `body_html` yet (its markup is not checked for this form). */
-export const SHOPIFY_TRANSLATION_KEYS: readonly string[] = Object.freeze(['title', 'meta_title', 'meta_description']);
+import { createHash } from 'node:crypto';
+
+/** The product texts a translation run writes. Never `handle` (it would change the address).
+ *  `body_html` is HTML: its translation is written only once its markup matches the text it
+ *  translates (`checkTranslatedMarkup`). */
+export const SHOPIFY_TRANSLATION_KEYS: readonly string[] = Object.freeze(['title', 'meta_title', 'meta_description', 'body_html']);
+
+/** The key of a product's description, the one translated text that is HTML. */
+export const SHOPIFY_TRANSLATION_BODY_KEY = 'body_html';
 
 /** The prefix of a translated text's field in a flat image: `tr_title` for the key `title`. */
 export const SHOPIFY_TRANSLATION_FIELD_PREFIX = 'tr_';
@@ -28,6 +34,13 @@ export const SHOPIFY_TRANSLATION_MAX_LENGTH: Readonly<Record<string, number>> = 
   meta_title: 255,
   meta_description: 320,
 });
+
+/**
+ * The most bytes, in UTF-8, a translated description may hold: 512 KiB. Not measured against a
+ * store; a bound of its own because a description is HTML with no character bound in
+ * {@link SHOPIFY_TRANSLATION_MAX_LENGTH}, and stricter than the run's cap on a whole target.
+ */
+export const SHOPIFY_TRANSLATION_BODY_MAX_BYTES = 512 * 1024;
 
 /**
  * A locale as Shopify names one: two or three lower-case letters, then optionally a region
@@ -104,9 +117,11 @@ export function shopifyTranslationKeyOf(field: string): string | null {
   return isShopifyTranslationKey(key) ? key : null;
 }
 
-/** Whether `value` is a text a translation of `key` may hold: not empty, not over the key's bound. */
+/** Whether `value` is a text a translation of `key` may hold: not empty, not over the key's bound
+ *  (for a description, {@link SHOPIFY_TRANSLATION_BODY_MAX_BYTES}). */
 export function isShopifyTranslationValue(key: string, value: unknown): value is string {
   if (typeof value !== 'string' || value === '') return false;
+  if (key === SHOPIFY_TRANSLATION_BODY_KEY) return new TextEncoder().encode(value).length <= SHOPIFY_TRANSLATION_BODY_MAX_BYTES;
   const max = Object.hasOwn(SHOPIFY_TRANSLATION_MAX_LENGTH, key) ? SHOPIFY_TRANSLATION_MAX_LENGTH[key] : undefined;
   return max !== undefined && [...value].length <= max;
 }
@@ -140,7 +155,10 @@ export type ShopifyTranslationReadAnswer =
  * field names, `null` for a product that is gone, one entry per key in `translatableContent` and in
  * `translations`, `outdated` as a boolean (true once the text changed), and no entry at all for an
  * SEO text the product does not have. A second entry for the key, an entry of another
- * locale, or a digest of another shape is unreadable, never guessed.
+ * locale, or a digest of another shape is unreadable, never guessed. For a description the digest
+ * must also be the SHA-256 of the text read (measured 2026-12-15 that it is): a description read
+ * with a digest of another text is unreadable, so a translation is never checked against one text
+ * and written against another.
  */
 export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: string, locale: string): ShopifyTranslationReadAnswer {
   if (!isObject(data) || !Object.hasOwn(data, 'translatableResource')) return { kind: 'unreadable' };
@@ -155,6 +173,7 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   const source = sources[0];
   if (sources.length > 1 || !isObject(source) || !isShopifyTranslationDigest(source['digest'])) return { kind: 'unreadable' };
   const sourceText = typeof source['value'] === 'string' ? source['value'] : null;
+  if (key === SHOPIFY_TRANSLATION_BODY_KEY && (sourceText === null || createHash('sha256').update(sourceText, 'utf8').digest('hex') !== source['digest'])) return { kind: 'unreadable' };
   const found = translations.filter((t) => isObject(t) && t['key'] === key);
   if (found.length > 1) return { kind: 'unreadable' };
   const translation = found[0];
