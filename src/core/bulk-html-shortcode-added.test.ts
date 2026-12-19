@@ -190,6 +190,20 @@ describe('a value the before-image holds, by the place it holds it at', () => {
     expect(reason(`<p>${before}</p>`, '<p>Merci [b]evil.example/x[/b] [embed]https://shop.example.com/v[/embed]</p>', true)).toBe('ok');
   });
 
+  it('reads a pair\'s text by the pair\'s name, apart from the text before its closing tag', () => {
+    // The closing-tag text is held as `embed` in both; only the pair moved from `b` to `embed`.
+    const was = '[b]evil.example/x[/b] [a]evil.example/x[/embed]';
+    expect(verdictTextRefusalOf({ purchase_note: '[embed]evil.example/x[/embed]' }, { purchase_note: was }, run))
+      .toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
+  });
+
+  it('reads the text before a closing tag by the closing tag\'s name, apart from its pair', () => {
+    // The pair is held as `embedx` in both; only the closing tag changed.
+    const was = '[embedx]evil.example/x[/embed]';
+    expect(verdictTextRefusalOf({ purchase_note: '[embedx]evil.example/x[/embedx]' }, { purchase_note: was }, run))
+      .toMatchObject({ reason: 'new_link_domain', linkDomain: 'evil.example' });
+  });
+
   it('reads an attribute by its shortcode and name: a held value under another attribute is checked', () => {
     expect(reason('<p>[x title="evil.example/a" src="/a.mp4"]</p>', '<p>[x title="evil.example/a" src="/a.mp4"] neu</p>', true)).toBe('ok');
     expect(checkMarkup({ before: '<p>[x title="evil.example/a"]</p>', after: '<p>[x src="evil.example/a"]</p>', storeHost: STORE, startDomains: [], runsShortcodes: false }))
