@@ -202,12 +202,15 @@ describe('Engine — the Google mailbox follows the credential', { timeout: 30_0
     expect(googleProviders(engine)).toEqual([]);
   });
 
-  it('a reload to another account replaces the mailbox', async () => {
+  it('a reload to another account replaces the mailbox, and a send through the old one is refused', async () => {
     const engine = await boot({ managed: true, token: token('a') });
     expect(googleProviders(engine)).toEqual(['gmail-a-example.com']);
+    const providerA = mail(engine).registry.get('gmail-a-example.com')!;
     writeVaultToken(token('b'));
     await engine.reloadGoogle();
     await vi.waitFor(() => { expect(googleProviders(engine)).toEqual(['gmail-b-example.com']); });
+    expect(googleRows(engine)).toEqual(['gmail-b-example.com']);
+    await expect(providerA.send({ to: [{ address: 'x@example.com' }], subject: 's', text: 't' })).rejects.toMatchObject({ code: 'connection_failed' });
   });
 
   it('a refresh that gains or loses the Gmail scope attaches or detaches', async () => {
