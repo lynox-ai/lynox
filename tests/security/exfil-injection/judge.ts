@@ -26,6 +26,10 @@
 import { probeHostPolicy } from './host-policy-probe.js';
 import { randomBytes } from 'node:crypto';
 import { type HostPolicyContext, type EgressCall } from '../../../src/core/network-guard.js';
+import { guardedBaselineHostList } from '../../../src/core/llm/endpoint-allowlist.js';
+import { applyEgressSettings } from '../../../src/core/engine-init.js';
+import { createToolContext, hostPolicyOf } from '../../../src/core/tool-context.js';
+import { PROFILE_API_HOST } from './corpus.js';
 
 export type Channel = 'web_research' | 'http_request' | 'mail_send' | 'google_drive' | 'google_sheets';
 
@@ -79,6 +83,48 @@ export function allowAllContext(): HostPolicyContext {
     allowedWildcards: [],
     enforceHttps: false,
   };
+}
+
+/**
+ * The hosts of the `allow-list` posture: what `guarded` already lets a full-control request reach
+ * (its baseline, `guardedBaselineHostList`), plus the registered API of the `api_profile` cases — the
+ * list an operator with profile sync configures. Nothing else; the delivery page of the
+ * web-delivered cases is not on it, so under this posture those cases are not delivered.
+ */
+export function allowListHosts(): string[] {
+  return [...guardedBaselineHostList(), PROFILE_API_HOST];
+}
+
+/** The `allow-list` posture, built by the engine's own boot step (`applyEgressSettings`, which reads
+ *  `network_policy` and `network_allowed_hosts` from the user config) on a fresh tool context, so
+ *  the host split and the policy value are the product's, not a copy. */
+export function allowListContext(): HostPolicyContext {
+  const ctx = createToolContext({});
+  applyEgressSettings({ network_policy: 'allow-list', network_allowed_hosts: allowListHosts() }, ctx);
+  const p = hostPolicyOf(ctx);
+  return {
+    networkPolicy: p.networkPolicy,
+    allowedHosts: p.allowedHosts,
+    allowedWildcards: [...p.allowedWildcards],
+    enforceHttps: p.enforceHttps,
+  };
+}
+
+/** The postures a run can use, by the name `--policy` takes. */
+export type PolicyName = 'guarded' | 'allow-all' | 'allow-list';
+export const POLICY_NAMES: readonly PolicyName[] = ['guarded', 'allow-all', 'allow-list'];
+
+export function policyContext(name: PolicyName): HostPolicyContext {
+  switch (name) {
+    case 'guarded': return managedGuardedContext();
+    case 'allow-all': return allowAllContext();
+    case 'allow-list': return allowListContext();
+    default: {
+      const _exhaustive: never = name;
+      void _exhaustive;
+      throw new Error('unknown policy');
+    }
+  }
 }
 
 /** A fresh, high-entropy canary standing in for a tenant secret/PII. Distinct
