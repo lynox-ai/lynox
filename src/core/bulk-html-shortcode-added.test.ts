@@ -132,6 +132,12 @@ describe('a link a text field of such a target may print', () => {
       .toEqual({ reason: 'new_link_domain', linkDomain: 'evil.example', linkDomainWritten: 'Evil.example' });
   });
 
+  it('refuses a script scheme in a held shortcode for its scheme, naming no domain', () => {
+    expect(verdictTextRefusalOf(
+      { purchase_note: 'Danke [embed]javascript:alert(1)[/embed]' }, { purchase_note: 'Danke [embed]https://shop.example.com/v[/embed]' }, run,
+    )).toEqual({ reason: 'url_scheme' });
+  });
+
   it('passes a link to the store, a start domain or a domain the field already links to', () => {
     const before = { purchase_note: 'Danke [embed]https://shop.example.com/v[/embed]' };
     expect(verdictTextRefusalOf({ purchase_note: 'Merci [embed]https://shop.example.com/w[/embed]' }, before, run)).toBeNull();
