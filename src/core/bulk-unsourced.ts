@@ -11,8 +11,6 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 
-import { html as p5, type DefaultTreeAdapterTypes } from 'parse5';
-import { parseHtmlFragmentWithLocations, withinReadingBounds } from './html-tree.js';
 import { createHash } from 'node:crypto';
 import { replaceCodePoint } from 'entities/decode';
 import { CLAIM_UNIT, claimWordsIn, stemSpanIn, ZERO_WIDTH } from './bulk-claim-words.js';
@@ -192,103 +190,23 @@ function readable(text: string): { read: string; place: (start: number, end: num
   return { read, place: (a, b) => [from[a]!, to[b - 1]!] };
 }
 
-/** Elements that join what stands around them on the page, as the page shows them: one of these,
- *  written without attributes, reads as nothing. */
-const INLINE_ELEMENTS: ReadonlySet<string> = new Set(['b', 'strong', 'i', 'em', 'u', 'span', 'small', 'mark']);
-/** A tag as a page has one: `<` followed by a letter, `/`, `!` or `?`, up to its `>`; one of the
- *  inline elements without attributes. Read inside text the parser kept (where its tree builder drops
- *  a tag, the text on both sides becomes one text node that spans the tag), and in a value past the
- *  reading bounds, which is not parsed. */
-const STRAY_TAG = /<[A-Za-z/!?][^<>]*>/y;
-const STRAY_INLINE_TAG = /^<\/?(?:b|strong|i|em|u|span|small|mark)\s*\/?>$/i;
-const HTML_NS: string = p5.NS.HTML;
+/** A tag where the page has one: `<` followed by a letter, `/`, `!` or `?`, up to its `>`. A `<`
+ *  before a digit or a blank is text ("<5 % Zucker", "Flasche <500 ml>"). */
+const TAG_RE = /<[A-Za-z/!?][^<>]*>/y;
 
-/** A value that brings its own style sheet may hide any element, so every element in it reads as a blank. */
-const STYLE_SHEET = /<(?:style|link)/i;
-
-/** How one character of a markup text reads ({@link shownOf}). */
-const enum Reads { Blank = 0, Text = 1, Nothing = 2 }
-
-type Node5 = DefaultTreeAdapterTypes.ChildNode;
-
-/** Whether a comment the parser read ends as the page ends it: with `-->`, `--!>`, or at once as
- *  `<!-->` or `<!--->`; a bogus one (`<?…>`) with its `>`. One the text never ends hides nothing:
- *  its text is read as text, as it stands. */
-function commentEnds(raw: string): boolean {
-  if (!raw.startsWith('<!--')) return raw.endsWith('>');
-  return raw === '<!-->' || raw === '<!--->' || (raw.length >= 7 && (raw.endsWith('-->') || raw.endsWith('--!>')));
-}
-
-/**
- * Markup as a reader of the page meets it, with each shown unit's raw place. The tags, comments and
- * the bounds of every element are read by the HTML parser the bulk pages read with (parse5), so they
- * end where a browser ends them. A comment reads as nothing. An HTML inline element ({@link INLINE_ELEMENTS})
- * without attributes reads as nothing at its start and at its end, unless the value brings a style
- * sheet ({@link STYLE_SHEET}) or it stands inside an element with a `style` or `hidden` attribute;
- * every other tag reads as one blank, and so does anything the parser drops; a tag the parser drops
- * inside text it keeps reads as main read it ({@link STRAY_TAG}). Text reads as text, a
- * reference in it as the character a browser shows for it. The value is parsed as a page holds it,
- * inside a `div`. A value past the bounds a markup check reads within (`html-tree.ts`) is not parsed:
- * all of it is read as text, so every tag in it, a comment included, reads as {@link STRAY_TAG} reads
- * a tag, as main read markup. Never as raw text: an attribute value or a comment would then carry a
- * claim on the reading side that the page does not show.
- */
+/** Markup as a reader of the page meets it: a tag as one blank, a reference as the character a
+ *  browser shows for it, with each shown unit's raw place. */
 function shownOf(text: string): { shown: string; from: number[]; to: number[] } {
-  const reads = new Uint8Array(text.length);
-  const parsed = withinReadingBounds(text);
-  if (!parsed) reads.fill(Reads.Text);
-  const mark = (a: number, b: number, r: Reads): void => { reads.fill(r, Math.max(0, a), Math.min(b, text.length)); };
-  const joins = !STYLE_SHEET.test(text);
-  // One node at a time from a stack, not by recursion: the depth is bounded, but a stack of calls
-  // is not the place to spend it.
-  const stack: [Node5, boolean][] = [];
-  const push = (nodes: readonly Node5[], hiding: boolean): void => { for (let k = nodes.length - 1; k >= 0; k--) stack.push([nodes[k]!, hiding]); };
-  if (parsed) push(parseHtmlFragmentWithLocations(text).childNodes, false);
-  for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
-    const [node, hiding] = top;
-    const at = node.sourceCodeLocation;
-    if (node.nodeName === '#text') {
-      if (at) mark(at.startOffset, at.endOffset, Reads.Text);
-    } else if (node.nodeName === '#comment') {
-      if (at) mark(at.startOffset, at.endOffset, commentEnds(text.slice(at.startOffset, Math.min(at.endOffset, text.length))) ? Reads.Nothing : Reads.Text);
-    } else if ('tagName' in node) {
-      // An element of SVG or MathML of the same name is no inline element: the page may not draw it.
-      const html = node.namespaceURI === HTML_NS;
-      const r = joins && !hiding && html && node.attrs.length === 0 && INLINE_ELEMENTS.has(node.tagName) ? Reads.Nothing : Reads.Blank;
-      const tags = node.sourceCodeLocation;
-      if (tags?.startTag) mark(tags.startTag.startOffset, tags.startTag.endOffset, r);
-      if (tags?.endTag) mark(tags.endTag.startOffset, tags.endTag.endOffset, r);
-      const hides = hiding || node.attrs.some((a) => a.name === 'style' || a.name === 'hidden');
-      // Only an HTML template holds its content apart; one of SVG or MathML holds its children.
-      push(html && node.tagName === 'template' && 'content' in node ? (node as DefaultTreeAdapterTypes.Template).content.childNodes : node.childNodes, hides);
-    }
-  }
-
   let shown = '';
   const from: number[] = [];
   const to: number[] = [];
   const put = (c: string, a: number, b: number): void => { for (const u of c) { shown += u; for (let k = 0; k < u.length; k++) { from.push(a); to.push(b); } } };
   for (let i = 0; i < text.length;) {
-    if (reads[i] !== Reads.Text) {
-      let j = i;
-      let blank = false;
-      while (j < text.length && reads[j] !== Reads.Text) { if (reads[j] === Reads.Blank) blank = true; j++; }
-      if (blank) put(' ', i, j);
-      i = j;
-      continue;
-    }
     if (text[i] === '<') {
-      // A tag the tree builder dropped, inside the text node that spans it: read as main read every
-      // tag, an inline one without attributes as nothing, any other as a blank.
-      STRAY_TAG.lastIndex = i;
-      const m = STRAY_TAG.exec(text);
-      if (m !== null && reads.subarray(i, i + m[0].length).every((r) => r === Reads.Text)) {
-        if (!joins || !STRAY_INLINE_TAG.test(m[0])) put(' ', i, i + m[0].length);
-        i += m[0].length;
-        continue;
-      }
-    }
-    if (text[i] === '&') {
+      TAG_RE.lastIndex = i;
+      const m = TAG_RE.exec(text);
+      if (m !== null) { put(' ', i, i + m[0].length); i += m[0].length; continue; }
+    } else if (text[i] === '&') {
       REF_RE.lastIndex = i;
       const m = REF_RE.exec(text);
       if (m !== null) {

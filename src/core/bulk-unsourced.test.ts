@@ -391,99 +391,25 @@ describe('the marks read a text as the page shows it', () => {
     for (const c of ['\t', '\n', '\r', 'a', '\u00E9']) expect(readAs(c)).toBe(c);
   });
 
-  it('an inline tag without attributes reads as nothing; one with attributes, any other tag and a comment as the page shows them', () => {
-    expect(placed('<b>500</b>ml', true)).toEqual(['500|ml@3-12']);
-    expect(claimsOf('Bio<span>Baumwolle</span>', true)).toEqual(['cotton|#w', 'organic|#w']);
-    // The page shows "Biograf": no claim, as on the page.
-    expect(claimsOf('Bio<b>graf</b>', true)).toEqual([]);
-    expect(claimsOf('Bio<strong style="display:none">graf</strong>', true)).toEqual(['organic|#w']);
-    expect(claimsOf('Bio<b class="x">graf</b>', true)).toEqual(['organic|#w']);
-    expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|m@0-4', '2|@9-10']);
-    expect(placed('1<!---->500 ml', true)).toEqual(['1500|ml@0-14']);
-    expect(placed('1<!-- a > b -->500 ml', true)).toEqual(['1500|ml@0-21']);
-    expect(placed('2 kg<!--> 5 g', true)).toEqual(['2|kg@0-4', '5|g@10-13']);
-    expect(placed('7 cm<!-- offen', true)).toEqual(['7|cm@0-4']);
-  });
-
-  it('a comment hides only what a browser hides: it ends at --!>, never starts inside a tag or raw text, and one never ended is read', () => {
+  it('a tag reads as one blank, so nothing in a tag, a comment or an attribute hides a claim the page shows', () => {
     expect(claimsOf('Kaffee<!--x--!> 100% Bio aus Deutschland <!--y-->.', true)).toEqual(['100|%', 'germany|#w', 'organic|#w']);
     expect(claimsOf('<span title="<!--">100% Bio aus Deutschland</span>', true)).toEqual(['100|%', 'germany|#w', 'organic|#w']);
     expect(claimsOf('<style><!--</style>Made in Germany, 500 ml', true)).toEqual(['500|ml', 'germany|#w']);
-    expect(claimsOf('<textarea><!--</textarea>Made in Germany', true)).toEqual(['germany|#w']);
-    expect(claimsOf('<title><!--</title>Made in Germany', true)).toEqual(['germany|#w']);
     expect(claimsOf('Kaffee <!-- 100% Bio', true)).toEqual(['100|%', 'organic|#w']);
-    expect(claimsOf('Kaffee <!-- 100% Bio <br>', true)).toEqual(['100|%', 'organic|#w']);
-    expect(claimsOf('Kaffee <!-- 100% Bio', false)).toEqual(['100|%', 'organic|#w']);
-    expect(placed('1<!--x-->500 ml', true)).toEqual(['1500|ml@0-15']);
-    expect(placed('1<?x>500 ml', true)).toEqual(['1500|ml@0-11']);
-  });
-
-  it('markup is parsed as a page holds it, inside a div, so a table tag drops no text after it', () => {
     expect(claimsOf('Kaffee<col>100% Bio aus Deutschland, 500 ml', true)).toEqual(['100|%', '500|ml', 'germany|#w', 'organic|#w']);
-    expect(claimsOf('<col><p>100% Bio aus Deutschland</p><b>500 ml</b>', true)).toEqual(['100|%', '500|ml', 'germany|#w', 'organic|#w']);
-    expect(claimsOf('Bio<col>Baumwolle', true)).toEqual(['cotton|#w', 'organic|#w']);
-    expect(placed('<td>7 cm</td><caption>5 kg</caption>', true)).toEqual(['7|cm@4-8', '5|kg@22-26']);
-  });
-
-  it('svg and math elements are read in their own namespace, and none of them throws', () => {
+    expect(claimsOf('<style>b{display:none}</style>Aus Glas<b>ur</b>', true)).toEqual(['glass|#w']);
+    expect(claimsOf('<span style="display:none">x</span>Bio', true)).toEqual(['organic|#w']);
     expect(placed('<svg><template>5 kg</template></svg>', true)).toEqual(['5|kg@15-19']);
-    expect(placed('<math><template>7 cm</template></math>', true)).toEqual(['7|cm@16-20']);
-    expect(placed('<template>3 l</template>', true)).toEqual(['3|l@10-13']);
-    expect(claimsOf('<svg><text>5<mark>9</mark>00 ml</text></svg>', true)).not.toContain('5900|ml');
-    expect(claimsOf('<svg><foreignObject><b>Bio</b>graf</foreignObject></svg>', true)).toEqual([]);
-    expect(claimsOf('<math><annotation-xml encoding="text/html"><b>Bio</b></annotation-xml></math>', true)).toEqual(['organic|#w']);
+    expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|m@0-4', '2|@9-10']);
   });
 
-  it('a tag the parser drops inside text reads as main read it, so the text around it still joins', () => {
-    expect(claimsOf('B</i>io', true)).toEqual(['organic|#w']);
-    expect(claimsOf('Made in Ger</b>many', true)).toEqual(['germany|#w']);
-    expect(placed('5</b>00 ml', true)).toEqual(['500|ml@0-10']);
-    expect(claimsOf('B<body>io aus Glas', true)).toEqual(['glass|#w']);
-    expect(placed('1<body>500 ml', true)).toEqual(['1|@0-1', '500|ml@7-13']);
-  });
-
-  it('markup past the reading bounds reads its tags as main read them, so no attribute or comment carries a claim', () => {
+  it('a tag reads as one blank on the reading side too, so an attribute or a comment carries no claim', () => {
     const before = `${'<p>x</p>'.repeat(2_600)}<img src="/files/kaffee-500ml.jpg"><!-- 100% Bio -->`;
     expect(sourceTokensOf({ d: before })).not.toContain('500|ml');
     expect(sourceTokensOf({ d: before })).not.toContain('100|%');
     expect(sourceTokensOf({ d: before })).not.toContain('organic|#w');
     expect(targetUnsourced({ d: before }, { d: 'Kaffee, 500 ml, 100% Bio' }, [], ['d']).flatMap((f) => f.claims)).toEqual(['100|%', '500|ml', 'organic|#w']);
-    const big = `${'<p>x</p>'.repeat(2_600)}Kaffee 5<b>00</b> ml, <i class="a">100</i>% Bi&ouml;`;
-    expect(claimsOf(big, true)).toEqual(['100|%', '500|ml']);
-  });
-
-  it('markup past the reading bounds is read quickly and without a deep stack', () => {
-    const deep = `${'<span>'.repeat(5_000)}100% Bio${'</span>'.repeat(5_000)}`;
-    let t = performance.now();
-    expect(claimsOf(deep, true)).toEqual(['100|%', 'organic|#w']);
-    expect(performance.now() - t).toBeLessThan(2_000);
-    const flat = `${'<i>x</i>'.repeat(40_000)} 100% Bio`;
-    t = performance.now();
-    expect(claimsOf(flat, true)).toEqual(['100|%', 'organic|#w']);
-    expect(performance.now() - t).toBeLessThan(2_000);
-    const within = `${'<i>x</i> '.repeat(20_000)}100% Bio`;
-    t = performance.now();
-    expect(claimsOf(within, true)).toEqual(['100|%', 'organic|#w']);
-    expect(performance.now() - t).toBeLessThan(2_000);
-  });
-
-  it('with a style sheet in the value, every element reads as a blank, as the sheet may hide it', () => {
-    expect(claimsOf('<style>b{display:none}</style>Inhalt 5<b>0</b>0 ml', true)).toEqual(['0|', '0|ml', '5|']);
-    expect(claimsOf('<style>b{display:none}</style>Aus Glas<b>ur</b>', true)).toEqual(['glass|#w']);
-    expect(claimsOf('<style>b{display:none}</style>500 ml<b>Flasche</b>', true)).toEqual(['500|ml']);
-    expect(claimsOf('<link rel="stylesheet" href="x.css">Bio<b>graf</b>', true)).toEqual(['organic|#w']);
-  });
-
-  it('an element with attributes keeps its bounds at its end too, and so does every element inside a styled or hidden one', () => {
-    expect(claimsOf('<span style="display:none">x</span>Bio', true)).toEqual(['organic|#w']);
-    expect(claimsOf('<span style="display:block">Bio</span>graf', true)).toEqual(['organic|#w']);
-    expect(claimsOf('<span class="a">Bio</span>graf', true)).toEqual(['organic|#w']);
-    expect(claimsOf('<div style="display:none"><b>x</b></div>Bio', true)).toEqual(['organic|#w']);
-    expect(claimsOf('<p hidden>Bio<b>graf</b></p>', true)).toEqual(['organic|#w']);
-    // A stray end tag is dropped: the page shows "Biograf", read as main read it.
-    expect(claimsOf('Bio</b>graf', true)).toEqual([]);
-    expect(claimsOf('Bio</p>graf', true)).toEqual(['organic|#w']);
-    expect(placed('<b><i>5</i></b>00 ml', true)).toEqual(['500|ml@6-20']);
+    expect(sourceTokensOf({ d: '<p style="display:flex;gap:1em">5<b>00</b> ml</p>' })).not.toContain('500|ml');
   });
 
   it('a number past the most characters is kept bounded, and two such numbers stay apart', () => {
