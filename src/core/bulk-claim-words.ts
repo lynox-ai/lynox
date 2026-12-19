@@ -86,19 +86,22 @@ export const CLAIM_STEMS: readonly ClaimStem[] = [
 /** The unit a claim word is kept and compared under, beside the numbers' units (`bulk-unsourced.ts`). */
 export const CLAIM_UNIT = '#w';
 
-/** What joins the parts of one word: a hyphen or dash of any kind (`-`, `\u2010`, `\u2013`, and the
- *  fullwidth and small forms) and the minus sign `\u2212`. Each reads as nothing in the whole word. */
-const JOINERS = /[\p{Pd}\u2212]/gu;
+/** What joins the parts of one word: a hyphen or dash (`-`, `\u2010`, `\u2013`, and the fullwidth and
+ *  small forms) and the minus sign `\u2212`. Each reads as nothing in the whole word. The dashes that
+ *  stand between two words as punctuation (em dash, horizontal bar, the two- and three-em dashes, the
+ *  small and vertical em dashes, the wave dashes) part words instead. */
+const JOINER = String.raw`(?![\u2014\u2015\u2e3a\u2e3b\ufe31\ufe32\ufe58\u301c\u3030])[\p{Pd}\u2212]`;
+const JOINERS = new RegExp(JOINER, 'gu');
 
 /** A word as it is read: letters, marks and digits, joined by single joiners ({@link JOINERS}). */
-const WORD_RE = /[\p{L}\p{M}][\p{L}\p{M}\p{Nd}]*(?:[\p{Pd}\u2212][\p{L}\p{M}\p{Nd}]+)*/gu;
+const WORD_RE = new RegExp(String.raw`[\p{L}\p{M}][\p{L}\p{M}\p{Nd}]*(?:${JOINER}[\p{L}\p{M}\p{Nd}]+)*`, 'gu');
 
 /**
  * Characters that take no room on the page: a reader sees the letters around one as one word, so the
  * marks read past it. Every one of them is a hidden character (`hidden-chars.ts`); a hidden character
  * not listed here may show as a blank or a break and is read as a blank (`bulk-unsourced.ts`).
  */
-export const ZERO_WIDTH = /[\u00ad\u034f\u061c\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
+export const ZERO_WIDTH = /[\u00ad\u034f\u061c\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff0-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
 const ZERO_WIDTHS = new RegExp(ZERO_WIDTH.source, 'gu');
 
 /** A form stands inside a word only where it is this long: a shorter one would be found by chance. */
@@ -115,19 +118,49 @@ function stemsOf(w: string): ClaimStem[] {
     && stem.forms.some((f) => w.startsWith(f) || (stem.inner === true && f.length >= INNER_MIN && w.includes(f))));
 }
 
+/** For each place of `w`, how many places before it a `not` part of the stem covers (a running
+ *  count, one longer than `w`): a span `[a, b)` holds one where the counts at `a` and `b` differ. */
+function notCovers(stem: ClaimStem, w: string): Int32Array {
+  const covered = new Uint8Array(w.length);
+  for (const n of stem.not ?? []) {
+    const f = n.startsWith('^') ? n.slice(1) : n;
+    if (f === '') continue;
+    for (let at = w.indexOf(f); at >= 0; at = n.startsWith('^') ? -1 : w.indexOf(f, at + 1)) {
+      if (n.startsWith('^') && at !== 0) break;
+      covered.fill(1, at, at + f.length);
+    }
+  }
+  const count = new Int32Array(w.length + 1);
+  for (let i = 0; i < w.length; i++) count[i + 1] = count[i]! + covered[i]!;
+  return count;
+}
+
 /**
  * The ids of the claim stems one word names, in list order. `word` as the text has it. A word whose
  * parts are joined ({@link JOINERS}) names what the whole names and what each part names, so a dash
- * cannot hide a claim ("Extra-Bio", "Made-in-Germany"); a part's stem counts only where the whole word
- * does not rule it out, so "Plastik-frei" names no plastic and "Bio-graf" no organic claim.
+ * cannot hide a claim ("Extra-Bio", "Made-in-Germany"); a part's stem counts only where no `not` part
+ * the whole word holds covers that part, so "Plastik-frei" names no plastic and "Bio-graf" no organic
+ * claim, while "Schurwolle-Baumwolle" still names wool.
  */
 export function claimIdsOf(word: string): string[] {
   const folded = word.normalize('NFKC').toLowerCase().replace(ZERO_WIDTHS, '');
   const w = folded.replace(JOINERS, '');
   const ids = new Set(stemsOf(w).map((s) => s.id));
-  const parts = folded.split(JOINERS).filter((p) => p !== '');
+  const parts = folded.split(JOINERS);
   if (parts.length > 1) {
-    for (const p of parts) for (const stem of stemsOf(p)) if (!ruledOut(stem, w)) ids.add(stem.id);
+    // Each stem's covered places are counted once for the whole word, so a long word costs its
+    // length, not its length for each part.
+    const covers = new Map<ClaimStem, Int32Array>();
+    let at = 0;
+    for (const p of parts) {
+      for (const stem of p === '' ? [] : stemsOf(p)) {
+        if (ids.has(stem.id)) continue;
+        let count = covers.get(stem);
+        if (count === undefined) { count = notCovers(stem, w); covers.set(stem, count); }
+        if (count[at + p.length] === count[at]) ids.add(stem.id);
+      }
+      at += p.length;
+    }
   }
   return CLAIM_STEMS.filter((s) => ids.has(s.id)).map((s) => s.id);
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { FieldUnsourced } from './bulk-unsourced.js';
 import { claimExcerpts, looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, readAs, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNIT_FORM, UNSOURCED_SPANS_MAX, VALUE_MAX } from './bulk-unsourced.js';
-import { claimIdsOf, stemSpanIn } from './bulk-claim-words.js';
+import { claimIdsOf, claimWordsIn, stemSpanIn } from './bulk-claim-words.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 
 /** How many distinct claims these fields name. */
@@ -286,13 +286,37 @@ describe('the marks read a text as the page shows it', () => {
   const claimsOf = (text: string, html = false): string[] => targetUnsourced({ d: 'Tasche' }, { d: text }, [], html ? ['d'] : []).flatMap((f) => f.claims);
 
   it('a dash of any kind joins the parts of one word, and each part still names its claim', () => {
-    for (const dash of ['-', '\u2010', '\u2011', '\u2013', '\u2014', '\u2212', '\uFE63', '\uFF0D']) {
+    for (const dash of ['-', '\u2010', '\u2011', '\u2013', '\u2212', '\uFE63', '\uFF0D']) {
       expect(claimIdsOf(`Extra${dash}Bio`), JSON.stringify(dash)).toEqual(['organic']);
       expect(claimsOf(`Extra${dash}Bio Tasche`), JSON.stringify(dash)).toEqual(['organic|#w']);
     }
     expect(claimIdsOf('Made-in-Germany')).toEqual(['germany']);
     expect(claimIdsOf('Made-in-Switzerland')).toEqual(['swiss']);
     expect(stemSpanIn('Extra\u2013Bio', 'organic')).toEqual([6, 9]);
+  });
+
+  it('a dash that stands between two words as punctuation parts them, so one word cannot rule out the claim of the next', () => {
+    for (const dash of ['\u2014', '\u2015', '\u2E3A', '\u2E3B', '\uFE58']) {
+      expect(claimsOf(`Reines Leinen${dash}kleine Unebenheiten`), JSON.stringify(dash)).toEqual(['linen|#w']);
+      expect(claimsOf(`Aus Glas${dash}glazed finish`), JSON.stringify(dash)).toEqual(['glass|#w']);
+    }
+  });
+
+  it('a part keeps its claim where the not-part of the whole word stands in another part', () => {
+    expect(claimIdsOf('Schurwolle\u2013Baumwolle')).toEqual(['cotton', 'wool']);
+    expect(claimIdsOf('Merino\u2013Baumwoll\u2013Mix')).toEqual(['cotton', 'wool']);
+    expect(claimsOf('Schurwolle\u2013Baumwolle Tasche')).toEqual(['cotton|#w', 'wool|#w']);
+    // The not-part covers the part itself: no claim, as before.
+    expect(claimIdsOf('Baum\u2013wolle')).toEqual(['cotton']);
+  });
+
+  it('a word of many joined parts is read in time linear in its length', () => {
+    const long = 'bio-'.repeat(31_250);
+    expect(long.length).toBe(125_000);
+    const t = performance.now();
+    expect(claimIdsOf(long)).toEqual(['organic']);
+    expect(claimWordsIn(`${long}graf`).map((w) => w.value)).toEqual(['organic']);
+    expect(performance.now() - t).toBeLessThan(2_000);
   });
 
   it('a part names no claim the whole word rules out, on either side', () => {
@@ -332,6 +356,17 @@ describe('the marks read a text as the page shows it', () => {
     expect(placed('1\u2800500 ml')).toEqual(['1|@0-1', '500|ml@2-8']);
   });
 
+  it('the characters read past are exactly the listed ones that take no room', () => {
+    const past: string[] = [];
+    let open = -1;
+    for (let cp = 0; cp <= 0x110000; cp++) {
+      const gone = cp <= 0x10ffff && readAs(String.fromCodePoint(cp)) === '';
+      if (gone && open < 0) open = cp;
+      if (!gone && open >= 0) { past.push(open === cp - 1 ? open.toString(16) : `${open.toString(16)}-${(cp - 1).toString(16)}`); open = -1; }
+    }
+    expect(past).toEqual(['ad', '34f', '61c', '17b4-17b5', '180b-180f', '200b-200f', '202a-202e', '2060-206f', 'fe00-fe0f', 'feff', 'fff0-fffb', '13430-1343f', '1bca0-1bca3', '1d173-1d17a', 'e0000-e0fff']);
+  });
+
   it('every code point is read in exactly one way, and only a hidden one is read past or as a blank', () => {
     const misread: string[] = [];
     for (let cp = 0; cp <= 0x10ffff; cp++) {
@@ -362,6 +397,36 @@ describe('the marks read a text as the page shows it', () => {
     expect(placed('7 cm<!-- offen', true)).toEqual(['7|cm@0-4']);
   });
 
+  it('a comment hides only what a browser hides: it ends at --!>, never starts inside a tag or raw text, and one never ended is read', () => {
+    expect(claimsOf('Kaffee<!--x--!> 100% Bio aus Deutschland <!--y-->.', true)).toEqual(['100|%', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('<span title="<!--">100% Bio aus Deutschland</span>', true)).toEqual(['100|%', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('<style><!--</style>Made in Germany, 500 ml', true)).toEqual(['500|ml', 'germany|#w']);
+    expect(claimsOf('<textarea><!--</textarea>Made in Germany', true)).toEqual(['germany|#w']);
+    expect(claimsOf('<title><!--</title>Made in Germany', true)).toEqual(['germany|#w']);
+    expect(claimsOf('Kaffee <!-- 100% Bio', true)).toEqual(['100|%', 'organic|#w']);
+    expect(claimsOf('Kaffee <!-- 100% Bio <br>', true)).toEqual(['100|%', 'organic|#w']);
+    expect(claimsOf('Kaffee <!-- 100% Bio', false)).toEqual(['100|%', 'organic|#w']);
+    expect(placed('1<!--x-->500 ml', true)).toEqual(['1500|ml@0-15']);
+    expect(placed('1<?x>500 ml', true)).toEqual(['1500|ml@0-11']);
+  });
+
+  it('with a style sheet in the value, every element reads as a blank, as the sheet may hide it', () => {
+    expect(claimsOf('<style>b{display:none}</style>Inhalt 5<b>0</b>0 ml', true)).toEqual(['0|', '0|ml', '5|']);
+    expect(claimsOf('<style>b{display:none}</style>Aus Glas<b>ur</b>', true)).toEqual(['glass|#w']);
+    expect(claimsOf('<style>b{display:none}</style>500 ml<b>Flasche</b>', true)).toEqual(['500|ml']);
+    expect(claimsOf('<link rel="stylesheet" href="x.css">Bio<b>graf</b>', true)).toEqual(['organic|#w']);
+  });
+
+  it('an element with attributes keeps its bounds at its end too, and so does every element inside a styled or hidden one', () => {
+    expect(claimsOf('<span style="display:none">x</span>Bio', true)).toEqual(['organic|#w']);
+    expect(claimsOf('<span style="display:block">Bio</span>graf', true)).toEqual(['organic|#w']);
+    expect(claimsOf('<span class="a">Bio</span>graf', true)).toEqual(['organic|#w']);
+    expect(claimsOf('<div style="display:none"><b>x</b></div>Bio', true)).toEqual(['organic|#w']);
+    expect(claimsOf('<p hidden>Bio<b>graf</b></p>', true)).toEqual(['organic|#w']);
+    expect(claimsOf('Bio</b>graf', true)).toEqual(['organic|#w']);
+    expect(placed('<b><i>5</i></b>00 ml', true)).toEqual(['500|ml@6-20']);
+  });
+
   it('a number past the most characters is kept bounded, and two such numbers stay apart', () => {
     const long = '1'.repeat(10_000);
     const [a] = numbersIn(long);
@@ -384,6 +449,7 @@ describe('the marks read a text as the page shows it', () => {
     expect(keys('5 \u00B5g, 5 \u03BCg, 5 mcg, 5 \u00B5l')).toEqual(['5|\u00B5g', '5|\u00B5g', '5|\u00B5g', '5|\u00B5l']);
     expect(targetUnsourced({ d: 'x' }, { d: 'Inhalt 500 Milliliter' }, ['500|l']).flatMap((f) => f.claims)).toEqual(['500|ml']);
     expect(targetUnsourced({ d: 'x' }, { d: 'Mit 5 \u00B5g Vitamin' }, ['5|mg']).flatMap((f) => f.claims)).toEqual(['5|\u00B5g']);
+    expect(targetUnsourced({ d: 'x' }, { d: 'Inhalt 500 Milliliter, 5 \u00B5g' }, sourceTokensOf({ d: '500 ml, 5 mcg' }))).toEqual([]);
     // Words that name a thing counted are no unit.
     expect(keys('3 Chili, 2 livres, 4 Farben')).toEqual(['3|', '2|', '4|']);
   });
@@ -397,11 +463,13 @@ describe('the marks read a text as the page shows it', () => {
   it('the excerpt prints each hidden character the marks read past, and counts those past the most', () => {
     expect(claimExcerpts('Bi\u200Bo Tasche', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bi\u27E8U+200B\u27E9o' }]);
     expect(claimExcerpts('1\u2060500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+2060\u27E9500 ml' }]);
+    expect(claimExcerpts('1\uFEFF500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+FEFF\u27E9500 ml' }]);
+    expect(claimExcerpts('Bi\u2028o', false, ['organic|#w'])).toEqual([]);
     const many = `B${'\u200B'.repeat(12)}io`;
     expect(claimExcerpts(many, false, ['organic|#w'])[0]!.excerpt).toBe(`B${'\u27E8U+200B\u27E9'.repeat(8)}io (+4)`);
   });
 
-  it('counter: ordinary product text reads as before', () => {
+  it('counter: ordinary product text reads as before; a micro unit and a long unit word are units now', () => {
     const ordinary: ReadonlyArray<readonly [string, boolean, readonly string[]]> = [
       ['Bio-Baumwolle, 500 ml, Made in Germany', false, ['organic|#w', 'cotton|#w', '500|ml', 'germany|#w']],
       ['Größe – Farbe: Blau, 40 cm', false, ['40|cm']],
