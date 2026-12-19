@@ -527,6 +527,12 @@ describe('a new text read in every way the page may show it', () => {
     expect(claimsOf('Kanne &#8211; Glas', 'Kanne &#8211; Glas, neu', [])).toEqual([]);
   });
 
+  it('reads every HTML before-image in the browser\'s readings too, so a reference left as it was states nothing new', () => {
+    expect(claimsOf('<p>Made in &Ouml;sterreich</p>', '<p>Made in &Ouml;sterreich. <b>Neu</b></p>')).toEqual([]);
+    expect(claimsOf('<p>Inhalt 5 &micro;g</p>', '<p>Inhalt 5 &micro;g, <a href="/x">mehr</a></p>')).toEqual([]);
+    expect(claimsOf('Made in &Ouml;sterreich', 'Made in &Ouml;sterreich, neu')).toEqual([]);
+  });
+
   it('carries on the reading side only what the tag read as a blank carries', () => {
     const before = '<p style="display:flex;gap:1em">5<b>00</b> ml</p>';
     expect(sourceTokensOf({ d: before })).not.toContain('500|ml');

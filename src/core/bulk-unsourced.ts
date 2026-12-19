@@ -182,9 +182,9 @@ function readingsOf(text: string, html: boolean, alsoText: boolean): Reading[] {
 }
 
 /** The numbers, measures and claim words one reading of a text holds, at their raw places. In
- *  markup a tag reads as {@link shownOf} reads it, and a character reference as the characters a
- *  browser shows for it, spanning the whole reference: `&#50;&#53;&#48; ml` is the 250 ml the page
- *  shows, marked where it is written. A hidden character reads as {@link readAs} reads it; every other
+ *  markup tags and character references read as {@link shownOf} reads them in that reading, a
+ *  reference spanning its whole raw text: `&#50;&#53;&#48; ml` is the 250 ml the page shows, marked
+ *  where it is written. A hidden character reads as {@link readAs} reads it; every other
  *  character as it stands. */
 function placesIn(text: string, reading: Reading): TokenAt[] {
   const shown = reading === 'text' ? null : shownOf(text, reading);
@@ -541,7 +541,9 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
     const more = new Set(known);
     for (const [f, v] of priorFields) {
       if (typeof v !== 'string' || looksLikeAddress(v) || !isHtml(f, v, htmlFields)) continue;
-      if (!readingsOf(v, true, readsAsText(f, v, htmlFields)).includes(reading)) continue;
+      // Every HTML value is read in the browser's readings: without a reference or a tag inside a
+      // line they read as the first reading does, so they carry nothing more than the page shows.
+      if (reading === 'text' && !readsAsText(f, v, htmlFields)) continue;
       const measure = namesMeasure(f) && !namesPicture(f);
       for (const t of placesIn(v, reading)) more.add(measure && t.unit === '' ? `${tokenKey(t)}${MEASURE_UNIT}` : tokenKey(t));
     }
