@@ -212,7 +212,7 @@ function decoded(text: string): string {
     let point: number | null = null;
     if (/^#x[\da-f]+$/iu.test(body)) point = Number.parseInt(body.slice(2), 16);
     else if (/^#\d+$/u.test(body)) point = Number.parseInt(body.slice(1), 10);
-    else return Object.hasOwn(NAMED, body) ? NAMED[body]! : ref;
+    else return ownValue(NAMED, body) ?? ref;
     return point !== null && point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : ref;
   });
 }

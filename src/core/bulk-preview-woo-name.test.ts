@@ -264,6 +264,7 @@ describe('wooVariationLabelOf', () => {
 describe('decodeNameEntities (U-550)', () => {
   it('decodes a name exactly once, named and numeric entities alike', () => {
     expect(decodeNameEntities('Kanne &amp; Becher')).toBe('Kanne & Becher');
+    expect(decodeNameEntities('Tasche &constructor; &toString;')).toBe('Tasche &constructor; &toString;');
     expect(decodeNameEntities('Kanne &amp;amp; Becher')).toBe('Kanne &amp; Becher');
     expect(decodeNameEntities('&#38;amp;')).toBe('&amp;');
     expect(decodeNameEntities('Tee &#8211; Set')).toBe('Tee \u2013 Set');

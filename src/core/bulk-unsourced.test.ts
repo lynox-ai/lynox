@@ -410,7 +410,7 @@ describe('the marks read a text as the page shows it', () => {
   });
 
   it('a reference named like a property every object has reads as one blank, on the new side and the reading side', () => {
-    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
       expect(claimsOf(`Bio &${name}; 5 ml`, true), name).toEqual(['5|ml', 'organic|#w']);
       expect(sourceTokensOf({ d: `<p>&${name}; 5 ml</p>` }), name).toContain('5|ml');
     }

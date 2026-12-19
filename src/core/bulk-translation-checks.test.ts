@@ -425,7 +425,7 @@ describe('translationRefusal: the number reading, case by case from the reviews'
 
   it('reads a word named like a property every object has as no unit, and such a reference as text', () => {
     expect(translationRefusal('title', '5 Stück Tasche', '5 constructor bag')).toBeNull();
-    expect(translationRefusal('title', 'Tasche 5 kg &constructor;', 'Bag 5 kg &constructor;')).toBeNull();
+    expect(translationRefusal('title', 'Tasche 5&valueOf;', 'Bag 5 &valueOf;')).toBeNull();
   });
 
   it('reads in before a number as no inch, so 2-in-1 is two numbers', () => {
