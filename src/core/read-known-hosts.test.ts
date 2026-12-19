@@ -127,15 +127,18 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
   const NO_CHAT_DE = 'Annehmen speichert diese Verbindung, erlaubt aber keinem Chat, ohne Rückfrage von api.crm.example zu lesen, sobald er Inhalt von aussen gelesen hat. lynox fragt dich dann jedes Mal, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\nDiese Verbindung annehmen und speichern?';
 
   for (const [language, sentence, noChat] of [['en', CHAT_ONLY_EN, NO_CHAT_EN], ['de', CHAT_ONLY_DE, NO_CHAT_DE]] as const) {
-    it(`the save question says, in ${language}, that a save outside any chat counts in no chat, and records it so`, async () => {
-      const store = new ApiStore(); const asked: string[] = [];
-      await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, true, { writeAuthor: 'owner', dialogLanguage: language }, asked));
-      expect(asked).toHaveLength(1);
-      expect(asked[0]).toContain(noChat);
-      expect(asked[0]).not.toContain(sentence.split('.')[0]);
-      expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('');
-      expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
-    });
+    for (const [label, thread] of [['without a conversation', {}], ['with an empty conversation id', { currentThreadId: '' }]] as const) {
+      it(`the save question says, in ${language}, that a save ${label} counts in no chat, and records it so`, async () => {
+        const store = new ApiStore(); const asked: string[] = [];
+        await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, true, { writeAuthor: 'owner', dialogLanguage: language, ...thread }, asked));
+        expect(asked).toHaveLength(1);
+        expect(asked[0]).toContain(noChat);
+        expect(asked[0]).not.toContain(sentence.split('.')[0]);
+        expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('');
+        expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
+        expect(store.readKnownHosts('').has('api.crm.example')).toBe(false);
+      });
+    }
 
     it(`the save question says the acceptance counts in this chat only, in ${language}, exactly when it will`, async () => {
       const tainted = new ApiStore(); const askedTainted: string[] = [];
