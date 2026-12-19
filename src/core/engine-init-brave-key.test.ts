@@ -121,6 +121,17 @@ describe('initSecrets — lynox\'s managed Brave key', () => {
     expect(braveKeySource()).toBe('vault');
   });
 
+  it('masks lynox\'s key in any text the store masks, also once the environment no longer holds it', () => {
+    const { store: secrets } = initSecrets({} as LynoxUserConfig);
+    expect(secrets).not.toBeNull();
+    // The registry row masks the value while it is in the environment; the start holds it on its own as well.
+    vi.stubEnv('LYNOX_MANAGED_BRAVE_SEARCH_API_KEY', '');
+    const text = `token=${MANAGED}`;
+    expect(secrets!.maskSecrets(text)).not.toContain(MANAGED);
+    expect(secrets!.maskAll(text)).not.toContain(MANAGED);
+    expect(secrets!.containsSecret(text)).toBe(true);
+  });
+
   it('never shadows an operator\'s key in the environment, also over an owner\'s key it cannot read', () => {
     store('BSA-owner-own-key');
     vi.stubEnv('BRAVE_SEARCH_API_KEY', 'BSA-operator-env-key');
