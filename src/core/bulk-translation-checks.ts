@@ -33,7 +33,7 @@
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
 import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
-import { BLOCK_ELEMENTS, parseHtmlFragment } from './html-tree.js';
+import { BLOCK_ELEMENTS, parseHtmlFragment, withinReadingBounds } from './html-tree.js';
 import { TRANSLATION_BLOCKS } from './bulk-html.js';
 
 /** The product fields a translation run writes. */
@@ -642,6 +642,15 @@ function bodyTextOf(value: string, reading: BodyReading): { blocks: string[]; at
  * and target read the same way, and a refusal on any one reading refuses. A reading only adds
  * refusals; none vouches for what another refuses.
  */
+/**
+ * Whether a translated body passes {@link translatedBodyRefusal}, asked only within the reading
+ * bounds: that check parses both texts and reads each element's attributes, copies included. A
+ * text beyond the bounds does not pass. For a caller that has not asked the markup check first.
+ */
+export function translatedBodyPasses(source: string, target: string): boolean {
+  return withinReadingBounds(source) && withinReadingBounds(target) && translatedBodyRefusal(source, target) === null;
+}
+
 export function translatedBodyRefusal(source: string, target: string): TranslationRefusal | null {
   const from = bodyTextOf(source, 'parted');
   const to = bodyTextOf(target, 'parted');

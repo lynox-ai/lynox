@@ -28,12 +28,12 @@ import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfLis
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { MARKUP_RULE_VERSION, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { SHOPIFY_TRANSLATION_BODY_KEY, isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
-import { isTranslationKey, translatedBodyRefusal, translationRefusal } from './bulk-translation-checks.js';
+import { isTranslationKey, translatedBodyPasses, translationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -3927,7 +3927,8 @@ export class BulkLedger {
    */
   private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
     if (typeof source !== 'string') return false;
-    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyRefusal(source, value) === null;
+    // Asked before the markup check below: only within the reading bounds (`translatedBodyPasses`).
+    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyPasses(source, value);
     return isTranslationKey(key) && translationRefusal(key, source, value) === null;
   }
 
@@ -4069,8 +4070,8 @@ export class BulkLedger {
       }
       // A value beyond the reading bounds is left as it is: the markup check refuses it.
       if (!withinReadingBounds(after[f] as string)) continue;
-      const canonical = canonicalHtml(after[f] as string);
-      if (canonicalHtml(canonical) === canonical) out[f] = canonical;
+      const canonical = canonicalWithinBounds(after[f] as string);
+      if (canonical !== null && canonicalHtml(canonical) === canonical) out[f] = canonical;
     }
     return out;
   }
