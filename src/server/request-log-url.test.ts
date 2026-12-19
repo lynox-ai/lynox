@@ -87,19 +87,21 @@ describe('requestLogUrl', () => {
   });
 
   // Every route below /api/datastore/ that takes a parameter in the path, read from the route
-  // table's source. The log replaces the first segment below /api/datastore/ only, so a route
-  // added later with its parameter further down fails here instead of logging the name.
+  // table's source as a string literal of any quote (all routes are registered there as
+  // literals; a path built by interpolation or concatenation is not seen). The log replaces the
+  // first segment below /api/datastore/ only, so a route added later with a parameter anywhere
+  // else, or with a second one, fails here instead of logging what it names.
   const datastoreParamRoutes = [...readFileSync(new URL('./http-api.ts', import.meta.url), 'utf8')
-    .matchAll(/['`](\/api\/datastore\/[^'`]*:[A-Za-z]+[^'`]*)['`]/g)]
+    .matchAll(/['"`](\/api\/datastore\/[^'"`]*:[^/'"`]+[^'"`]*)['"`]/g)]
     .map((m) => m[1]!);
-  const tableRoutes = datastoreParamRoutes.map((route) => route.replace(/:[A-Za-z]+/, ':table'));
+  const tableRoutes = datastoreParamRoutes.map((route) => route.replace(/:[^/]+/, ':table'));
 
   it('finds the DataStore route that names a table in the path', () => {
     expect(tableRoutes).toEqual(expect.arrayContaining(['/api/datastore/:table']));
   });
 
-  it('finds no DataStore route whose parameter is not the first segment below /api/datastore/', () => {
-    expect(datastoreParamRoutes.filter((route) => !/^\/api\/datastore\/:[A-Za-z]+(\/|$)/.test(route))).toEqual([]);
+  it('finds no DataStore route with a parameter other than one in the first segment below /api/datastore/', () => {
+    expect(datastoreParamRoutes.filter((route) => !/^\/api\/datastore\/:[^/:]+(\/[^:]*)?$/.test(route))).toEqual([]);
   });
 
   it.each(tableRoutes)('writes the table of %s as a placeholder', (route) => {
