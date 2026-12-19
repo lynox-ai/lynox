@@ -3622,10 +3622,13 @@ export class ApiStore {
    * when the owner accepted that host at a save (`custom_endpoint_ack.hosts`) or saved the profile
    * in their own chat, in a tool batch that began before any foreign content and in a conversation
    * without a server tool the provider ran itself, such as its web search (`owner_clean_host`,
-   * bound to the host it was saved with). An acceptance given outside such a batch
-   * (`after_foreign_thread`) counts only in the conversation it was given in, `thread`; with no
-   * `thread` (a run without a conversation) it does not count. A profile a mandate wrote never
-   * counts, nor does a listed sub-processor host on its own. For
+   * bound to the host it was saved with). An acceptance counts on its own only in the conversation
+   * it was given in (`after_foreign_thread` equal to `thread`); with no `thread` (a run without a
+   * conversation) it does not count. One without that mark counts on its own nowhere: an acceptance
+   * from the owner's clean batch carries the clean stamp instead, and one from before the mark
+   * existed cannot show which kind of batch it came from (measured: those that could be traced were
+   * almost all given after foreign content). Saving the connection again records it anew. A profile
+   * a mandate wrote never counts, nor does a listed sub-processor host on its own. For
    * reads only: a send's targets never consult this.
    */
   readKnownHosts(thread?: string): Set<string> {
@@ -3635,7 +3638,7 @@ export class ApiStore {
       if (host === null || isMandateAuthored(profile)) continue;
       const ack = profile.custom_endpoint_ack;
       const boundTo = ack?.after_foreign_thread;
-      const ackHere = boundTo === undefined || (typeof boundTo === 'string' && boundTo !== '' && boundTo === thread);
+      const ackHere = typeof boundTo === 'string' && boundTo !== '' && boundTo === thread;
       const accepted = ackHere && ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host);
       if (accepted || profile.owner_clean_host === host) hosts.add(host);
     }
