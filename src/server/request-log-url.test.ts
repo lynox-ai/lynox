@@ -86,6 +86,48 @@ describe('requestLogUrl', () => {
     expect(requestLogUrl('/api/inbox/contacts/Jane')).toBe('/api/inbox/contacts/Jane');
   });
 
+  // Every route that takes a table in the path below /api/datastore/, read from the route table's
+  // source, so a route added later is checked as well.
+  const tableRoutes = [...readFileSync(new URL('./http-api.ts', import.meta.url), 'utf8')
+    .matchAll(/['`](\/api\/datastore\/:[A-Za-z]+[^'`]*)['`]/g)]
+    .map((m) => m[1]!.replace(/:[A-Za-z]+/, ':table'));
+
+  it('finds the DataStore route that names a table in the path', () => {
+    expect(tableRoutes).toEqual(expect.arrayContaining(['/api/datastore/:table']));
+  });
+
+  it.each(tableRoutes)('writes the table of %s as a placeholder', (route) => {
+    const written = route.replace(':table', '<table>');
+    for (const name of ['offers_mueller_gmbh', 'M%C3%BCller', 'x', '42', 'a%3Fb', 'a%2Fb', 'collections2']) {
+      const url = route.replace(':table', name);
+      expect(requestLogUrl(url)).toBe(written);
+      expect(requestLogUrl(`${url}?limit=5&offset=20`)).toBe(`${written}?limit=<redacted>&offset=<redacted>`);
+    }
+  });
+
+  // The router reads the path as `URL` does and accepts `/api/v1/`; each of these reaches, or
+  // would write, the table offers_acme.
+  it.each([
+    ['/api/v1/datastore/offers_acme', '/api/v1/datastore/<table>'],
+    ['//host/api/datastore/offers_acme', '/api/datastore/<table>'],
+    ['http://host/api/datastore/offers_acme', '/api/datastore/<table>'],
+    ['/api/./datastore/offers_acme', '/api/datastore/<table>'],
+    ['/api/x/../datastore/offers_acme', '/api/datastore/<table>'],
+    ['/api\\datastore\\offers_acme', '/api/datastore/<table>'],
+    ['/api/datastore/offers_acme/', '/api/datastore/<table>/'],
+    ['/api/datastore/offers_acme/rows', '/api/datastore/<table>/rows'],
+  ])('writes the table as a placeholder when %s names it', (url, written) => {
+    expect(requestLogUrl(url)).toBe(written);
+  });
+
+  it('keeps the table list route and other paths as they are', () => {
+    expect(requestLogUrl('/api/datastore/collections')).toBe('/api/datastore/collections');
+    expect(requestLogUrl('/api/v1/datastore/collections')).toBe('/api/v1/datastore/collections');
+    expect(requestLogUrl('/api/datastore/')).toBe('/api/datastore/');
+    expect(requestLogUrl('/api/datastore')).toBe('/api/datastore');
+    expect(requestLogUrl('/app/datastore/offers_acme')).toBe('/app/datastore/offers_acme');
+  });
+
   it('replaces everything after an encoded question mark in the path', () => {
     expect(requestLogUrl('/x%3Ftoken=s3cret')).toBe('/x%3F<redacted>');
     expect(requestLogUrl('/x%3ftoken=s3cret?a=1')).toBe('/x%3F<redacted>?a=<redacted>');
