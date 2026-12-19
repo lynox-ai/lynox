@@ -1025,7 +1025,7 @@ describe('reading a listed store\'s before-images', () => {
     } finally {
       vi.unstubAllEnvs();
     }
-    expect(ledger.getStatus(id)!.haltReason).not.toBe(BULK_HALT_REASONS.contract);
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: null, applied: 1 });
     expect([10, 20].map((n) => s.products.get(n)!['descriptionHtml'])).toEqual(['<p><b>x</b></p>', '<p><b>x</b></p>']);
   });
 

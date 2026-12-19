@@ -107,7 +107,7 @@ export const MARKUP_MAX_NAME_LENGTH = 64;
  *  same attribute is text, a MIME type of 70 characters on a link included. */
 const KEYWORD_ATTRIBUTE: ReadonlyMap<string, string> = new Map([['input', 'type'], ['annotation-xml', 'encoding']]);
 
-/** The bounds a test may set smaller, to reach them quickly; `canonicalWithinBounds` (bulk-html.ts) drops two for a serialised form. */
+/** The bounds a test may set smaller, to reach them quickly; `canonicalBeforeWithinBounds` (bulk-html.ts) drops two for a serialised before-image. */
 export interface ReadingBounds {
   readonly bytes: number;
   readonly depth: number;
