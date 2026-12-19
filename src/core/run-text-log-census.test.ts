@@ -182,6 +182,9 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
   'integrations/inbox/classifier/queue.ts': [
     { marker: 'callback threw', count: 1, forms: ['label'], why: 'the name of a queue callback, a literal of the caller' },
   ],
+  'integrations/search/daily-quota.ts': [
+    { marker: 'NOTICE[answer]', count: 1, forms: ['answer'], why: 'a key of the fixed NOTICE table, limit or unavailable: lynox\'s own text and the bound' },
+  ],
   'integrations/search/search-probe.ts': [
     { marker: 'search probe:', count: 2, forms: ['.name', '.name'], why: 'the name of the search provider' },
   ],

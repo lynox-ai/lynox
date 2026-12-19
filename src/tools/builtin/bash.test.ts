@@ -244,6 +244,21 @@ describe('bashTool, run here (no sidecar)', () => {
   });
 });
 describe('buildSafeEnv', () => {
+  it('keeps both Brave key names, lynox\'s managed one and the instance\'s, out of every shell', () => {
+    process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = 'BSA-managed-test';
+    process.env['BRAVE_SEARCH_API_KEY'] = 'BSA-managed-test';
+    try {
+      for (const env of [buildSafeEnv(), buildSafeEnv({ level: 'shared' }), buildSafeEnv({ level: 'scoped' }), buildSafeEnv({ level: 'sandboxed' }), buildSafeEnv({ level: 'air-gapped' })]) {
+        expect(env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY']).toBeUndefined();
+        expect(env['BRAVE_SEARCH_API_KEY']).toBeUndefined();
+        expect(Object.values(env)).not.toContain('BSA-managed-test');
+      }
+    } finally {
+      delete process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
+      delete process.env['BRAVE_SEARCH_API_KEY'];
+    }
+  });
+
   it('strips ANTHROPIC_API_KEY from subprocess env', () => {
     process.env['ANTHROPIC_API_KEY'] = 'sk-ant-test';
     const env = buildSafeEnv();
