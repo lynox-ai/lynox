@@ -1232,7 +1232,7 @@ describe('the Brave keys from the environment', () => {
   });
 
   for (const name of BRAVE) {
-    it(`masks the value of ${name} in maskSecrets, maskAll, containsSecret and maskEngineEnvSecrets`, () => {
+    it(`masks the value of ${name} in maskSecrets, maskAll and maskEngineEnvSecrets, and containsSecret finds it`, () => {
       const value = `BSA-${name.length}-value-abcdefgh`;
       vi.stubEnv(name, value);
       const store = new SecretStore();
