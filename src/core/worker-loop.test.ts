@@ -5307,7 +5307,7 @@ describe('WorkerLoop', () => {
       getRunHistory: vi.fn(() => ({
         ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         erasureOverlapsRun: overlaps,
@@ -5345,7 +5345,7 @@ describe('WorkerLoop', () => {
         getRunHistory: vi.fn(() => ({
           ...NOTE_READS,
           workflowStampState: STAMPED_IF_CONFIRMED,
-          workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
           insertPipelineRun: vi.fn(),
           insertPipelineStepResult: vi.fn(),
           erasureOverlapsRun: overlaps,
