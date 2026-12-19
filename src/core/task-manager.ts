@@ -16,11 +16,14 @@ import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVeri
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
 import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
+import { STORE_ERASED_RESULT } from './trigger-store.js';
+import { LYNOX_END_SENTENCES } from './worker-notices.js';
 import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
 import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+
 
 /**
  * The start of the title the engine gave a workflow scheduled without one, before it stored the
@@ -1245,6 +1248,25 @@ export class TaskManager {
    *   and its failures were reported nowhere).
    */
   recordTaskRun(
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+  ): boolean {
+    // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
+    // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
+    // or member lines: what it read may have come from that store, and the erasure clears the
+    // trigger's fields once. Checked in one transaction with the write, so an erasure that clears
+    // them before this write is seen, and one that clears them after it clears what it wrote.
+    // lynox's own sentences for a run's end carry nothing the run read, and other paths compare
+    // the stored result with them (a plan's takeover, the once-only notice of an ended plan), so
+    // they are booked as they are; the run's cause and member lines go either way.
+    return this.history.underRunErasureFence(id, (overlapped) => {
+      if (!overlapped) return this.#bookTaskRun(id, result, status, opts);
+      const { cause: _cause, memberNotes: _notes, ...rest } = opts ?? {};
+      return this.#bookTaskRun(id, LYNOX_END_SENTENCES.has(result) ? result : STORE_ERASED_RESULT, status, rest);
+    });
+  }
+
+  #bookTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
     opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
