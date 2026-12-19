@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { accessTokenKey, ApiStore, type ApiProfile } from '../../core/api-store.js';
-import { OWNER_PRINCIPAL } from '../../core/request-principal.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from '../../core/request-principal.js';
 import { ExactClearance } from '../../core/exact-clearance.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { BulkLedger } from '../../core/bulk-ledger.js';
@@ -46,9 +46,10 @@ import type { ContainmentMirror } from '../../core/history-markers.js';
 import { createToolContext, type ToolContext } from '../../core/tool-context.js';
 import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
-import { attachStoredCredential, httpRequestTool, storeAttachRefusal } from './http.js';
+import { attachStoredCredential, httpRequestTool, shopifyGraphqlRead, SHOPIFY_TRANSLATION_WRITE_REFUSAL, storeAttachRefusal } from './http.js';
 import { SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION } from '../../core/shopify-host.js';
 import { bindingsAsMigrated } from '../../../tests/helpers/vault-bindings.js';
+import { shopifyAdminApiVersion } from '../../core/shopify-graphql.js';
 
 const ORIGIN = 'https://acme.myshopify.com';
 const URL_OK = `${ORIGIN}/admin/api/2025-10/shop.json`;
@@ -708,5 +709,129 @@ describe('a contained chat reads the store and writes nowhere', () => {
     const out = await send(owner('thread-1'), { url: `${PRODUCT}?_method=DELETE`, method: 'GET' });
     expect(out).toContain(CONTAINED_WRITE_REFUSAL);
     expect(atReceipt).toEqual([]);
+  });
+});
+
+describe('the owner\'s GraphQL read of a connected store asks nothing', () => {
+  // The endpoint at the API version the engine pins (`shopifyGraphqlEndpoint`).
+  const GRAPHQL = `${ORIGIN}/admin/api/${shopifyAdminApiVersion()!}/graphql.json`;
+  const json = { 'Content-Type': 'application/json' };
+  const READ = JSON.stringify({ query: '{ products(first: 5) { nodes { id title } } }' });
+  let asked: number;
+  beforeEach(() => { asked = 0; });
+
+  function caller(principal: RequestPrincipal = OWNER_PRINCIPAL, thread = 'thread-2'): never {
+    const a = agent({ current: thread }) as unknown as Record<string, unknown>;
+    return {
+      ...a, principal, promptUser: async () => { asked++; return 'allow'; },
+      secretStore: { ...(a['secretStore'] as object), containsSecretAsHost: () => false },
+    } as never;
+  }
+
+  async function send(a: never, input: { url: string; method: string; headers?: Record<string, string>; body?: string }): Promise<string> {
+    try {
+      return await httpRequestTool.handler(input, a);
+    } catch (err) {
+      if (err instanceof ToolSoftFailure) return err.agentVisibleResult;
+      return `thrown: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  it('a query is sent once, without a question, and contains the chat as any store read does', async () => {
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked, out).toBe(0);
+    expect(atReceipt.map((r) => r.url)).toEqual([GRAPHQL]);
+    expect(containedRows().filter((r) => r.container_id === 'thread-2').map((r) => r.connection_id)).toEqual(['shop-acme']);
+  });
+
+  it('the media type with charset=utf-8 is a read too', async () => {
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' }, body: READ });
+    expect(asked, out).toBe(0);
+    expect(atReceipt).toHaveLength(1);
+  });
+
+  it('a helper\'s same query is asked, as before', async () => {
+    const helper = { kind: 'mandate', email: 'helper@example.invalid', mandateId: 'm-1' } as RequestPrincipal;
+    const out = await send(caller(helper), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked, out).toBe(1);
+  });
+
+  // Each is no read: asked, or refused before it is sent. Never sent unasked.
+  it.each([
+    ['a mutation', { url: GRAPHQL, body: JSON.stringify({ query: 'mutation { productDelete(input: {id: "gid://shopify/Product/1"}) { deletedProductId } }' }) }],
+    ['a subscription', { url: GRAPHQL, body: JSON.stringify({ query: 'subscription { x }' }) }],
+    ['a mutation picked behind a query', { url: GRAPHQL, body: JSON.stringify({ query: 'query A { shop { name } } mutation B { x }', operationName: 'B' }) }],
+    ['the word as an alias', { url: GRAPHQL, body: JSON.stringify({ query: '{ mutation: shop { name } }' }) }],
+    ['the shorthand beside a named query', { url: GRAPHQL, body: JSON.stringify({ query: '{ shop { name } } query B { shop { id } }' }) }],
+    ['a line separator in the document', { url: GRAPHQL, body: JSON.stringify({ query: '{ shop\u2028 { name } }' }) }],
+    ['an empty query', { url: GRAPHQL, body: JSON.stringify({ query: ' ' }) }],
+    ['a query that is a number', { url: GRAPHQL, body: JSON.stringify({ query: 1 }) }],
+    ['a batch', { url: GRAPHQL, body: JSON.stringify([{ query: '{ shop { name } }' }]) }],
+    ['a persisted query', { url: GRAPHQL, body: JSON.stringify({ query: '{ shop { name } }', extensions: { persistedQuery: { sha256Hash: 'x' } } }) }],
+    ['a key named twice', { url: GRAPHQL, body: '{"query":"{ shop { name } }","query":"mutation { x }"}' }],
+    ['another API version', { url: `${ORIGIN}/admin/api/2024-01/graphql.json`, body: READ }],
+    ['a query string', { url: `${GRAPHQL}?x=1`, body: READ }],
+    ['a method override header', { url: GRAPHQL, body: READ, headers: { ...json, 'X-HTTP-Method-Override': 'DELETE' } }],
+    ['a body encoding', { url: GRAPHQL, body: READ, headers: { ...json, 'Content-Encoding': 'gzip' } }],
+    ['a transfer encoding', { url: GRAPHQL, body: READ, headers: { ...json, 'Transfer-Encoding': 'chunked' } }],
+    ['a raw GraphQL body', { url: GRAPHQL, body: '{ shop { name } }', headers: { 'Content-Type': 'application/graphql' } }],
+    ['a method written in lower case', { url: GRAPHQL, body: READ, method: 'post' }],
+  ] as [string, { url: string; body: string; headers?: Record<string, string>; method?: string }][])('%s is not sent unasked', async (_label, req) => {
+    const out = await send(caller(), { url: req.url, method: req.method ?? 'POST', headers: req.headers ?? json, body: req.body });
+    expect(asked > 0 || atReceipt.length === 0, out).toBe(true);
+  });
+
+  it('a redirect of the read is not followed', async () => {
+    storeAnswer = async () => new Response('', { status: 307, headers: { location: `${GRAPHQL}?moved=1` } });
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked).toBe(0);
+    expect(atReceipt.map((r) => r.url), out).toEqual([GRAPHQL]);
+    expect(out).toMatch(/redirect was not followed/);
+  });
+
+  it('a translation mutation is still refused before anything is asked or sent', async () => {
+    const out = await send(caller(), { url: GRAPHQL, method: 'POST', headers: json, body: JSON.stringify({ query: 'mutation { translationsRegister(resourceId: "gid://shopify/Product/1", translations: []) { userErrors { message } } }' }) });
+    expect(out).toContain(SHOPIFY_TRANSLATION_WRITE_REFUSAL);
+    expect(asked).toBe(0);
+    expect(atReceipt).toEqual([]);
+  });
+
+  it('in a contained chat a mutation is still refused, and a query is read without a question', async () => {
+    containment.contain({ kind: 'thread', id: 'thread-1' }, { kind: 'api', connectionId: 'shop-acme' }, 'acme.myshopify.com');
+    const write = await send(caller(OWNER_PRINCIPAL, 'thread-1'), { url: GRAPHQL, method: 'POST', headers: json, body: JSON.stringify({ query: 'mutation { x }' }) });
+    expect(write).toContain(CONTAINED_WRITE_REFUSAL);
+    const read = await send(caller(OWNER_PRINCIPAL, 'thread-1'), { url: GRAPHQL, method: 'POST', headers: json, body: READ });
+    expect(asked, read).toBe(0);
+    expect(atReceipt.map((r) => r.url)).toEqual([GRAPHQL]);
+  });
+
+  it('the owner\'s read of a store nobody connected is not sent, though the predicate reads it as a read', async () => {
+    // The exchange switch off (its default): a store host is then no provider's host. The request
+    // still goes only through a store connection, so it is refused before anything is asked or sent.
+    vi.stubEnv('LYNOX_SHOPIFY_EXCHANGE', '');
+    const other = `https://evil.myshopify.com/admin/api/${shopifyAdminApiVersion()!}/graphql.json`;
+    expect(shopifyGraphqlRead({ url: other, method: 'POST', headers: json, body: READ })).toBe(true);
+    const out = await send(caller(), { url: other, method: 'POST', headers: json, body: READ });
+    expect(out).toContain('go only through a store connected with api_setup');
+    expect(asked).toBe(0);
+    expect(atReceipt).toEqual([]);
+  });
+
+  it('the tool declares the read as the owner\'s read, with its host as the target after outside content', () => {
+    const read = { url: GRAPHQL, method: 'POST', headers: json, body: READ };
+    const write = { ...read, body: JSON.stringify({ query: 'mutation { x }' }) };
+    expect(httpRequestTool.sendIsOwnerRead?.(read)).toBe(true);
+    expect(httpRequestTool.sendIsOwnerRead?.(write)).toBe(false);
+    expect(httpRequestTool.sendTargetsWhenLatched?.(read)).toEqual([{ kind: 'host', value: 'acme.myshopify.com' }]);
+    expect(httpRequestTool.sendTargetsWhenLatched?.(write)).toBeNull();
+    // The send target stays declared for everyone else.
+    expect(httpRequestTool.sendTargets?.(read)).toEqual([{ kind: 'host', value: 'acme.myshopify.com' }]);
+  });
+
+  it('the predicate reads only the store\'s own endpoint, and no other store host as a store', () => {
+    expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: json, body: READ })).toBe(true);
+    expect(shopifyGraphqlRead({ url: 'https://api.example.com/admin/api/2025-10/graphql.json', method: 'POST', headers: json, body: READ })).toBe(false);
+    expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: { ...json, ' accept': 'application/json' }, body: READ })).toBe(false);
+    expect(shopifyGraphqlRead({ url: GRAPHQL, method: 'POST', headers: json })).toBe(false);
   });
 });

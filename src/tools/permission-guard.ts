@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
-import { isShopifyStoreHostName, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
+import { isShopifyStoreHostName, shopifyCatalogListBody, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { resolve, dirname, basename, join } from 'node:path';
 import type { AutonomyLevel, ProviderConfigSnapshot, ToolEntry, WarningPayload } from '../types/index.js';
@@ -12,6 +12,7 @@ import { shellIsolation } from '../core/shell-isolation.js';
 import { namesSidecarLabel } from '../core/workspace-root.js';
 import { getLynoxDir } from '../core/config.js';
 import { isStampedPath, namesStampedDir } from '../core/stamped-paths.js';
+import { isStampHoldingDbPath, reachesStampHoldingDb, stampedDataOnDisk } from '../core/stamped-presence.js';
 import { channels } from '../core/observability.js';
 import { globToRegex } from '../core/glob.js';
 import { detectInjectionAttempt } from '../core/data-boundary.js';
@@ -81,6 +82,17 @@ const LYNOX_DB_FILES = new RegExp(
   String.raw`${LYNOX_DIR_AT}(?:${LYNOX_PATH_CHAR}+\/+)*${LYNOX_PATH_CHAR}*\.(?:db|db3|sqlite3?)(?![\w.])`,
   'i',
 );
+
+/**
+ * Whether the databases that can hold stamped data, and their copies in the data dir, are closed to
+ * the file tools at `reaches`: the shell does not run apart from lynox, the path reaches such a
+ * database (`reaches` answers it without touching the disk), and the data dir holds data a chat read
+ * through a store connection (`stamped-presence.ts`). In that order: in sidecar mode nothing is
+ * looked up, and the data dir is read only for a path that reaches such a database.
+ */
+function stampedDbClosed(reaches: () => boolean): boolean {
+  return shellIsolation().kind !== 'sidecar' && reaches() && stampedDataOnDisk();
+}
 
 const WORKSPACE_IN_LYNOX = '.lynox/workspace/';
 const UP_A_DIR = '/../';
@@ -1042,10 +1054,16 @@ export type ShopifyReadPhase =
   /** Each target is read by the document of the form its run writes with: a product's or an
    *  image's. A GID that is not of that form's type is no read of it. */
   | { readonly phase: 'read'; readonly form: ShopifySingleDocumentWriteForm; readonly targets: readonly string[] }
-  /** Each product target's metafields `fields`, read by one document. */
-  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[] }
+  /** Each product target's metafields `fields`, read by one document: with the product's texts
+   *  only when `texts` (a judged run, whose judge reads them). */
+  | { readonly phase: 'metafields'; readonly targets: readonly string[]; readonly fields: readonly string[]; readonly texts: boolean }
   /** The definition of each metafield `fields` names, in `custom` and of products only. */
-  | { readonly phase: 'definitions'; readonly fields: readonly string[] };
+  | { readonly phase: 'definitions'; readonly fields: readonly string[] }
+  /** A translation run's targets (`shopifyTranslationTargetKey`): the store's locales, and each
+   *  product once in the run's one locale. */
+  | { readonly phase: 'translations'; readonly targets: readonly string[] }
+  /** One page of a chat's catalog after `afterId`: active, public products, the rule's fields only. */
+  | { readonly phase: 'catalog'; readonly afterId: number };
 
 /** The definition read of each field, or null for one that is not a metafield field the engine writes. */
 function definitionReadBodies(fields: readonly string[]): (string | null)[] {
@@ -1084,8 +1102,10 @@ function shopifyReadBodies(read: ShopifyReadPhase): (string | null)[] {
   switch (read.phase) {
     case 'list': return [read.form === 'shopify_media_list' ? shopifyMediaListBody(read.afterId) : shopifyListBody(read.afterId, read.filters)];
     case 'read': return read.targets.map((t) => shopifyTargetReadBody(read.form, t));
-    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields));
+    case 'metafields': return read.targets.map((t) => shopifyMetafieldReadBody(t, read.fields, read.texts));
     case 'definitions': return definitionReadBodies(read.fields);
+    case 'translations': return shopifyTranslationReadBodies(read.targets) ?? [null];
+    case 'catalog': return [shopifyCatalogListBody(read.afterId)];
   }
 }
 
@@ -1119,9 +1139,11 @@ export function withShopifyApply(contract: CapabilityContract, host: string, app
   // Every write of the run's one form, and fields named exactly for the metafield form: a product
   // read must never stand in for the read a metafield write is checked against.
   const formsFit = apply.writes.every((w) => w.form === form) && (form === 'shopify_product_metafields') === (metafields !== undefined);
+  // A translation run reads its targets as its preview did: the locales, then each product once in its one locale.
   const reads = form === 'shopify_product_metafields'
-    ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields)), ...definitionReadBodies(metafields.fields)])
-    : apply.reads.map((t) => shopifyTargetReadBody(form, t));
+    // An apply or undo compares and writes the metafields only: it reads no texts, judged or not.
+    ? (metafields === undefined ? [null] : [...apply.reads.map((t) => shopifyMetafieldReadBody(t, metafields.fields, false)), ...definitionReadBodies(metafields.fields)])
+    : form === 'shopify_product_translation' ? shopifyTranslationReadBodies(apply.reads) ?? [null] : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
     mintShopify(contract, host, [], []);
@@ -2201,7 +2223,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const target = readTarget !== undefined ? readTarget : entry?.readTarget?.(path) ?? null;
     // Check both raw (pre-symlink) and resolved path — /etc/ → /private/etc/ on macOS
     for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
-      if (isStampedPath(judged)) {
+      if (isStampedPath(judged) || stampedDbClosed(() => isStampHoldingDbPath(judged))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.readSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
       }
     }
@@ -2229,7 +2251,7 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     // writes exactly it (`ToolCallContext`); a caller that hands none gets it resolved here.
     const target = writeTarget !== undefined ? writeTarget : entry?.writeTarget?.(rawPath) ?? null;
     for (const judged of [rawPath, filePath, ...(target !== null ? [target] : [])]) {
-      if (isStampedPath(judged)) {
+      if (isStampedPath(judged) || stampedDbClosed(() => isStampHoldingDbPath(judged))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.writeSensitive)} — "${agentText(judged)}" [${system(T.blocked)} — ${system(T.systemFiles)}]`);
       }
     }
@@ -2264,7 +2286,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     const dirPath = dirRaw ? resolveRealPath(dirRaw) : '';
 
     if (dirPath) {
-      if (isStampedPath(dirRaw) || isStampedPath(dirPath)) {
+      // A walk from the data dir, above it or through its copies reaches a stamp-holding database.
+      if (isStampedPath(dirRaw) || isStampedPath(dirPath)
+        || stampedDbClosed(() => reachesStampHoldingDb(dirRaw, true) || reachesStampHoldingDb(dirPath, true))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.sensitiveDirectory)} — "${agentText(dirPath)}" [${system(T.blocked)}]`);
       }
       if (isSensitivePath(dirRaw) || isSensitivePath(dirPath) || LYNOX_DIR.test(dirRaw) || LYNOX_DIR.test(dirPath)) {
@@ -2278,7 +2302,9 @@ function _detectDanger(toolName: string, input: unknown, autonomy?: AutonomyLeve
     if (obj.operation === 'move' && typeof obj.destination === 'string') {
       const destRaw = resolveToolPath(asPath('destination', obj.destination));
       const destPath = resolveRealPath(destRaw);
-      if (isStampedPath(destRaw) || isStampedPath(destPath)) {
+      // A file moved into the data dir or its copies lands beside such a database, under its name too.
+      if (isStampedPath(destRaw) || isStampedPath(destPath)
+        || stampedDbClosed(() => reachesStampHoldingDb(destRaw, false) || reachesStampHoldingDb(destPath, false))) {
         return hardBlock(framed`⚠ ${tool(toolName)}: ${system(T.moveIntoSensitive)} — "${agentText(destPath)}" [${system(T.blocked)}]`);
       }
       if (isSensitivePath(destRaw) || isSensitivePath(destPath) || LYNOX_DIR.test(destRaw) || LYNOX_DIR.test(destPath)) {

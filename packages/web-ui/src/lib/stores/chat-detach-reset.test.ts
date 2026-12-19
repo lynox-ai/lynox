@@ -45,6 +45,10 @@ const THREAD_SCOPED = [
 	// Where a chat opened with "Plan in a new chat" came from, and its input text: set by
 	// `planInNewChat` AFTER its own `newChat()`, so no other chat may inherit them.
 	'containedOrigin', 'containedPrefillText',
+	// The way back of a chat opened that way, and the sentence "Back to the shop chat" left in the
+	// old chat's input: `resumeThread` re-seats the first from what this device kept for the thread
+	// it opens; `returnToOriginChat` sets the second AFTER its own `resumeThread`.
+	'wayBackOrigin', 'wayBackPrefillText',
 ] as const;
 
 /**

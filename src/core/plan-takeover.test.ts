@@ -639,7 +639,7 @@ describe('the workflow’s side', () => {
     ended(b, 'h@x.ch');
     pause(b, 'p', 'h@x.ch');
     take(b, 'p');
-    const src = savedWorkflowSource('w', (id) => b.workflows.authorship(id), b.ends);
+    const src = savedWorkflowSource('w', (id) => b.workflows.authorship(id), b.ends, null);
     expect(src.kind === 'saved' && src.authors).toEqual([]);
   });
 

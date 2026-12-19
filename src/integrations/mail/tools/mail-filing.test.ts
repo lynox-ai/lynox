@@ -259,7 +259,8 @@ describe('what a filing binds: the input fields against the payload', () => {
   /** Payload fields no input field names: derived by the tool from the account or the original. */
   const SEND_DERIVED = ['fromAddress'];
   // `readAccountId` is the provider `account` resolved to for the read, not the value itself.
-  const REPLY_DERIVED = ['fromAddress', 'subject', 'inReplyTo', 'references', 'originalThreadKey', 'originalMessageId', 'original', 'persona', 'readAccountId'];
+  // No `persona`: it is an instruction for writing, not a detail of the mail, and is no longer stored.
+  const REPLY_DERIVED = ['fromAddress', 'subject', 'inReplyTo', 'references', 'originalThreadKey', 'originalMessageId', 'original', 'readAccountId'];
 
   it('mail_send', async () => {
     const props = Object.keys(createMailSendTool(registry).definition.input_schema.properties ?? {}).sort();

@@ -101,6 +101,8 @@ beforeEach(() => {
   engineDb = new EngineDb(join(dir, 'engine.db'), '');
   containment = new Containment(engineDb.getDb(), null);
   history = new RunHistory(join(dir, 'history.db'));
+  // As the engine wires it at boot: the workflows, and the record of the ones an erasure deletes, are in engine.db.
+  history.setVerbGraph(engineDb);
   threads = fakeThreads(['chat-shop', 'chat-other', 'chat-third', 'chat-gone-1', 'chat-gone-2', 'chat-gone-3']);
 });
 afterEach(() => {

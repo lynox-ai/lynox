@@ -244,6 +244,9 @@ export function toolCallLabel(
     case 'bulk_plan':   return { action: t('tool.bulk_planned'), subject: bulkPlanSubject(inp) };
     case 'bulk_status': return { action: t('tool.bulk_status'),  subject: '' };
 
+    // Search term lists from a store's catalog.
+    case 'keyword_card_propose': return { action: t('tool.keyword_card_propose'), subject: '' };
+
     // Knowledge.
     case 'remember':          return { action: t('tool.remembered'),           subject: firstOf(inp, 'subject', 'text') };
     case 'recall':            return { action: t('tool.knowledge_recalled'),   subject: firstOf(inp, 'query') };

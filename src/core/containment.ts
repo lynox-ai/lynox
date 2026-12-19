@@ -2,10 +2,12 @@ import type Database from 'better-sqlite3';
 import type { IAgent } from '../types/index.js';
 import { chatThreadOf } from '../tools/builtin/private-thread.js';
 import { isProvisionedInstance } from './wire-capture.js';
+import { isFeatureEnabled } from './features.js';
 import type { ThreadStore } from './thread-store.js';
 import type { ContainmentMirror } from './history-markers.js';
 import { isShopifyAdminHost, normalizeHostForMatch } from './shopify-host.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
+import { planWayFor } from './bulk-plan-model-lock.js';
 import { errorText, errorTextReduced } from './error-egress.js';
 import { effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, urlQueryStrings, writeMethodsNamed, type BodyReadings } from './outbound-write.js';
 
@@ -60,7 +62,8 @@ export const STORE_HOST_UNKNOWN = '?';
  * No real host is spelled so, as with {@link STORE_HOST_UNKNOWN}. Unlike that host it never reads as
  * held, for a chat or a run, whatever other host rows the container gets later: a chat that held it
  * cannot be attached for the connection again (`other_host`), writes nothing stamped and feeds no run.
- * Written only while the connection's erasure mark is open (engine.db's trigger, v99).
+ * Written only while the connection's erasure mark is open (engine.db's trigger, v99): the erasure
+ * writes it before it releases the mark, and does not release it until the write is done.
  */
 export const STORE_HOST_ERASED = '!';
 
@@ -73,7 +76,7 @@ function notAStoreHost(host: string): boolean {
  * What a container's host rows for one connection say, as the only input of {@link
  * Containment.attachRefusal} and {@link Containment.holds}, and of what {@link Containment.contain}
  * writes (a chat at `none` or `unknown` is `bound` after it):
- * - `erased`: the erasure closed it ({@link STORE_HOST_ERASED}), whatever else is there;
+ * - `erased`: closed with {@link STORE_HOST_ERASED} ({@link Containment.scrubStoreHost}), whatever else is there;
  * - `conflict`: two real hosts, which a copy across a moved connection leaves (two hosts for one id
  *   are two connections, so it holds neither);
  * - `bound`: exactly one real host; `unknown` says whether {@link STORE_HOST_UNKNOWN} stands beside it;
@@ -422,7 +425,7 @@ export class Containment {
     const db = this.engine();
     const connections = threadStoreConnections(db, this.mirror, sourceThreadId);
     // The reader's connections as they stand: one it holds without a host row, or in history.db's
-    // copy alone, reads as the unknown host (or the erased one, when the erasure closed it or its host
+    // copy alone, reads as the unknown host (or the erased one, when it was closed with that host or its host
     // rows cannot be read). A real host copied beside it would end that reading, so the unknown host
     // is written for it first, as `contain` does; beside a real erased host it changes nothing.
     const unknownBefore = new Set(threadStoreConnections(db, this.mirror, threadId)
@@ -437,6 +440,15 @@ export class Containment {
     for (const c of connections) once.set(connectionKey(c), c);
     for (const c of once.values()) this.mirror?.write(threadId, c);
     return once.size;
+  }
+
+  /**
+   * The store connections a chat is contained for, from both records, whatever their hosts.
+   * Throws when the record cannot be read.
+   */
+  threadConnections(threadId: string): ContainedConnection[] {
+    if (threadId === '') throw new Error('a container needs an id');
+    return threadStoreConnections(this.engine(), this.mirror, threadId).map((c) => ({ kind: c.kind, connectionId: c.connectionId }));
   }
 
   /**
@@ -496,7 +508,9 @@ export class Containment {
   }
 
   /**
-   * The erasure's last step for a store connection: every container that holds it — in engine.db,
+   * The erasure's step for a store connection once its sinks are done, before the profile goes and
+   * the mark is released (`ContainmentErasure`, which calls it on every attempt that reaches it,
+   * with `force`): every container that holds it — in engine.db,
    * at any host or none, and every chat history.db's copy holds it for — keeps it at
    * {@link STORE_HOST_ERASED} alone, so the shop's address does not outlive the shop's data and the
    * connection can never be attached for those containers again. In one engine.db transaction per
@@ -508,7 +522,8 @@ export class Containment {
    * a thread that holds the connection is live: without `force` such a run answers `agent_running`
    * and nothing is written; with `force` those runs are aborted first and waited for
    * ({@link SCRUB_WAIT_BOUND_MS}), and one still live after that throws. Without the engine's run
-   * stopper it cannot tell, so it answers `agent_running` (and throws with `force`).
+   * stopper it cannot tell, so it answers `agent_running` (and throws with `force`), unless
+   * `closeUnwatched` asks it to write the erased host all the same (the erasure does).
    *
    * The erased host closes the connection whatever still runs: a workflow step or a spawned agent
    * the run stopper does not see cannot be attached again, since the erased host never reads as
@@ -516,7 +531,7 @@ export class Containment {
    * a second call writes nothing and answers 0. The run check covers threads already closed at the erased host too: while
    * a chat runs in one, a second call answers `agent_running`, and with `force` it aborts that run.
    */
-  async scrubStoreHost(connection: ContainedConnection, opts: { readonly force?: boolean; readonly waitBoundMs?: number } = {}): Promise<ScrubStoreHostResult> {
+  async scrubStoreHost(connection: ContainedConnection, opts: { readonly force?: boolean; readonly waitBoundMs?: number; readonly closeUnwatched?: boolean } = {}): Promise<ScrubStoreHostResult> {
     if (connection.kind === '' || connection.connectionId === '') throw new Error('a store connection needs a kind and an id');
     const db = this.engine();
     if (!this.markOpen(db, connection)) throw new Error('the store host is scrubbed only while the connection is being erased');
@@ -528,7 +543,9 @@ export class Containment {
     const copyOnly = this.mirror === null ? [] : this.mirror.threadsFor(connection.kind, connection.connectionId).filter((id) => !threads.has(id));
     const threadIds = [...threads, ...copyOnly];
     const runs = this.runs?.() ?? null;
-    if (runs === null && threadIds.length > 0) {
+    // `closeUnwatched` (the erasure): without a run stopper no live chat run can be told or stopped,
+    // and the erased host is written all the same, since it closes the connection whatever still runs.
+    if (runs === null && threadIds.length > 0 && opts.closeUnwatched !== true) {
       if (opts.force === true) throw new Error('no run stopper to tell whether a chat run that holds the connection is live');
       return { scrubbed: false, reason: 'agent_running' };
     }
@@ -644,7 +661,7 @@ function hostsOf(db: Database.Database, kind: 'thread' | 'bulk_run', id: string,
  * The connections a container is contained for, each with every host engine.db records for it
  * (one entry per host). A connection without a host row, and for a thread one held by history.db's
  * copy alone, comes with {@link STORE_HOST_UNKNOWN}; one held by the copy alone whose host rows name
- * {@link STORE_HOST_ERASED} (the erasure closed it before engine.db had its `contained` row back)
+ * {@link STORE_HOST_ERASED} (closed with it before engine.db had its `contained` row back)
  * comes with that host instead, so a copy carries the closure on, and so does one whose host rows
  * cannot be read. Throws when either record cannot be read otherwise.
  */
@@ -735,14 +752,28 @@ export function containRunFromRun(db: Database.Database, sourceRunId: string, ru
   for (const c of storeConnectionsOf(db, null, 'bulk_run', sourceRunId)) insertContained(db, 'bulk_run', runId, c, c.host);
 }
 
+/**
+ * Contain a new bulk run for every connection of the stamps on what it reads: its source
+ * collection, its target collection and the artifact its rule comes from, each with the host its
+ * stamp holds. The caller reads those stamps after the rows and the rule, and refuses the plan when
+ * one cannot be read; an empty set (all clean) contains nothing. Same transaction rule as
+ * {@link containRunFromThread}: the run is contained by its planning thread and by its sources
+ * together, and the target lock judges the whole set.
+ */
+export function containRunFromSource(db: Database.Database, runId: string, stamp: Stamp): void {
+  for (const c of stamp) insertContained(db, 'bulk_run', runId, c, c.host);
+}
+
 /** Why a contained bulk run may not write: see {@link runTargetLock}. */
 export type ContainedTargetCause =
   /** Contained for more than one connection (two connections, or one at two hosts). */
   | 'connections'
-  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}) or the erasure closed it ({@link STORE_HOST_ERASED}). */
+  /** Its one connection's host is not known ({@link STORE_HOST_UNKNOWN}) or it was closed with {@link STORE_HOST_ERASED}. */
   | 'unknown_host'
   /** Its target is not `http:` at its one connection's host. */
   | 'target'
+  /** Its one connection is being erased: the erasure deletes the connection's runs before it releases its mark, so nothing is sent for it meanwhile. */
+  | 'erasing'
   /** Its record could not be read. */
   | 'unreadable';
 
@@ -767,8 +798,20 @@ export function runTargetLock(db: Database.Database, runId: string, targetSystem
   }
   if (connections.length === 0) return { kind: 'clean' };
   if (connections.length > 1) return { kind: 'refused', cause: 'connections' };
-  const host = connections[0]!.host;
+  const connection = connections[0]!;
+  const host = connection.host;
   if (notAStoreHost(host)) return { kind: 'refused', cause: 'unknown_host' };
+  // An open erasure has not closed the connection here yet. A host recorded for a run without
+  // proof (engine.db v104 writes nothing while the mark is open) must not hold it meanwhile, and a
+  // target outside the store funnel would not meet the erasure's own refusal.
+  try {
+    const erasing = db.prepare(
+      'SELECT 1 FROM containment_erasures WHERE kind = ? AND connection_id = ? AND released_at IS NULL LIMIT 1',
+    ).get(connection.kind, connection.connectionId) !== undefined;
+    if (erasing) return { kind: 'refused', cause: 'erasing' };
+  } catch {
+    return { kind: 'refused', cause: 'unreadable' };
+  }
   const target = targetSystem.startsWith('http:') ? targetSystem.slice('http:'.length) : null;
   if (target === null || normalizeHostForMatch(target) !== normalizeHostForMatch(host)) return { kind: 'refused', cause: 'target' };
   return { kind: 'held', host };
@@ -857,6 +900,26 @@ export function threadIsContained(store: Containment | null, threadId: string): 
   // this boot may still have attached in an earlier one.
   if (store === null) return isProvisionedInstance();
   return store.isContained({ threadId });
+}
+
+/**
+ * Whether the chat holds a store connection other than `own`, the ones the asking call contained
+ * it for itself (a store request attaches its connection, and with it contains its chat, before it
+ * is sent). Read from the record; contained when the record cannot be read. Without `own` it is
+ * {@link chatIsContained}. A connection in `own` that something else contained the chat for as
+ * well cannot be told apart, and counts as the call's own.
+ */
+export function chatContainedBeyond(agent: Pick<IAgent, 'currentThreadId' | 'originThreadId' | 'toolContext'>, own: readonly ContainedConnection[]): boolean {
+  if (own.length === 0) return chatIsContained(agent);
+  const threadId = containerThreadOf(agent);
+  if (threadId === undefined || threadId === '') return false;
+  const store = agent.toolContext?.containment ?? null;
+  if (store === null) return threadIsContained(null, threadId);
+  try {
+    return store.threadConnections(threadId).some((c) => !own.some((o) => sameConnection(o, c)));
+  } catch {
+    return true;
+  }
 }
 
 /** The contained threads among `threadIds`, with the no-store rule of {@link threadIsContained}. */
@@ -983,6 +1046,55 @@ export const CONTAINED_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string
 ]));
 
 /**
+ * Tables and reports, which a contained chat may use only with the `contained-tools` switch on
+ * (`LYNOX_FEATURE_CONTAINED_TOOLS`, default off). Not on {@link CONTAINED_TOOLS}: the stores, not
+ * this list, hold such a chat to its rules. What it writes is stamped with its connections and lies
+ * where no file tool reads; it writes nothing clean, removes nothing clean, and takes no CRM table
+ * or subject column (`stamp-write-rule.ts`); what it reads is answered by the read rule
+ * (`stamp-read-rule.ts`); and the erasure of a connection finds what it wrote.
+ */
+export const CONTAINED_STORE_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string>([
+  'data_store_create',
+  'data_store_insert',
+  'data_store_query',
+  'data_store_list',
+  'data_store_delete',
+  'data_store_drop',
+  'artifact_save',
+  'artifact_list',
+  'artifact_delete',
+  'artifact_history',
+  'artifact_restore',
+]));
+
+/**
+ * Keyword lists, which a contained chat may use only with the same `contained-tools` switch on:
+ * proposing a list from the store's catalog (`keyword_card_propose`) and sending a list the owner
+ * approved to DataForSEO (`keyword_lookup`). Not on {@link CONTAINED_TOOLS}: the card, not this
+ * list, holds such a chat to its rules. A card is stamped with the connections of the chat that
+ * proposed it and erased with them (`keyword-cards.ts`); it is sent only from that chat, once,
+ * while the owner watches, in the form the owner approved; and the chat that gets the numbers back
+ * is contained for every connection of the card before they are shown (`keyword-lookup.ts`).
+ */
+export const CONTAINED_KEYWORD_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string>([
+  'keyword_card_propose',
+  'keyword_lookup',
+]));
+
+/**
+ * Whether a contained chat may use tables and reports ({@link CONTAINED_STORE_TOOLS}) and keyword
+ * lists ({@link CONTAINED_KEYWORD_TOOLS}) now.
+ */
+export function containedStoreToolsOpen(): boolean {
+  return isFeatureEnabled('contained-tools');
+}
+
+/** Whether `name` is one of the tools the `contained-tools` switch opens to a contained chat. */
+function switchedContainedTool(name: string): boolean {
+  return CONTAINED_STORE_TOOLS.has(name) || CONTAINED_KEYWORD_TOOLS.has(name);
+}
+
+/**
  * Hosts a contained chat may reach besides the store's own, such as the store's asset CDN.
  * Empty: which hosts a store's data is served from has not been measured yet, and a host named
  * here without that could carry the data out.
@@ -998,8 +1110,8 @@ export function containedCallAllowed(name: string, input: unknown): boolean {
  * Why a contained chat's call is refused: `contained_call` for a call outside
  * {@link CONTAINED_TOOLS} (or a request to a host that is not a store's), `contained_write` for a
  * write to a store, `contained_plan` for planning a bulk run. It travels with the refusal to the
- * chat's own view (`tool_result.contained`), which offers to plan the change in a new chat for the
- * last two, and keys on this, never on the text.
+ * chat's own view (`tool_result.contained`), which offers a new chat under each of them and keys
+ * on this, never on the text.
  */
 export type ContainedRefusalReason = 'contained_call' | 'contained_write' | 'contained_plan';
 
@@ -1013,13 +1125,13 @@ export interface ContainedRefusal {
  * dispatch, before any prompt; `tools/builtin/http.ts` reads the write again from the request as
  * it is sent.
  */
-export function containedCallRefusal(name: string, input: unknown): ContainedRefusal | null {
-  if (name === 'bulk_plan') return REFUSED_PLAN;
-  if (!CONTAINED_TOOLS.has(name)) return REFUSED_CALL;
+export function containedCallRefusal(name: string, input: unknown, planLocked = false): ContainedRefusal | null {
+  if (name === 'bulk_plan') return refusedPlan(planLocked);
+  if (!CONTAINED_TOOLS.has(name)) return switchedContainedTool(name) && containedStoreToolsOpen() ? null : refusedCallFor(name);
   if (name !== 'http_request') return null;
   const url = fieldOf(input, 'url');
   if (typeof url !== 'string') return REFUSED_CALL;
-  if (!storeRequestUrl(url)) return otherServiceUrl(url) ? REFUSED_OTHER_SERVICE : REFUSED_CALL;
+  if (!storeRequestUrl(url)) return otherServiceUrl(url) ? (containedStoreToolsOpen() ? REFUSED_OTHER_SERVICE_STORE_TOOLS : REFUSED_OTHER_SERVICE) : REFUSED_CALL;
   const method = fieldOf(input, 'method') ?? 'GET';
   const headers = fieldOf(input, 'headers') ?? {};
   const body = fieldOf(input, 'body');
@@ -1029,7 +1141,7 @@ export function containedCallRefusal(name: string, input: unknown): ContainedRef
   // before anything is sent when such a value names a method.
   if (typeof method !== 'string') return null;
   if (typeof headers !== 'object' || headers === null || Object.values(headers).some((v) => typeof v !== 'string')) return null;
-  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? REFUSED_WRITE : null;
+  return containedStoreWrite(method, headers as Record<string, string>, url, body) ? refusedWrite(planLocked) : null;
 }
 
 /**
@@ -1086,24 +1198,41 @@ export const CONTAINED_CALL_REFUSAL =
 /**
  * The answer a contained chat gets for a request to another service, such as a keyword lookup
  * after the store was read. It names the way on (a new chat, through the button the chat's view
- * shows in its bar), and the user as the one who opens it. No place: over the API there is no
- * button. A wording that said the request "runs in a new chat" made a model promise to open
- * that chat itself (tests/online/contained-way-out-eval.test.ts, case d).
+ * shows in its bar and under this answer), and the user as the one who opens it. No place: after
+ * a reload it may stand only in the bar, and over the API there is none. A wording that said the
+ * request "runs in a new chat" made a model promise to open that chat itself
+ * (tests/online/contained-way-out-eval.test.ts, case d).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL =
   'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service. '
   + 'Tell the user in one sentence that this chat only reads now, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
 
 /**
+ * {@link CONTAINED_OTHER_SERVICE_REFUSAL} with tables, reports and keyword lists open to such a chat
+ * (the contained-tools switch): the chat no longer only reads, so the sentence says what it does not
+ * do (U-740), and names the one other service it reaches, DataForSEO, with search terms the owner
+ * approved on the card in this chat (U-745).
+ */
+export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service except DataForSEO with approved search terms. '
+  + 'Tell the user in one sentence that this chat now reaches no other service except DataForSEO, and that only with search terms the owner of this instance approved on the card in this chat, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
+
+/**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only
  * reads. It names the way (a new chat) and the button the chat's view shows for it, without a
- * place: after a reload the button stands only in the bar, and over the API there is none. The
+ * place: after a reload it may stand only in the bar, and over the API there is none. The
  * user is the one who opens it: in a passive wording a model offered to open or plan it itself.
  */
-export const CONTAINED_WRITE_REFUSAL =
-  'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. '
-  + 'Tell the user in one sentence that this chat only reads now, and that they plan the change in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
-  + 'there it runs as a bulk run that reads the store itself and shows a preview before anything is written.';
+const CONTAINED_WRITE_HEAD =
+  'Not sent: this chat has read data through a store connection, or this engine cannot read whether it has, so it only reads the store and changes nothing there. ';
+export const CONTAINED_WRITE_REFUSAL = CONTAINED_WRITE_HEAD + planWayFor('write-refusal', false);
+
+/**
+ * Put before the refusal when the chat became contained while a call waited for the user's
+ * answer: the user may have said yes, and nothing was done all the same.
+ */
+export const CONTAINED_AFTER_ANSWER =
+  'Even if the user said yes, this call was not carried out: the reason below arose while the question was open. Tell the user that their answer did not carry it out.';
 
 /**
  * The answer `tools/builtin/http.ts` gives when it refuses a contained store write the dispatch
@@ -1119,12 +1248,30 @@ export const CONTAINED_WRITE_REFUSAL_AT_SEND =
  * so "work that does not need it belongs in a new chat" would point the wrong way: the run is
  * planned in a new chat, and the run reads the store itself.
  */
-export const CONTAINED_PLAN_REFUSAL =
-  'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. '
-  + 'Tell the user in one sentence that this chat only reads now, and that they plan the run in a new chat, which they open themselves with "Plan in a new chat" (you cannot open it for them); '
-  + 'there the run reads the store itself and shows a preview before anything is written.';
+const CONTAINED_PLAN_HEAD =
+  'Not planned: this chat has read data through a store connection, or this engine cannot read whether it has, so it plans no bulk run. ';
+export const CONTAINED_PLAN_REFUSAL = CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', false);
+
+/**
+ * The answer a contained chat gets for `keyword_card_propose`. The tool reads the store's catalog
+ * itself, so its first call is made in a chat that has not read the store, and that read contains
+ * the chat. {@link CONTAINED_CALL_REFUSAL} would point the wrong way here ("work that does not need
+ * the store's data"), so this one says what to do: a new chat, opened by the user.
+ */
+export const KEYWORD_LIST_CONTAINED_REFUSAL =
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, and a search term list is made only in a chat that has not. '
+  + 'Tell the user in one sentence that for a search term list they start a new chat and ask for it there, for example with "Plan in a new chat" (you cannot open it for them).';
 
 const REFUSED_CALL: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_CALL_REFUSAL });
+const REFUSED_KEYWORD_LIST: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: KEYWORD_LIST_CONTAINED_REFUSAL });
+// Only the wording depends on the tool: whether a call is refused is decided above, the same for
+// every tool off the list.
+const refusedCallFor = (name: string): ContainedRefusal => (name === 'keyword_card_propose' ? REFUSED_KEYWORD_LIST : REFUSED_CALL);
 const REFUSED_OTHER_SERVICE: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL });
-const REFUSED_WRITE: ContainedRefusal = Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL });
-const REFUSED_PLAN: ContainedRefusal = Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_REFUSAL });
+const REFUSED_OTHER_SERVICE_STORE_TOOLS: ContainedRefusal = Object.freeze({ reason: 'contained_call', text: CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS });
+// Built per call: the way on reads the contained-tools switch (`planWayFor`). On a model that may
+// not plan a bulk run (`bulk-plan-model-lock.ts`) it names the model switch first and the new chat
+// after it, since the switch does not end containment; the reason, and so the chat view's button,
+// stays.
+const refusedWrite = (locked: boolean): ContainedRefusal => Object.freeze({ reason: 'contained_write', text: CONTAINED_WRITE_HEAD + planWayFor('write-refusal', locked) });
+const refusedPlan = (locked: boolean): ContainedRefusal => Object.freeze({ reason: 'contained_plan', text: CONTAINED_PLAN_HEAD + planWayFor('plan-refusal', locked) });

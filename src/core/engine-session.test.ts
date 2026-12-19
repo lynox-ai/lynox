@@ -294,6 +294,7 @@ vi.mock('../tools/builtin/index.js', () => ({
   CALENDAR_FEED_PREFIX: 'CALENDAR_FEED_',
   suggestFollowUpsTool: { definition: { name: 'suggest_follow_ups' }, handler: vi.fn() },
   mediaProcessTool: { definition: { name: 'media_process' }, handler: vi.fn() },
+  keywordCardProposeTool: { definition: { name: 'keyword_card_propose' }, handler: vi.fn() },
 }));
 
 vi.mock('../integrations/mail/state.js', () => ({
@@ -521,7 +522,7 @@ import { tmpdir as tmpdirForWorkspace } from 'node:os';
 import { join as joinForWorkspace } from 'node:path';
 import { _resetVaultKeySource } from './vault-key-source.js';
 import { WORKER_NOTICES } from './worker-notices.js';
-import { runAsRunOfPlan, runReadChats } from './plan-run-context.js';
+import { runAsRunOfPlan, runReadChats, runReadMadeFromChat } from './plan-run-context.js';
 // === Helper ===
 
 async function createEngineAndSession(config: Record<string, unknown> = {}): Promise<{ engine: Engine; session: Session }> {
@@ -691,6 +692,7 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
+      // `keyword_card_propose` is NOT here: it ships behind `keyword_cards_enabled`, default off.
       expect([45, 50]).toContain(mockRegister.mock.calls.length);
 
       // Agent should have been created by Session
@@ -878,6 +880,8 @@ describe('Engine + Session (Orchestrator)', () => {
         getContentChats: (kind: string, id: string): string[] => (kind === 'trigger' && id === 't-named' ? ['c-named'] : []),
         getWorkflowExact: (): undefined => undefined,
         getWorkflowOriginChats: (): string[] => [],
+        triggerMadeFromChat: (): boolean => false,
+        workflowMadeFromChat: (): undefined => undefined,
       };
       const overviewOf = (engine: Engine, history: unknown): void => {
         vi.spyOn(engine, 'getTaskBriefing').mockImplementation((_s, _r, note) => { note?.(named as never); return 'OVERVIEW'; });
@@ -897,6 +901,16 @@ describe('Engine + Session (Orchestrator)', () => {
         await runAsRunOfPlan('t-run', () => session.run('first'));
         await runAsRunOfPlan('t-later', () => session.run('second'));
         expect(seen).toEqual([['c-named'], []]);
+      });
+
+      it('never marks what a plan run creates for a plan the overview names that a chat made; its chats are still noted', async () => {
+        const { engine } = await createEngineAndSession();
+        overviewOf(engine, { ...reads, triggerMadeFromChat: (id: string): boolean => id === 't-named' });
+        const session = engine.createSession();
+        const seen: Array<{ made: boolean; chats: string[] }> = [];
+        mockSend.mockImplementation(async () => { seen.push({ made: runReadMadeFromChat(), chats: runReadChats() }); return 'response'; });
+        await runAsRunOfPlan('t-run', () => session.run('first'));
+        expect(seen).toEqual([{ made: false, chats: ['c-named'] }]);
       });
 
       it('leaves the overview out of a plan run\'s turn when the plans it names cannot be judged; outside a plan\'s run it is given', async () => {
@@ -2005,6 +2019,7 @@ describe('Engine + Session (Orchestrator)', () => {
       // user to connect it). They answer GOOGLE_NOT_CONNECTED until there is a
       // credential. This pin exists to catch tool-surface growth nobody decided,
       // so the number moves WITH the reason, never alone.
+      // `keyword_card_propose` is NOT here: it ships behind `keyword_cards_enabled`, default off.
       expect([45, 50]).toContain(mockRegister.mock.calls.length);
     });
 
@@ -2031,6 +2046,35 @@ describe('Engine + Session (Orchestrator)', () => {
       } finally {
         // loadConfig() memoises a singleton — reset so the flag does not leak into later tests.
         delete engine.getUserConfig().calendar_enabled;
+      }
+    });
+
+    it('does NOT register keyword_card_propose, keyword_lookup or keyword_expand while keyword_cards_enabled is off', async () => {
+      // Off must be byte-identical: absent from the decision space, so no chat model can call it,
+      // and no store handle on the tool context either.
+      const { engine } = await createEngineAndSession();
+      const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
+      expect(names).not.toContain('keyword_card_propose');
+      expect(names).not.toContain('keyword_lookup');
+      expect(names).not.toContain('keyword_expand');
+      expect(engine.getToolContext().keywordCards ?? null).toBeNull();
+    });
+
+    it('registers keyword_card_propose with its store, keyword_lookup and keyword_expand, when keyword_cards_enabled is on', async () => {
+      // Driven through the user config the engine reads at init, like the calendar test above.
+      const engine = new Engine({} as import('../types/index.js').LynoxConfig);
+      engine.getUserConfig().keyword_cards_enabled = true;
+      try {
+        await engine.init();
+        const names = mockRegister.mock.calls.map(c => (c[0] as { definition?: { name?: string } })?.definition?.name);
+        expect(names).toContain('keyword_card_propose');
+        expect(names).toContain('keyword_lookup');
+        expect(names).toContain('keyword_expand');
+        expect(engine.getToolContext().keywordCards).not.toBeNull();
+        expect(engine.getToolContext().keywordCards).toBe(engine.getKeywordCardStore());
+      } finally {
+        // loadConfig() memoises a singleton — reset so the flag does not leak into later tests.
+        delete engine.getUserConfig().keyword_cards_enabled;
       }
     });
 

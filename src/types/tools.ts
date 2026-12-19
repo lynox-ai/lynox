@@ -231,6 +231,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   sendTargetsWhenLatched?: ((input: TInput) => readonly SendTarget[] | null) | undefined;
   /**
+   * True for a call that declares send targets (`sendTargets`) but is a read when the owner
+   * makes it: the origin check then reads it as a read, by `sendTargetsWhenLatched` only. Never
+   * read for anyone else, whose call keeps its send targets. A declaration that throws counts
+   * as `false`.
+   */
+  sendIsOwnerRead?: ((input: TInput) => boolean) | undefined;
+  /**
    * The item a call WRITES to or acts on: a Google file or folder ID (`documentTargets`), or a
    * calendar (`calendarTargets`). Read only while the conversation latch was set before this call's
    * batch: where `sendTargets` is absent or returns `null` for the call, in place of it; where

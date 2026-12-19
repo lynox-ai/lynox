@@ -154,6 +154,14 @@ describe('the read-back check of a written description (PRD shopify-preset §21.
     expect(twice).toMatchObject({ hostAddedMarkup: true });
   });
 
+  it('records a write whose read-back holds a template in SVG as written, its read-back laid out otherwise', async () => {
+    const product = { shopifyApplyOf: () => ({ ...PHASE, form: 'shopify_product' as const }), startDomainsOf: () => [], isStopRequested: () => false };
+    const sent = '<p>Neu</p><svg><template><g></g></template></svg>';
+    const back = { ...host, graphqlRead: async () => ({ kind: 'ok', value: { product: { id: P1, ...kept, descriptionHtml: `<p>Neu</p>\n<svg><template><g></g></template></svg>` } } }) } as unknown as ExternalClient;
+    const out = await externalRunWriter(run(`http:${HOST}`, store), product, () => back)!.write(P1, { absent: false, value: { descriptionHtml: sent } });
+    expect(out).toMatchObject({ result: 'written' });
+  });
+
   it('counts a description the store cleared as stored otherwise than sent', async () => {
     const product = { shopifyApplyOf: () => ({ ...PHASE, form: 'shopify_product' as const }), startDomainsOf: () => [], isStopRequested: () => false };
     const cleared = { ...host, graphqlRead: async () => ({ kind: 'ok', value: { product: { id: P1, ...kept, descriptionHtml: null } } }) } as unknown as ExternalClient;

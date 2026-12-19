@@ -26,6 +26,7 @@ const KEPT_BY_DECISION = new Set([
   'owner-sessions-generation',
   'plugins',
   'pricing.json',
+  'search-quota.json',
   'vapid-keys.json',
   'vault.key',
   'wire-sink-on',

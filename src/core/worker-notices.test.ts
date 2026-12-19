@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { noticeLanguage } from './notice-language.js';
 import {
-  EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
+  EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE,
   MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, SAID_WORKFLOW_ID_MAX, WEBHOOK_ASKS_RESULT, WORKER_NOTICES, eventModeRefusedReason, inQuotes, firstRunUnconfirmedReason,
   MEMBER_ENDS, memberEndOfStatus, type WorkerNotices, watchChangedSeed,
 } from './worker-notices.js';
@@ -69,7 +69,7 @@ const STORED_EVENT_REASONS = {
   noReason: NO_REASON_RECORDED, runFailed: EVENT_RUN_FAILED_EN, triggerNotLive: EVENT_TRIGGER_NOT_LIVE, shopMoved: EVENT_SHOP_MOVED,
   valuesUnreadable: EVENT_VALUES_UNREADABLE, mappingRefused: EVENT_MAPPING_REFUSED, asks: WEBHOOK_ASKS_RESULT,
   accessEnded: ACCESS_ENDED_RESULT, mandateUnstamped: MANDATE_UNSTAMPED_RESULT, planEnded: PLAN_ENDED_RESULT,
-  firstRun: firstRunUnconfirmedReason('wf-orders'),
+  firstRun: firstRunUnconfirmedReason('wf-orders'), holdNotStarted: EVENT_HOLD_NOT_STARTED,
 } as const;
 /** The German of each worker sentence, as ux wrote it (Rest-P), compared whole. */
 const DE_WORKER: Readonly<Record<string, string>> = {
@@ -338,7 +338,7 @@ describe('the notice tables', () => {
       expect([k, BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS[k])]).toEqual([k, own.en]);
     }
     // The reasons whose German push is the page's sentence word for word: the comparison above ran on them.
-    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'discarded']);
+    expect(shared).toEqual(['listNotAList', 'listUnreadable', 'listNoProgress', 'listOrder', 'listReadFailed', 'shopInactive', 'formCost', 'shopifySelfHosted', 'shopifyNoApiVersion', 'connectionErasing', 'targetCollectionChanged', 'discarded']);
   });
 
   // A metafield's definition: the page's sentence is too long for a push (U-618), so the push says
@@ -562,6 +562,13 @@ describe('the notice tables', () => {
         expect([lang, body.length <= REMINDER_BODY_MAX]).toEqual([lang, true]);
       }
     }
+    // Events the hold stopped are told together, so any number of them fits with its reason.
+    for (const lang of ['de', 'en'] as const) {
+      const n = WORKER_NOTICES[lang];
+      for (const count of [1, 99_999]) {
+        expect([lang, count, n.eventsNotRun(count, n.eventReason(EVENT_HOLD_NOT_STARTED)).length <= REMINDER_BODY_MAX]).toEqual([lang, count, true]);
+      }
+    }
   });
 
   it('keeps every German push of an event, a plan and a bulk refusal within the web-push cut, frame included', () => {
@@ -569,7 +576,7 @@ describe('the notice tables', () => {
     const b = BULK_NOTICES.de;
     // A dropped event's reason is said in its frame, one event or many. A first-run refusal switches
     // its trigger off, so the events after the first are dropped as not live: up to 999 of it fit.
-    for (const r of [NO_REASON_RECORDED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, MANDATE_UNSTAMPED_RESULT, PLAN_ENDED_RESULT,
+    for (const r of [NO_REASON_RECORDED, EVENT_HOLD_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, MANDATE_UNSTAMPED_RESULT, PLAN_ENDED_RESULT,
       firstRunUnconfirmedReason('w'.repeat(SAID_WORKFLOW_ID_MAX)), firstRunUnconfirmedReason('w'.repeat(60)),
       QUEUE_FULL_REASON, SHOP_MISMATCH_REASON, eventModeRefusedReason('w'.repeat(SAID_WORKFLOW_ID_MAX), 'interactive'), eventModeRefusedReason('w'.repeat(60), 'interactive')]) {
       for (const count of r.startsWith('Workflow "') ? [1, 999] : [1, 99_999]) {
@@ -788,6 +795,11 @@ describe('a halt only the owner can resolve, as each reader gets it (bulkHaltFor
     writeFormUnconfirmed: {
       de: ['Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.', 'Der Lauf wartet auf den Inhaber. Was es zum Weitermachen braucht, steht auf der Laufseite.'],
       en: ['The run waits for the owner. What it takes to go on is shown on the run page.', 'The run waits for the owner. What it takes to go on is shown on the run page.'],
+    },
+    // Its cause (a table created again, or holding data a store chat read) is the owner's alone.
+    targetCollectionChanged: {
+      de: ['Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.', 'Dieser Lauf kann nicht weitergehen. Der Grund steht auf der Seite des Laufs.'],
+      en: ['This run cannot go on. Its run page shows why.', 'This run cannot go on. Its run page shows why.'],
     },
   };
   // Whose sentence has no part this split takes off. Some of them still speak to the reader as

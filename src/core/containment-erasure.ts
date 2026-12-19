@@ -11,9 +11,12 @@ import { runOutsideGroup } from './run-group.js';
 import { isProvisionedInstance } from './wire-capture.js';
 import type { PromptClosedReason } from './prompt-store.js';
 import type { SecretStoreLike } from '../types/index.js';
-import type { ContainedSinkIds, ContainedSinkRegistry } from './contained-sinks.js';
+import { CONTAINED_SUBJECTS_SINK, type ContainedSinkIds, type ContainedSinkRegistry } from './contained-sinks.js';
 import type { ContainedSinkOutcome, SinkCoverage } from './thread-erasure.js';
 import { bulkTriggerIds } from './store-erasure-sinks.js';
+import { approvalsInFlight, containedPlanRows } from './contained-gap-sinks.js';
+import { ERASED_PLANS, plansOfErasure, recordErasedPlanIds, recordErasedWorkflowIds } from './erased-plans.js';
+import { clearStoreHostRemains, erasedStoreHosts, uncontainedRunsOn } from './store-host-remains.js';
 
 /**
  * The erasure of what one store connection's containers hold, when the owner removes the
@@ -36,10 +39,19 @@ import { bulkTriggerIds } from './store-erasure-sinks.js';
  * the engine's sinks (`contained-sinks.ts`, `thread-erasure.ts`), from the ids the record holds:
  * the own stores, then one engine.db transaction, then one history.db transaction, then what
  * follows the commits. Each sink's state is in `sinks_json`; a sink that failed stays `pending`
- * and the run stops with its mark set. (5) Once every sink is done: the profile is removed with
+ * and the run stops with its mark set. (4b) Once every sink is done, while the mark stands: every
+ * container that held the connection keeps it at the erased host alone (`Containment.scrubStoreHost`),
+ * so the shop's address does not outlive the shop's data; a scrub that cannot run stops the run with
+ * its mark set. (5) Then the profile is removed with
  * the record of its removal, as it was then (`profile_snapshot`), unless its delete would now have
- * to leave a token behind (the run ends `failed`); then the tokens its exchanges wrote leave the
- * vault, read from that snapshot. (6) The mark is released and the write-ahead logs folded in;
+ * to leave a token behind (the run ends `failed`). (5c) Then, before anything else, what engine.db
+ * still says about the shop outside the containers is cleared (`store-host-remains.ts`): the
+ * grants' host snapshots, the removal record's label, the shop's destinations in the vault
+ * bindings, the bulk runs on exactly its host that no container record holds, its host on kept
+ * plans, on workflows and the values of their schedules, the records of workflow grants that name
+ * it, and the deliveries that name it. The clearing is one transaction; the idle triggers of those
+ * bulk runs go just before it. A pass that cannot run stops the run with its mark set. Then the tokens
+ * its exchanges wrote leave the vault, read from that snapshot. (6) The mark is released and the write-ahead logs folded in;
  * the run is `done`.
  *
  * ATTEMPTS. A run that stops short of `done` counts an attempt; the sweep starts the next one.
@@ -118,6 +130,9 @@ export const ERASURE_WAIT_BOUND_MS = 60_000;
  * bounds a loop that keeps renewing; one that died lets it lapse sooner.
  */
 export const BULK_LEASE_WAIT_MS = 30 * 60_000;
+
+/** The step that clears what engine.db still says about the shop once the profile is gone (5c). */
+const SCRUB_STEP = 'remains';
 
 /** Attempts before a run ends `failed`: an hour of the 5-minute sweep. Proposed, not measured. */
 export const E6_MAX_ATTEMPTS = 12;
@@ -222,7 +237,7 @@ export type ErasureBegin =
   | { readonly kind: 'started'; readonly id: string };
 
 /** What of the profile store the run reads and changes. */
-export type ErasureApiStore = Pick<ApiStore, 'storedProfile' | 'deleteRefusal' | 'unreadableSourceOf' | 'remove' | 'knownProfiles' | 'unreadableHolds'>;
+export type ErasureApiStore = Pick<ApiStore, 'storedProfile' | 'deleteRefusal' | 'unreadableSourceOf' | 'remove' | 'knownProfiles' | 'unreadableHolds' | 'waitingProfiles' | 'importWaitsOn'>;
 
 /** How one attempt of a run ended. */
 type AttemptEnd =
@@ -259,6 +274,34 @@ export interface ContainmentErasureView {
    * nothing else.
    */
   readonly bulkRunsNotRolledBack: number;
+  /**
+   * Mails the contained chats' runs queued that were being sent when the erasure came: it waited
+   * until each send was finished or its claim timed out, then removed them with the other queued
+   * mails. A count.
+   */
+  readonly approvalsRemovedAfterSending: number;
+  /**
+   * Plans and workflows a contained chat wrote into that the erasure kept: another chat also wrote
+   * them, none made them (the owner's own), or they run a workflow it erased. Their words stay,
+   * hidden from every reader but the owner. The ones a contained chat made and only contained
+   * chats wrote are erased. A count.
+   */
+  readonly plansKept: number;
+  /**
+   * Subjects the contained chats' writes created, or that one of those was merged into, that the
+   * erasure kept: something else holds them (another chat's entry, a task, a table row), or a
+   * merge brought in a subject the chats did not create. Each still carries what the chats wrote
+   * into it: its name, the names merged into it as aliases, details a merge filled in. Ids only.
+   */
+  readonly subjectsKept: readonly string[];
+  /**
+   * True while {@link subjectsKept} names any: the erasure is not complete until each of those
+   * subjects is checked by its id and what came from the store (aliases, details, a name) is
+   * removed by hand. {@link handStepText} says so to the owner.
+   */
+  readonly handStep: boolean;
+  /** The owner's text for the step by hand, or `null` when there is none. */
+  readonly handStepText: string | null;
 }
 
 /** What the run stops of the connection's bulk runs before it deletes them. */
@@ -279,10 +322,26 @@ export interface ErasureBulkFence {
 /** The record's entry for the bulk runs it stopped (`sinks_json`). */
 export const BULK_STOP = 'bulk-stop';
 
+/** The record's entry for the queued mails the run waited on while they were being sent (`sinks_json`). */
+export const APPROVALS_WAIT = 'approvals-wait';
+
+/** The record's entry for the bulk runs no container holds that step (5c) waited on, and since when (`sinks_json`). */
+export const REMAINS_WAIT = 'remains-wait';
+
+/** The record's entry for the plans and workflows a contained chat wrote with another chat, kept (`sinks_json`). */
+export const PLANS_KEPT = 'plans-kept';
+
 /** What the run stops: the engine's chat turns, and the server's own hold on a thread. */
 export interface ErasureRunStopper {
   abortThreads(threadIds: readonly string[], reason: PromptClosedReason): string[];
   isActive(runId: string): boolean;
+}
+
+/** What the run stops of the plans it records (`ERASED_PLANS`): their runs in this process, by the plan's id. */
+export interface ErasurePlanRunStopper {
+  /** Asks the run in flight of each plan to stop, unless its stop was requested already; returns the plans a stop was requested for now. */
+  stopPlanRuns(planIds: readonly string[]): string[];
+  isPlanRunning(planId: string): boolean;
 }
 
 export interface ContainmentErasureDeps {
@@ -291,9 +350,12 @@ export interface ContainmentErasureDeps {
   readonly apiStore: () => ErasureApiStore | null;
   /** Where a profile kept as a file is; engine.db's profiles need none. */
   readonly apisDir?: (() => string | undefined) | undefined;
-  readonly containment: () => Pick<Containment, 'namesConnection'> | null;
+  /** Whether a profile names a store connection, and the close of its host rows before the release. */
+  readonly containment: () => Pick<Containment, 'namesConnection' | 'scrubStoreHost'> | null;
   readonly secretStore: () => SecretStoreLike | null;
   readonly runs?: (() => ErasureRunStopper | null) | undefined;
+  /** The runs of the plans it records; `null` leaves them to the queue's refusal and the sinks. */
+  readonly planRuns?: (() => ErasurePlanRunStopper | null) | undefined;
   /** The connection's bulk runs: their triggers and the ledger's stop; `null` leaves them to the sinks. */
   readonly bulk?: (() => ErasureBulkFence | null) | undefined;
   /** history.db, where the chats and their runs are. */
@@ -315,6 +377,8 @@ export interface ContainmentErasureSeams {
   onPhase?: ((id: string, phase: ContainmentErasurePhase) => void) | undefined;
   /** After a stage of the deletion recorded its sinks (a crash between stages throws here). */
   afterStage?: ((id: string, stage: 'own' | 'history' | 'engine') => void) | undefined;
+  /** After every sink ran, before their outcomes are recorded (a crash in between throws here). */
+  afterSinks?: ((id: string) => void) | undefined;
 }
 
 /** One sink's state in `sinks_json`. Only `done` counts as erased. */
@@ -323,7 +387,10 @@ export interface ErasureSinkState {
   readonly count: number;
   /** The ids, by list, a `done` sink ran over; it runs again over ids it has not seen. */
   readonly covered?: SinkCoverage | undefined;
-  /** `vault` only: the owner's own credentials left in the vault, by name. */
+  /**
+   * `vault`: the owner's own credentials left in the vault, by name. A sink's step
+   * (`ContainedSinkReport.kept`): what it left for the owner to check, by id.
+   */
   readonly kept?: readonly string[] | undefined;
   /** `vault` only: the names that keep the step pending, by name. */
   readonly blocking?: readonly string[] | undefined;
@@ -331,6 +398,10 @@ export interface ErasureSinkState {
   readonly stopped?: readonly string[] | undefined;
   /** `bulk-stop` only: the runs it cannot confirm as rolled back (`bulkRunsNotRolledBack`). */
   readonly notRolledBack?: number | undefined;
+  /** `approvals-wait` and `remains-wait`: the queued mails, or the bulk runs, it waited on, by id. */
+  readonly held?: readonly string[] | undefined;
+  /** `remains-wait` only: when an attempt first saw one of its runs held, which its wait counts from. */
+  readonly since?: string | undefined;
 }
 
 interface StoredRow {
@@ -447,12 +518,17 @@ export class ContainmentErasure {
     const sinks = this.readSinks(id);
     const steps: Record<string, { state: 'pending' | 'done'; count: number }> = {};
     for (const [name, st] of Object.entries(sinks)) steps[name] = { state: st.state, count: st.count };
+    const subjectsKept = [...(sinks[CONTAINED_SUBJECTS_SINK]?.kept ?? [])].sort();
     return {
       id: row.id, connectionId: row.connectionId, phase: row.phase, state: row.state, failedStep: row.failedStep,
       attempts: extra.attempts, markedAt: row.markedAt, doneAt: extra.done_at,
       containers: { threads: row.containers.threads.length, bulkRuns: row.containers.bulkRuns.length },
       steps, keptInVault: sinks['vault']?.kept ?? [], blockingInVault: sinks['vault']?.blocking ?? [],
       bulkRunsNotRolledBack: sinks[BULK_STOP]?.notRolledBack ?? 0,
+      approvalsRemovedAfterSending: sinks[APPROVALS_WAIT]?.state === 'done' ? sinks[APPROVALS_WAIT].count : 0,
+      plansKept: sinks[PLANS_KEPT]?.count ?? 0,
+      subjectsKept, handStep: subjectsKept.length > 0,
+      handStepText: subjectsKept.length > 0 ? storeErasureHandStepText(subjectsKept.length) : null,
     };
   }
 
@@ -548,7 +624,10 @@ export class ContainmentErasure {
       if (waited !== null) end = waited;
       else {
         const erased = await this.erase(id);
-        end = erased.kind === 'done' ? this.finish(id) : erased;
+        // A run that stopped between the release and its `done` (a crash in between) has nothing
+        // left to scrub: the mark is gone, and the scrub, which runs only under it, would refuse.
+        const released = (this.read(id)?.releasedAt ?? null) !== null;
+        end = erased.kind === 'done' ? (released ? null : await this.scrubHost(id, row)) ?? this.finish(id) : erased;
       }
     } catch (err) {
       // A throw no step answered counts as an attempt of the step the row stands at, so a run
@@ -588,14 +667,50 @@ export class ContainmentErasure {
   }
 
   /**
+   * Step (4b): the shop's address closed in every container that held the connection
+   * (`Containment.scrubStoreHost`), so the address does not outlive the shop's data. Every
+   * attempt whose sinks are done goes through it before the profile and the release, a run resumed
+   * at a later phase as well, unless its mark is released already; a second call writes nothing.
+   * Chat runs in its reach were stopped already, so `force` aborts only one that started since and
+   * waits for it. Null when it is done; a scrub that cannot run, answers a live run or throws leaves
+   * the mark set, and the next attempt tries again.
+   */
+  private async scrubHost(id: string, row: ContainmentErasureRow): Promise<AttemptEnd | null> {
+    const containment = this.deps.containment();
+    if (containment === null) return { kind: 'pending', step: 'host' };
+    try {
+      const wait = this.deps.waitBoundMs;
+      const scrub = await containment.scrubStoreHost(
+        { kind: row.kind, connectionId: row.connectionId },
+        { force: true, closeUnwatched: true, ...(wait !== undefined ? { waitBoundMs: wait } : {}) },
+      );
+      if (scrub.scrubbed) return null;
+    } catch (err) {
+      process.stderr.write(`[lynox] containment erasure ${id}: the host step stopped (${err instanceof Error ? err.name : 'error'}); the mark stays\n`);
+    }
+    return { kind: 'pending', step: 'host' };
+  }
+
+  /**
    * Steps (5) and (6), each from the phase the row holds: a run resumed after the profile went
    * purges from the snapshot it took then.
    */
   private finish(id: string): AttemptEnd {
     const row = this.read(id);
     if (row === undefined) return { kind: 'pending', step: 'profile' };
+    // The shop's host, read before the profile goes: from the profile while it is stored, and from
+    // the grants' host snapshots, which say it until step (5c) clears them.
+    // A throw here is the run's, logged and counted as an attempt of the step the row stands at.
+    // Every profile another connection stores counts, the ones the import waits to write included.
+    const store = this.deps.apiStore();
+    const others = store === null ? [] : [...store.knownProfiles(), ...store.waitingProfiles()];
+    const hosts = erasedStoreHosts(this.deps.db, row.connectionId, store?.storedProfile(row.connectionId), others);
     if (phaseNo(row.phase) < phaseNo('profile_removed')) {
       const end = this.removeProfile(id, row.connectionId);
+      if (end !== null) return end;
+    }
+    if (row.releasedAt === null) {
+      const end = this.clearRemains(id, row, hosts, store);
       if (end !== null) return end;
     }
     if (phaseNo(this.read(id)?.phase ?? 'marked') < phaseNo('vault_purged')) {
@@ -645,6 +760,61 @@ export class ContainmentErasure {
     }
     this.advance(id, 'profile_removed');
     return null;
+  }
+
+  /**
+   * (5c) What engine.db still says about the shop outside the containers, once the profile and its
+   * removal record are written (that record reads the grants' host snapshots, so they are cleared
+   * after it) and before the release (`store-host-remains.ts`). Every attempt past the profile goes
+   * through it again; a second pass writes nothing. A bulk run it deletes that a loop still holds is
+   * asked to stop and waited for, as step (2) waits, until {@link BULK_LEASE_WAIT_MS} from the first
+   * attempt that saw one held ({@link REMAINS_WAIT}).
+   * While the store cannot be read, or its import still waits on entries (`importWaitsOn`), which
+   * profiles reach the shop is not known: nothing of the step is written, and a later attempt runs
+   * it. Not even the grants' host snapshots go, since a later attempt reads the shop's host there.
+   * Null when it is done; a pass that throws leaves the mark set, and the next attempt tries again.
+   */
+  private clearRemains(id: string, row: ContainmentErasureRow, hosts: readonly string[], store: ErasureApiStore | null): AttemptEnd | null {
+    const db = this.deps.db;
+    try {
+      if (store === null || store.importWaitsOn().length > 0) return { kind: 'pending', step: SCRUB_STEP };
+      const runs = uncontainedRunsOn(db, hosts);
+      if (this.disarmUncontained(id, runs)) return { kind: 'waiting', step: SCRUB_STEP };
+      const cleared = clearStoreHostRemains(db, row.connectionId, hosts, runs, this.nowIso().at);
+      if (cleared.bulkRuns + cleared.grantHosts + cleared.bindings + cleared.triggers + cleared.workflows + cleared.workflowGrants + cleared.inboundEvents + cleared.plans + cleared.auditRows > 0) {
+        process.stderr.write(`[lynox] containment erasure ${id}: cleared what engine.db still said about the shop\n`);
+      }
+      return null;
+    } catch (err) {
+      process.stderr.write(`[lynox] containment erasure ${id}: the ${SCRUB_STEP} step stopped (${err instanceof Error ? err.name : 'error'}); the mark stays\n`);
+      return { kind: 'pending', step: SCRUB_STEP };
+    }
+  }
+
+  /**
+   * The bulk runs step (5c) deletes that no container record holds: each trigger nobody holds is
+   * removed; a run whose trigger is held is asked to stop. True while one is held and the wait has
+   * time left; past it the step deletes the triggers anyway. The wait is measured from the first
+   * attempt that saw a run held, recorded with the runs (`remains-wait`), not from the mark: steps
+   * before this one, or a retry hours later, may have used the mark's whole wait already.
+   */
+  private disarmUncontained(id: string, runs: readonly string[]): boolean {
+    const fence = this.deps.bulk?.() ?? null;
+    if (fence === null || runs.length === 0) return false;
+    const now = this.deps.now?.() ?? new Date();
+    const held = runs.filter((runId) => bulkTriggerIds(runId).map((t) => fence.triggers.removeIdle(t, now.toISOString())).includes('held'));
+    const seen = this.readSinks(id)[REMAINS_WAIT];
+    if (held.length === 0) {
+      if (seen !== undefined && seen.state !== 'done') this.writeSink(id, REMAINS_WAIT, { ...seen, state: 'done' });
+      return false;
+    }
+    const since = seen?.since ?? now.toISOString();
+    const waited = [...new Set([...(seen?.held ?? []), ...held])].sort();
+    const waitLeft = now.getTime() < Date.parse(since) + BULK_LEASE_WAIT_MS;
+    // Recorded before the stop: a crash after it still finds when the wait began.
+    this.writeSink(id, REMAINS_WAIT, { state: waitLeft ? 'pending' : 'done', count: waited.length, held: waited, since });
+    for (const runId of held) fence.ledger?.stop(runId);
+    return waitLeft;
   }
 
   /**
@@ -794,6 +964,87 @@ export class ContainmentErasure {
     return false;
   }
 
+  /**
+   * Before the sinks delete the queued mails: true while one of them is being sent
+   * (`approvalsInFlight`), so a send that happens keeps its outcome until the executor records it.
+   * Bounded by the claim's own stale time. The mails waited on are recorded, and counted for the
+   * owner once none is being sent (`approvalsRemovedAfterSending`). One claimed after this check
+   * fails the sink's step, and the next attempt waits for it here.
+   */
+  private awaitApprovals(id: string, ids: ContainedSinkIds): boolean {
+    const now = (this.deps.now?.() ?? new Date()).getTime();
+    const flying = approvalsInFlight(this.deps.db, ids, now);
+    const before = this.readSinks(id)[APPROVALS_WAIT];
+    const held = [...new Set([...(before?.held ?? []), ...flying])].sort();
+    if (held.length === 0) return false;
+    this.writeSink(id, APPROVALS_WAIT, { state: flying.length > 0 ? 'pending' : 'done', count: held.length, held });
+    return flying.length > 0;
+  }
+
+  /**
+   * Before anything is deleted: records the plans whose runs carry what the sinks erase (a plan
+   * they delete, or one that runs a workflow they delete) in `erased_plans`, and their count in
+   * `ERASED_PLANS`, in one transaction. From then on the queue refuses a mail that names one of
+   * them, filed or approved, and the sinks remove the ones queued, by this record. The record only
+   * grows; a plan it holds is never released. It is not read from the progress record, so a
+   * progress record that does not read loses no plan. The step lists them too (`held`): an image
+   * from before the table reads them there, if one is put back. What that list holds is taken into
+   * the table as well, and only ever added: an image put back may have recorded a plan there alone,
+   * and the list is then written anew from the table. The saved workflows the sinks delete go into
+   * `erased_workflows` in the same transaction: from then on no run of one starts or takes another
+   * step, from a chat, the library or another run (`run-source.ts`).
+   */
+  private recordErasedPlans(id: string, ids: ContainedSinkIds): void {
+    const { planIds, only } = containedPlanRows(this.deps.db, ids.threads);
+    this.deps.db.transaction(() => {
+      recordErasedWorkflowIds(this.deps.db, id, only.filter((r) => r.kind === 'workflow').map((r) => r.id));
+      const before = this.readSinks(id)[ERASED_PLANS]?.held ?? [];
+      recordErasedPlanIds(this.deps.db, id, [...planIds, ...before]);
+      const held = plansOfErasure(this.deps.db, id);
+      if (held.length === before.length && held.every((p, i) => p === before[i])) return;
+      this.writeSink(id, ERASED_PLANS, { state: 'done', count: held.length, held });
+    })();
+  }
+
+  /**
+   * A run of a plan the record holds has a chat of its own, which no store connection contains,
+   * so step (2) does not reach it: it may still be going and carry what the sinks erase into a
+   * table, a report or the web. Before the sinks delete, the run of each such plan in this
+   * process is asked to stop, by the plan's id. Every poll asks again: a run in a phase that
+   * reads no abort yet, and a run of the plan that started after one stopped, are asked too,
+   * until no run of them is left or the wait runs out.
+   */
+  private async stopErasedPlanRuns(id: string): Promise<void> {
+    const runs = this.deps.planRuns?.() ?? null;
+    const held = plansOfErasure(this.deps.db, id);
+    if (runs === null || held.length === 0) return;
+    const running = (): string[] => held.filter((planId) => runs.isPlanRunning(planId));
+    await waitUntil(() => {
+      const now = running();
+      if (now.length > 0) runs.stopPlanRuns(now);
+      return now.length === 0;
+    }, this.deps.waitBoundMs ?? ERASURE_WAIT_BOUND_MS);
+    const left = running().length;
+    if (left > 0) process.stderr.write(`[lynox] containment erasure ${id}: ${String(left)} run(s) of a recorded plan still going after the wait\n`);
+  }
+
+  /** Records how many plans and workflows a contained chat wrote into the erasure keeps (`plansKept`). Read before the sinks delete. */
+  private countKeptPlans(id: string, ids: ContainedSinkIds): void {
+    const { kept } = containedPlanRows(this.deps.db, ids.threads);
+    if (kept > 0 || this.readSinks(id)[PLANS_KEPT] !== undefined) this.writeSink(id, PLANS_KEPT, { state: 'done', count: kept });
+  }
+
+  /**
+   * Names in the record what sink `name` left for the owner (`kept`), joined with what it named
+   * before; its state and count stay. Called by the sink inside its own transaction on this
+   * connection, so the names are recorded with the change that leaves them.
+   */
+  private recordKept(id: string, name: string, ids: readonly string[]): void {
+    const before = this.readSinks(id)[name];
+    const kept = [...new Set([...(before?.kept ?? []), ...ids])].sort();
+    this.writeSink(id, name, { ...(before ?? { state: 'pending', count: 0 }), kept });
+  }
+
   private writeSink(id: string, name: string, state: ErasureSinkState): void {
     const now = this.readSinks(id);
     now[name] = state;
@@ -834,14 +1085,26 @@ export class ContainmentErasure {
     for (const [name, st] of Object.entries(sinks)) if (st.state === 'done' && st.covered !== undefined) covered[name] = st.covered;
     const allCovered = registry.all().every((s) => covers(s, covered[s.name], first));
     if (allCovered && phaseNo(row.phase) >= phaseNo('history_done')) return { kind: 'done' };
+    this.recordErasedPlans(id, first);
+    await this.stopErasedPlanRuns(id);
+    if (this.awaitApprovals(id, first)) return { kind: 'waiting', step: 'approvals' };
+    this.countKeptPlans(id, first);
     const record = (outcomes: readonly ContainedSinkOutcome[]): void => {
       const now = this.readSinks(id);
-      for (const o of outcomes) now[o.name] = { state: o.state === 'done' ? 'done' : 'pending', count: o.count, ...(o.state === 'done' ? { covered: o.covered } : {}) };
+      for (const o of outcomes) {
+        // What a step left for the owner stays named, also after an attempt that found nothing more to leave.
+        const kept = o.state === 'done' && o.kept !== undefined ? [...new Set([...(now[o.name]?.kept ?? []), ...o.kept])].sort() : now[o.name]?.kept;
+        now[o.name] = {
+          state: o.state === 'done' ? 'done' : 'pending', count: o.count,
+          ...(o.state === 'done' ? { covered: o.covered } : {}), ...(kept !== undefined ? { kept } : {}),
+        };
+      }
       this.deps.db.prepare('UPDATE containment_erasures SET sinks_json = ? WHERE id = ?').run(JSON.stringify(now), id);
     };
     const phaseOf = { own: 'own_done', engine: 'engine_done', history: 'history_done' } as const;
     const result = await eraseThreads(registry, { history: historyDb, engine: this.deps.db }, {
       kind: row.kind, connectionId: row.connectionId, containerIds: derive,
+      recordKept: (sink, ids) => this.recordKept(id, sink, ids),
     }, {
       covered,
       onStage: (stage, outcomes) => {
@@ -850,6 +1113,7 @@ export class ContainmentErasure {
         this.seams.afterStage?.(id, stage);
       },
     });
+    this.seams.afterSinks?.(id);
     record(result.sinks);
     if (!result.ok) {
       process.stderr.write(`[lynox] containment erasure ${id}: the ${result.stage} step stopped; the mark stays and the next attempt resumes it\n`);
@@ -874,7 +1138,7 @@ export class ContainmentErasure {
     const r = this.deps.db.prepare('SELECT sinks_json FROM containment_erasures WHERE id = ?').get(id) as { sinks_json: string } | undefined;
     const out: Record<string, ErasureSinkState> = {};
     try {
-      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown; blocking?: unknown; stopped?: unknown; notRolledBack?: unknown }>;
+      const parsed = JSON.parse(r?.sinks_json ?? '{}') as Record<string, { state?: unknown; count?: unknown; covered?: unknown; kept?: unknown; blocking?: unknown; stopped?: unknown; notRolledBack?: unknown; held?: unknown; since?: unknown }>;
       const names = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.filter((n): n is string => typeof n === 'string') : undefined);
       for (const [k, v] of Object.entries(parsed)) {
         const covered = coverageFrom(v.covered);
@@ -886,6 +1150,8 @@ export class ContainmentErasure {
           ...(blocking !== undefined ? { blocking } : {}),
           ...(names(v.stopped) !== undefined ? { stopped: names(v.stopped) } : {}),
           ...(typeof v.notRolledBack === 'number' ? { notRolledBack: v.notRolledBack } : {}),
+          ...(names(v.held) !== undefined ? { held: names(v.held) } : {}),
+          ...(typeof v.since === 'string' ? { since: v.since } : {}),
         };
       }
     } catch { /* nothing done */ }
@@ -948,6 +1214,18 @@ function delay(ms: number): Promise<void> {
 async function waitUntil(done: () => boolean, boundMs: number): Promise<void> {
   const until = Date.now() + boundMs;
   while (!done() && Date.now() < until) await delay(Math.min(POLL_MS, Math.max(0, until - Date.now())));
+}
+
+// owner text: an erasure that kept subjects the store's chats wrote into, to be checked by hand.
+export function storeErasureHandStepText(kept: number, provisioned: boolean = isProvisionedInstance()): string {
+  const head = `The automatic part of the erasure is finished, but it is not complete: ${String(kept)} ${kept === 1 ? 'subject was' : 'subjects were'} kept because other data still uses ${kept === 1 ? 'it' : 'them'}, and ${kept === 1 ? 'it' : 'each'} may still carry names, aliases or details from the store.`;
+  const managed = kept === 1
+    ? 'Within 30 days, ask lynox support to remove the store\'s names, aliases and details from it, giving the id listed here.'
+    : 'Within 30 days, ask lynox support to remove the store\'s names, aliases and details from each, giving the ids listed here.';
+  const selfHosted = 'lynox cannot remove these from inside the app yet. Within 30 days, stop lynox and make a backup of its data first. '
+    + `Then, in your instance's engine.db, remove the store's names, aliases and details from ${kept === 1 ? 'the subject with the id' : 'each subject with an id'} listed here: `
+    + 'in the subjects table and in its detail tables, such as people and organizations. Encrypted detail columns can only be cleared there, not read.';
+  return `${head} ${provisioned ? managed : selfHosted}`;
 }
 
 // owner text: a migration import while a store connection is being erased.

@@ -15,6 +15,7 @@
 	import { endedNotices, pausedTitleLine, planTitle, refusalText, shownWhole, takeoverLines, writtenByMember, type PausedEnded, type TakeoverPreview } from '../utils/plan-takeover.js';
 	import { runNowRefusalText } from '../utils/run-now-refusal.js';
 	import { refreshPausedPlans } from '../stores/paused-plans.svelte.js';
+	import { failedRunLink } from '../stores/trigger-run-link.js';
 	import { blockedReasonParts, holdsNextRun, hostLabels, type BlockedReason } from '../utils/blocked-reason.js';
 	import { awaitsOwnerStamp, listedLine, listedNote, stampable, usesConnections, type StampListed } from '../utils/stamp-confirm.js';
 	import StampConfirm from './StampConfirm.svelte';
@@ -105,6 +106,9 @@
 		// Why its run does not do its work, as a cause the view says in its own language
 		// (`GET /api/triggers`; a watch the instance's network_policy keeps from its page, U-392).
 		blocked_reason?: BlockedReason;
+		// The last run of a workflow plan, where the reader may read it (`GET /api/triggers`): a failed
+		// run without a known cause links there, where it shows its error (`failedRunLink`).
+		last_run_link?: string;
 		// From before its creator was recorded, nobody else's hand in it: it sends to none of the
 		// recipients it names until the owner confirms them (`GET /api/triggers`, owner only).
 		recipients_unconfirmed?: boolean;
@@ -865,6 +869,13 @@
 								{#if parts.before !== '' || parts.host !== null}
 								<p class="mt-1 text-xs text-warning break-words" data-blocked-reason={trigger.blocked_reason.kind}>{parts.before}{#if parts.host !== null}<bdi data-foreign-value class="inline-block max-w-full rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono">{#each hostLabels(parts.host) as label, i (i)}<span class="inline-block max-w-full [overflow-wrap:anywhere]"><HyphenGlue text={label} /></span><wbr />{/each}</bdi>{/if}{parts.after}</p>
 								{/if}
+							{/if}
+							<!-- A failed workflow run: its error is the run's own text, which this list never shows; the
+							     line points to the run, where it is shown. Only where the engine named a run the reader
+							     may open. -->
+							{#if failedRunLink(trigger)}
+								{@const runHref = failedRunLink(trigger)!}
+								<p class="mt-1 text-xs text-text-muted break-words" data-failed-run-link>{t('tasks.run_error_in_run')} <a class="text-accent-text underline" href={runHref}>{t('tasks.open_run')}</a></p>
 							{/if}
 							<!-- A confirmed watch names its page too: its escalation leaves the address out when
 							     someone the owner let in set it up, and points here (PRD B6). -->

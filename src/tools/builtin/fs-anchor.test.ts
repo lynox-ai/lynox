@@ -234,6 +234,7 @@ const KIND: Record<string, Record<string, 'fs' | 'not-fs'>> = {
   bulk_plan: { source_file: 'fs', 'source_list.path': 'not-fs' },
   api_setup: { path: 'not-fs' },
   spawn_agent: { 'agents.profile': 'not-fs' },
+  keyword_card_propose: { profile_id: 'not-fs' },
 };
 const CONVERTED = new Set(['read_file', 'write_file', 'edit_file', 'batch_files', 'media_process', 'bulk_plan']);
 /** Moved onto the workspace's open directory by the next changes; this list only shrinks. */

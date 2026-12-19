@@ -189,7 +189,7 @@ describe('mandateCredentialInput', () => {
     'IBAN CH93 0076 2011 6238 5295 7',
     'Rechnung RE-2026-11-000482, QR-Referenz 210000000003139471430009017',
     'Donaudampfschifffahrtsgesellschaftskapitänsmütze',
-    'acme-wasserfilter-2000-schwarz-mit-kartusche-und-halterung',
+    'acme-glaskaraffe-2000-schwarz-mit-deckel-und-halterung',
     'sha512-Q8x7ZJ0yK4b9mN2pR5tV8wA1cD3eF6gH9iJ2kL5mN8oP1qR4sT7uV0wX3yZ6aB9cD2eF5gH8iJ1kL4mN7oP0q==',
     'Kampagne ID: AbCdEfGh12345678IjKlMnOp90',
     'Ich habe den API-Key, aber ich gebe ihn lieber dem Inhaber.',

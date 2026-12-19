@@ -14,6 +14,12 @@ env:
 # Every job carries timeout-minutes (dispatch-pro-release on its one step), set well above its
 # duration in past release runs; without one a stalled job holds the release run until the 6 h
 # runner default. tests/ci-job-timeouts.test.ts checks it.
+
+# The token gets only what a job names. Jobs without their own block get this
+# read-only grant; tests/workflow-token-permissions.test.ts keeps it read-only.
+permissions:
+  contents: read
+
 jobs:
   # The suite in four parts, each on its own runner, as in ci.yml's test-shard. In one job it took
   # 39.5 min for 2.20.0 and was cancelled at its 45 min ceiling for 2.21.0, which left that release

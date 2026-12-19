@@ -78,6 +78,9 @@
 		registerComposerDraft,
 		registerKeyRefusalReset,
 		planInNewChat,
+		getWayBackOrigin,
+		getWayBackPrefill,
+		returnToOriginChat,
 		newChat,
 		type FileAttachment,
 		type UsageInfo,
@@ -93,12 +96,14 @@
 	import { isDiagnosticsEnabled } from '../stores/diagnostics.svelte.js';
 	import { footerChipSeparator, footerStatParts } from '../stores/chat-usage.js';
 	import { formatCompactionDelta } from '../stores/compaction-result.js';
-	import { taskPreview } from '../stores/follow-ups.js';
+	import { shownFollowUps as chipsAsShown, taskPreview } from '../stores/follow-ups.js';
 	import { bulkRunHref, followUpsWithoutRun } from '../stores/planned-bulk-run.js';
 	import { batchTotals, foldToolRows, worstStatus } from '../stores/chat-attribution.js';
 	import { approvalNoteLines } from './approvals.js';
 	import { getApprovalsViewer } from '../stores/approvals.svelte.js';
-	import { originLineKeys, refusalOffersNewChat } from '../stores/contained-way-out.js';
+	import { containedLineText, originLineKeys, planLockLineShown, refusalOffersNewChat, wayBackTarget } from '../stores/contained-way-out.js';
+	import { getThreads } from '../stores/threads.svelte.js';
+	import { configEpoch } from '../stores/config-epoch.svelte.js';
 	import { containedTextKeys } from '../stores/contained-text.js';
 	import { formatCost } from '../format.js';
 	import { knowledgeCauseKey } from '../stores/knowledge-chip.js';
@@ -121,6 +126,8 @@
 	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
+	import ChatBulkRuns from './ChatBulkRuns.svelte';
+	import ChatKeywordCards from './ChatKeywordCards.svelte';
 	import PromptQuestionField from './PromptQuestionField.svelte';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
@@ -1836,9 +1843,13 @@
 	 *  left and opened again shows what the newer read found. */
 	let originKeys = $state<string[] | null>(null);
 	let originRead = 0;
+	// The config this tab saved last: read again after a save, so a model switch shows without a reload.
+	let originEpoch = -1;
 	$effect(() => {
+		const epoch = configEpoch();
 		if (!containedOrigin) { originRead++; if (originKeys !== null) originKeys = null; return; }
-		if (originKeys !== null) return;
+		if (originKeys !== null && epoch === originEpoch) return;
+		originEpoch = epoch;
 		const read = ++originRead;
 		const keep = (keys: string[]): void => { if (read === originRead) originKeys = keys; };
 		fetch(`${getApiBase()}/config`)
@@ -1846,11 +1857,62 @@
 			.catch(() => { keep(originLineKeys(false, null)); });
 	});
 
+	/** Whether a read-only chat's bar adds the line that its model may not plan a bulk run
+	 *  (`planLockLineShown`), read again after this tab saved the config. */
+	let planLockLine = $state(false);
+	let planLockRead = 0;
+	$effect(() => {
+		void configEpoch();
+		if (!threadContained) { planLockRead++; planLockLine = false; return; }
+		const read = ++planLockRead;
+		const keep = (shown: boolean): void => { if (read === planLockRead) planLockLine = shown; };
+		fetch(`${getApiBase()}/config`)
+			.then(async (r) => { keep(planLockLineShown(r.ok, r.ok ? await r.json() : null)); })
+			.catch(() => { keep(false); });
+	});
+
 	/** "Plan in a new chat": the store opens the chat; the composer takes the user's words,
 	 *  unsent, for the user to read and change first. */
 	function openPlanInNewChat() {
 		planInNewChat();
 		inputText = getContainedPrefill() ?? '';
+		composerPrefilled = inputText !== '';
+		void tick().then(() => {
+			if (!textareaEl) return;
+			autoResize({ target: textareaEl } as unknown as Event);
+			textareaEl.focus();
+		});
+	}
+	/** The chat this one came from with "Plan in a new chat", while it still exists and only reads. */
+	const wayBack = $derived(wayBackTarget(getWayBackOrigin(), getThreads()));
+	/** The way back is offered once this chat has an answer, and not while a run goes. */
+	const wayBackShown = $derived(wayBack !== null && !isStreaming && messages.some((m) => m.role === 'assistant' && m.content.trim() !== ''));
+
+	/** The sentence "Back to the shop chat" the composer took from the store. When the store lets
+	 *  it go (another chat opened, or a run was sent) and the composer still holds it unchanged,
+	 *  it goes from the composer too: opening a chat from the sidebar navigates first, so the
+	 *  composer may have copied it again for a chat it does not belong to. */
+	const wayBackPrefill = $derived(getWayBackPrefill());
+	let composerWayBack: string | null = null;
+	$effect(() => {
+		const sentence = wayBackPrefill;
+		untrack(() => {
+			if (sentence === null && composerWayBack !== null && composerPrefilled && inputText === composerWayBack) inputText = '';
+			composerWayBack = sentence;
+		});
+	});
+
+	/** "Remember the results for the shop chat": a fixed request, sent as the app's text, not as typed. */
+	function rememberForShopChat() {
+		void sendMessage(t('contained.way_back_remember_task')); /* never rejects */
+	}
+
+	/** "Back to the shop chat": the store opens the old chat; the composer takes a fixed sentence,
+	 *  unsent, for the user to send or change. */
+	function openWayBack() {
+		const sentence = t('contained.way_back_prefill');
+		returnToOriginChat(sentence);
+		inputText = getWayBackPrefill() ?? '';
 		composerPrefilled = inputText !== '';
 		void tick().then(() => {
 			if (!textareaEl) return;
@@ -1989,8 +2051,9 @@
 	// Releases the persistent mic stream too, since changing route / chat
 	// session is the user's "I'm done with voice for now" signal.
 	afterNavigate(() => {
-		// A chat opened with "Plan in a new chat" keeps its prefill until its first run.
-		inputText = getContainedPrefill() ?? '';
+		// A chat opened with "Plan in a new chat" keeps its prefill until its first run, and one
+		// opened with "Back to the shop chat" its sentence until a run is sent there.
+		inputText = getContainedPrefill() ?? getWayBackPrefill() ?? '';
 		composerPrefilled = inputText !== '';
 		focusInput();
 		stopSpeech();
@@ -3357,9 +3420,9 @@
 								{#if threadContained && threadContainedUnknown === null}<div>{@render planNewChatButton()}</div>{/if}
 							</div>
 						{:else if msg.toolCalls?.some(refusalOffersNewChat) && threadContained && threadContainedUnknown === null}
-							<!-- The engine refused a store write or a bulk plan because this chat only
-							     reads. Keyed on the refusal's reason, never on its text; the agent's
-							     sentence names this button. -->
+							<!-- The engine refused a call because this chat only reads: a store write,
+							     a bulk plan, or a request to another service. Keyed on the refusal's
+							     reason, never on its text; the agent's sentence names the new chat. -->
 							<div class="pt-1">{@render planNewChatButton()}</div>
 						{/if}
 						{#if msg.plannedBulkRunId}
@@ -3385,7 +3448,7 @@
 			<!-- Follow-up suggestion chips -->
 			{#if !isStreaming && messages.length > 0}
 				{@const lastAssistant = messages[messages.length - 1]}
-				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId) : []}
+				{@const shownFollowUps = lastAssistant?.role === 'assistant' ? chipsAsShown(followUpsWithoutRun(lastAssistant.followUps ?? [], lastAssistant.plannedBulkRunId), t) : []}
 				{#if shownFollowUps.length > 0}
 					<!-- The chip shows what it will SEND, not only what it is called.
 					     Clicking runs `task` as a full agent turn with the whole tool
@@ -4129,22 +4192,52 @@
 			<!-- The history is shown, its live part is not: say why, where it shows at 390px too. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 text-[13px] md:text-xs text-text-muted" role="status" data-thread-read-refused-bar>{t(threadReadRefusal)}</div>
 		{/if}
+		{#if threadContained && currentSessionId}
+			<!-- The bulk runs planned from this chat, in a new chat opened from it: above the composer. -->
+			<ChatBulkRuns threadId={currentSessionId} />
+			<!-- The search term lists of this chat, for the owner to approve term by term. -->
+			<ChatKeywordCards threadId={currentSessionId} />
+		{/if}
 		{#if threadContained}
 			<!-- As long as the chat only reads: in the composer, so it shows on touch and at
 			     390px too, where the sidebar icon's tooltip never does. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-bar>
 				<span>{containedTextKeys('bar', threadContainedUnknown).map((k) => t(k)).join(' ')}</span>
 				{#if threadContainedUnknown === null}{@render planNewChatButton()}{/if}
+				<!-- The new chat stays offered; only planning a bulk run waits for another chat model. -->
+				{#if planLockLine}<p class="basis-full" data-plan-lock-line>{containedLineText('contained.plan_lock_line', t, tf)}</p>{/if}
 				<!-- Said where the button is, before it is pressed: lynox's answers stay behind. -->
 				{#if threadContainedUnknown === null}<p class="basis-full" data-plan-new-chat-note>{t('contained.plan_new_chat_note')}</p>{/if}
 			</div>
 		{:else if containedOrigin}
 			<!-- A chat opened with "Plan in a new chat", before its first run. -->
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 space-y-1 text-[13px] md:text-xs text-text-muted" role="status" data-contained-origin>
-				{#if originKeys && originKeys.length > 0}<p data-contained-origin-line>{originKeys.map((k) => t(k)).join(' ')}</p>{/if}
+				{#if originKeys && originKeys.length > 0}<p data-contained-origin-line>{originKeys.map((k) => containedLineText(k, t, tf)).join(' ')}</p>{/if}
 				<!-- Only while the input still holds what was carried over: after an edit or a paste it may not. -->
 				{#if inputText !== '' && inputText === getContainedPrefill()}<p data-contained-input-note>{t('contained.new_chat_input_note')}</p>{/if}
 				{#if containedOrigin.removedHidden}<p data-contained-removed-hidden>{t('contained.removed_hidden')}</p>{/if}
+			</div>
+		{/if}
+		{#if wayBackShown}
+			<!-- A chat opened with "Plan in a new chat", after its first answer: what it found can go
+			     back through memory, which the chat that only reads may read. -->
+			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] md:text-xs text-text-muted" data-way-back>
+				{#if !threadContained}
+					<!-- A chat that read store data itself remembers nothing: neither the promise nor the button. -->
+					<p class="basis-full">{t('contained.way_back_note')}</p>
+					<button
+						type="button"
+						class="inline-flex items-center rounded-[var(--radius-sm)] border border-border bg-bg px-2.5 py-1 text-[13px] md:text-xs text-text hover:bg-bg-muted"
+						onclick={rememberForShopChat}
+						data-way-back-remember
+					>{t('contained.way_back_remember')}</button>
+				{/if}
+				<button
+					type="button"
+					class="inline-flex items-center rounded-[var(--radius-sm)] border border-accent/30 bg-accent/10 px-2.5 py-1 text-[13px] md:text-xs text-accent-text hover:bg-accent/20"
+					onclick={openWayBack}
+					data-way-back-open
+				>{t('contained.way_back')}</button>
 			</div>
 		{/if}
 		<!-- Pending files -->

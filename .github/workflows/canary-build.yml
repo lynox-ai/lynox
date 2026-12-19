@@ -42,6 +42,11 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+# The token gets only what a job names. Jobs without their own block get this
+# read-only grant; tests/workflow-token-permissions.test.ts keeps it read-only.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest

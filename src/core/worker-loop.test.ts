@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { scheduledTaskTurn } from '../../packages/web-ui/src/lib/utils/scheduled-task-turn.js';
 import { OWNER_PRINCIPAL, principalFromTag, principalTag } from './request-principal.js';
@@ -77,8 +78,14 @@ import type { CostGuardConfig } from '../types/index.js';
 /** A workflow in these tests counts as stamped when it carries `confirmedAt`, as before the stamp
  *  bound its steps (`workflow-stamp.ts`); the stamp's own tests are in workflow-stamp.test.ts. */
 const STAMPED_IF_CONFIRMED = (p: { confirmedAt?: string }): 'holds' | 'unconfirmed' => (p.confirmedAt ? 'holds' : 'unconfirmed');
-/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`). */
-const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [] };
+/** The reads a run of a workflow outside a plan's frame notes its words with (`runCarryingWorkflowWords`):
+ *  these tests call `executePipeline` directly, without the frame the dispatch puts around it, so a
+ *  stub history needs them to answer with nothing; the history's own entries come after and win. */
+const NOTE_READS = { getContentChats: (): string[] => [], getWorkflowExact: (): undefined => undefined, getWorkflowOriginChats: (): string[] => [], workflowMadeFromChat: (): undefined => undefined };
+/** A run history whose workflows ran from no chat: the people with access read a plan by its title (`planChatUnreadable`).
+ *  No chat made a plan or a workflow in it, so a run of a workflow outside a plan's frame has
+ *  nothing to note (`runCarryingWorkflowWords`). */
+const NO_ORIGIN_CHATS = { getWorkflowExact: () => undefined, getWorkflowOriginChats: (): string[] => [], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [], triggerMadeFromChat: (): boolean => false, workflowMadeFromChat: (): undefined => undefined };
 
 function makeRunState(overrides?: Partial<RunState>): RunState {
   return {
@@ -788,8 +795,11 @@ describe('WorkerLoop', () => {
     const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
     // A change: its summary is kept with the hash it belongs to.
     mockFetchPinned.mockResolvedValueOnce(new Response('PRICE 12', { status: 200 }));
-    await fire(makeTask({ id: 't-sum', source: 'watch', effect: 'run_agent', last_run_result: 'Price is 10.', watch_config: JSON.stringify({ url: 'https://x.test/', interval_minutes: 60, last_hash: 'an-earlier-hash' }) }));
+    const read = JSON.stringify({ url: 'https://x.test/', interval_minutes: 60, last_hash: 'an-earlier-hash' });
+    await fire(makeTask({ id: 't-sum', source: 'watch', effect: 'run_agent', last_run_result: 'Price is 10.', watch_config: read }));
     const kept = vi.mocked(taskManager.updateWatchConfig).mock.calls[0]![1] as { last_hash: string; last_summary: string };
+    // Written only over the settings the run read: the store compares them before it writes.
+    expect(vi.mocked(taskManager.updateWatchConfig).mock.calls[0]![2]).toBe(read);
     expect(kept.last_summary).toBe(`Price is 12.${hidden}`);
     // A check that finds the same page records only that, and leaves the kept summary alone.
     mockFetchPinned.mockResolvedValueOnce(new Response('PRICE 12', { status: 200 }));
@@ -809,6 +819,55 @@ describe('WorkerLoop', () => {
     await fire(makeTask({ id: 't-sum', source: 'watch', effect: 'run_agent', last_run_result: `Price is 15.${'x'.repeat(3000)}`, watch_config: JSON.stringify({ ...kept, last_summary: 15 }) }));
     const third = String(vi.mocked(analysisSession.run).mock.calls[2]![0]);
     expect(third).toContain(`Previous summary was: Price is 15.${'x'.repeat(2000 - 'Price is 15.'.length)}\n`);
+  });
+
+  it('executeWatch of a run a store erasure overlapped keeps no baseline and opens no chat; one marked after the booking opens none either', async () => {
+    vi.useRealTimers();
+    // `reads`: what each check of the run's overlap answers, in turn (the booking's own is the store's).
+    const fireWith = async (reads: ReadonlyArray<boolean | 'throws'>): Promise<{ tm: TaskManager; escalate: ReturnType<typeof vi.fn>; overlaps: ReturnType<typeof vi.fn> }> => {
+      const analysisSession = { run: vi.fn().mockResolvedValue('Sale on the shop page.'), _recreateAgent: vi.fn(), promptUser: undefined } as unknown as Session;
+      const tm = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
+      const escalate = vi.fn(() => null);
+      let n = 0;
+      const overlaps = vi.fn(() => {
+        const read = reads[Math.min(n++, reads.length - 1)]!;
+        if (read === 'throws') throw new Error('database is locked');
+        return read;
+      });
+      const engine = {
+        getToolContext: vi.fn(() => ({ containment: null })),
+        getTaskManager: vi.fn(() => tm),
+        getRunHistory: vi.fn(() => ({ erasureOverlapsRun: overlaps })),
+        getUserConfig: vi.fn(() => ({})),
+        createSession: vi.fn(() => analysisSession),
+        escalateToUser: escalate, workerRunModelOverride: vi.fn(() => ({})),
+        getEngineDb: () => null,
+        getMandateEnds: () => null,
+      } as unknown as Engine;
+      const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
+      const fire = (loop as unknown as { executeWatch: (t: TriggerRecord) => Promise<void> }).executeWatch.bind(loop);
+      mockFetchPinned.mockResolvedValueOnce(new Response('SALE 30', { status: 200 }));
+      await fire(makeTask({ id: 't-erased', source: 'watch', effect: 'run_agent', watch_config: JSON.stringify({ url: 'https://x.test/', interval_minutes: 60, last_hash: 'an-earlier-hash' }) }));
+      return { tm, escalate, overlaps };
+    };
+    // Overlapped when the end was booked: no baseline, no chat.
+    const atBooking = await fireWith([true]);
+    expect(atBooking.tm.recordTaskRun).toHaveBeenCalledTimes(1);
+    expect(atBooking.overlaps).toHaveBeenCalledWith('t-erased');
+    expect(atBooking.tm.updateWatchConfig).not.toHaveBeenCalled();
+    expect(atBooking.escalate).not.toHaveBeenCalled();
+    // Marked between the booking and the chat: the check right before the chat reads it.
+    const between = await fireWith([false, true]);
+    expect(between.tm.updateWatchConfig).toHaveBeenCalledTimes(1);
+    expect(between.overlaps).toHaveBeenCalledTimes(2);
+    expect(between.escalate).not.toHaveBeenCalled();
+    // A check that cannot be read counts as overlapped.
+    const unreadable = await fireWith(['throws']);
+    expect(unreadable.tm.updateWatchConfig).not.toHaveBeenCalled();
+    expect(unreadable.escalate).not.toHaveBeenCalled();
+    // No erasure: the chat opens as before.
+    const none = await fireWith([false]);
+    expect(none.escalate).toHaveBeenCalledTimes(1);
   });
 
   it('executeWatch opens its thread with the engine\'s opener and keeps the title out of both turns', async () => {
@@ -1524,7 +1583,7 @@ describe('WorkerLoop', () => {
         const { loop, engine } = setup(task);
         (engine as unknown as Record<string, unknown>)['getRunHistory'] = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
-          workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: 'wf-eva', manifest_json: JSON.stringify(template) }),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: 'wf-eva', manifest_json: JSON.stringify(template) }),
           getWorkflowAuthorship: () => EVA_WF,
           getTriggerStampConnections: () => ({ confirmedAt: AT, stampConnections: encodeStamp(AT, stampWf, ENTRIES) }),
           insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
@@ -1563,7 +1622,7 @@ describe('WorkerLoop', () => {
         const { loop, engine, tm } = setup(task);
         const history = {
           workflowStampState: STAMPED_IF_CONFIRMED,
-          workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: 'wf-arno', manifest_json: JSON.stringify(template) }),
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: 'wf-arno', manifest_json: JSON.stringify(template) }),
           getWorkflowAuthorship: () => authorship,
           getTriggerStampConnections: () => undefined,
           insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
@@ -2977,6 +3036,18 @@ describe('WorkerLoop', () => {
     expect(recorded).not.toContain('did not send to');
   });
 
+  it('an agent run records no run id: the trigger keeps only workflow runs as its last run', async () => {
+    const task = makeTask();
+    const tm = makeTaskManager([task]);
+    const loop = new WorkerLoop(makeEngine({ taskManager: tm, session: makeSession('All done.') }), makeNotificationRouter(), 60_000);
+    await loop.tick();
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = vi.mocked(tm.recordTaskRun).mock.calls;
+    expect(calls).toHaveLength(1);
+    // `last_run_id` is a `pipeline_runs` id, which diagnose_workflow_run opens; an agent run has none.
+    expect(calls.map((c) => (c[3] as { runId?: string } | undefined)?.runId)).toEqual([undefined]);
+  });
+
   it('records success and sends notification on successful task', async () => {
     const task = makeTask();
     const tm = makeTaskManager([task]);
@@ -3000,6 +3071,60 @@ describe('WorkerLoop', () => {
         data: expect.objectContaining({ threadId: 'thread-worker-test' }) as Record<string, string>,
       }),
     );
+  });
+
+  it('every push, every run end\'s chat and every event outcome of the loop goes through its fenced writer', async () => {
+    // The fence holds back what a run a store erasure overlapped writes (`#pushOut`, `#escalateEnd`,
+    // `#settleEvent`); a call that reaches the router, the escalation or the event's settle any
+    // other way would write past it.
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8');
+    const callsOf = (needle: string): number => src.split(needle).length - 1;
+    expect(callsOf('this.notificationRouter.notify(')).toBe(1);
+    expect(callsOf('engine.escalateToUser(')).toBe(1);
+    expect(callsOf('.settle(entry)')).toBe(1);
+    const writer = (name: string): string => src.slice(src.indexOf(`  ${name}(`), src.indexOf('\n  }\n', src.indexOf(`  ${name}(`)));
+    expect(writer('#pushOut')).toContain('this.notificationRouter.notify(');
+    expect(writer('#pushOut')).toContain('#erasedDuring(');
+    expect(writer('#escalateEnd')).toContain('engine.escalateToUser(');
+    expect(writer('#escalateEnd')).toContain('#erasedDuring(');
+    expect(writer('#settleEvent')).toContain('.settle(entry)');
+    expect(writer('#settleEvent')).toContain('underRunErasureFence');
+    expect(writer('#pushOut')).toContain('kind !== NOT_RUN_END');
+    // Every push's mark, read from the syntax tree: held back by default, and only the calls listed
+    // here let a push leave while an erasure overlaps the trigger's run. A new push is held back; a
+    // mark this list does not know (a literal, an alias) fails.
+    const marks = pushMarksOf(src);
+    expect(marks.filter((m) => m.mark === 'unknown')).toEqual([]);
+    expect(marks.filter((m) => m.mark === 'not-run-end').map((m) => m.method).sort()).toEqual(
+      ['#workflowQuestions', 'executeReminder', 'executeStandard', 'executeStandard'],
+    );
+    expect(marks.filter((m) => m.mark === 'own').map((m) => m.method).sort()).toEqual(
+      ['#endOperatorStop', '#holdForLockedSlot', '#recordNotRun', '#recordNotRun', '#sayEvent', '#sayEvent', '#tellAwaitsStampOnce', 'tick'],
+    );
+    expect(marks.filter((m) => m.mark === 'forwarded').map((m) => m.method)).toEqual(['#notify']);
+    // The reading itself: a literal or an alias in place of the mark is unknown, not a pass.
+    const probe = `class P { a() { this.#notify(m, 'not-run-end'); } b() { const k = NOT_RUN_END; this.#notify(m, k); } c() { this.#pushOut(m, NOT_RUN_END); } d() { this.#notify(m, ownSentence(t)); } e() { this.#notify(m); } }`;
+    expect(pushMarksOf(probe).map((m) => `${m.method}:${m.mark}`)).toEqual(['a:unknown', 'b:unknown', 'c:not-run-end', 'd:own', 'e:hold']);
+  });
+
+  it('pushes neither the end nor the failure of a run a store erasure overlapped, and books both', async () => {
+    for (const outcome of ['All done.', new Error('Connection refused')] as const) {
+      for (const overlapped of [false, true]) {
+        const task = makeTask();
+        const tm = makeTaskManager([task]);
+        const engine = makeEngine({ taskManager: tm, session: makeSession(outcome) });
+        const overlaps = vi.fn(() => overlapped);
+        (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({ erasureOverlapsRun: overlaps });
+        const router = makeNotificationRouter();
+        const loop = new WorkerLoop(engine, router, 60_000);
+        await loop.tick();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(tm.recordTaskRun).toHaveBeenCalledTimes(1);
+        expect(overlaps).toHaveBeenCalledWith(task.id);
+        expect(vi.mocked(router.notify).mock.calls.length > 0).toBe(!overlapped);
+      }
+    }
   });
 
   // A request of the run that would carry a token of a connection a member made with their own
@@ -4244,11 +4369,12 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         // No saved-workflow row, no in-memory entry — getPipeline returns
         // undefined and executePipeline records a benign skip via
         // recordAndNotify without throwing (so it doesn't land in Bugsink).
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => undefined),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => undefined),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4345,8 +4471,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-not-template', manifest_json: nonTemplatePlanned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-not-template', manifest_json: nonTemplatePlanned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4385,8 +4512,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4427,8 +4555,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-ref', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         ...NO_ORIGIN_CHATS,
@@ -4484,9 +4613,10 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: () => 'awaits_owner_stamp',
         workflowStampDigest: () => 'digest-1',
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-stamp', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         ...NO_ORIGIN_CHATS,
@@ -4526,7 +4656,8 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
-        workflowStampState: STAMPED_IF_CONFIRMED,
+        ...NOTE_READS,
+        workflowStampState: STAMPED_IF_CONFIRMED, workflowIsErased: () => false,
         getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-moved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
@@ -4604,8 +4735,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-reserved', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
         ...NO_ORIGIN_CHATS,
@@ -4652,8 +4784,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden-name', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-hidden-name', manifest_json: planned })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4701,8 +4834,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-seeded', manifest_json: JSON.stringify(template) })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-seeded', manifest_json: JSON.stringify(template) })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4763,8 +4897,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-monthly-report', manifest_json: stored.manifest_json })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'saved-monthly-report', manifest_json: stored.manifest_json })),
         // 2a: the fresh pipeline_runs row is written by runManifest (mocked in
         // this suite); the tool-layer keeps only the step-results batch. Neither
         // touches the template row.
@@ -4800,6 +4935,8 @@ describe('WorkerLoop', () => {
       task.id,
       expect.stringContaining('Workflow completed') as string,
       'success',
+      // The run's `pipeline_runs` id, which the trigger keeps as `last_run_id`.
+      { runId: 'fresh-run-monthly' },
     );
 
     // 2. Byte-identical template — neither the in-memory PlannedPipeline
@@ -4861,8 +4998,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'recurring-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'recurring-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4932,8 +5070,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'partial-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'partial-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -4964,6 +5103,7 @@ describe('WorkerLoop', () => {
       task.id,
       expect.stringMatching(/Pipeline failed/) as string,
       'failed',
+      { runId: 'partial-1' },
     );
     // Template still re-runnable on the next tick even after a failed run.
     expect(JSON.parse(templateJson).executed).toBe(false);
@@ -4986,8 +5126,9 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -5031,7 +5172,7 @@ describe('WorkerLoop', () => {
     mockRunManifest.mockResolvedValueOnce(makeRunState({ runId: 'ok', status: 'completed' }));
     const tm = await firePipeline(baseTemplate({ confirmedAt: CONFIRMED }), { id: 't-confirmed' });
     expect(mockRunManifest).toHaveBeenCalledTimes(1);
-    expect(tm.recordTaskRun).toHaveBeenCalledWith('t-confirmed', expect.stringContaining('completed') as string, 'success');
+    expect(tm.recordTaskRun).toHaveBeenCalledWith('t-confirmed', expect.stringContaining('completed') as string, 'success', { runId: 'ok' });
   });
 
   // A4, the pipeline trigger: the run's collector (opened around the dispatch, as here) holds
@@ -5046,7 +5187,7 @@ describe('WorkerLoop', () => {
     const [id, result, status, opts] = vi.mocked(tm.recordTaskRun).mock.calls.at(-1)!;
     expect([id, status]).toEqual(['t-member', 'halted']);
     // Once, apart from the result, which the owner alone reads with it (`lastRunResultFor`).
-    expect(opts).toEqual({ memberNotes: [LINE] });
+    expect(opts).toEqual({ memberNotes: [LINE], runId: 'ok' });
     expect(result).not.toContain(LINE);
   });
 
@@ -5082,8 +5223,9 @@ describe('WorkerLoop', () => {
       getMemory: vi.fn(() => null),
       getToolContext: vi.fn(() => ({ tools: [], containment: null })),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'hv-wf', manifest_json: JSON.stringify(template) })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'hv-wf', manifest_json: JSON.stringify(template) })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
@@ -5119,8 +5261,9 @@ describe('WorkerLoop', () => {
       getMemory: vi.fn(() => null),
       escalateToUser: escalateSpy,
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
         insertPipelineRun: vi.fn(),
         insertPipelineStepResult: vi.fn(),
       })),
@@ -5142,7 +5285,85 @@ describe('WorkerLoop', () => {
       data: expect.objectContaining({ taskId: 't-failrun' }) as Record<string, string>,
     }));
     // The failure is still recorded on the task.
-    expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed');
+    expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed', { runId: 'r-fail' });
+  });
+
+  it('a failed scheduled run a store erasure overlapped is booked and opens no thread', async () => {
+    vi.useRealTimers();
+    mockRunManifest.mockReset();
+    mockRunManifest.mockResolvedValueOnce(makeRunState({ runId: 'r-fail', status: 'failed' }));
+    const templateJson = JSON.stringify(baseTemplate({ confirmedAt: CONFIRMED }));
+    const taskManager = makeTaskManager();
+    const escalateSpy = vi.fn(() => null);
+    const overlaps = vi.fn(() => true);
+    const engine = {
+      getTaskManager: vi.fn(() => taskManager),
+      getUserConfig: vi.fn(() => ({})),
+      getContext: vi.fn(() => null),
+      getHooks: vi.fn(() => []),
+      getToolContext: vi.fn(() => ({ tools: [] })),
+      getMemory: vi.fn(() => null),
+      escalateToUser: escalateSpy,
+      getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
+        workflowStampState: STAMPED_IF_CONFIRMED,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        insertPipelineRun: vi.fn(),
+        insertPipelineStepResult: vi.fn(),
+        erasureOverlapsRun: overlaps,
+      })),
+      getEngineDb: () => null,
+      getMandateEnds: () => null,
+    } as unknown as Engine;
+    const loop = new WorkerLoop(engine, makeNotificationRouter(false), 60_000);
+    const { _resetPipelineStore, storePipeline } = await import('../tools/builtin/pipeline.js');
+    _resetPipelineStore();
+    storePipeline('b2-wf', JSON.parse(templateJson) as PlannedPipeline);
+    const task = makeTask({ id: 't-failrun', pipeline_id: 'b2-wf', effect: 'run_workflow' });
+    await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> }).executePipeline(task, ...NO_STOP());
+    expect(taskManager.recordTaskRun).toHaveBeenCalledWith('t-failrun', expect.stringContaining('Pipeline') as string, 'failed', { runId: 'r-fail' });
+    expect(overlaps).toHaveBeenCalledWith('t-failrun');
+    expect(escalateSpy).not.toHaveBeenCalled();
+  });
+
+  it('a completed scheduled run a store erasure overlapped is booked and pushes nothing; without one it pushes', async () => {
+    vi.useRealTimers();
+    for (const overlapped of [false, true]) {
+      mockRunManifest.mockReset();
+      mockRunManifest.mockResolvedValueOnce(makeRunState({ runId: 'r-ok', status: 'completed' }));
+      const templateJson = JSON.stringify(baseTemplate({ confirmedAt: CONFIRMED }));
+      const taskManager = makeTaskManager();
+      const overlaps = vi.fn(() => overlapped);
+      const engine = {
+        getTaskManager: vi.fn(() => taskManager),
+        getUserConfig: vi.fn(() => ({})),
+        getContext: vi.fn(() => null),
+        getHooks: vi.fn(() => []),
+        getToolContext: vi.fn(() => ({ tools: [] })),
+        getMemory: vi.fn(() => null),
+        escalateToUser: vi.fn(() => null),
+        getRunHistory: vi.fn(() => ({
+          ...NOTE_READS,
+          workflowStampState: STAMPED_IF_CONFIRMED,
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+          insertPipelineRun: vi.fn(),
+          insertPipelineStepResult: vi.fn(),
+          erasureOverlapsRun: overlaps,
+        })),
+        getEngineDb: () => null,
+        getMandateEnds: () => null,
+      } as unknown as Engine;
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      const { _resetPipelineStore, storePipeline } = await import('../tools/builtin/pipeline.js');
+      _resetPipelineStore();
+      storePipeline('b2-wf', JSON.parse(templateJson) as PlannedPipeline);
+      const task = makeTask({ id: 't-okrun', pipeline_id: 'b2-wf', effect: 'run_workflow' });
+      await (loop as unknown as { executePipeline: (t: TriggerRecord, ...handOver: unknown[]) => Promise<void> }).executePipeline(task, ...NO_STOP());
+      expect(taskManager.recordTaskRun).toHaveBeenCalledTimes(1);
+      expect(overlaps).toHaveBeenCalledWith('t-okrun');
+      expect(vi.mocked(router.notify).mock.calls.length > 0).toBe(!overlapped);
+    }
   });
 
   describe('a step that reported its own failure (fail_step)', () => {
@@ -5165,7 +5386,8 @@ describe('WorkerLoop', () => {
         getMemory: vi.fn(() => null),
         escalateToUser: escalateSpy,
         getRunHistory: vi.fn(() => ({
-          workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
+        ...NOTE_READS,
+          workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'b2-wf', manifest_json: templateJson })),
           insertPipelineRun: vi.fn(),
           insertPipelineStepResult: vi.fn(),
           workflowStampState: STAMPED_IF_CONFIRMED,
@@ -5459,9 +5681,10 @@ describe('WorkerLoop', () => {
       getToolContext: vi.fn(() => ({ tools: [] })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
         // Pipeline lookup goes through getPlannedPipeline (manifest_json blob).
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-interactive', manifest_json: interactivePlanned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-interactive', manifest_json: interactivePlanned })),
         getPipelineRunManifest: vi.fn(() => null),
       })),
       getEngineDb: () => null,
@@ -5494,8 +5717,9 @@ describe('WorkerLoop', () => {
       getSecretStore: vi.fn(() => null), getContext: vi.fn(() => null), getHooks: vi.fn(() => []),
       getToolContext: vi.fn(() => ({ tools: [] })), getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-asks', manifest_json: planned })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'pipeline-asks', manifest_json: planned })),
         getPipelineRunManifest: vi.fn(() => null),
       })),
       getEngineDb: () => null,
@@ -5686,6 +5910,25 @@ describe('WorkerLoop', () => {
     expect(backupSpy).toHaveBeenCalledTimes(1);
     expect(stdSpy).not.toHaveBeenCalled();
     expect(session.run).not.toHaveBeenCalled();
+  });
+
+  it('a scheduled backup prunes with a switched-off retention on a provisioned instance only', async () => {
+    const before = process.env['LYNOX_MANAGED_INSTANCE_ID'];
+    onTestFinished(() => {
+      if (before === undefined) delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+      else process.env['LYNOX_MANAGED_INSTANCE_ID'] = before;
+    });
+    for (const provisioned of [true, false]) {
+      if (provisioned) process.env['LYNOX_MANAGED_INSTANCE_ID'] = 'inst-test-backup';
+      else delete process.env['LYNOX_MANAGED_INSTANCE_ID'];
+      const pruneBackups = vi.fn(() => 0);
+      const manager = { createBackup: vi.fn(async () => ({ success: true, path: '/b', duration_ms: 1 })), pruneBackups };
+      const engine = makeEngine({ taskManager: makeTaskManager([]) });
+      Object.assign(engine, { getBackupManager: vi.fn(() => manager), getUserConfig: vi.fn(() => ({ backup_retention_days: 0 })) });
+      const loop = new WorkerLoop(engine, makeNotificationRouter(), 60_000);
+      await (loop as unknown as { executeBackup: (t: TriggerRecord) => Promise<void> }).executeBackup(makeTask({ id: 'b0', effect: 'backup' }));
+      expect(pruneBackups.mock.calls, provisioned ? 'the bound applies' : 'self-host keeps every backup').toEqual(provisioned ? [Array.of(0)] : []);
+    }
   });
 
   // ---- run-now (manual off-schedule dispatch, the Triggers-home control) ----
@@ -5985,8 +6228,9 @@ describe('WorkerLoop', () => {
     // The park masks the question for the OFF-BOX copy, so this method is on the path now.
     getSecretStore: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
       })),
@@ -6018,8 +6262,9 @@ describe('WorkerLoop', () => {
       getSecretStore: vi.fn(() => null),
       getMandateEnds: vi.fn(() => ({ isLive: () => true })),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: template['id'], manifest_json: templateJson })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
       })),
@@ -7364,7 +7609,7 @@ describe('nothing that calls a model runs while a saved tier is locked', () => {
     const engine = makeEngine({ taskManager: tm, session });
     // A workflow run reads its plan's authors before the gate: a workflow nobody else shaped.
     if (task.effect === 'run_workflow') {
-      (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({ workflowStampState: STAMPED_IF_CONFIRMED, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined });
+      (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({ workflowStampState: STAMPED_IF_CONFIRMED, workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined });
     }
     const router = makeNotificationRouter(true);
     return { loop: new WorkerLoop(engine, router, 60_000), engine, session, task, router, setEnabled };
@@ -7809,8 +8054,9 @@ describe('hand runs carry the starter\'s principal', () => {
       getToolContext: vi.fn(() => ({ tools })),
       getMemory: vi.fn(() => null),
       getRunHistory: vi.fn(() => ({
+        ...NOTE_READS,
         workflowStampState: STAMPED_IF_CONFIRMED,
-        workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'rf1-wf', manifest_json: JSON.stringify(template) })),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: 'rf1-wf', manifest_json: JSON.stringify(template) })),
         getWorkflowAuthorship: vi.fn(() => OWNER_WORKFLOW),
         insertPipelineRun: vi.fn(), insertPipelineStepResult: vi.fn(),
       })),
@@ -7896,7 +8142,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
       ...NO_ORIGIN_CHATS,
-      workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) })),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) })),
       getWorkflowAuthorship: vi.fn(() => {
         if (workflow === 'throws') throw new Error('engine.db is gone');
         return workflow === 'missing' ? undefined : (workflow ?? OWNER_WORKFLOW);
@@ -8015,7 +8261,7 @@ describe('a plan a mandate shaped runs only while its mandates are live', () => 
     const { loop, engine } = await loopFor(task, () => true, 'throws');
     (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => ({
       workflowStampState: STAMPED_IF_CONFIRMED,
-      workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => undefined),
+      workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn(() => undefined),
       getWorkflowAuthorship: vi.fn(() => { throw new Error('not asked'); }),
     });
     const { _resetPipelineStore } = await import('../tools/builtin/pipeline.js');
@@ -8221,7 +8467,7 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     Object.assign(engine as unknown as Record<string, unknown>, {
       getRunHistory: () => ({
         getWorkflowExact: () => ({ id: WF_TEMPLATE.id, template: false }), getWorkflowOriginChats: () => ['c-origin'], getPipelineRunOrigins: () => new Map<string, string>(), getContentChats: (): string[] => [],
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => ({ id: WF_TEMPLATE.id, manifest_json: JSON.stringify(WF_TEMPLATE) }),
         getWorkflowAuthorship: () => authorship.value,
       }),
       getToolContext: () => ({ containment: { containedThreadIds: (ids: readonly string[]) => new Set(ids) } }),
@@ -8331,3 +8577,27 @@ describe('a test run by hand of an owner\'s plan by a person with access who swi
     expect(sent(router)[0]!.title).toBe(`\u2713 ${task.title}`);
   });
 });
+
+/** Each `this.#notify(…)` / `this.#pushOut(…)` call in `text`, with its method and the mark it passes. */
+function pushMarksOf(text: string): Array<{ method: string; mark: 'hold' | 'not-run-end' | 'own' | 'forwarded' | 'unknown' }> {
+  const sf = ts.createSourceFile('worker-loop.ts', text, ts.ScriptTarget.Latest, true);
+  const out: Array<{ method: string; mark: 'hold' | 'not-run-end' | 'own' | 'forwarded' | 'unknown' }> = [];
+  const visit = (node: ts.Node, method: string): void => {
+    let inside = method;
+    if (ts.isMethodDeclaration(node) && node.name !== undefined) inside = node.name.getText(sf);
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+      && ['#notify', '#pushOut'].includes(node.expression.name.getText(sf))) {
+      const arg = node.arguments[1];
+      const mark = arg === undefined ? 'hold'
+        : ts.isIdentifier(arg) && arg.text === 'NOT_RUN_END' ? 'not-run-end'
+        : ts.isIdentifier(arg) && arg.text === 'kind' && inside === '#notify' ? 'forwarded'
+        : ts.isCallExpression(arg) && ts.isIdentifier(arg.expression) && arg.expression.text === 'ownSentence' ? 'own'
+        : 'unknown';
+      out.push({ method: inside, mark });
+    }
+    node.forEachChild((child) => { visit(child, inside); });
+  };
+  visit(sf, '');
+  return out;
+}

@@ -29,6 +29,11 @@ export interface ExportTable {
   readonly strip?: readonly string[];
   readonly stripJson?: Readonly<Record<string, readonly string[]>>;
   readonly encrypted?: readonly string[];
+  /**
+   * Every row holds data read through a store connection: the archive's manifest names the table
+   * under "store_connection_data", as it names a stamped data-store table.
+   */
+  readonly fromStoreConnections?: true;
 }
 
 export interface ExportTableList {
@@ -89,8 +94,10 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       workflow_grants: { about: 'what each saved workflow is allowed to do', strip: ['checksum'] },
       triggers: { about: 'your schedules and automatic triggers' },
       content_chats: { about: 'which conversations wrote into each saved schedule or workflow' },
+      planner_origin: { about: 'which conversation each list-job planning conversation was opened from' },
       pending_prompts: { about: 'questions the assistant asked you and is waiting on' },
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
+      keyword_cards: { about: 'search terms a chat that read data through a store connection proposed and checked against your product catalog, which of them were chosen, whether they were used, and the terms a fan-out sent and brought back', fromStoreConnections: true },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
       bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
@@ -122,6 +129,11 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       // Ids, states and counts of an erasure of one store connection's data, and while one runs
       // the mark that fences that connection on this instance; no content.
       containment_erasures: OPERATING,
+      // Which plans and saved workflows such an erasure deletes, by id, and which erasure's plans are
+      // unknown; ids only, no content.
+      erased_plans: OPERATING,
+      erased_plans_unknown: OPERATING,
+      erased_workflows: OPERATING,
       exact_marker: MARKER,
       verb_backfill_marker: MARKER,
       workflow_stamp_marker: MARKER,
@@ -199,7 +211,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       inbox_item_bodies: { about: 'the text of those mails' },
       inbox_thread_messages: { about: 'the mails of each mail thread' },
       inbox_rules: { about: 'your rules for sorting mail' },
-      inbox_settings: { about: 'your inbox settings' },
+      inbox_settings: { about: 'your inbox settings, and whether you removed the Google mailbox' },
       mail_followups: { about: 'mails you wanted a reminder about' },
       mail_scheduled: { about: 'mails scheduled to be sent later' },
       mail_sent_log: { about: 'mails that were sent' },
@@ -223,11 +235,11 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
 /**
  * `datastore.db` is included by RULE, not by list: its tables are created per collection.
  * The stamp is read first: a `ds_<name>` table with a row in `collection_stamps` (stamped, or a
- * stamp that cannot be read) is not carried, and neither is its registry row, whether or not that
- * row is there. Such tables are counted in one `not_included` entry, with `stamped` as why for one
- * and `stampedMany` for more, since a name can come from what its chat read; one of lynox's own
- * CRM tables (`classifyStamp`) is named, with `corrupt`. Of the rest, carried are the registry and
- * every `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
+ * stamp that cannot be read) is carried, also without its registry row, and the manifest names it
+ * under `store_connection_data` (`STORE_CONNECTION_EXPORT_NOTE`), since the owner reads it in lynox;
+ * one of lynox's own CRM tables with a stamp row (`classifyStamp`) is not carried, and neither is
+ * its registry row: it is named, with `corrupt`. Of the rest, carried are the registry and every
+ * `ds_<name>` table whose `<name>` has a registry row; a `ds_*` table without its row is an
  * inconsistency the export refuses to guess at. The tables in `name` are the store's own
  * bookkeeping, named with why they are not carried.
  */
@@ -235,12 +247,9 @@ export const DATASTORE_EXPORT = {
   registry: 'ds_collections',
   tablePrefix: 'ds_',
   name: {
-    collection_stamps: 'which of your tables were written from a chat that read data through a store connection; those tables are not carried either, and are counted below without their names',
+    collection_stamps: 'lynox\'s own record of which store connections each table read data through; the tables themselves are in this archive, and manifest.json names them under "store_connection_data"',
+    stamp_scrub_owed: 'whether space freed by removing tables written from a chat that read data through a store connection still has to be wiped; it holds no data',
   },
-  /** Why a table holding data read through a store connection is not carried (`stamp-read-rule.ts`). */
-  stamped: 'holds data read through a store connection: it is deleted together with that connection, and a copy in the export would outlast that deletion',
-  /** The same reason for the one entry that counts more than one such table. */
-  stampedMany: 'hold data read through a store connection: they are deleted together with that connection, and a copy in the export would outlast that deletion',
   /** Why one of lynox's own CRM tables carrying a stamp row (`classifyStamp`) is not carried. */
   corrupt: 'one of lynox\'s own tables whose records look damaged: the export leaves it out. It can still be opened in lynox, and lynox support can help check it',
 } as const;

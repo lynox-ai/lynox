@@ -44,16 +44,19 @@ import type { HtmlExtractResult } from '../../core/html-extract.js';
 import { joinPrompts, onBoxBlock, pv } from '../../core/prompt-value.js';
 import { toolWordFrame } from '../tool-words.js';
 import { PRESET_WRITE_CONTEXT, WriteContextRefused, type PresetRead } from '../../core/preset-write-context.js';
-import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, type CallApiCost } from '../../core/call-connection.js';
+import { currentCallSignal, currentCallTargetOrigin, currentCallTwins, joinCallSignal, noteApiCost, noteCallConnection, noteGrantLift, noteHeldByContainment, noteOwnContainment, currentCallContainedBeyondOwn, currentCallHeldByContainment, type CallApiCost } from '../../core/call-connection.js';
 import { CrossHostHopRefused, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { grantIdOf } from '../../types/capability-contract.js';
 import { approvalKey, approvalOrigin, normalizeApprovalHost, writeApprovalKey } from '../../core/untrusted-epoch.js';
 import { SHOWN_BODY_MAX_BYTES, SHOWN_HEADER_MAX_CHARS, headersForQuestion, type HeaderShowing, type UnshowableHeader, bodyFieldNames, bodyForQuestion, queryForQuestion, carriesInlineBinary, effectiveWriteMethod, overrideUnreadInPath, gateReading, isReadMethod, retargetingHeader, writeMethodsNamed, bodyOverrideUnread, writeMethodShown, writeMethodsShown, sentBytes, isOutboundEffectWrite, isOutboundEffectFieldWrite, outboundEffectOfWrite, outboundEffectReasons, isRequestShapingHeaderName, readsAsContentType, pathForQuestion, pathHoldsSecret, pathReadable, URL_MAX_BYTES, isGraphqlEndpoint, graphqlWrite, graphqlUrlWrites, urlQueryStrings, queryReadings, queryKeyName, jsonObjectNotGraphql, type BodyReadings } from '../../core/outbound-write.js';
 import { inSessionPromptChain } from '../../core/prompt-chain.js';
+import { graphqlDocumentOnlyReads } from '../../core/graphql-read.js';
+import { shopifyGraphqlEndpoint } from '../../core/shopify-graphql.js';
 import { clearanceRefusalCause, clearanceRefusalText, CONNECTION_ERASING, isShopifyAdminUrl, normalizeHostForMatch, SHOPIFY_NOT_CLEARED, SHOPIFY_NOT_SET_UP, SHOPIFY_SELF_HOSTED, SHOPIFY_UNCONFIRMED, STORE_HOST_CHANGED, STORE_SECOND_CONNECTION, storeClearanceHeld, storeSetupRefusal, type StoreAttachRefusal } from '../../core/shopify-host.js';
 import { mintStoreExchangePass, mintStorePass, STORE_CREDENTIAL_HEADERS, STORE_EXCHANGE_PATH, storeOriginOf, translationWriteReading, type StorePass } from '../../core/store-pass.js';
 import type { VerifiedStoreCallback } from '../../core/oauth-callback-hmac.js';
-import { chatIsContained, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
+import { bulkPlanLockedFor, planWayFor } from '../../core/bulk-plan-model-lock.js';
+import { chatIsContained, containedCallRefusal, containedStoreWrite, containerOf, CONTAINED_WRITE_REFUSAL_AT_SEND, StoreAttachHostError, type ContainedConnection, type ContainedRefusal, type StoreAttachHostRefusal, type StoreContainer } from '../../core/containment.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -201,6 +204,24 @@ function blockedFriendly(technical: string): never {
  */
 function blockedVerbatim(message: string): never {
   throw new ToolSoftFailure(message, message);
+}
+
+/**
+ * Refuse the request when its chat became contained while the call waited, by something other than
+ * the call's own store request, and may not make it: the call as the model made it (another
+ * service, a store write; `containedCallRefusal`), or the request as it goes out, with what the
+ * engine resolved into it and the body as it is sent (`containedStoreWrite`). The call is marked,
+ * so the agent answers it with the refusal's reason (`noteHeldByContainment`). Only for a call the
+ * agent dispatched, which knows what it contained itself; the check before the questions holds a
+ * chat contained before the call either way.
+ */
+function refuseIfContainedAtSend(input: HttpRequestInput, method: string, headers: Record<string, string>, body: string | undefined, planLocked: boolean): void {
+  if (currentCallContainedBeyondOwn() !== true) return;
+  const refusal: ContainedRefusal | null = containedCallRefusal('http_request', input, planLocked)
+    ?? (containedStoreWrite(method, headers, input.url, body, gateBodyReadings(body, headers)) ? { reason: 'contained_write', text: CONTAINED_WRITE_REFUSAL_AT_SEND } : null);
+  if (refusal === null) return;
+  noteHeldByContainment(refusal);
+  blockedVerbatim(refusal.text);
 }
 
 /** The refusal when an HTTP request limit is set but the history database that counts it did not open. */
@@ -970,8 +991,8 @@ export const MAX_REQUESTS_PER_SESSION = 100;
  * Without a person in the conversation (a run, a read before a write) the sentence for the
  * user has no reader, so it is conditional.
  */
-export function requestLimitMessage(): string {
-  return `Blocked: this conversation or run has reached its limit of ${String(MAX_REQUESTS_PER_SESSION)} HTTP requests (http_request); no further one goes out from it. Do not try to continue this work yourself. If a user is in this conversation, tell them in one sentence: for many changes of the same kind they can plan a bulk run, which they approve before it writes; for the rest of the work they can start a new chat.`;
+export function requestLimitMessage(planLocked = false): string {
+  return `Blocked: this conversation or run has reached its limit of ${String(MAX_REQUESTS_PER_SESSION)} HTTP requests (http_request); no further one goes out from it. Do not try to continue this work yourself. If a user is in this conversation, tell them in one sentence: ${planWayFor('request-limit', planLocked)}`;
 }
 
 /**
@@ -979,8 +1000,8 @@ export function requestLimitMessage(): string {
  * the ledger keeps the short technical `reason`. Not through `friendlyBlockMessage`: no rule
  * there matches this reason, so the model would read the technical text, which names no way on.
  */
-function blockedRequestLimit(reason: string): never {
-  throw new ToolSoftFailure(requestLimitMessage(), reason);
+function blockedRequestLimit(reason: string, agent: { readonly bulkPlanModelLocked?: boolean }): never {
+  throw new ToolSoftFailure(requestLimitMessage(bulkPlanLockedFor(agent)), reason);
 }
 
 /** A read before a write that the spent budget stopped; refused as the budget, not as the read. */
@@ -2285,6 +2306,8 @@ async function mintStorePassFor(
     containment.contain(target, connection, storeHost);
     // Read back in both records: `INSERT OR IGNORE` swallows a refused row as well.
     if (!containment.holds(target, connection, storeHost)) throw new Error('the containment row did not hold');
+    // This call contained its own chat: that alone does not hold it later (`refuseIfContainedAtSend`).
+    if (target.kind === 'thread') noteOwnContainment(connection);
     if (threads) {
       // Read back, not trusted: an UPDATE of a thread row that does not exist (the session's
       // insert is best-effort) changes nothing and throws nothing.
@@ -3363,6 +3386,47 @@ function httpOutwardWrite(input: HttpRequestInput): string | null {
   return named.length > 1 ? named.join('+') : method;
 }
 
+/** The headers a store read may set itself: its media type and what it accepts. */
+const STORE_READ_HEADERS = new Set(['content-type', 'accept']);
+
+/**
+ * Whether a request is a read of a Shopify store through its Admin GraphQL API: a `POST`, since
+ * that API takes reads and mutations alike, whose document runs no mutation. Every condition must
+ * hold, and anything that throws is no read:
+ *  - the URL is exactly the store's GraphQL endpoint at the pinned API version
+ *    (`shopifyGraphqlEndpoint`): no query string, no other path;
+ *  - the method is `POST` as written, and no override names another (header, query, body), so a
+ *    server runs that `POST` and nothing else;
+ *  - the request sets no header but its media type and `accept` (no encoding of the body, which a
+ *    server could read where this check cannot, no re-targeting header);
+ *  - the body is sent as written (`repairStrayCloseTag` leaves it alone);
+ *  - the body reads as one GraphQL request that names no `mutation` or `subscription` anywhere
+ *    (`graphqlWrite`), and its document, read by the grammar, holds only queries and fragments
+ *    (`graphqlDocumentOnlyReads`). Two readings, and a read must pass both.
+ * It says nothing about who sends it or whether the store is connected. The origin check adds the
+ * owner (`sendIsOwnerRead`); the handler adds the owner and a store connected through the Shopify
+ * provider, so a read of a store nobody connected skips the send-origin question but is refused
+ * before the write question.
+ */
+export function shopifyGraphqlRead(input: HttpRequestInput): boolean {
+  try {
+    const endpoint = shopifyGraphqlEndpoint(new URL(input.url).hostname);
+    if (endpoint === null || input.url !== endpoint || input.method !== 'POST') return false;
+    const headers = input.headers ?? {};
+    if (Object.keys(headers).some((name) => !STORE_READ_HEADERS.has(name.toLowerCase()))) return false;
+    if (typeof input.body !== 'string' || repairStrayCloseTag(input.body, headers) !== null) return false;
+    const named = writeMethodsNamed('POST', headers, input.url, input.body);
+    if (effectiveWriteMethod('POST', headers, input.url, input.body) !== 'POST' || named.length !== 1 || named[0] !== 'POST') return false;
+    if (bodyOverrideUnread('POST', headers, input.url, input.body)) return false;
+    const reading = graphqlWrite(headers, input.body);
+    if ('refusal' in reading || reading.mutates) return false;
+    const query = (JSON.parse(input.body) as { query: string }).query;
+    return query.trim() !== '' && graphqlDocumentOnlyReads(query);
+  } catch {
+    return false;
+  }
+}
+
 export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   // The classification itself lives at `undoClassFor`, which the two gates in the handler
   // read as well — see its docblock for why PUT/PATCH are restorable and POST/DELETE are
@@ -3374,7 +3438,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
   // through the same origin check (`sendTargetsWhenLatched`). Its headers and body can carry data
   // too, so only a read without them can pass as an address a search listed (`readAddress`).
   sendTargets: (input) => (httpOutwardWrite(input) === null ? null : hostTargets(input.url)),
-  sendTargetsWhenLatched: (input) => (httpOutwardWrite(input) === null ? hostTargets(input.url) : null),
+  sendTargetsWhenLatched: (input) => (httpOutwardWrite(input) === null || shopifyGraphqlRead(input) ? hostTargets(input.url) : null),
+  // The owner's read of a store through GraphQL is a `POST`, so it declares a send target above;
+  // for the owner it is checked as the read it is (`shopifyGraphqlRead`, `sendTargetsWhenLatched`).
+  sendIsOwnerRead: (input) => shopifyGraphqlRead(input),
   // Only a read reaches this (a write declares its own `sendTargets`), with or without headers.
   readCarriesAddress: (input) => carriesAddress(input.url),
   readAddress: (input) => (httpOutwardWrite(input) === null && Object.keys(input.headers ?? {}).length === 0 && (input.body ?? '') === '' ? input.url : null),
@@ -3443,7 +3510,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
 
     // Check session rate limit before any validation — only increment on actual request attempt
     if (agent.sessionCounters.httpRequests >= MAX_REQUESTS_PER_SESSION) {
-      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`);
+      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`, agent);
     }
 
     // A URL past the bound is refused before the handler parses or reads it: the gates parse it on
@@ -4019,7 +4086,14 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     const headersShown = (sent: Readonly<Record<string, string>>) =>
       headersForQuestion(sent, mask, (name, value) => headerShowing(name, value, attachedAuthSlot));
     // Only a write that goes to the question has headers to show; a read or a granted write none.
-    const asksForWrite = isWriteMethod(gatedMethod) && !contractGrantsWrite;
+    // The owner's read of the connected store through GraphQL (`shopifyGraphqlRead`) is a `POST`
+    // but writes nothing, so it is not asked. Only the owner's, and only on a store connected
+    // through the Shopify provider: a mandate's is asked as before, and a store host nobody
+    // connected is refused before the write question.
+    const ownerStoreRead = isOwnerPrincipal(agent.principal)
+      && presetOnHost.some((p) => p.auth?.oauth?.preset_id === 'shopify')
+      && shopifyGraphqlRead(input);
+    const asksForWrite = isWriteMethod(gatedMethod) && !contractGrantsWrite && !ownerStoreRead;
     const askedHeaders = asksForWrite ? headersShown(headers) : { lines: [], names: [], keyed: [] };
     // The write the question shows: the key of its approval, of the answer parallel calls share,
     // and of a redirect hop the approval still covers.
@@ -4152,7 +4226,7 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         // The readings count against the session's request budget, as the write itself will:
         // checked again here, before the person is asked about a write that could not be sent.
         if (agent.sessionCounters.httpRequests >= MAX_REQUESTS_PER_SESSION) {
-          blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`);
+          blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`, agent);
         }
         // The headers' names leave the box with the question; their values stay on it, like the body's.
         const headersBlock = 'lines' in askedHeaders && askedHeaders.lines.length > 0
@@ -4227,9 +4301,10 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
               if (!tickets) { tickets = new Map(); approvedInBatch.set(batch, tickets); }
               tickets.set(key, (tickets.get(key) ?? 0) + twins);
             }
-            // A question withdrawn because this call timed out was answered by no one: it does not
-            // stand as the user's denial for the rest of the batch.
-            const withdrawn = answer === '__dismissed__' && currentCallSignal()?.aborted === true;
+            // A question withdrawn because this call timed out was answered by no one, and an answer
+            // the engine turned into a no because the chat became contained meanwhile is not the
+            // user's (`heldIfContainedSince`): neither stands as the user's denial for the rest of the batch.
+            const withdrawn = answer === '__dismissed__' && (currentCallSignal()?.aborted === true || currentCallHeldByContainment());
             if (remembers && !allowed && !withdrawn && batch !== undefined) {
               let denied = deniedInBatch.get(batch);
               if (!denied) { denied = new Set(); deniedInBatch.set(batch, denied); }
@@ -4243,6 +4318,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
         }
         const outcome = await pending;
         if (outcome !== 'allow') {
+          // A no the chat's containment made, not the user: this call is refused for that, with its
+          // reason, also when it only awaited a twin's question.
+          refuseIfContainedAtSend(input, method, headers, repairedBody?.body ?? input.body, bulkPlanLockedFor(agent));
           blockedVerbatim(consentRefusal(outcome, `Blocked: outbound ${refusedAs} to ${service()} denied by user.${effectHeld}`));
         }
         // Outside a batch, and for a write asked every time, the answer covers this call alone.
@@ -4265,12 +4343,16 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
     // chunked-transfer stall is invisible to the timeout below. Race below
     // is the wrap-around guarantee: no matter where in the pipeline things
     // hang, the fetch resolves within HARD_CAP plus HTTP_WALL_GRACE_MS of the timers starting.
+    // The containment of the chat again: it may have become contained while this call waited
+    // above, for an answer or for the engine's own sign-in, by a call of the same turn, a child
+    // agent or a workflow step. Asked with no await left before the request goes out.
+    refuseIfContainedAtSend(input, method, headers, outboundBody, bulkPlanLockedFor(agent));
     // The session limit again, now with no await left before the count below: the check at the
     // top ran before the questions and readings above, and calls of the same turn run side by
     // side, so each of them could have passed it at 99. Checked and counted in one synchronous
     // step, only one of them sends the 100th request. A call refused here sent nothing.
     if (agent.sessionCounters.httpRequests >= MAX_REQUESTS_PER_SESSION) {
-      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`);
+      blockedRequestLimit(`Blocked: session HTTP request limit (${MAX_REQUESTS_PER_SESSION}) exceeded.`, agent);
     }
     const requestedTimeout = input.timeout_ms ?? 30_000;
     const timeoutMs = Math.min(Math.max(1, requestedTimeout), HTTP_HARD_CAP_MS);
@@ -4341,7 +4423,11 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // header holding a stored secret). A covered hop sends the write again, so the redirect loop
       // follows one such hop per call at most (`fetchWithValidatedRedirects`).
       const askedUrl = new URL(input.url);
-      const redirectGuard = (contractGrantsWrite && contract !== undefined)
+      // A store read that was not asked follows no redirect: a 307 or 308 would send its `POST` and
+      // body on to a target no read was decided for. Refused as a hop that needs its own question.
+      const redirectGuard = ownerStoreRead
+        ? (): 'consent' => 'consent'
+        : (contractGrantsWrite && contract !== undefined)
         ? (nextUrl: string, redirectMethod: string): boolean => {
             // The hop's own method, with the override forms its target may carry: a
             // `?_method=` in a Location raises it like one in the request. The body rides along
@@ -4841,10 +4927,33 @@ async function describeConnectedWrite(
   try {
     return await context.describe(method, new URL(url), body, read);
   } catch (err) {
-    if (err instanceof RequestLimitReached) blockedRequestLimit(err.message);
+    if (err instanceof RequestLimitReached) blockedRequestLimit(err.message, deps.agent);
     const why = err instanceof WriteContextRefused ? err.message : 'its reading failed';
     blockedVerbatim(`Blocked: ${shownAs} to ${host} was not asked: lynox could not show what it changes in the ${presetId} account (${why}). Nothing was sent.`);
   }
+}
+
+/**
+ * The credential of the API profile on `url`'s host, attached to `headers` for a tool that builds
+ * its own request to a fixed host (`keyword_lookup`). It is a call of the attach `http_request`
+ * makes, with every check of that path, for the calling agent's own chat; nothing of the request
+ * comes from the model. As a read: the request asks for data, and the tool's own approval (a
+ * decided keyword card) stands in for the write question.
+ *
+ * Only a credential the engine attached counts: `{ ok: true }` names the header it filled. A
+ * refusal carries the engine's text; `refusal: null` means nothing was attached (no profile on the
+ * host, or a credential shape the engine leaves to the model, such as `pre_encoded_b64`).
+ */
+export async function attachToolCredential(
+  url: string,
+  headers: Record<string, string>,
+  toolContext: ToolContext | undefined,
+  toolAgent: import('../../types/index.js').IAgent,
+): Promise<{ readonly ok: true; readonly slot: string } | { readonly ok: false; readonly refusal: string | null }> {
+  const auth = await attachEngineManagedAuth(url, headers, toolContext, toolAgent, false, containerOf(toolAgent));
+  if (auth.refusal !== undefined) return { ok: false, refusal: auth.refusal };
+  if (auth.slot === undefined) return { ok: false, refusal: null };
+  return { ok: true, slot: auth.slot };
 }
 
 /**
@@ -4926,6 +5035,38 @@ export async function attachStoredCredential(
   if (out !== undefined && auth.refusal !== undefined) {
     out.reconnect = auth.reconnect;
     // A store's own cause only where connecting again is not what helps.
+    if (auth.reconnect === undefined) out.refusal = storeAttachRefusal(auth.refusal) ?? undefined;
+  }
+  return auth.slot !== undefined && auth.refusal === undefined ? auth.profile ?? null : null;
+}
+
+/**
+ * The credential attach for a read the engine sends itself on behalf of a chat, such as a page of
+ * a store's catalog: the same call of the decision `http_request` makes for that chat, with the
+ * chat's own tool context and agent (its principal, its vault view, its thread store), contained
+ * under the chat ({@link containerOf}). A request to a store contains the chat on its first read,
+ * with every check of the store pass. Only a read: for a write method ({@link isWriteMethod})
+ * nothing is attached and the answer is null.
+ *
+ * Returns the profile whose credential was attached, or null for every other answer, with `out`
+ * filled as {@link attachStoredCredential} fills it.
+ */
+export async function attachChatReadCredential(
+  url: string,
+  headers: Record<string, string>,
+  method: string,
+  toolContext: ToolContext,
+  chat: import('../../types/index.js').IAgent,
+  out?: { pass?: StorePass | undefined; renew?: (() => Promise<StoreRefreshOutcome>) | undefined; reconnect?: 'ended' | 'client-misnamed' | undefined; refusal?: StoreAttachRefusal | undefined } | undefined,
+): Promise<ApiProfile | null> {
+  if (isWriteMethod(method)) return null;
+  const auth = await attachEngineManagedAuth(url, headers, toolContext, chat, false, containerOf(chat));
+  if (out !== undefined && auth.refusal === undefined) {
+    out.pass = auth.pass;
+    out.renew = auth.renew;
+  }
+  if (out !== undefined && auth.refusal !== undefined) {
+    out.reconnect = auth.reconnect;
     if (auth.reconnect === undefined) out.refusal = storeAttachRefusal(auth.refusal) ?? undefined;
   }
   return auth.slot !== undefined && auth.refusal === undefined ? auth.profile ?? null : null;

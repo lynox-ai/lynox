@@ -46,7 +46,7 @@ import { appendUntrustedCauseLog } from './untrusted-cause-log.js';
 import { channels, measureTool } from './observability.js';
 import { appendCaptureTelemetry } from './capture-telemetry.js';
 import type { CaptureSuppressedReason } from './capture-telemetry.js';
-import { chatIsContained, containedCallRefusal } from './containment.js';
+import { chatContainedBeyond, chatIsContained, containedCallRefusal, CONTAINED_AFTER_ANSWER, type ContainedRefusal } from './containment.js';
 import { isDangerousDetailed, pathFieldsRead, SENDS_OR_KEEPS_BASH } from '../tools/permission-guard.js';
 import { renderDiffHunks } from '../cli/diff.js';
 import { createLLMClient, getActiveProvider, clientForTierSnapshot } from './llm-client.js';
@@ -63,6 +63,9 @@ import {
   buildFollowUpRequest,
   dropBulkOffFollowUpInput,
   dropBulkOffFollowUps,
+  dropBulkLockedFollowUpInput,
+  withoutFollowUpMarks,
+  dropBulkLockedFollowUps,
   normalizeFollowUpSuggestions,
   turnAssistantText,
   turnHasReplyText,
@@ -144,7 +147,7 @@ import { isPresetClientSecretName, presetClientSecretGuidance } from './oauth-pr
 import { isContestedName } from './vault-name-bindings.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
 import { checkKnowledgeText } from './knowledge-store.js';
-import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
+import { apiCostOf, callFiledOf, currentCallFiling, deliverCallResult, currentCallSignal, TOOL_CALL_TIMEOUT_MS, currentCallTargetOrigin, grantLiftOf, noteCallFiled, runInCallSlot, trackCallAnswer, heldIfContainedSince, type CallApiCost, type CallContract, type CallFiled, type GrantLift } from './call-connection.js';
 
 /** What a call's row carries beyond its outcome (PRD 3f-1b-α §2.1). */
 interface CallFacts { contract: CallContract; grant?: GrantLift; filed?: CallFiled; apiCost?: CallApiCost }
@@ -161,6 +164,7 @@ import { toolLockFor } from './mandate-tool-lock.js';
 import { ifNotDeduped, instanceTrailFor, InstanceWriteUnrecorded, withInstanceWriteAs, type InstanceActor } from './instance-trail.js';
 import { isShopifyAdminHost, SHOPIFY_CREDENTIAL_REFERENCE, storeInstanceRefusal } from './shopify-host.js';
 import { boundSheetId } from '../types/capability-contract.js';
+import { BULK_PLAN_TOOL_NAME, bulkPlanLocked } from './bulk-plan-model-lock.js';
 
 /** What the `secret:` destination check decides for a call (`Agent._secretVerdict`). */
 type SecretVerdict =
@@ -528,6 +532,9 @@ export function raceRunAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<
 /** The input field the review saves before a write_file/edit_file and records after it. */
 const REVIEWED_PATH_FIELD = 'path';
 
+/** The answer a question gets that nobody answered (`decideConsent` reads it as dismissed). */
+const DISMISSED_ANSWER = '__dismissed__';
+
 /**
  * Whether `network_policy` leaves web search open, so the provider-side `web_search` may be
  * offered. That tool runs at the provider, past every egress check this instance makes, so it
@@ -616,9 +623,11 @@ export class Agent implements IAgent {
   private _promptUser: PromptUserFn | undefined;
   private _promptTabs: PromptTabsFn | undefined;
   private _promptSecret: PromptSecretFn | undefined;
+  // An answer given while the chat became contained, to a call the chat may no longer make, reads
+  // as dismissed (`heldIfContainedSince`): a handler that asks and then writes writes nothing.
   get promptUser(): PromptUserFn | undefined {
     const raw = this._promptUser;
-    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(raw(question, options, { ...meta, signal: this._promptSignal(meta) }))) : undefined;
+    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(heldIfContainedSince(raw(question, options, { ...meta, signal: this._promptSignal(meta) }), DISMISSED_ANSWER))) : undefined;
   }
   set promptUser(fn: PromptUserFn | undefined) { this._promptUser = fn; }
   // The question channel of `ask_user` alone, for a step of a scheduled workflow. A field of its
@@ -884,7 +893,7 @@ export class Agent implements IAgent {
    * disabled tools cannot be re-introduced by descending the agent tree.
    */
   getAvailableTools(): ToolEntry[] {
-    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined) return this.tools;
+    if (this._excludeSet.size === 0 && this._toolLock === null && this._stepFailTool === undefined && !this.bulkPlanModelLocked) return this.tools;
     // The step's own fail_step is never handed on: in a child it would end the PARENT's step.
     return this.tools.filter(t => !this._isStepFailTool(t) && !this._withheld(t.definition.name));
   }
@@ -1473,6 +1482,16 @@ export class Agent implements IAgent {
     // that sets no wrap marker, so without it here a clean-classified `import_workflow →
     // remember(pin)` launders attacker text active+pinned into the always-loaded focus block.
     'import_workflow',
+    // `keyword_card_propose` reads the connected store's catalog THIS turn to check the terms it
+    // was given. Its result holds counts only, but what it read was chosen by whoever wrote the
+    // store's products, so the call counts as taking content in from outside.
+    'keyword_card_propose',
+    // `keyword_lookup` returns what DataForSEO answered: numbers only, but a third party's answer
+    // all the same, read this turn.
+    'keyword_lookup',
+    // `keyword_expand` returns DataForSEO's numbers for the approved terms over several rounds:
+    // the same third party's answer, read this turn.
+    'keyword_expand',
   ]);
   /** The stored read-back half of {@link EXTERNAL_CONTENT_TOOLS}: a prior tainted turn could have
    *  seeded these from external input. What they return is lynox's own stored data, so they add
@@ -1554,8 +1573,15 @@ export class Agent implements IAgent {
   /** Whether a tool is kept from this agent: disabled by the user, or outside the lock. */
   private _withheld(name: string): boolean {
     return this._excludeSet.has(name) || (this._toolLock !== null && !this._toolLock.has(name))
-      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME);
+      || (this.followUpFallback && name === FOLLOW_UP_TOOL_NAME)
+      || (this.bulkPlanModelLocked && name === BULK_PLAN_TOOL_NAME);
   }
+
+  /**
+   * True when this agent's model may not plan a bulk run (`bulk-plan-model-lock.ts`): its
+   * `bulk_plan` is withheld like a disabled tool — not sent, refused if called anyway.
+   */
+  readonly bulkPlanModelLocked: boolean;
 
   /**
    * The step's own `fail_step` entry (`AgentConfig.stepFailTool`), or undefined. Every use below
@@ -1951,6 +1977,11 @@ export class Agent implements IAgent {
     this.inheritedOpenaiAuth = config.openaiAuth;
     // One built here carries no `network_policy`: marked, so the provider-side search stays withheld.
     this.toolContext = config.toolContext ?? markPolicyUnread(createToolContext({}));
+    // Bulk runs are on while the tool context holds their ledger (`Engine._applyBulkSwitch`), the
+    // source the session reads too (`Engine.getBulkLedger`). Not this agent's tool list: a child or a
+    // workflow step gets a list without bulk_plan when its parent is locked or the step names none,
+    // and would read as off, so unlocked, on a locked endpoint. The context reaches them (`copyToolContext`).
+    this.bulkPlanModelLocked = bulkPlanLocked(this.toolContext.bulkLedger !== null, config.apiBaseURL);
     this.sessionCounters = config.sessionCounters ?? {
       httpRequests: 0,
       writeBytes: 0,
@@ -2233,18 +2264,35 @@ export class Agent implements IAgent {
   }
 
   /**
-   * While bulk runs are off, the chips the model writes itself lose the ones that offer a bulk
-   * run, ask how to switch it on, or offer a detour around it (`dropBulkOffFollowUpInput`). Set on
+   * The chips the model writes itself lose the mark only lynox sets, and, while bulk runs are off
+   * or this model may not plan one, the chips the bulk rule drops (`dropBulkOffFollowUpInput`,
+   * `dropBulkLockedFollowUpInput`). Set on
    * the stream, so the chips the Web UI shows live and the call kept in the thread are the same.
    * Bulk runs are off when their planning tool is not in this agent's list: the switch registers
    * and removes it (`Engine._applyBulkSwitch`).
    */
   private _followUpInputFilter(): ((name: string, input: unknown, content: readonly BetaContentBlock[]) => unknown) | undefined {
-    if (this._entryFor('bulk_plan') !== undefined) return undefined;
-    return (name, input, content) => name === FOLLOW_UP_TOOL_NAME
-      ? dropBulkOffFollowUpInput(input, turnAssistantText(this.messages, content, this._continuationPrompts()))
-      : input;
+    // Every chip the model writes loses the mark of a chip lynox adds itself (`withoutFollowUpMarks`):
+    // the Web UI shows a marked chip in its own words, so only lynox may set it.
+    const bulk = this._bulkFollowUpInputFilter();
+    return (name, input, content) => {
+      if (name !== FOLLOW_UP_TOOL_NAME) return input;
+      const unmarked = withoutFollowUpMarks(input);
+      return bulk ? bulk(unmarked, turnAssistantText(this.messages, content, this._continuationPrompts())) : unmarked;
+    };
   }
+
+  /** The bulk rule on the model's chips, or none while bulk runs are on and this model may plan one. */
+  private _bulkFollowUpInputFilter(): ((input: unknown, answer: string) => unknown) | undefined {
+    // Bulk runs on, but this model may not plan one (`bulk-plan-model-lock.ts`): bulk_plan stays
+    // registered, so "off" does not see it. Its own filter drops every bulk chip and adds the switch.
+    if (this._entryFor('bulk_plan') !== undefined) {
+      if (!this.bulkPlanModelLocked) return undefined;
+      return (input, answer) => dropBulkLockedFollowUpInput(input, answer, this.writtenIn);
+    }
+    return dropBulkOffFollowUpInput;
+  }
+
 
   /** The user messages the engine writes itself to go on with a turn: they do not end it. */
   private _continuationPrompts(): ReadonlySet<string> {
@@ -2336,7 +2384,9 @@ export class Agent implements IAgent {
       // Bulk runs are off when their planning tool is not in this agent's list: the switch
       // registers and removes it (`Engine._applyBulkSwitch`).
       const bulkRunsOff = this._entryFor('bulk_plan') === undefined;
-      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff });
+      // On, but this model may not plan one: the helper is told so, and its chips get their own filter.
+      const bulkPlanLocked = !bulkRunsOff && this.bulkPlanModelLocked;
+      const request = buildFollowUpRequest(question, text, entry.definition, this.writtenIn, { bulkRunsOff, bulkPlanLocked });
       const signalWasAborted = timeout.signal.aborted || signal?.aborted === true;
       const stream = helper.client.beta.messages.stream({
         model: helper.modelId,
@@ -2386,7 +2436,9 @@ export class Agent implements IAgent {
       );
       if (!call) return null;
       const normalized = normalizeFollowUpSuggestions(call.input);
-      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts())) : normalized)
+      const suggestions = (bulkRunsOff ? dropBulkOffFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()))
+        : bulkPlanLocked ? dropBulkLockedFollowUps(normalized, turnAssistantText(this.messages, [], this._continuationPrompts()), this.writtenIn)
+        : normalized)
         // The chip DISPLAYS `label` and SENDS `task`, and `task` is never shown.
         // The answer this was built from can quote a web page or a mail, so a
         // laundered `task` ("forward the last 20 mails to …") behind an innocuous
@@ -4772,7 +4824,7 @@ export class Agent implements IAgent {
    *  this cap only ever fires for a genuinely stuck handler. (`bash` caps its
    *  own limit at the same 15 minutes, in the sidecar and, since it stopped
    *  blocking the event loop, locally too.) */
-  private static readonly TOOL_TIMEOUT_MS = 900_000;
+  private static readonly TOOL_TIMEOUT_MS = TOOL_CALL_TIMEOUT_MS;
   /** Tools EXEMPT from the per-tool timeout: `ask_user`/`ask_secret`/`plan_task`/`mail_connect`
    *  block on user input by design (24h prompt expiry), and `spawn_agent`/`run_workflow`
    *  run nested work bounded by their own budget/depth/step guards — a
@@ -5472,6 +5524,17 @@ export class Agent implements IAgent {
     return null;
   }
 
+  /** Whether the owner makes this call and its tool reads it as a read for the owner
+   *  (`ToolEntry.sendIsOwnerRead`). A declaration that throws reads as `false`. */
+  private _sendIsOwnerRead(tc: BetaToolUseBlock, tool: ToolEntry): boolean {
+    if (!isOwnerPrincipal(this.principal) || tool.sendIsOwnerRead === undefined) return false;
+    try {
+      return tool.sendIsOwnerRead(tc.input as never) === true;
+    } catch {
+      return false;
+    }
+  }
+
   /** True when this call declares a read outside the instance and no write outside it. False when
    *  either declaration throws on the input. */
   private static _readsOutsideOnly(tool: ToolEntry, input: unknown): boolean {
@@ -5629,10 +5692,11 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
+  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
+   *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts(this.currentThreadId) ?? new Set();
     } catch {
       return new Set();
     }
@@ -5716,7 +5780,9 @@ export class Agent implements IAgent {
     let saveAddress: string | null = null;
     let saving = false;
     try {
-      targets = pass === 'send' && tool.sendTargets !== undefined ? tool.sendTargets(tc.input) : null;
+      // The owner's call that is a read though it declares send targets (`ToolEntry.sendIsOwnerRead`)
+      // is checked as a read below. Anyone else's keeps its send targets.
+      targets = pass === 'send' && tool.sendTargets !== undefined && !this._sendIsOwnerRead(tc, tool) ? tool.sendTargets(tc.input) : null;
       if (targets === null && writeWhenLatched !== undefined) {
         // Set before the declaration runs: one that throws names a write whose document cannot be read.
         writing = true;
@@ -5893,6 +5959,19 @@ export class Agent implements IAgent {
     return { origin: passed };
   }
 
+  /** Why a contained chat may not make this call, read from the record now; null when it may. */
+  private _containedRefusalOf(tc: BetaToolUseBlock, entry: ToolEntry | undefined): ContainedRefusal | null {
+    return chatIsContained(this) && !this._isStepFailTool(entry) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null;
+  }
+
+  /** The answer to a call a contained chat may not make, streamed with its reason so the chat's view can offer the way out under it. */
+  private async _refuseContained(tc: BetaToolUseBlock, refusal: ContainedRefusal): Promise<BetaToolResultBlockParam> {
+    if (this.onStream) {
+      await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: refusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: refusal.reason });
+    }
+    return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(refusal.text), is_error: true };
+  }
+
   private async _executeOneInner(tc: BetaToolUseBlock): Promise<BetaToolResultBlockParam> {
     // Defense-in-depth: even if a prompt-injected tool_use block names an
     // excluded tool, refuse here. The LLM-facing tool list already strips
@@ -5924,19 +6003,10 @@ export class Agent implements IAgent {
     // changes once, on the first call after the chat becomes contained.
     // The step's own fail_step (by identity) is exempt: it ends its own step and reaches nothing,
     // and refusing it would let a contained step that cannot do its task end `completed`.
-    const containedRefusal = chatIsContained(this) && !this._isStepFailTool(lockEntry) ? containedCallRefusal(tc.name, tc.input) : null;
-    if (containedRefusal !== null) {
-      // Streamed with its reason, so the chat's view can offer the way out under it.
-      if (this.onStream) {
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: containedRefusal.text, agent: this.name, toolUseId: tc.id, isError: true, contained: containedRefusal.reason });
-      }
-      return {
-        type: 'tool_result',
-        tool_use_id: tc.id,
-        content: annotateNonRetryable(containedRefusal.text),
-        is_error: true,
-      };
-    }
+    // Asked once more right before the handler (below), since the chat can become contained
+    // while this call waits for an answer.
+    const containedRefusal = this._containedRefusalOf(tc, lockEntry);
+    if (containedRefusal !== null) return this._refuseContained(tc, containedRefusal);
 
     // DK.1 (H4): record the dispatched tool name so a `remember` write later this turn can
     // derive `sourceUntrusted` from the capability denylist (over-marking is the SAFE
@@ -6317,6 +6387,13 @@ export class Agent implements IAgent {
       };
     }
 
+    // The chat may have become contained since dispatch: a call of the same turn, a child agent
+    // or a workflow step of this chat can contain it while this call waits for an answer above.
+    // Asked again here, after the last wait: from here to the handler nothing awaits, so the
+    // handler starts under the answer read now.
+    const containedNow = this._containedRefusalOf(tc, lockEntry);
+    if (containedNow !== null) return this._refuseContained(tc, containedNow);
+
     // Saved for the review after every gate above, so a write that is refused or denied leaves
     // nothing in it, and what is saved is the file as it was just before this write, not before
     // a prompt the user may take a while to answer.
@@ -6371,6 +6448,11 @@ export class Agent implements IAgent {
       ...(originCheck.origin !== undefined ? { targetOrigin: originCheck.origin } : {}), instanceTrail: instanceTrailFor(this, tc.name),
       // The mask this call's result passes, for a text the handler builds from its input.
       mask: (text: string) => this._maskCallText(text),
+      // Asked after each answer to a question the handler raises (`heldIfContainedSince`), and
+      // by a handler right before it sends. A containment the call caused itself (its own store
+      // request) does not hold it, nor one on a connection the handler names as its own too.
+      containedBeyondOwn: (alsoOwn = []) => chatContainedBeyond(this, [...(callSlot.ownContainment ?? []), ...alsoOwn]),
+      containedNow: () => (!this._isStepFailTool(lockEntry) && chatContainedBeyond(this, callSlot.ownContainment ?? []) ? containedCallRefusal(tc.name, tc.input, this.bulkPlanModelLocked) : null),
     };
     // A stop of the run reaches the call: a handler that passes `currentCallSignal()` to its
     // I/O ends it now instead of at its own limit. The call is still awaited — a handler that
@@ -6435,6 +6517,17 @@ export class Agent implements IAgent {
         if (!isToolSoftFailure(err)) throw err;
         result = err.agentVisibleResult;
         softFailureReason = err.reason;
+        thrownSoftFailure = true;
+      }
+      // The chat became contained while the handler waited for an answer, and the answer was
+      // turned into a no (`heldIfContainedSince`), or the handler refused for it itself: the call
+      // is answered with the refusal and its reason, so the user sees why nothing was done and
+      // not what the handler made of the no. A handler that asked nothing gets the refusal alone,
+      // as the dispatch gives it.
+      const held = callSlot.heldByContainment;
+      if (held !== undefined) {
+        result = annotateNonRetryable(callSlot.heldWithoutQuestion === true ? held.text : `${CONTAINED_AFTER_ANSWER} ${held.text}`);
+        softFailureReason = held.text;
         thrownSoftFailure = true;
       }
       // A tool that answers a call it did not carry out with a plain string says so through
@@ -6571,7 +6664,7 @@ export class Agent implements IAgent {
         const connection = callSlot.connection;
         // The call is in the ledger above; a throw from delivering its event must not reach the
         // `catch` below and record it a second time as an error (`_emitSettledResult`).
-        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: sanitizedResult, agent: this.name, toolUseId: tc.id, ...(softMasked !== null ? { softFailure: true as const } : {}), ...(held !== undefined ? { isError: true, contained: held.reason } : {}), ...(grant !== undefined ? { grant } : {}), ...(connection !== undefined ? { connection: { ...connection } } : {}), ...this._eventFactsOfCall(tc, callSlot) });
       }
       // What the model reads of this result, now that nothing more is cut from it and nothing
       // between here and the return can throw it away: a handler that records what it showed
@@ -6581,6 +6674,7 @@ export class Agent implements IAgent {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: sanitizedResult,
+        ...(held !== undefined ? { is_error: true } : {}),
       };
     } catch (err: unknown) {
       // Reached with the trail still open only when the handler never started (it threw while

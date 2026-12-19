@@ -103,6 +103,32 @@ export function planReaderChats(trigger: PlanEffect, history: PlanOriginReads): 
   return [...new Set(chats)];
 }
 
+/** The reads {@link planMadeFromChat} needs: whether a chat made a plan, or a workflow (`created_from_chat`). */
+export interface PlanMakerReads {
+  triggerMadeFromChat(id: string): boolean | undefined;
+  workflowMadeFromChat(id: string): boolean | undefined;
+}
+
+/**
+ * Whether a chat made the words of plan `trigger` ({@link planReaderChats} names the chats that
+ * decide who reads them): the plan itself, or for a plan that runs a workflow, that workflow. What a
+ * run given those words creates is then marked as made from a chat (`madeFromChatOf`), so a store
+ * connection's erasure that removes those chats removes it too (`containedPlanRows`).
+ * Throws when the plan has an id and its row cannot be read, so the words are not given rather than
+ * given unmarked. A workflow whose row is gone makes no mark: deleted while it had runs, it keeps
+ * its chats (they still go along, {@link planReaderChats}) but no row the erasure could reach, and
+ * the plans that ran it took its chats on themselves when it was deleted. Throws what a read throws.
+ */
+export function planMadeFromChat(trigger: PlanEffect, history: PlanMakerReads): boolean {
+  if (trigger.id !== undefined) {
+    const made = history.triggerMadeFromChat(trigger.id);
+    if (made === undefined) throw new Error('the plan whose words are read cannot be read, so who made them cannot be judged');
+    if (made) return true;
+  }
+  return trigger.effect === 'run_workflow' && typeof trigger.pipeline_id === 'string' && trigger.pipeline_id !== ''
+    && history.workflowMadeFromChat(trigger.pipeline_id) === true;
+}
+
 /** What a session reads a plan's chats with: its run history, its containment and its threads. */
 export interface ReaderReads {
   readonly history: PlanOriginReads | null | undefined;

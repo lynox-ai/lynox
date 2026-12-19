@@ -52,7 +52,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     end_iso entityCount entityType entries executable executedAt expiresAt expiresInMs fail_count
     failed failedCount failedOnce failureLimit firstSeenAt firstSessionAt foundAsPlanned grantEnabled grant_id haltKey
     haltReason hard_limits hasChanges hasConfig heads held hiddenAddsTargets hiddenUncheckedTargets hostRewrote
-    importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
+    htmlFields importance importWaiting inboxPushEnabled indicator inEffect invalid invalidReasons is_archived isDirectory
     is_error is_favorite is_unread item itemCount itemId items judge judgeModel judgeOwnKey judgeRule judgeRuleHash
     judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
     lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm
@@ -77,13 +77,13 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     tool_http_per_day tool_http_per_hour tool_name tool_use_id total total_duration_ms totalDurationMs total_runs
     triggerId trigger_origin triggers truncated type tz unchanged unclear unclearStays undo undoable undoableParts undone
     undoneBy undoOpen undoUntil uniqueKey unit_label unread unsnoozeOnReply unsourced update updatedAt _updated_at
-    updated_at user_turn_runs user_turns user_wait_ms version viewer viewer_tag window wooProductsOnly
+    updated_at user_turn_runs user_turns user_wait_ms valuesFromShopData plannedFromShopChat version viewer viewer_tag window wooProductsOnly
     workflow_awaits_stamp workflow_id writeForm writeFormAsks writeFormConfirmation writeFormNote writeMethod written
     api_key api_base_url bugsink google api_cost_source avg_duration_ms default_context_window_tokens
     afterUntrusted afterUntrustedBy mailDate accounts performedAt next_run_at last_run_at last_run_status lastInteractionAt
     preset hasCredentials isDefault authType receiveOnly lastError warning imap smtp host port secure muted method
     oauth_grant connected_mandate_id connected_by_reader connection fetchedAt direction inboxItemId
-    subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes
+    subjectKind finishedAt report lynox_dir encrypted alg mac backup_id provenance file_count total_bytes mailbox_removed
   `],
   // What it cost: money, tokens, budgets.
   ['cost', `
@@ -152,6 +152,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   'GET /api/bulk/runs/:id/targets': { diff: 'values', 'targets.error': 'values' },
   // A data-store run's table is named by the owner, free text; a title run's titles no product holds are the owner's filter values.
   'GET /api/bulk/runs': { ...listOf('runs.list'), 'runs.targetCollection': 'names' },
+  'GET /api/threads/:id/bulk-runs': { ...listOf('runs.list'), 'runs.targetCollection': 'names' },
   'GET /api/bulk/runs/:id': {
     ...listOf('list'), 'listFilters.product_type': 'values', 'listFilters.vendor': 'values', 'listFilters.status': 'values',
     'listFilters.title': 'values', listTitlesNotFound: 'values', targetCollection: 'names',
@@ -175,6 +176,11 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
     ...serviceOf('profile'),
   },
   'GET /api/threads/:id': { title: 'title', summary: 'summary' },
+  // A keyword card's terms: the catalog forms, the spellings they were proposed in, those not in the catalog and the chosen ones.
+  'GET /api/threads/:id/keyword-cards': {
+    cards: 'state', 'cards.state': 'state', 'cards.accepted': 'state', 'cards.accepted.term': 'terms', 'cards.accepted.input': 'terms', 'cards.notInCatalog': 'terms',
+    'cards.decided': 'terms', 'cards.truncatedProducts': 'state', 'cards.nothingPublic': 'state', 'cards.decidedAt': 'state', 'cards.consumedAt': 'state',
+  },
   'GET /api/thread-insights': { title: 'title' },
   // `subject.name` is the entry itself, a person or a company, as on the subject list.
   'GET /api/subjects/:id/footprint': {
@@ -442,6 +448,7 @@ const REFUSED: readonly string[] = [
   'GET /api/connections/records',
   'GET /api/connections/erasures/:id',
   'GET /api/google/oauth-url',
+  'GET /api/keyword-settings',
 ];
 
 /** A field as the walk found it: its path (`runs.task_text`), its own name (`task_text`) and its value. */
@@ -592,6 +599,10 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     const e = inner().engine;
     const threads = need(e.getThreadStore(), 'thread store');
     threads.createThread(THREAD, { title: 'Offerte Brunner' });
+    const proposed = need(e.getKeywordCardStore(), 'keyword card store').propose(THREAD, [{ kind: 'api', connectionId: 'shop-carries', host: 'acme.myshopify.com' }], {
+      accepted: [{ input: 'Lampe', catalogForm: 'lampe rot' }], notInCatalog: ['kerze'], truncated: { productsRead: 5000 }, nothingPublic: false,
+    });
+    if (!proposed.ok) throw new Error('fixture: no keyword card');
     threads.updateThread(THREAD, { summary: 'Offerte für Brunner, Preis 100' });
     threads.appendMessages(THREAD, [
       { role: 'user', content: 'Bitte eine Offerte für Brunner' },
@@ -780,6 +791,8 @@ describe('what a mandate\'s worded reads return, held to their declarations (rea
     if (!ledger.finishPreview(titledId)) throw new Error('fixture: title run not previewed');
     paths['GET /api/bulk/runs/:id'] = `/api/bulk/runs/${titledId}`;
     paths['GET /api/bulk/runs/:id/targets'] = `/api/bulk/runs/${planned.status.id}/targets`;
+    // The runs planned in 't' show in the chat it was opened from, the chat asked at below.
+    engineDb.getDb().prepare('INSERT INTO planner_origin (thread_id, origin_thread_id, created_at) VALUES (?, ?, ?)').run('t', THREAD, new Date().toISOString());
 
     // A connection with everything the owner can write into one, and one this mandate connected with its own login.
     const apis = need(e.getApiStore(), 'api store');

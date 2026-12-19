@@ -1,3 +1,4 @@
+import { planWayFor } from './bulk-plan-model-lock.js';
 import type { RunHistory } from './run-history.js';
 import type { InboxItem, PlannedPipeline } from '../types/index.js';
 import { detectInjectionAcross, wrapChannelMessage, wrapUntrustedData } from './data-boundary.js';
@@ -210,6 +211,9 @@ export interface ContainedWayOutState {
   readonly shopifyBulk: boolean;
   /** A managed instance: a billing tier is set, and what the owner cannot turn on goes to support. */
   readonly managed: boolean;
+  /** The chat's model may not plan a bulk run (`bulk-plan-model-lock.ts`): the context then does
+   *  not tell it to, and leaves the answer to the lock sentence in its system prompt. */
+  readonly bulkPlanLocked?: boolean;
 }
 
 /** Whether a store change can go to a bulk run here: both switches on. */
@@ -220,8 +224,6 @@ export function storeChangeByBulkRun(state: ContainedWayOutState): boolean {
 const ORIGIN_HEAD = '[Loaded context: opened from a read-only chat]\n'
   + 'Unlike the chat it was opened from, this chat is not limited to reading a store; keep it that way: '
   + 'do not read the store with http_request here. ';
-const ORIGIN_STORE_BY_BULK_RUN =
-  'If the user wants to change the store, plan it as a bulk run (bulk_plan), which reads the store itself and shows a preview. ';
 const ORIGIN_OTHER_SERVICE = 'If the user wants a request to another service, run it here; if it needs details from the store, such as product names or a product type, '
   + 'ask the user for them instead of reading the store.';
 
@@ -232,7 +234,7 @@ const ORIGIN_OTHER_SERVICE = 'If the user wants a request to another service, ru
  * a request to another service runs here, with store details asked of the user. Either way this
  * chat does not read the store first and become read-only in turn.
  */
-export const CONTAINED_ORIGIN_CONTEXT = ORIGIN_HEAD + ORIGIN_STORE_BY_BULK_RUN + ORIGIN_OTHER_SERVICE;
+export const CONTAINED_ORIGIN_CONTEXT = ORIGIN_HEAD + planWayFor('origin-context', false) + ORIGIN_OTHER_SERVICE;
 
 /** What is missing and who can turn it on, as clauses after „Tell the user … that“: the Shopify
  *  read first, then bulk runs, each with the one who can turn it on where there is a way, and
@@ -258,7 +260,7 @@ function enableClauses(state: ContainedWayOutState): string[] {
  * drafts the user copies into the store; the rest is {@link CONTAINED_ORIGIN_CONTEXT}'s.
  */
 export function containedOriginContext(state: ContainedWayOutState): string {
-  if (storeChangeByBulkRun(state)) return CONTAINED_ORIGIN_CONTEXT;
+  if (storeChangeByBulkRun(state)) return ORIGIN_HEAD + planWayFor('origin-context', state.bulkPlanLocked === true) + ORIGIN_OTHER_SERVICE;
   const store = 'If the user wants to change the store: bulk changes to Shopify stores are not enabled on this instance, '
     + 'so the store cannot be changed from here. Begin your answer with one sentence that says so and that '
     + enableClauses(state).join(', and that ')

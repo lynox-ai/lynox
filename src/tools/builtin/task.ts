@@ -6,6 +6,7 @@ import { detectInjectionAttempt } from '../../core/data-boundary.js';
 import { findHiddenChar, hiddenCharRefusal, stripHidden } from '../../core/hidden-text.js';
 import { logErrorChain } from '../../core/utils.js';
 import { MODEL_TEXT_AUTHOR, OWNER_PRINCIPAL, UNKNOWN_RUN_TAG, isOwnerPrincipal, isRunTag, mandateIdOf, mandateNeedsOwnerStamp, principalTag, setUpByOther, shownMandate } from '../../core/request-principal.js';
+import { ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT } from '../../core/erased-plans.js';
 import { ACCESS_ENDED_PAUSED_RESULT, ACCESS_ENDED_RESULT, PLAN_ENDED_RESULT, isPaused, pausedDoneReaderOf, pausedDoneUpdateRefusal, pausedDoneWorkflow, pausedModelText, type PausedDoneWorkflowReader } from '../../core/plan-pause.js';
 import { foreignWorkflowScheduleRefusalKind } from '../../core/plan-stamp.js';
 import { lastRunResultFor } from '../../core/member-connection-notes.js';
@@ -24,7 +25,7 @@ import { readAddressWrites } from '../../core/outbound-write.js';
 import { carriesAddress, hostTargets } from '../../core/send-target.js';
 import type { HostPolicyContext } from '../../core/network-guard.js';
 import { extractSecretRefNames } from '../../core/secret-store.js';
-import { notePlanWordsRead, sourceChatsOf } from './private-thread.js';
+import { madeFromChatOf, notePlanWordsRead, sourceChatsOf } from './private-thread.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, workflowHiddenFromReader, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanEffect } from '../../core/plan-chat-words.js';
 import { instructionTakenIn } from './taken-in.js';
 
@@ -84,7 +85,7 @@ const ENDED_LABEL: ReadonlyMap<string, string> = new Map([
  *  sentence is built here from the same parts, for each language and each stage it can end in. */
 const LYNOX_STOP_RESULTS: ReadonlySet<string> = new Set([
   PLAN_ENDED_RESULT, ACCESS_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT,
-  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+  FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, ERASED_PLAN_RESULT,
   ...Object.values(BULK_NOTICES).flatMap((say) => (['preview', 'judge'] as const).map((phase) => say.halted(phase, BULK_HALT_REASONS.mandateEnded))),
 ]);
 /** The label of a recorded run's end: a stop is lynox's when its stored sentence is lynox's own. */
@@ -370,6 +371,7 @@ export function engineRunResults(): ReadonlySet<string> {
     MANDATE_UNSTAMPED_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, WEBHOOK_ASKS_RESULT,
     WAIT_EXPIRED_RESULT, MANDATE_ENDED_RESULT, WATCH_URL_MISSING_RESULT, WATCH_READ_UNRECORDED_RESULT,
     FOREIGN_ANSWER_STOPPED_SCHEDULED, FOREIGN_ANSWER_STOPPED_ONE_SHOT,
+    ERASED_PLAN_RESULT, ERASED_PLANS_UNREADABLE_RESULT,
   ]);
   return engineResults;
 }
@@ -451,12 +453,13 @@ function planWordsHiddenFrom(agent: IAgent, t: { id: string; title: string }): b
  * What stays is that it exists, its schedule and its status. The owner reads every plan whole; a
  * to-do is no plan and is returned as it is. Fail-closed: what cannot be read hides the words.
  * Within the run of a plan, a plan given whole is noted (`notePlanWordsRead`), so what the run
- * writes after that records the chats that decide whether its words show. `noted`: the caller
- * noted it already, before a write ({@link notePlanBeforeWrite}).
+ * writes after that records the chats that decide whether its words show. Only the listing reaches
+ * that note (`task_list`), so it is a listed one: chats, no mark (`notePlanWordsRead`). `noted`: the
+ * caller noted it already, before a write ({@link notePlanBeforeWrite}).
  */
 export function forChatReader<T extends { id: string; title: string }>(agent: IAgent, t: T, noted = false): T {
   if (!planWordsHiddenFrom(agent, t)) {
-    if (!noted && 'effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect);
+    if (!noted && 'effect' in t && 'source' in t) notePlanWordsRead(agent, t as typeof t & PlanEffect, /* listed */ true);
     return t;
   }
   // A stop sentence lynox stored itself is no chat's words, and the line reads who stopped the run
@@ -845,7 +848,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       // words (`content-chats.ts`, `planChatUnreadable`). Read only where a trigger is written: a
       // to-do records no chat, so a run whose plan cannot be read still files one. A to-do assigned
       // to lynox is a trigger (`createsTrigger`) and records them.
-      const forTrigger = (): typeof baseParams & { contentChat: string[] } => ({ ...baseParams, contentChat: sourceChatsOf(agent) });
+      const forTrigger = (): typeof baseParams & { contentChat: string[]; madeFromChat: boolean | undefined } => ({ ...baseParams, contentChat: sourceChatsOf(agent), madeFromChat: madeFromChatOf(agent) });
       // Whose session reads the report: only the owner confirms a held-back row.
       const byOwner = isOwnerPrincipal(agent.principal);
 

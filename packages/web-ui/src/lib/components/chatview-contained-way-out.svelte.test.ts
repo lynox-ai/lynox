@@ -5,8 +5,8 @@ import { readable } from 'svelte/store';
 
 // The way out of a chat that only reads, as ChatView draws it: the line under the run that made
 // the chat read-only, the bar above the input while it stays so, the button under a refused store
-// write or bulk plan (keyed on the reason, not on the text), and the new chat it opens with the
-// user's words in the input, unsent.
+// write, bulk plan or call of another service (keyed on the reason, not on the text), and the new
+// chat it opens with the user's words in the input, unsent.
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -153,13 +153,12 @@ describe('ChatView in a chat that only reads', () => {
 		expect(inHistory()).toHaveLength(1);
 	});
 
-	it('puts none under another refused call, or a refusal whose text alone says so', async () => {
+	it('puts the button under a refused call of another service or tool', async () => {
 		await laterRun(refused('contained_call'));
-		expect(inHistory(), 'only the line carries one').toHaveLength(1);
-		component && svelte.unmount(component);
-		component = undefined;
-		store.newChat();
-		target.replaceChildren();
+		expect(inHistory()).toHaveLength(2);
+	});
+
+	it('puts none under a refusal whose text alone says so', async () => {
 		await laterRun(refused());
 		expect(inHistory(), 'only the line carries one').toHaveLength(1);
 	});
@@ -366,3 +365,107 @@ describe('ChatView in a chat that only reads', () => {
 		expect(target.querySelector('[data-contained-removed-hidden]')).not.toBeNull();
 	});
 });
+
+describe('ChatView while the chat model may not plan a bulk run', () => {
+	const LOCKED = { managed: 'managed', bulk_runs: { on: true, source: 'control-plane', shopify: true, plan_locked: true } };
+	const OPEN = { managed: 'managed', bulk_runs: { on: true, source: 'control-plane', shopify: true, plan_locked: false } };
+	const lockLine = (): string | null => target.querySelector('[data-contained-bar] [data-plan-lock-line]')?.textContent ?? null;
+	const originLine = (): string | null => target.querySelector('[data-contained-origin-line]')?.textContent ?? null;
+	const DE_LOCK = 'Massenläufe plant lynox mit Mistral als Chat-Modell nicht. Wähle dafür unter Einstellungen → Konfiguration → Haupt-Chat-Modell einen anderen Anbieter.';
+	const EN_LOCK = 'lynox does not plan bulk runs with Mistral as the chat model. To plan one, pick another provider under Settings → Configuration → Main chat model.';
+
+	it('the bar keeps "Plan in a new chat" and adds the line that names the switch, in German and in English', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		for (const [lang, text] of [['de', DE_LOCK], ['en', EN_LOCK]] as const) {
+			setLocale(lang);
+			contained = true;
+			config = LOCKED;
+			await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+			expect(target.querySelector('[data-contained-bar] [data-plan-new-chat]'), lang).not.toBeNull();
+			expect(lockLine(), lang).toBe(text);
+			svelte.unmount(component!); component = undefined; store.newChat();
+		}
+	});
+
+	it('the bar adds no such line when the model may plan one, or when bulk runs are off', async () => {
+		for (const cfg of [OPEN, { managed: 'managed', bulk_runs: { on: false, source: 'control-plane', shopify: true, plan_locked: false } }]) {
+			contained = true;
+			config = cfg;
+			await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+			expect(target.querySelector('[data-contained-bar] [data-plan-new-chat]'), 'positive control: the bar is there').not.toBeNull();
+			expect(lockLine()).toBeNull();
+			svelte.unmount(component!); component = undefined; store.newChat();
+		}
+	});
+
+	it('the opened chat names the lock and the switch, then the draft line, instead of promising a bulk run', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		setLocale('en');
+		contained = true;
+		config = LOCKED;
+		await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+		(target.querySelector('[data-contained-bar] [data-plan-new-chat]') as HTMLButtonElement).click();
+		svelte.flushSync();
+		await settle();
+		expect(originLine()).toBe(`From a chat that only reads the store. ${EN_LOCK} ${t('contained.origin_line_draft')}`);
+	});
+
+	it('after a saved switch of the model, the bar and the opened chat\'s line are as usual without a reload', async () => {
+		const { setLocale, t } = await import('../i18n.svelte.js');
+		const { bumpConfigEpoch } = await import('../stores/config-epoch.svelte.js');
+		setLocale('en');
+		contained = true;
+		config = LOCKED;
+		await turnThenRender('Verbessere die Beschreibungen', refused('contained_write'));
+		expect(lockLine()).toBe(EN_LOCK);
+		config = OPEN;
+		bumpConfigEpoch();
+		svelte.flushSync();
+		await settle();
+		expect(lockLine()).toBeNull();
+		// The opened chat too: first under the lock, then as usual after the next save.
+		config = LOCKED;
+		bumpConfigEpoch();
+		await settle();
+		(target.querySelector('[data-contained-bar] [data-plan-new-chat]') as HTMLButtonElement).click();
+		svelte.flushSync();
+		await settle();
+		expect(originLine()).toBe(`From a chat that only reads the store. ${EN_LOCK} ${t('contained.origin_line_draft')}`);
+		config = OPEN;
+		bumpConfigEpoch();
+		svelte.flushSync();
+		await settle();
+		expect(originLine()).toBe(t('contained.origin_line'));
+	});
+});
+
+describe('the chip lynox adds under the lock on bulk runs', () => {
+	/** The engine's chip, as it arrives: its own English text, and the mark. */
+	const FIXED = { label: 'Chat model for bulk runs', task: 'How do I switch the chat model so lynox can plan bulk runs?', fixed: 'bulk_model_switch' };
+	const turn = (): Array<[string, Record<string, unknown>]> => [
+		['text', { text: 'lynox plant keinen Massenlauf mit Mistral.' }],
+		['tool_call', { name: 'suggest_follow_ups', input: { suggestions: [{ label: 'Shop-Daten ansehen', task: 'Zeige mir die Produkte.' }, FIXED] } }],
+	];
+	const chips = (): HTMLButtonElement[] => [...target.querySelectorAll('button')].filter((b) => b.title !== '' && b.closest('.flex-wrap') !== null) as HTMLButtonElement[];
+
+	it('shows it in the UI language, whatever text it arrived with, and a click sends that language\'s task', async () => {
+		const { setLocale } = await import('../i18n.svelte.js');
+		for (const [lang, label, task] of [
+			['de', 'Chat-Modell für Massenläufe', 'Wie wechsle ich das Chat-Modell, damit lynox Massenläufe planen kann?'],
+			['en', 'Chat model for bulk runs', 'How do I switch the chat model so lynox can plan bulk runs?'],
+		] as const) {
+			setLocale(lang);
+			await turnThenRender('Ändere alle Titel', turn());
+			const chip = chips().find((b) => b.textContent?.includes(label));
+			expect(chip, lang).toBeDefined();
+			// Positive control: the model's own chip keeps its words.
+			expect(chips().some((b) => b.textContent?.includes('Shop-Daten ansehen')), lang).toBe(true);
+			runBodies = [];
+			chip!.click();
+			await settle();
+			expect(runBodies.at(-1)?.['task'], lang).toBe(task);
+			svelte.unmount(component!); component = undefined; store.newChat();
+		}
+	});
+});
+

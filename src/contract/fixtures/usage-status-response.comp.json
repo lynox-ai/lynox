@@ -4,5 +4,6 @@
   "allowed": true,
   "spend_gate": "none",
   "tier": "managed",
-  "exact_held": false
+  "exact_held": false,
+  "setup_pot_remaining_cents": 7650
 }

@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/stores';
+	import { tick, untrack } from 'svelte';
 	import { getApiBase } from '../config.svelte.js';
 	import { formatCost, formatDuration } from '../format.js';
 	import { t, getLocale } from '../i18n.svelte.js';
@@ -85,8 +87,8 @@
 		expandedSteps = new Set();
 		try {
 			const [runRes, stepsRes] = await Promise.all([
-				fetch(`${getApiBase()}/workflows/${id}`),
-				fetch(`${getApiBase()}/workflows/${id}/steps`),
+				fetch(`${getApiBase()}/workflows/${encodeURIComponent(id)}`),
+				fetch(`${getApiBase()}/workflows/${encodeURIComponent(id)}/steps`),
 			]);
 			if (!runRes.ok || !stepsRes.ok) throw new Error();
 			selectedRun = (await runRes.json()) as PipelineRunDetail;
@@ -136,6 +138,30 @@
 	};
 
 	$effect(() => { void loadRuns(); /* catches and sets its error */ });
+
+	// A link to one run (`?run=<id>`, from a plan whose run failed, `failedRunLink`): that run opens
+	// with its error, once the list is loaded. A run older than the list's last is put on top, so its
+	// detail has a row to open in. The link is then taken out of the address, so coming back to this
+	// tab does not open the run again; a click closes it as any other.
+	let linkedRun: string | null = null;
+	$effect(() => {
+		const id = $page.url.searchParams.get('run');
+		if (loading || id === null || id === '' || id === linkedRun) return;
+		linkedRun = id;
+		untrack(() => { void openLinkedRun(id); });
+	});
+
+	async function openLinkedRun(id: string) {
+		if (selectedRun?.id !== id) await selectRun(id);
+		const shown = selectedRun;
+		if (shown === null || shown.id !== id) return;
+		if (!runs.some((r) => r.id === id)) runs = [shown, ...runs];
+		const url = new URL($page.url);
+		url.searchParams.delete('run');
+		void goto(`${url.pathname}${url.search}`, { replaceState: true, keepFocus: true, noScroll: true });
+		await tick();
+		[...document.querySelectorAll<HTMLElement>('[data-run-id]')].find((el) => el.dataset['runId'] === id)?.scrollIntoView({ block: 'start' });
+	}
 </script>
 
 <div class="p-6 max-w-4xl mx-auto">
@@ -156,7 +182,7 @@
 	{:else}
 		<div class="space-y-2">
 			{#each runs as run}
-				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle transition-colors {selectedRun?.id === run.id ? 'border-accent/40' : ''}">
+				<div data-run-id={run.id} class="rounded-[var(--radius-md)] border border-border bg-bg-subtle transition-colors {selectedRun?.id === run.id ? 'border-accent/40' : ''}">
 					<!-- Run header row -->
 					<button
 						class="w-full px-4 py-3 text-left flex items-center gap-3"

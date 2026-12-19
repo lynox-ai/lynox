@@ -695,6 +695,14 @@ export interface LynoxUserConfig {
    */
   calendar_enabled?: boolean | undefined;
   /**
+   * Keyword lists from a connected store's catalog (`keyword_card_propose`). When false the tool
+   * is not registered: decision space and always-on prefix byte-identical to a build without it.
+   * Ships OFF until approving a card works end to end. Operator-only; intentionally NOT in
+   * PROJECT_SAFE_KEYS — an agent-settable flag would let injected content switch on a tool that
+   * reads a store's catalog.
+   */
+  keyword_cards_enabled?: boolean | undefined;
+  /**
    * Bulk runs (`bulk_plan`, `bulk_status`; PRD bulk-changes-reversible). When false the
    * tools are not registered — decision space and always-on prefix byte-identical to a
    * build without them. Ships OFF while only the dry run exists: an agent offered a tool
@@ -872,6 +880,11 @@ export interface LynoxUserConfig {
    * without a code change.
    */
   tts_voice?: string | undefined;
+  /**
+   * The owner's country (DataForSEO location code) and language for keyword searches; a keyword
+   * card's decision binds them. Closed lists (`KEYWORD_LOCATION_CODES`, `KEYWORD_LANGUAGE_CODES`).
+   */
+  keyword_settings?: { location_code: number; language_code: string } | undefined;
 }
 
 // === DataStore ===

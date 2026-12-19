@@ -6,7 +6,7 @@ import type { WarningPayload } from '../types/tools.js';
 import { channels } from '../core/observability.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
 import { join, relative } from 'node:path';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { flattenPrompt, offBoxPrompt } from '../core/prompt-value.js';
 import { getLynoxDir } from '../core/config.js';
@@ -3892,11 +3892,22 @@ describe('the directory of artifacts with store data kept apart', () => {
   const edit = (path: string) => ({ path, old_string: 'a', new_string: 'b' });
   const link = join(tmpdir(), `stamped-link-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
 
+  // A data dir of its own: a stamped directory left in the run's shared one would turn off the
+  // shell of every other test file that runs a command without isolation.
+  let ownDataDir = '';
+  let savedDataDir: string | undefined;
   beforeAll(() => {
+    savedDataDir = process.env['LYNOX_DATA_DIR'];
+    ownDataDir = mkdtempSync(join(tmpdir(), 'stamped-guard-data-'));
+    process.env['LYNOX_DATA_DIR'] = ownDataDir;
     mkdirSync(data('artifacts-contained', 'versions'), { recursive: true });
     symlinkSync(data('artifacts-contained'), link);
   });
-  afterAll(() => { rmSync(link, { force: true }); });
+  afterAll(() => {
+    rmSync(link, { force: true });
+    if (savedDataDir === undefined) delete process.env['LYNOX_DATA_DIR']; else process.env['LYNOX_DATA_DIR'] = savedDataDir;
+    rmSync(ownDataDir, { recursive: true, force: true });
+  });
 
   // Each spelling of the directory, as a file tool and as a shell command would name it.
   const BARRED: Array<[spelling: string, path: () => string]> = [

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
-	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n,
+	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n, bulkUndoFailedParts,
 	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkResumeNoneShown, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
@@ -18,6 +18,7 @@ import { SPREAD_PAGE } from '../../../../../src/core/bulk-outliers.js';
 import { BULK_UNMEASURED_CONFIRMATION, BULK_UNMEASURED_NOTE } from '../../../../../src/core/bulk-write-forms.js';
 import { BULK_LIST_NOTE } from '../../../../../src/core/bulk-list.js';
 import { BULK_HALT_REASONS } from '../../../../../src/core/bulk-ledger.js';
+import { BULK_HALT_OWNER_ONLY_KEY, BULK_HALT_OWNER_ONLY_SHOWN } from '../../../../../src/core/bulk-notices.js';
 import { MERGE_REFUSAL_CODES } from '../../../../../src/core/subject-merge-runner.js';
 
 /** A sentence's isolated names (FSI … PDI) read without the two marks, for the word-for-word cases. */
@@ -251,6 +252,9 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'vendor')).toBe('bulk.field.shopify.vendor');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'productType')).toBe('bulk.field.shopify.productType');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags')).toBe('bulk.field.shopify.tags');
+		for (const f of ['tr_title', 'tr_meta_title', 'tr_meta_description', 'tr_body_html']) expect(bulkFieldLabelKey('acme.myshopify.com', f), f).toBe(`bulk.field.shopify.${f}`);
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'tr_handle')).toBeNull();
+		expect(bulkFieldLabelKey('shop.example.com', 'tr_title', true)).toBeNull();
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'handle')).toBeNull();
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'constructor')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'title')).toBeNull();
@@ -482,7 +486,10 @@ describe('the approved unchecked-change texts', () => {
 			'For published products, everything this run writes is live in your shop right away.'));
 		// It names no field: an image-alt run gets it as well, and is not told about titles.
 		expect(line('bulk.approve.shopify_visible')).not.toMatch(/Titel|SEO|title/);
-		for (const [key, de, en] of [['title', 'Titel', 'Title'], ['descriptionHtml', 'Beschreibung', 'Description'], ['seo_title', 'SEO-Titel', 'SEO title'], ['seo_description', 'SEO-Beschreibung', 'SEO description']] as const) {
+		for (const [key, de, en] of [['title', 'Titel', 'Title'], ['descriptionHtml', 'Beschreibung', 'Description'], ['seo_title', 'SEO-Titel', 'SEO title'], ['seo_description', 'SEO-Beschreibung', 'SEO description'],
+			// A translation run's texts (U-772).
+			['tr_title', 'Titel (Übersetzung)', 'Title (translation)'], ['tr_meta_title', 'SEO-Titel (Übersetzung)', 'SEO title (translation)'],
+			['tr_meta_description', 'SEO-Beschreibung (Übersetzung)', 'SEO description (translation)'], ['tr_body_html', 'Beschreibung (Übersetzung)', 'Description (translation)']] as const) {
 			expect(line(`bulk.field.shopify.${key}`)).toBe(entry(`bulk.field.shopify.${key}`, de, en));
 		}
 	});
@@ -493,14 +500,14 @@ describe('the approved unchecked-change texts', () => {
 		const page = readFileSync(fileURLToPath(new URL('./BulkRunDetail.svelte', import.meta.url)), 'utf8');
 		// A start check that can never pass names its cause first: ticking the box would not help.
 		// Then the sample still to see and the tick, each named where it holds the button.
-		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
+		expect(page).toContain(`aria-describedby={hopelessReason !== null ? 'bulk-approve-hopeless' : [shopDataCheck !== null ? 'bulk-approve-shop-data' : '', sampleOpen || sampleRefusal ? 'bulk-approve-sample-first' : '', run.writeForm === 'unmeasured' && !unmeasuredOk ? 'bulk-approve-confirm-first' : ''].filter((x) => x !== '').join(' ') || undefined}`);
 		expect(page).toContain(`<p id="bulk-approve-confirm-first" `);
 		expect(page).toContain(`<p id="bulk-approve-sample-first" `);
 	});
 
 	it('holds the sentence and the button for a run of one target to write', () => {
 		expect(line('bulk.approve.only_one')).toBe(entry('bulk.approve.only_one',
-			'Es gibt nur dieses eine Ziel, deshalb kommt vorher keine Probe: Du gibst gleich den ganzen Lauf frei.', 'There is only this one target, so there is no probe first: you approve the whole run now.'));
+			'Nur ein Ziel wird geschrieben, deshalb kommt vorher keine Probe: Du gibst gleich den ganzen Lauf frei.', 'Only one target will be written, so there is no probe first: you approve the whole run now.'));
 		expect(line('bulk.approve.write_only')).toBe(entry('bulk.approve.write_only', 'Das Ziel schreiben', 'Write the target'));
 	});
 
@@ -1614,6 +1621,20 @@ describe('going on from a run that halted', () => {
 				bulkHaltCause(any(haltKey, { phase, haltReason: engine, probe: haltKey === 'probeRequired' ? PROBE : null }), true, 'Ziele lesen', DE));
 			expect(said.some((x) => x !== engine && !/bulk\.|\{/.test(x)), haltKey).toBe(true);
 		}
+	});
+
+	// A halt whose cause is the owner's alone reaches any other reader under one key (U-752): the page
+	// says the owner sees why, in every phase, whatever reason text came with it.
+	it('says for the owner-only key that only the owner sees why, in the server\'s words in English', () => {
+		for (const phase of ['planned', 'approved', 'writing', 'aborted'] as const) {
+			for (const [lang, i] of [['de', DE], ['en', EN]] as const) {
+				const run = any(BULK_HALT_OWNER_ONLY_KEY, { phase, haltReason: BULK_HALT_OWNER_ONLY_SHOWN });
+				expect(bulkHaltCause(run, true, null, i, true), `${phase} ${lang}`).toBe(i.t('bulk.halt.ownerOnly'));
+				expect(bulkHaltCause(run, true, 'Ziele lesen', i, false), `${phase} ${lang}`).toBe(i.t('bulk.halt.ownerOnly'));
+			}
+		}
+		expect(EN.t('bulk.halt.ownerOnly')).toBe(BULK_HALT_OWNER_ONLY_SHOWN);
+		expect(DE.t('bulk.halt.ownerOnly')).toBe('Dieser Lauf kann vorerst nicht weitergehen. Den Grund sehen und beheben kann nur der Inhaber dieser Instanz. Brauchst du den Lauf, wende dich an den Inhaber.');
 	});
 
 	// Bulk runs turned off by the lynox team, not the owner: the page opens only once they are on
@@ -2928,9 +2949,9 @@ describe('bulkHiddenSegments', () => {
 	});
 
 	it('marks a character reference in an HTML field behind it, and none in a plain one', () => {
-		const s = bulkHiddenSegments('<p>Wasser&shy;filter</p>', [0x00ad], i18n, true);
-		expect(s).toEqual([{ text: '<p>Wasser&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)' }, { text: 'filter</p>' }]);
-		expect(bulkHiddenSegments('Wasser&shy;filter', [0x00ad], i18n)).toEqual([{ text: 'Wasser&shy;filter' }]);
+		const s = bulkHiddenSegments('<p>Glas&shy;karaffe</p>', [0x00ad], i18n, true);
+		expect(s).toEqual([{ text: '<p>Glas&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)' }, { text: 'karaffe</p>' }]);
+		expect(bulkHiddenSegments('Glas&shy;karaffe', [0x00ad], i18n)).toEqual([{ text: 'Glas&shy;karaffe' }]);
 		// Leading zeros in any number, as a browser reads them.
 		// Built, not written out: eleven zeros after `#` read like a colour to the hex guard.
 		const padded = `&#${'0'.repeat(11)}173;`;
@@ -2956,7 +2977,7 @@ describe('bulkHiddenSegments', () => {
 
 	// The mark is the page's: the segments' text is the value as the preview shows it, never more.
 	it('keeps the value\'s text whole beside the marks', () => {
-		for (const v of ['Wasser\u00adfilter', '<p title="a\u00adb">Wa\u00adsser</p>', 'x ❤\ufe0f \u200b', 'Ketab\u200cha\u200e.', '']) {
+		for (const v of ['Glas\u00adkaraffe', '<p title="a\u00adb">Wa\u00adsser</p>', 'x ❤\ufe0f \u200b', 'Ketab\u200cha\u200e.', '']) {
 			expect(textOf(bulkHiddenSegments(v, [0x00ad, 0x200c, 0x200e, 0xfe0f], i18n)), v).toBe(bulkValueText(v) === '' ? '' : bulkValueText(v));
 		}
 	});
@@ -3574,5 +3595,48 @@ describe('the line over a list whose sample is due, and the row where the sample
 		expect(bulkSampleRefusedText(many, t)).toBe('bulk.approve.refused.sample_unseen{"n":"1","m":"2"}');
 		expect(bulkSampleRefusedText(one, t)).toBe('<bulk.approve.refused.sample_unseen_single>');
 		expect(bulkSampleRefusedText(null, t)).toBe('bulk.approve.refused.sample_unseen{"n":"0","m":"0"}');
+	});
+});
+
+describe('a finished undo with targets it could not take back', () => {
+	const source = readFileSync(fileURLToPath(new URL('../i18n.svelte.ts', import.meta.url)), 'utf8');
+	const ENTRY = /^\s*'([^']+)': \{ de: '((?:[^'\\]|\\.)*)', en: '((?:[^'\\]|\\.)*)' \},$/;
+	const de: Record<string, string> = {};
+	const en: Record<string, string> = {};
+	for (const l of source.split('\n')) {
+		const m = ENTRY.exec(l);
+		const read = (v: string): string => v.replace(/\\'/g, "'");
+		if (m) { de[m[1]!] = read(m[2]!); en[m[1]!] = read(m[3]!); }
+	}
+	const from = (table: Record<string, string>): BulkI18n => ({
+		t: (k) => table[k] ?? k,
+		tf: (k, vars) => Object.entries(vars).reduce((s, [name, v]) => s.split(`{${name}}`).join(v), table[k] ?? k),
+	});
+	const DE = from(de);
+	const EN = from(en);
+	const undo = { kind: 'undo', phase: 'done', atomic: false, failed: 1, passUnclear: 0, sourceRunId: 'src' } as const;
+	it('says they are not taken back and links the words to the run it undoes, in German and English, and for a mandate', () => {
+		expect(bulkUndoFailedParts(undo, DE)).toEqual({
+			before: 'Bei einem Ziel hat diese Rücknahme nichts zurückgenommen: Das Senden ist gescheitert, dort stehen noch Werte des Laufs. Starte eine neue Rücknahme auf der ',
+			link: 'Seite des Massenlaufs',
+			after: ', den sie zurücknimmt: lynox liest dann jedes Ziel zuerst und nimmt nur zurück, was dort noch vom Lauf steht.',
+		});
+		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, DE)?.before).toMatch(/^Bei 3 Zielen hat diese Rücknahme nichts zurückgenommen/);
+		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, EN)?.before).toBe('On 3 targets this undo took nothing back: sending failed, and they still hold values of the run. Start a new undo from the ');
+		// A failed target whose send is unclear has the unclear sentence instead: counted once.
+		expect(bulkUndoFailedParts({ ...undo, failed: 3, passUnclear: 1 }, DE)?.before).toMatch(/^Bei 2 Zielen hat diese Rücknahme/);
+		// Only a failed target whose send is unclear (`passUnclear`) is taken off: an unclear one
+		// that is not failed is not counted in it, so it takes nothing off.
+		expect(bulkUndoFailedParts({ ...undo, failed: 1, passUnclear: 0 }, DE)?.before).toMatch(/^Bei einem Ziel hat diese Rücknahme/);
+		expect(bulkUndoFailedParts(undo, bulkMandateI18n(DE))?.before).toMatch(/nur der Inhaber dieser Instanz starten, auf der $/);
+		expect(bulkUndoFailedParts({ ...undo, failed: 3 }, bulkMandateI18n(EN))?.before).toMatch(/^On 3 targets this undo took nothing back: .* Only the owner of this instance can start a new undo, from the $/);
+	});
+	it('says nothing for a write, an undo not done, an atomic one, no failed target, or no run it undoes', () => {
+		expect(bulkUndoFailedParts({ ...undo, kind: 'apply' }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, phase: 'writing' }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, atomic: true }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, failed: 0 }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, failed: 2, passUnclear: 2 }, DE)).toBeNull();
+		expect(bulkUndoFailedParts({ ...undo, sourceRunId: null }, DE)).toBeNull();
 	});
 });

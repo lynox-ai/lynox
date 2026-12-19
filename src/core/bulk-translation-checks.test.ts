@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LENGTH_RATIO_MAX, LENGTH_RATIO_MIN, LENGTH_SLACK, META_DESCRIPTION_MAX, META_TITLE_MAX,
-  CASED_UNITS, NUMBER_STOPWORDS, UNIT_WORDS, translationNewNames, translationRefusal, type TranslationKey, type TranslationRefusal,
+  CASED_UNITS, NUMBER_STOPWORDS, UNIT_WORDS, translatedBodyRefusal, translationNewNames, translationRefusal, type TranslationKey, type TranslationRefusal,
 } from './bulk-translation-checks.js';
 
 /** A character by its code point, so this file holds no invisible one as written. */
@@ -791,5 +791,104 @@ describe('translationNewNames', () => {
 
   it('lists nothing for a lower-case target', () => {
     expect(translationNewNames('Olivenöl', 'huile d’olive extra vierge')).toEqual([]);
+  });
+});
+
+describe('translatedBodyRefusal: a description, read on its text', () => {
+  const SOURCE = '<p>Kaltgepresstes <strong>Olivenöl</strong> aus Kreta.</p>\n<ul>\n<li>500 ml Flasche</li>\n<li>Ernte 2026</li>\n</ul>\n<p><img src="https://cdn.shopify.com/x.png" alt="Flasche"></p>';
+  const TARGET = `<p>Huile <strong>d'olive</strong> pressée à froid de Crète${NBSP}:</p>\n<ul>\n<li>Bouteille de 500 ml</li>\n<li>Récolte 2026</li>\n</ul>\n<p><img src="https://cdn.shopify.com/x.png" alt="Bouteille"></p>`;
+
+  it('passes a translation that states nothing its source does not, a no-break space and line breaks between blocks included', () => {
+    expect(translatedBodyRefusal(SOURCE, TARGET)).toBeNull();
+    // A reference is read as the character it spells.
+    expect(translatedBodyRefusal('<p>Öl &amp; Kräuter</p>', '<p>Huile &amp; herbes</p>')).toBeNull();
+  });
+
+  it('refuses an empty source and an empty translation', () => {
+    expect(translatedBodyRefusal('<p> </p>', '<p>Huile</p>')).toBe('empty_source');
+    expect(translatedBodyRefusal('<p>Olivenöl</p>', '<p> </p>')).toBe('empty');
+  });
+
+  it('refuses a number, a link or an address its source does not state, in any block', () => {
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2025'))).toBe('new_number');
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2026, www.evil.com'))).toBe('new_link');
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2026, a@evil.com'))).toBe('new_email');
+  });
+
+  it('refuses a letter of another script in the text or in an alt', () => {
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte', `R${c(0x435)}colte`))).toBe('foreign_character');
+    expect(translatedBodyRefusal(SOURCE, TARGET.replace('alt="Bouteille"', `alt="B${c(0x43e)}uteille"`))).toBe('foreign_character');
+  });
+
+  it('reads the length band per block, so a paragraph cut short or left empty shows', () => {
+    const long = '<p>Kaltgepresstes Olivenöl aus Kreta, von Hand geerntet und in kleinen Mengen abgefüllt.</p><p>Ernte 2026</p>';
+    expect(translatedBodyRefusal(long, '<p>Huile d\'olive pressée à froid de Crète, récoltée à la main et mise en bouteille en petites quantités.</p><p>Récolte 2026</p>')).toBeNull();
+    expect(translatedBodyRefusal(long, '<p>Huile d\'olive.</p><p>Récolte 2026</p>')).toBe('length_out_of_band');
+    expect(translatedBodyRefusal(long, '<p>Huile d\'olive pressée à froid de Crète, récoltée à la main et mise en bouteille en petites quantités.</p><p></p>')).toBe('length_out_of_band');
+  });
+
+  it('reads a reference written out as text as the reader sees it, never as the number it would name', () => {
+    // `&amp;#53;` shows the reader "&#53;", not "5": decoded once, by the parser, and no more.
+    const source = '<p>Flasche 500 ml; Öl &amp; Essig #</p>';
+    expect(translatedBodyRefusal(source, '<p>Bouteille 500 ml; huile &amp; vinaigre #</p>')).toBeNull();
+    expect(translatedBodyRefusal(source, '<p>Bouteille &amp;#53;&amp;#48;&amp;#48; ml; huile &amp; vinaigre #</p>')).toBe('new_number');
+  });
+
+  it('parts the words on the two sides of a line break, as the reader sees them parted', () => {
+    expect(translatedBodyRefusal('<p>Inhalt: 12 Stück<br>neu</p>', '<p>Contenu : 12 pièces<br>nouveau</p>')).toBeNull();
+    expect(translatedBodyRefusal('<p>Inhalt: 12 Stück<br>neu</p>', '<p>Contenu : 1<br>2 pièces nouveau</p>')).toBe('new_number');
+  });
+
+  it('passes a number and its unit a line break parts as the source parts them', () => {
+    expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500<br>ml</p>')).toBeNull();
+  });
+
+  it('refuses a number its unit a line break parts in the source but not in the translation: a false refusal, held as it stands', () => {
+    // The reading that parts at the break reads the source's 500 without a unit; a refusal on any
+    // reading refuses.
+    expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500 ml<br></p>')).toBe('new_number');
+  });
+
+  it('refuses a link or an address split at a line break or across cells the source holds, read whole', () => {
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>')).toBe('new_link');
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Écrire à a@evil<br>.com</p>')).toBe('new_email');
+    expect(translatedBodyRefusal('<table><tr><td>Mehr unter</td><td>unserer Seite</td></tr></table>', '<table><tr><td>Plus sur evil.</td><td>com</td></tr></table>')).toBe('new_link');
+  });
+
+  it.each([
+    // Read whole only where a break and a cell's edge part nothing.
+    ['a host split at a line break', '<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>', 'new_link'],
+    // Read as a host only where the break parts it: as a space or as nothing, the dot rule joins
+    // it into one word with an ending no host has.
+    ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil.com<br>.<br>zz</p>', 'new_link'],
+    // Read as one number where a break is a space or nothing; as two where it parts.
+    ['a number a line break splits in two', '<p>Inhalt 1500 g</p>', '<p>Contenu 1<br>500 g</p>', 'new_number'],
+    // Read as a host only where a break is a space: the dot rule joins the dot and its two sides.
+    ['a host whose dot a line break spaces', '<p>Mehr unter unserer Seite.</p>', '<p>Plus sur evil .<br>com</p>', 'new_link'],
+  ])('refuses %s, whichever way a line break is read', (_what, source, target, reason) => {
+    expect(translatedBodyRefusal(source, target)).toBe(reason);
+  });
+
+  it('refuses two numbers of the source a line break reads as one where it is a space: a false refusal, held as it stands', () => {
+    // Read where the break parts them, both numbers are the source's; read as a space, "1 500" is
+    // one number the source does not state, and a refusal on any reading refuses.
+    expect(translatedBodyRefusal('<p>Inhalt 1 und 500 g</p>', '<p>Contenu 1<br>500 g</p>')).toBe('new_number');
+  });
+
+  it('reads two paragraphs as two texts: a host split across them is no link a reader follows, and passes', () => {
+    // Pinned as it stands: joining paragraphs would read every sentence's end and the next one's
+    // start as one word.
+    expect(translatedBodyRefusal('<p>Mehr dazu.</p><p>Unsere Seite.</p>', '<p>Plus sur evil.</p><p>com</p>')).toBeNull();
+  });
+
+  it('reads a table cell as a block of its own, so a cell left empty shows', () => {
+    const source = '<table><tr><td>Olivenöl aus Kreta</td><td>Ernte im Herbst</td></tr></table>';
+    expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète</td><td>Récolte en automne</td></tr></table>')).toBeNull();
+    expect(translatedBodyRefusal(source, '<table><tr><td>Huile d\'olive de Crète, récolte en automne</td><td></td></tr></table>')).toBe('length_out_of_band');
+  });
+
+  it('reads nothing of a template, which the store never shows: not even its title', () => {
+    const source = '<p>Feines Olivenöl aus Kreta.</p><template>Mehr</template>';
+    expect(translatedBodyRefusal(source, `<p>Huile d'olive fine de Crète.</p><template title="B${c(0x43e)}uteille">Plus</template>`)).toBeNull();
   });
 });

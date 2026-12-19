@@ -14,7 +14,7 @@ import { resolveChatContext } from '../core/chat-context.js';
 import { saveWorkflowTool } from '../tools/builtin/process.js';
 import { exportWorkflowTool } from '../tools/builtin/export-workflow.js';
 import { updateWorkflowTool } from '../tools/builtin/update-workflow.js';
-import { _resetPipelineStore } from '../tools/builtin/pipeline.js';
+import { _resetPipelineStore, runWorkflowTool } from '../tools/builtin/pipeline.js';
 import { taskCreateTool } from '../tools/builtin/task.js';
 import { runAsRunOfPlan, runReadChats } from '../core/plan-run-context.js';
 import { PAUSED_DONE_CHAT_UNREADABLE_API, pausedDoneModelText, pausedDoneRefusedApi, pausedDoneWorkflow, setPlanPauseForTests } from '../core/plan-pause.js';
@@ -115,6 +115,20 @@ describe('a saved workflow and a person with access who may not read the chat th
       id: 'p-edits', title: 'Edits', description: 'words of p-edits', source: 'cron', effect: 'run_agent',
       scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-open',
     });
+    // Saved, written in the owner's contained chat, and scheduled: an edit without "confirm" is refused.
+    // Due far in the future: the engine's worker would otherwise run it on a tick, find it unconfirmed
+    // and switch the plan off, and a plan switched off no longer counts as a schedule.
+    workflow('wf-scheduled-closed', true, 'c-owner-closed');
+    history.insertTrigger({
+      id: 'p-runs-scheduled', title: 'Runs it', description: 'words of p-runs-scheduled', source: 'cron', effect: 'run_workflow',
+      pipelineId: 'wf-scheduled-closed', scheduleCron: '0 9 * * 1', nextRunAt: '2099-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-open',
+    });
+    // Saved, written in the owner's contained chat, and interactive: a run with nobody to ask is refused.
+    history.insertPlannedPipeline({
+      id: 'wf-interactive-closed', name: 'Name of wf-interactive-closed', goal: 'Goal of wf-interactive-closed',
+      steps: [{ id: 's1', task: 'Task of wf-interactive-closed' }], reasoning: '', estimatedCost: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', template: true, mode: 'interactive',
+    } as never, { kind: 'owner' }, undefined, 'c-owner-closed');
 
     // Sources to save as new saved workflows. A save is refused where a chat the source ran from is
     // contained (`promoteRefusal`), so these chats are open at the save and contained after it.
@@ -301,6 +315,41 @@ describe('a saved workflow and a person with access who may not read the chat th
       });
       expect(edited).toEqual(['c-ida-closed']);
       expect(engine.getRunHistory()!.getWorkflowExact('wf-wrote-own')?.goal).toBe('Goal of wf-wrote-own, changed');
+    });
+
+    it('notes nothing for an export refused because the workflow is not saved; the export of a saved one notes its chats', async () => {
+      const refused = await runAsRunOfPlan('p-reads', async () => {
+        expect(await exportWorkflowTool.handler({ workflow_id: 'src-wrote-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'))).toMatch(/^Error: "src-wrote-closed" is a one-shot run/);
+        return runReadChats();
+      });
+      expect(refused).toEqual([]);
+      const given = await runAsRunOfPlan('p-reads', async () => {
+        expect(await exportWorkflowTool.handler({ workflow_id: 'wf-wrote-closed' }, agentOf(OWNER_PRINCIPAL, 'c-open'))).toContain('Task of wf-wrote-closed');
+        return runReadChats();
+      });
+      expect(given).toEqual(['c-owner-closed']);
+    });
+
+    it('notes nothing for an edit of a scheduled workflow refused for want of "confirm"; the confirmed edit notes its chats', async () => {
+      const refused = await runAsRunOfPlan('p-edits', async () => {
+        expect(await updateWorkflowTool.handler({ workflow_id: 'wf-scheduled-closed', goal: 'Goal of wf-scheduled-closed, changed' }, agentOf(OWNER_PRINCIPAL, 'c-open'))).toMatch(/^⚠️ This workflow is scheduled/);
+        return runReadChats();
+      });
+      expect(refused).toEqual([]);
+      const edited = await runAsRunOfPlan('p-edits', async () => {
+        expect(await updateWorkflowTool.handler({ workflow_id: 'wf-scheduled-closed', goal: 'Goal of wf-scheduled-closed, changed', confirm: true }, agentOf(OWNER_PRINCIPAL, 'c-open'))).not.toMatch(/^(Error|⚠️)/);
+        return runReadChats();
+      });
+      expect(edited).toEqual(['c-owner-closed']);
+    });
+
+    it('notes nothing for a run of an interactive workflow refused for want of anyone to ask', async () => {
+      const agent = { ...agentOf(OWNER_PRINCIPAL, 'c-open'), hasRunCostCeiling: () => false, getAvailableTools: () => [exportWorkflowTool] } as unknown as IAgent;
+      const refused = await runAsRunOfPlan('p-reads', async () => {
+        expect(await runWorkflowTool.handler({ workflow_id: 'wf-interactive-closed' }, agent)).toMatch(/^Error: Workflow "wf-interactive-closed" is interactive/);
+        return runReadChats();
+      });
+      expect(refused).toEqual([]);
     });
 
     it('control: outside the run of a plan nothing is noted, so a change after an export records only its own chat', async () => {

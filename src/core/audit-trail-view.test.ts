@@ -457,6 +457,7 @@ describe('a named read whose id came escaped: the row names the id as sent, and 
     ['GET /api/threads/:id', '/api/threads/{id}', 'thread'],
     ['GET /api/threads/:id/messages', '/api/threads/{id}/messages', 'thread'],
     ['GET /api/threads/:id/debug-export', '/api/threads/{id}/debug-export', 'thread'],
+    ['GET /api/threads/:id/keyword-cards', '/api/threads/{id}/keyword-cards', 'thread'],
     ['GET /api/inbox/items/:id', '/api/inbox/items/{id}', 'mail'],
     ['GET /api/inbox/items/:id/full', '/api/inbox/items/{id}/full', 'mail'],
     ['GET /api/inbox/items/:id/thread', '/api/inbox/items/{id}/thread', 'mail'],
@@ -1088,9 +1089,11 @@ describe('nameReads: a product read of a bulk run, by the title its run stored',
   });
 
   it('names a read of a product\'s metafields by the same stored title, asked with the run and the product key', () => {
-    asked.length = 0;
-    expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json shopify_metafield_read gid://shopify/Product/7`))).toBe('Teekanne Blau');
-    expect(asked).toEqual(['run-1 gid://shopify/Product/7']);
+    for (const form of ['shopify_metafield_read', 'shopify_metafield_value_read']) {
+      asked.length = 0;
+      expect(nameOf(read(`POST ${HOST}/admin/api/2026-10/graphql.json ${form} gid://shopify/Product/7`)), form).toBe('Teekanne Blau');
+      expect(asked, form).toEqual(['run-1 gid://shopify/Product/7']);
+    }
   });
 
   it('names no list read, no image read and no REST read, and asks the ledger nothing for them', () => {

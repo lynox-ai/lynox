@@ -28,6 +28,17 @@ export function recordContentChat(db: Database.Database, kind: ContentChatKind, 
   }
 }
 
+/**
+ * Mark the row `rowId` as created from a chat (engine.db v100), when `existed` says the write
+ * created it and `madeFromChat` says a chat made it (`madeFromChatOf`): the writer's own chat, or
+ * within a plan's run the plan's own mark, never a chat the write only carries along. Called in
+ * the transaction that writes the row.
+ */
+export function markCreatedFromChat(db: Database.Database, kind: ContentChatKind, rowId: string, existed: boolean, madeFromChat: boolean | undefined): void {
+  if (existed || madeFromChat !== true) return;
+  db.prepare(`UPDATE ${kind === 'trigger' ? 'triggers' : 'workflows'} SET created_from_chat = 1 WHERE id = ?`).run(rowId);
+}
+
 /** Remove what is recorded for the row `rowId`: called in the transaction that deletes the row. */
 export function dropContentChats(db: Database.Database, kind: ContentChatKind, rowId: string): void {
   db.prepare('DELETE FROM content_chats WHERE kind = ? AND row_id = ?').run(kind, rowId);

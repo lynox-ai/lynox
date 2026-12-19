@@ -58,10 +58,15 @@ describe('bash through the shell sidecar', () => {
     // In the env too, as an old engine read it: the call must not get it from there either.
     vi.stubEnv('LYNOX_SHELL_EXEC_SOCKET', socket);
     vi.stubEnv('ANTHROPIC_API_KEY', 'not-for-the-call');
+    vi.stubEnv('LYNOX_MANAGED_BRAVE_SEARCH_API_KEY', 'BSA-not-for-the-call');
+    vi.stubEnv('BRAVE_SEARCH_API_KEY', 'BSA-not-for-the-call');
     await bashTool.handler({ command: 'true' }, agent);
     const env = (seen[0] as { env: Record<string, string> }).env;
     expect(env['LYNOX_SHELL_EXEC_SOCKET']).toBeUndefined();
     expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY']).toBeUndefined();
+    expect(env['BRAVE_SEARCH_API_KEY']).toBeUndefined();
+    expect(Object.values(env)).not.toContain('BSA-not-for-the-call');
   });
 
   it('says "(no output)" for an empty success', async () => {

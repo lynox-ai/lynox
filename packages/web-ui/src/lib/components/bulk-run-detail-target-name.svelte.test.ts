@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, getLocale, setLocale } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
-import { bulkTargetName, bulkTargetLabel } from './bulk-runs.js';
+import { bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkProbeTarget, bulkProbeNameRoom } from './bulk-runs.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
 
 // A Shopify target is named „Produkt <Zahl>“, linked to the product in the store's admin. Before,
@@ -636,5 +636,127 @@ describe('a Shopify run halted on a metafield\'s definition', () => {
 		expect(cause?.textContent).toBe(tf('bulk.halt.metafieldDefinitionRefused_undo', { namespace: 'custom', link: t('bulk.resume.none_undo_link') }));
 		expect(cause?.querySelector('[data-testid="bulk-halt-source-link"]')).toBeNull();
 		expect(opened).toEqual([]);
+	});
+});
+
+// A translation target is keyed `gid://shopify/Product/<n>#<locale>/<key>` (the engine's
+// `shopifyTranslationTargetKey`). The owner approves a write into a language: the page names the
+// product by its title, else „Produkt <Zahl>“, and the language in the page's language, never the key.
+describe('a translation run\'s targets', () => {
+	const TR = (n: number, locale = 'fr', key = 'body_html'): string => `gid://shopify/Product/${n}#${locale}/${key}`;
+	const translated = (seq: number, title?: string): BulkTarget =>
+		({ seq, key: TR(seq), change: 'update', diff: { kind: 'fields', fields: [{ field: 'body_html', before: '', after: `<p>Texte ${seq}</p>` }] }, error: null,
+			deselected: false, ...(title === undefined ? {} : { title }) }) as unknown as BulkTarget;
+	const previewed = { phase: 'previewed' as const, undone: 0, undoneBy: null, applied: 0, total: 2, targetSystem: SHOP };
+
+	it('reads the product and the locale of a translation target, on a Shopify store host only', () => {
+		expect(bulkTargetName(SHOP, { key: TR(42) })).toEqual({ number: '42', adminUrl: 'https://demo.myshopify.com/admin/products/42', locale: 'fr' });
+		expect(bulkTargetName(SHOP, { key: TR(42, 'pt-BR', 'meta_title') }).locale).toBe('pt-BR');
+		expect(bulkTargetName('http:evil.example', { key: TR(42) })).toEqual({ number: null, adminUrl: null });
+		for (const key of [`${TR(42)}x/`, 'gid://shopify/Product/42#fr', 'gid://shopify/Product/42#fr/', 'gid://shopify/Product/042#fr/title',
+			'gid://shopify/Product/42#FR/title', 'gid://shopify/Product/42#fr/Title', 'gid://shopify/ProductVariant/42#fr/title']) {
+			expect(bulkTargetName(SHOP, { key })).toEqual({ number: null, adminUrl: null });
+		}
+	});
+
+	it('names a locale by its language in the page\'s language, and an unknown one by itself', () => {
+		expect(bulkLanguageName('fr', 'de')).toBe('Französisch');
+		expect(bulkLanguageName('fr', 'en')).toBe('French');
+		expect(bulkLanguageName('zz', 'de')).toBe('zz');
+	});
+
+	it('names a translation target in a sentence as „Produkt <Zahl> · <Sprache>“ where the page\'s language is given, the dot held to the language', () => {
+		expect(bulkTargetLabel(SHOP, { key: TR(42) }, i18nStub, 'de')).toBe('bulk.target.product:42 ·\u00A0Französisch');
+		expect(bulkTargetLabel(SHOP, { key: TR(42) }, i18nStub, 'en')).toBe('bulk.target.product:42 ·\u00A0French');
+		expect(bulkTargetLabel(SHOP, { key: 'gid://shopify/Product/42' }, i18nStub, 'de')).toBe('bulk.target.product:42');
+	});
+
+	it('names each target by its product\'s title or number and its language, in German and English, never by its key', async () => {
+		const before = getLocale();
+		try {
+			for (const [lang, language] of [['de', 'Französisch'], ['en', 'French']] as const) {
+				setLocale(lang);
+				run = makeRun(previewed);
+				targets = [translated(1, 'Olivenöl extra vergine'), translated(2)];
+				await render();
+				expect(target.textContent).not.toContain('gid://');
+				expect(target.textContent).not.toContain('#fr');
+				expect([...target.querySelectorAll('[data-testid="bulk-target-title"]')].map((e) => e.textContent?.replace(/\u00a0/g, ' ').trim()))
+					.toEqual([`Olivenöl extra vergine · ${language}`]);
+				const links = adminLinks();
+				expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://demo.myshopify.com/admin/products/1', 'https://demo.myshopify.com/admin/products/2']);
+				expect(links[1]!.textContent).toContain(tf('bulk.target.product', { n: '2' }));
+				expect([...target.querySelectorAll('[data-testid="bulk-target-language"]')].map((e) => e.textContent?.replace(/\u00a0/g, ' ').trim()))
+					.toEqual([`· ${language}`, `· ${language}`]);
+				unmount(component!); component = undefined; target.replaceChildren();
+			}
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('names the probe\'s translation target by its title or number and its language, in the sentence and on its link', async () => {
+		const before = getLocale();
+		try {
+			setLocale('de');
+			const probed = (key: string) => makeRun({ phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 2, applied: 1,
+				haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key, fields: ['tr_body_html'] } });
+			run = probed(TR(1));
+			targets = [translated(1, 'Olivenöl extra vergine')];
+			await render();
+			const explain = target.querySelector('[data-testid="bulk-probe-explain"]');
+			expect(explain?.querySelector('[data-testid="bulk-probe-name"]')?.textContent).toBe('Olivenöl extra vergine');
+			expect(explain?.querySelector('[data-testid="bulk-probe-language"]')?.textContent).toBe('·\u00A0Französisch');
+			expect(target.querySelector('[data-testid="bulk-probe-admin"]')?.textContent).toBe(`${tf('bulk.target.product', { n: '1' })} ·\u00A0Französisch↗`);
+			expect(explain?.textContent).not.toContain('gid://');
+			unmount(component!); component = undefined; target.replaceChildren();
+			// Not among the shown targets: no title, so its number and language.
+			run = probed(TR(7));
+			targets = [translated(1, 'Olivenöl extra vergine')];
+			await render();
+			expect(target.querySelector('[data-testid="bulk-probe-explain"]')?.textContent).toContain(`${tf('bulk.target.product', { n: '7' })} ·\u00A0Französisch`);
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('gives the probe target its language only where the page\'s language is given', () => {
+		expect(bulkProbeTarget(SHOP, { key: TR(5), title: 'Seife' }, i18nStub, 'en')).toEqual({ kind: 'name', name: 'Seife', id: null, language: 'French' });
+		expect(bulkProbeTarget(SHOP, { key: TR(5) }, i18nStub, 'en')).toEqual({ kind: 'product', text: 'bulk.target.product:5 ·\u00A0French' });
+		expect(bulkProbeTarget(SHOP, { key: TR(5), title: 'Seife' }, i18nStub)).toEqual({ kind: 'name', name: 'Seife', id: null });
+	});
+
+	it('holds „· <Sprache>“ as one unit a line breaks only before, in the list and in the probe sentence', async () => {
+		const unitOf = (el: Element | null): { nowrap: boolean; text: string | null; before: string } => ({
+			nowrap: el?.classList.contains('whitespace-nowrap') ?? false,
+			text: el?.textContent ?? null,
+			// What stands before the unit: a plain space, where the line may break, never a no-break one.
+			before: el?.previousSibling?.nodeType === 3 ? (el.previousSibling.textContent ?? '').slice(-1) : '',
+		});
+		const before = getLocale();
+		try {
+			setLocale('de');
+			run = makeRun({ phase: 'writing', undone: 0, undoneBy: null, targetSystem: SHOP, total: 2, applied: 1,
+				haltKey: 'probeRequired', haltReason: 'probeRequired', probe: { key: TR(1), fields: ['tr_body_html'] } });
+			targets = [translated(1, 'Olivenöl extra vergine aus Ligurien'), translated(2)];
+			await render();
+			const units = [...target.querySelectorAll('[data-testid="bulk-target-language"]'), target.querySelector('[data-testid="bulk-probe-language"]')];
+			expect(units.map(unitOf)).toEqual(Array.from({ length: 3 }, () => ({ nowrap: true, text: '·\u00A0Französisch', before: ' ' })));
+		} finally {
+			setLocale(before);
+		}
+	});
+
+	it('leaves the probe\'s name box room on its last line for „ · <Sprache>“', () => {
+		expect(bulkProbeNameRoom(null, false, 'Französisch')).toBe('calc(100% - 15ch)');
+		expect(bulkProbeNameRoom(null, true, 'French')).toBe('calc(100% - 11ch)');
+		expect(bulkProbeNameRoom(null, false)).toBeNull();
+	});
+
+	it('names no language beside a product a run writes in its own language', async () => {
+		run = makeRun({ ...previewed, total: 1 });
+		targets = [{ ...seoTarget(1), title: 'Teekanne' } as BulkTarget];
+		await render();
+		expect(target.querySelector('[data-testid="bulk-target-language"]')).toBeNull();
 	});
 });

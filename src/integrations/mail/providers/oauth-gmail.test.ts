@@ -505,19 +505,20 @@ describe('OAuthGmailProvider — send', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('fromAddress is the live profile, the same value send puts in From — not the configured address', async () => {
+  it('fromAddress is the live profile, and send puts its spelling in From when it matches the row', async () => {
     fetchMock.mockImplementation((url: string, init?: { method?: string; body?: string }) => {
-      if (url.endsWith('/profile')) return Promise.resolve(respondJson({ emailAddress: 'relinked@example.org' }));
+      if (url.endsWith('/profile')) return Promise.resolve(respondJson({ emailAddress: 'User@Example.org' }));
       if (init?.method === 'POST' && url.includes('messages/send')) return Promise.resolve(respondJson({ id: 'sent-1', threadId: 't' }));
       return Promise.resolve(respondText('not stubbed', 404));
     });
     const provider = new OAuthGmailProvider(makeAccount(), makeAuth());
     expect(provider.address, 'the configured address').toBe('user@example.org');
-    expect(await provider.fromAddress()).toBe('relinked@example.org');
+    expect(await provider.fromAddress()).toBe('User@Example.org');
+    // The comparison with the row ignores case: the same mailbox is not refused.
     await provider.send({ to: [{ address: 'bob@example.com' }], subject: 's', text: 'b' });
     const sendCall = fetchMock.mock.calls.find(c => String(c[0]).includes('messages/send'))!;
     const raw = Buffer.from((JSON.parse((sendCall[1] as { body: string }).body) as { raw: string }).raw, 'base64').toString('utf-8');
-    expect(raw).toContain('<relinked@example.org>');
+    expect(raw).toContain('<User@Example.org>');
   });
 
   it('reads the profile again after Google is reconnected as another account, and once per token otherwise', async () => {
@@ -528,7 +529,7 @@ describe('OAuthGmailProvider — send', () => {
       return Promise.resolve(respondText('not stubbed', 404));
     });
     const getAccessToken = vi.fn().mockResolvedValue('token-a');
-    const provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken } as Partial<GoogleAuth>));
+    const provider = new OAuthGmailProvider({ ...makeAccount(), address: 'first@example.org' }, makeAuth({ getAccessToken } as Partial<GoogleAuth>));
     const profileReads = () => fetchMock.mock.calls.filter(c => String(c[0]).endsWith('/profile')).length;
     expect(await provider.fromAddress()).toBe('first@example.org');
     await provider.send({ to: [{ address: 'bob@example.com' }], subject: 's', text: 'b' });
@@ -1319,5 +1320,104 @@ describe('OAuthGmailProvider — a stopped run', () => {
     const signal = (fetchMock.mock.calls[0]![1] as RequestInit).signal;
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(signal!.aborted).toBe(false);
+  });
+});
+
+
+// ── The provider follows the credential, and a send uses exactly one {token, address} ──
+
+describe('OAuthGmailProvider — a send is bound to one resolved token and the row\'s address', () => {
+  /** Profile answers by the bearer token, so a read with the wrong token shows as a wrong address. */
+  function profileByToken(addresses: Record<string, string>, onProfile?: () => void, post?: (init: RequestInit) => Promise<Response>): void {
+    fetchMock.mockImplementation((url: string, init: RequestInit = {}) => {
+      const auth = new Headers(init.headers).get('Authorization') ?? '';
+      const token = auth.replace(/^Bearer /, '');
+      if (url.endsWith('/profile')) {
+        onProfile?.();
+        const address = addresses[token];
+        return Promise.resolve(address ? respondJson({ emailAddress: address }) : respondText('no such token', 401));
+      }
+      if (init.method === 'POST' && url.includes('messages/send')) return post ? post(init) : Promise.resolve(respondJson({ id: 'sent-1', threadId: 't' }));
+      return Promise.resolve(respondJson({ messages: [] }));
+    });
+  }
+  const postToken = (): string | null => {
+    const call = fetchMock.mock.calls.find(c => String(c[0]).includes('messages/send'));
+    return call ? new Headers((call[1] as RequestInit).headers).get('Authorization') : null;
+  };
+  const SEND = { to: [{ address: 'bob@example.com' }], subject: 's', text: 'b' };
+
+  it('refuses a send when the connected account is another address, and asks the mail context to follow', async () => {
+    profileByToken({ 'token-b': 'other@example.org' });
+    const onAddressMismatch = vi.fn();
+    const auth = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-b') } as Partial<GoogleAuth>);
+    const provider = new OAuthGmailProvider(makeAccount(), auth, { onAddressMismatch });
+    const err = await provider.send(SEND).then(() => null, (e: unknown) => e as MailError);
+    expect(err).toBeInstanceOf(MailError);
+    expect(err?.code).toBe('connection_failed');
+    expect(postToken(), 'nothing went out').toBeNull();
+    expect(onAddressMismatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts with the token it read the address with, and reads the profile with that same token', async () => {
+    // Every later call of the credential hands out another account's token.
+    profileByToken({ 'token-a': 'user@example.org', 'token-b': 'other@example.org' });
+    const getAccessToken = vi.fn().mockResolvedValueOnce('token-a').mockResolvedValue('token-b');
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken } as Partial<GoogleAuth>));
+    await provider.send(SEND);
+    expect(postToken()).toBe('Bearer token-a');
+    expect(getAccessToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('a grant to another account landing between the address lookup and the request does not send from it', async () => {
+    const authA = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>);
+    const authB = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-b') } as Partial<GoogleAuth>);
+    let current: GoogleAuth = authA;
+    profileByToken({ 'token-a': 'user@example.org', 'token-b': 'other@example.org' }, () => { current = authB; });
+    const provider = new OAuthGmailProvider(makeAccount(), () => current);
+    await provider.send(SEND);
+    expect(postToken(), 'the request carries A\'s token').toBe('Bearer token-a');
+    expect(authB.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('resolves the credential at the start of every call, not once at construction', async () => {
+    profileByToken({});
+    const authA = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>);
+    const authB = makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-b') } as Partial<GoogleAuth>);
+    let current: GoogleAuth | null = null;
+    const provider = new OAuthGmailProvider(makeAccount(), () => current);
+    const err = await provider.list().then(() => null, (e: unknown) => e as MailError);
+    expect(err?.code, 'no credential yet').toBe('connection_failed');
+    current = authA;
+    await provider.list();
+    current = authB;
+    await provider.list();
+    const tokens = fetchMock.mock.calls.map(c => new Headers((c[1] as RequestInit).headers).get('Authorization'));
+    expect(tokens).toEqual(['Bearer token-a', 'Bearer token-b']);
+  });
+
+  it('close() during the address lookup stops the send before its request', async () => {
+    let provider!: OAuthGmailProvider;
+    profileByToken({ 'token-a': 'user@example.org' }, () => { void provider.close(); });
+    provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>));
+    const err = await provider.send(SEND).then(() => null, (e: unknown) => e as MailError);
+    expect(err).toBeInstanceOf(MailError);
+    expect(postToken(), 'nothing went out').toBeNull();
+  });
+
+  it('a send already on the wire finishes when the provider is closed, and is reported sent', async () => {
+    let release!: () => void;
+    let postSignal: AbortSignal | undefined;
+    profileByToken({ 'token-a': 'user@example.org' }, undefined, (init) => {
+      postSignal = init.signal ?? undefined;
+      return new Promise<Response>((resolve) => { release = () => { resolve(respondJson({ id: 'sent-9', threadId: 't' })); }; });
+    });
+    const provider = new OAuthGmailProvider(makeAccount(), makeAuth({ getAccessToken: vi.fn().mockResolvedValue('token-a') } as Partial<GoogleAuth>));
+    const sending = provider.send(SEND);
+    await vi.waitFor(() => { expect(postSignal).toBeDefined(); });
+    await provider.close();
+    expect(postSignal!.aborted, 'close aborts reads, not the send request').toBe(false);
+    release();
+    await expect(sending).resolves.toMatchObject({ messageId: 'sent-9' });
   });
 });

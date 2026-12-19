@@ -10,7 +10,7 @@ import { validateContractAgainstSteps } from '../../orchestrator/contract-valida
 import { getErrorMessage } from '../../core/utils.js';
 import { findHiddenChar, findHiddenInName } from '../../core/hidden-text.js';
 import { ifReturned, withInstanceWrite } from '../../core/instance-trail.js';
-import { noteWorkflowWordsRead, sourceChatsOf, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
+import { madeFromChatOf, noteWorkflowWordsRead, sourceChatsOf, WORKFLOW_WORDS_UNNOTED } from './private-thread.js';
 import { heldTakenIn, instructionTakenIn } from './taken-in.js';
 
 interface UpdateWorkflowInput {
@@ -92,9 +92,6 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
     if (workflowHiddenFromReader(agent.principal ?? OWNER_PRINCIPAL, { history: runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
       return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
     }
-    // What this call returns quotes it, so within the run of a plan its chats go with what the run
-    // writes after this, the change itself included (`sourceChatsOf`).
-    try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
     // What the chat had read before this call (or, when it is 'none', the mark held beside a
     // workflow only this process holds). The save below records this, not the mark the next line
     // sets from the workflow's own row: a workflow saved before the mark existed would otherwise be
@@ -126,6 +123,12 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
         `Confirm with the user, then call update_workflow_steps again with "confirm": true.${confirmResetNote}`
       );
     }
+    // From here on what this call returns can quote the workflow (step ids in a refused edit, the
+    // change itself), so within the run of a plan its chats go with what the run writes after this
+    // (`sourceChatsOf`). The two refusals above quote its id and say
+    // a state of it (not saved; scheduled, how often, whether it was confirmed), never its words, so
+    // they note nothing.
+    try { noteWorkflowWordsRead(agent, planned.id); } catch { return WORKFLOW_WORDS_UNNOTED; }
 
     // Apply edits to a deep copy — discarded on any validation error below. The
     // copy clones each step's `input_from` array too (not just the step object),
@@ -261,7 +264,7 @@ export const updateWorkflowTool: ToolEntry<UpdateWorkflowInput> = {
       const workflowId = planned.id;
       withInstanceWrite(agent, { site: 'update_workflow_steps#change', kind: 'change', store: 'workflows', target: () => [['workflow', workflowId]], main: ['pipeline'] }, (w) => {
         // The chat the steps are rewritten in wrote its words too (`content-chats.ts`).
-        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, sourceChatsOf(agent), takenIn), ifReturned);
+        w.run('pipeline', () => runHistory.insertPlannedPipeline(updated, agent.principal, undefined, sourceChatsOf(agent), takenIn, madeFromChatOf(agent)), ifReturned);
       });
     } catch (err: unknown) {
       return `Error: Could not save the edited workflow: ${getErrorMessage(err)}`;

@@ -31,6 +31,10 @@
     // a `promptSecret` stub that resolved an object made `ask_secret` return nothing instead of its
     // cancel text (its switch has no default).
     "tests/online",
+    // The offline controls of the online plan eval's reader (`tests/online/plan-eval-reader.ts`).
+    // They moved out of `tests/online` so the default suite runs them; their stand-in client has
+    // to keep the reader's shape, so they stay in this project.
+    "tests/plan-eval-reader.test.ts",
     // The pinned-fetch bridge, which adapts fetchPinned's transport back onto a
     // `globalThis.fetch` stub for the suites whose subject moved to the
     // connector surface. It calls into the network guard, so it has exactly the

@@ -6,7 +6,7 @@ import { RunHistory } from '../../core/run-history.js';
 import { EngineDb } from '../../core/engine-db.js';
 import { TaskManager } from '../../core/task-manager.js';
 import { forChatReader, taskCreateTool, taskListTool, taskUpdateTool } from './task.js';
-import { sourceChatsOf, RUN_WORDS_UNNOTED } from './private-thread.js';
+import { notePlanWordsRead, sourceChatsOf, RUN_WORDS_UNNOTED } from './private-thread.js';
 import { diagnoseWorkflowTool } from './diagnose-workflow.js';
 import type { IAgent } from '../../types/index.js';
 import { createToolContext } from '../../core/tool-context.js';
@@ -17,6 +17,7 @@ import { Containment } from '../../core/containment.js';
 import { WORKER_NOTICES } from '../../core/worker-notices.js';
 import { MandateEnds } from '../../core/mandate-ends.js';
 import { runAsRunOfPlan } from '../../core/plan-run-context.js';
+import { containedPlanRows } from '../../core/contained-gap-sinks.js';
 
 /**
  * What the run of a plan writes: a plan or workflow it saves carries the words of the plan it runs
@@ -293,6 +294,166 @@ describe('what the run of a plan writes records the chats of that plan', () => {
       expect(inRun).toBe(RUN_WORDS_UNNOTED);
       expect(await diagnoseWorkflowTool.handler({ run_id: 'r-orphan' }, agent(OWNER_PRINCIPAL, 'c-run'))).toContain('step one threw');
     });
+  });
+});
+
+/**
+ * Who made what the run of a plan creates (`madeFromChatOf`): the plan's maker, the maker of the
+ * workflow it runs, and the maker of any plan or workflow whose words the run was given whole. A row
+ * a chat made is erased with that chat by a store connection's erasure (`containedPlanRows`); a row
+ * no chat made is kept, hidden from every reader but the owner.
+ */
+describe('what the run of a plan creates carries the mark of the words it carries', () => {
+  let dir: string;
+  let history: RunHistory;
+  let engine: EngineDb;
+  let tm: TaskManager;
+
+  /** A workflow step's agent: no chat of its own. */
+  const step = (): IAgent => {
+    const ctx = createToolContext({});
+    ctx.taskManager = tm;
+    ctx.runHistory = history;
+    ctx.threadStore = new ThreadStore(history.getDb());
+    ctx.containment = new Containment(engine.getDb(), null);
+    ctx.mandateEnds = new MandateEnds(engine.getDb());
+    ctx.auditLog = testAuditLog().log;
+    return { name: 't', model: 'm', memory: null, tools: [], onStream: null, activeScopes: undefined, toolContext: ctx, principal: OWNER_PRINCIPAL } as unknown as IAgent;
+  };
+  const workflow = (id: string, chat: string | undefined, madeFromChat: boolean): void => {
+    history.insertPlannedPipeline({
+      id, name: `Workflow ${id}`, goal: 'g', steps: [{ id: 's1', task: 'do it' }], reasoning: '', estimatedCost: 0,
+      createdAt: '2026-01-01T00:00:00.000Z', template: true,
+    }, OWNER_PRINCIPAL, undefined, chat, 'none', madeFromChat);
+  };
+  /** An owner's plan: written and made by no chat. */
+  const ownerPlan = (id: string, workflowId?: string): void => {
+    history.insertTrigger({
+      id, title: `Owner plan ${id}`, source: 'cron', effect: workflowId !== undefined ? 'run_workflow' : 'run_agent',
+      ...(workflowId !== undefined ? { pipelineId: workflowId } : { description: `instruction of ${id}` }),
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner',
+    });
+  };
+  /** In the run of `planId`, a step creates a plan with `title` after `before`; its id. */
+  const createIn = async (planId: string, title: string, before?: () => Promise<string>): Promise<string> => runAsRunOfPlan(planId, async () => {
+    if (before !== undefined) await before();
+    const out = await taskCreateTool.handler({ title, description: `instruction of ${title}`, schedule: '0 9 * * 2' }, step());
+    expect(out).toContain('Scheduled task created');
+    const id = history.getTriggers().find((t) => t.title === title)?.id;
+    if (id === undefined) throw new Error(`no plan titled ${title}: ${out}`);
+    return id;
+  });
+  const erasedWith = (chats: readonly string[]): string[] => containedPlanRows(engine.getDb(), chats).only.filter((r) => r.kind === 'trigger').map((r) => r.id);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-plan-run-marks-'));
+    history = new RunHistory(join(dir, 'h.db'));
+    engine = new EngineDb(join(dir, 'engine.db'));
+    history.setVerbGraph(engine);
+    tm = new TaskManager(history);
+    workflow('wf-chat', 'c-wf', true);
+    workflow('wf-owner', undefined, false);
+    history.insertTrigger({
+      id: 't-made', title: 'Made in a chat', description: 'instruction a chat wrote', source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-made', madeFromChat: true,
+    });
+    history.insertTrigger({
+      id: 't-edited', title: 'Owner plan a chat edited', description: 'instruction', source: 'cron', effect: 'run_agent',
+      scheduleCron: '0 9 * * 1', nextRunAt: '2026-01-05T09:00:00.000Z', createdBy: 'owner', contentChat: 'c-edit',
+    });
+    ownerPlan('t-owner');
+  });
+  afterEach(() => {
+    try { engine.close(); } catch { /* already closed */ }
+    history.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('marks the plan an owner\'s plan creates while it runs a workflow a chat made, with that workflow\'s chats, and the erasure of that chat deletes it', async () => {
+    ownerPlan('t-runs-chat-wf', 'wf-chat');
+    expect(history.triggerMadeFromChat('t-runs-chat-wf')).toBe(false);
+    const id = await createIn('t-runs-chat-wf', 'Created by a step of a chat-made workflow');
+    expect(history.getContentChats('trigger', id)).toEqual(['c-wf']);
+    expect(history.triggerMadeFromChat(id)).toBe(true);
+    expect(erasedWith(['c-wf'])).toContain(id);
+  });
+
+  it('CONTROL: leaves unmarked the plan an owner\'s plan creates while it runs the owner\'s workflow, and no erasure reaches it', async () => {
+    ownerPlan('t-runs-owner-wf', 'wf-owner');
+    const id = await createIn('t-runs-owner-wf', 'Created by a step of the owner workflow');
+    expect(history.getContentChats('trigger', id)).toEqual([]);
+    expect(history.triggerMadeFromChat(id)).toBe(false);
+    expect(containedPlanRows(engine.getDb(), ['c-wf']).only.some((r) => r.id === id)).toBe(false);
+  });
+
+  it('marks the plan an owner\'s plan creates after it was given a plan a chat made whole, and the erasure of that chat deletes it', async () => {
+    const id = await createIn('t-owner', 'Created after reading a chat-made plan', async () => {
+      const out = await taskUpdateTool.handler({ task_id: 't-made', schedule: '0 10 * * 1' }, step());
+      expect(out).toContain('Made in a chat');
+      return out;
+    });
+    expect(history.getContentChats('trigger', id)).toEqual(['c-made']);
+    expect(history.triggerMadeFromChat(id)).toBe(true);
+    expect(erasedWith(['c-made'])).toContain(id);
+  });
+
+  it('leaves unmarked the plan an owner\'s plan creates after task_list listed a plan a chat made, with that chat among its chats; the erasure keeps it', async () => {
+    const id = await createIn('t-owner', 'Created after a listing', async () => {
+      const out = await taskListTool.handler({}, step());
+      expect(out).toContain('Made in a chat');
+      return out;
+    });
+    expect(history.getContentChats('trigger', id)).toContain('c-made');
+    expect(history.triggerMadeFromChat(id)).toBe(false);
+    expect(erasedWith(history.getContentChats('trigger', id))).not.toContain(id);
+  });
+
+  it('CONTROL: leaves unmarked the plan created after the run was given the owner\'s plan a chat only edited; the erasure keeps it', async () => {
+    const id = await createIn('t-owner', 'Created after reading an edited owner plan', async () => {
+      const out = await taskUpdateTool.handler({ task_id: 't-edited', schedule: '0 10 * * 1' }, step());
+      expect(out).toContain('Owner plan a chat edited');
+      return out;
+    });
+    expect(history.getContentChats('trigger', id)).toEqual(['c-edit']);
+    expect(history.triggerMadeFromChat(id)).toBe(false);
+    expect(erasedWith(['c-edit'])).not.toContain(id);
+    // Kept: the edited plan and the plan created after it.
+    expect(containedPlanRows(engine.getDb(), ['c-edit']).kept).toBe(2);
+  });
+
+  it('marks the plan created after the run read the record of a run of a workflow a chat made', async () => {
+    history.insertPipelineRun({ id: 'r-chat-wf', manifestName: 'Workflow wf-chat', status: 'failed', manifestJson: '{}', error: 'step one threw', workflowId: 'wf-chat' });
+    const id = await createIn('t-owner', 'Created after diagnosing', async () => {
+      const out = await diagnoseWorkflowTool.handler({ run_id: 'r-chat-wf' }, step());
+      expect(out).toContain('step one threw');
+      return out;
+    });
+    expect(history.getContentChats('trigger', id)).toEqual(['c-wf']);
+    expect(history.triggerMadeFromChat(id)).toBe(true);
+  });
+
+  it('refuses to give a plan whole in a run when the row of that plan cannot be read, so who made it cannot be judged; a listing does not judge its maker', () => {
+    const gone = { id: 't-gone', title: 'A plan whose row is gone', effect: 'run_agent' as const, source: 'cron' };
+    expect(() => runAsRunOfPlan('t-owner', () => notePlanWordsRead(step(), gone))).toThrow(/cannot be judged/);
+    // A listed line notes chats only, so a maker it cannot read refuses nothing.
+    expect(runAsRunOfPlan('t-owner', () => forChatReader(step(), gone))).toBe(gone);
+    // Outside a run nothing is noted, so nothing is judged.
+    expect(notePlanWordsRead(step(), gone)).toBeUndefined();
+  });
+
+  it('CONTROL: gives the record of a run of a workflow a chat made whose row is gone, and the plan created after carries its chats but no mark from it', async () => {
+    workflow('wf-gone', 'c-gone', true);
+    history.insertPipelineRun({ id: 'r-gone-wf', manifestName: 'Workflow wf-gone', status: 'failed', manifestJson: '{}', error: 'step one threw', workflowId: 'wf-gone' });
+    expect(history.deletePlannedPipeline('wf-gone')).toBe(true);
+    // The row is gone; the chats that wrote it stay, as a workflow with runs keeps them.
+    expect([history.workflowMadeFromChat('wf-gone'), history.getContentChats('workflow', 'wf-gone')]).toEqual([undefined, ['c-gone']]);
+    const id = await createIn('t-owner', 'Created after diagnosing a run of a gone workflow', async () => {
+      const out = await diagnoseWorkflowTool.handler({ run_id: 'r-gone-wf' }, step());
+      expect(out).toContain('step one threw');
+      return out;
+    });
+    expect(history.getContentChats('trigger', id)).toEqual(['c-gone']);
+    expect(history.triggerMadeFromChat(id)).toBe(false);
   });
 });
 

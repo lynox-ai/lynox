@@ -63,7 +63,7 @@ describe('an update by id', () => {
     expect(readFileSync(join(outside, 'secret.txt'), 'utf-8')).toBe('SECRET\n');
     // The prior content was read through the handle, so the link's target was not snapshotted.
     expect(contents(dir).some(c => c.includes('SECRET'))).toBe(false);
-    const meta = new ArtifactStore(dir).list().find(m => m.id === a.id);
+    const meta = new ArtifactStore(dir).list({ kind: 'owner' }).find(m => m.id === a.id);
     expect(meta?.version).toBe(1);
     expect(meta?.title).toBe('t');
   });
@@ -104,7 +104,7 @@ describe('a file with a second name outside is not read', () => {
     const a = store.save({ title: 't', content: 'first' }, { kind: 'owner' });
     rmSync(join(dir, `${a.id}.html`));
     linkSync(join(outside, 'secret.txt'), join(dir, `${a.id}.html`));
-    expect(store.get(a.id)).toBeNull();
+    expect(store.get(a.id, { kind: 'owner' })).toBeNull();
   });
 });
 
@@ -126,7 +126,7 @@ describe('the index', () => {
   it('is not read through a link', () => {
     writeFileSync(join(outside, 'index.json'), JSON.stringify([{ id: 'abcdef12', title: 'planted', description: '', type: 'html', createdAt: '', updatedAt: '', threadId: '', version: 1 }]));
     symlinkSync(join(outside, 'index.json'), join(dir, 'index.json'));
-    expect(new ArtifactStore(dir).list()).toEqual([]);
+    expect(new ArtifactStore(dir).list({ kind: 'owner' })).toEqual([]);
   });
 });
 
@@ -153,7 +153,7 @@ describe('versions', () => {
     const left = readdirSync(outside).sort();
     expect(left).toHaveLength(13);
     for (let n = 1; n <= 12; n++) expect(readFileSync(join(outside, `${a.id}.v${n}.html`), 'utf-8')).toBe(`kept ${n}`);
-    expect(store.history(a.id)).toEqual([]);
+    expect(store.history(a.id, { kind: 'owner' })).toEqual([]);
   });
 
   it('control: prunes its own versions beyond the ring', () => {
@@ -187,13 +187,13 @@ describe('reading an artifact', () => {
     const a = store.save({ title: 't', content: 'first' }, { kind: 'owner' });
     rmSync(join(dir, `${a.id}.html`));
     symlinkSync(join(outside, 'secret.txt'), join(dir, `${a.id}.html`));
-    expect(store.get(a.id)).toBeNull();
+    expect(store.get(a.id, { kind: 'owner' })).toBeNull();
   });
 
   it('control: returns an ordinary artifact', () => {
     const store = new ArtifactStore(dir);
     const a = store.save({ title: 't', content: 'first' }, { kind: 'owner' });
-    expect(store.get(a.id)?.content).toBe('first');
+    expect(store.get(a.id, { kind: 'owner' })?.content).toBe('first');
   });
 });
 
@@ -203,9 +203,9 @@ describe('a new artifact under an id the index does not hold', () => {
     const store = new ArtifactStore(dir);
     expect(refusalOf(() => store.save({ id: 'abcdef12', title: 't', content: 'x' }, { kind: 'owner' }))?.reason).toBe('link');
     expect(readFileSync(join(outside, 'secret.txt'), 'utf-8')).toBe('SECRET\n');
-    expect(store.list().some(m => m.id === 'abcdef12')).toBe(false);
+    expect(store.list({ kind: 'owner' }).some(m => m.id === 'abcdef12')).toBe(false);
     store.save({ title: 'other', content: 'y' }, { kind: 'owner' }); // writes the index
-    expect(new ArtifactStore(dir).list().map(m => m.title)).toEqual(['other']);
+    expect(new ArtifactStore(dir).list({ kind: 'owner' }).map(m => m.title)).toEqual(['other']);
   });
 });
 
@@ -251,7 +251,7 @@ describe('the held handle on the store directory', () => {
     writeFileSync(join(outside, 'artifacts', `${a.id}.html`), 'kept');
     renameSync(base, join(dir, 'data.old'));
     symlinkSync(outside, base);
-    expect(store.delete(a.id)).toBe(true);
+    expect(store.delete(a.id, { kind: 'owner' })).toBe(true);
     expect(readFileSync(join(outside, 'artifacts', `${a.id}.html`), 'utf-8')).toBe('kept');
     expect(existsSync(join(dir, 'data.old', 'artifacts', `${a.id}.html`))).toBe(false);
   });
@@ -284,7 +284,7 @@ describe('the held handle on the store directory', () => {
     store.forgetAll();
     const a = store.save({ title: 'after', content: 'y' }, { kind: 'owner' });
     expect(readFileSync(join(dir, 'artifacts', `${a.id}.html`), 'utf-8')).toBe('y');
-    expect(new ArtifactStore(join(dir, 'artifacts')).list().map(m => m.title)).toEqual(['after']);
+    expect(new ArtifactStore(join(dir, 'artifacts')).list({ kind: 'owner' }).map(m => m.title)).toEqual(['after']);
   });
 });
 
@@ -349,7 +349,7 @@ describe('sizes and times', () => {
     });
     mkdirSync(join(outside, 'artifacts', 'versions'), { recursive: true });
     writeFileSync(join(outside, 'artifacts', 'versions', `${id}.v1.html`), 'x'.repeat(4096));
-    expect(store.history(id).map(h => h.bytes)).toEqual([5]);
+    expect(store.history(id, { kind: 'owner' }).map(h => h.bytes)).toEqual([5]);
   });
 
   it('control: history() gives the size of each stored version', () => {
@@ -357,7 +357,7 @@ describe('sizes and times', () => {
     const a = store.save({ title: 't', content: 'first' }, { kind: 'owner' });
     store.save({ id: a.id, title: 't', content: 'second!' }, { kind: 'owner' });
     store.save({ id: a.id, title: 't', content: 'third' }, { kind: 'owner' });
-    expect(store.history(a.id).map(h => [h.version, h.bytes])).toEqual([[2, 7], [1, 5]]);
+    expect(store.history(a.id, { kind: 'owner' }).map(h => [h.version, h.bytes])).toEqual([[2, 7], [1, 5]]);
   });
 
   it('of an indexed file are read through the handle: a newer file reached through a folder above swapped for a link bumps no version', () => {
@@ -367,7 +367,7 @@ describe('sizes and times', () => {
     writeFileSync(join(outside, 'artifacts', `${id}.html`), 'elsewhere');
     const later = new Date(Date.now() + 60_000);
     utimesSync(join(outside, 'artifacts', `${id}.html`), later, later);
-    expect(store.list().map(m => m.version)).toEqual([1]);
+    expect(store.list({ kind: 'owner' }).map(m => m.version)).toEqual([1]);
   });
 
   it('control: an indexed file edited in the store bumps its version', () => {
@@ -375,14 +375,14 @@ describe('sizes and times', () => {
     const a = store.save({ title: 't', content: 'x' }, { kind: 'owner' });
     const later = new Date(Date.now() + 60_000);
     utimesSync(join(dir, `${a.id}.html`), later, later);
-    expect(store.list().map(m => m.version)).toEqual([2]);
+    expect(store.list({ kind: 'owner' }).map(m => m.version)).toEqual([2]);
   });
 
   it('adopt no file named like an artifact that is reached through a folder above swapped for a link', () => {
     const store = storeWithFolderAboveSwapped();
     mkdirSync(join(outside, 'artifacts'));
     writeFileSync(join(outside, 'artifacts', 'abcdef12.html'), 'elsewhere');
-    expect(store.list()).toEqual([]);
+    expect(store.list({ kind: 'owner' })).toEqual([]);
   });
 
   it('mark a stored placeholder as lost by its own size, not by a larger file reached through a folder above swapped for a link', () => {
@@ -393,13 +393,13 @@ describe('sizes and times', () => {
     });
     mkdirSync(join(outside, 'artifacts'));
     writeFileSync(join(outside, 'artifacts', `${id}.html`), 'x'.repeat(4096));
-    expect(store.list().map(m => m.lostOnSave)).toEqual([true]);
+    expect(store.list({ kind: 'owner' }).map(m => m.lostOnSave)).toEqual([true]);
   });
 
   it('name an artifact in the log by its file in the store, not by what a folder above swapped for a link holds', () => {
     let id = '';
     const store = storeWithFolderAboveSwapped(s => { id = s.save({ title: 'kept', content: 'x' }, { kind: 'owner' }).id; });
-    expect(store.titleOf(id)).toBe('kept');
+    expect(store.titleOf(id, { kind: 'owner' })).toBe('kept');
   });
 });
 
@@ -419,8 +419,8 @@ describe('a save under an id the index does not hold, over a file that stands th
     expect(readFileSync(a.overwrite!.backupPath, 'utf-8')).toBe('written by hand');
     expect(a.version).toBe(2);
     expect(readFileSync(join(dir, 'abcdef12.html'), 'utf-8')).toBe('saved');
-    expect(store.history('abcdef12').map(h => h.version)).toEqual([1]);
-    expect(new ArtifactStore(dir).list().map(m => [m.id, m.version])).toEqual([['abcdef12', 2]]);
+    expect(store.history('abcdef12', { kind: 'owner' }).map(h => h.version)).toEqual([1]);
+    expect(new ArtifactStore(dir).list({ kind: 'owner' }).map(m => [m.id, m.version])).toEqual([['abcdef12', 2]]);
   });
 
   it('control: with no file there, makes a new artifact and replaces nothing', () => {
@@ -428,7 +428,7 @@ describe('a save under an id the index does not hold, over a file that stands th
     const a = store.save({ id: 'abcdef12', title: 't', content: 'saved' }, { kind: 'owner' });
     expect(a.overwrite).toBeUndefined();
     expect(a.version).toBe(1);
-    expect(store.history('abcdef12')).toEqual([]);
+    expect(store.history('abcdef12', { kind: 'owner' })).toEqual([]);
   });
 });
 
@@ -490,11 +490,11 @@ describe('the index file', () => {
 describe('a store that is made', () => {
   it('does not adopt a file with a second name as an artifact', () => {
     linkSync(join(outside, 'secret.txt'), join(dir, 'abcdef12.html'));
-    expect(new ArtifactStore(dir).list()).toEqual([]);
+    expect(new ArtifactStore(dir).list({ kind: 'owner' })).toEqual([]);
   });
 
   it('control: adopts an ordinary file named like an artifact', () => {
     writeFileSync(join(dir, 'abcdef12.html'), 'x');
-    expect(new ArtifactStore(dir).list().map(m => m.id)).toEqual(['abcdef12']);
+    expect(new ArtifactStore(dir).list({ kind: 'owner' }).map(m => m.id)).toEqual(['abcdef12']);
   });
 });

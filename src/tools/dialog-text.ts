@@ -667,7 +667,9 @@ export function presetParamDescribe(describe: string, language: DialogLanguage):
 export interface ApiSetupDialog {
   /** `changes`: what the save changes, one line each (`securityChanges`, in this language); `disclosure` may be empty. */
   /** `listsAll`: a new profile whose secrets may already go to its addresses; `changes` is then everything it may do. */
-  readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean) => PromptText;
+  /** `bound`: when the acceptance will not count everywhere for a read after foreign content (`after_foreign_thread`): the host of the
+   *  profile's `base_url`, and whether the save runs in a chat, where it counts, or outside any, where it counts in none. */
+  readonly save: (word: PromptText, name: string, changes: readonly PromptText[], disclosure: string, listsAll?: boolean, bound?: { host: string; inChat: boolean }) => PromptText;
   readonly redirect: (hosts: string[]) => string;
   /** The sentence before the acceptance of each host outside the listed sub-processors; `disclosures` (the acceptances, English, binding text) as given. */
   readonly outsideSubProcessors: (oauth: boolean, hosts: readonly string[], disclosures: string) => string;
@@ -724,13 +726,17 @@ function roleText(language: DialogLanguage, slots: readonly SendSlot[]): string 
 
 export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> = {
   en: {
-    save: (word, name, changes, disclosure, listsAll = false) => {
+    save: (word, name, changes, disclosure, listsAll = false, bound) => {
       const changeList = changes.reduce<PromptText | undefined>((acc, c) => acc === undefined ? pv`\n- ${c}` : pv`${acc}\n- ${c}`, undefined);
       const changeBlock = changeList === undefined ? pv``
         : listsAll ? pv`This connection is new, but its secrets may already be sent to these addresses. That is why everything it may do with them is listed:${changeList}\n\n`
         : pv`This save changes:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
-      return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}Accept and save this connection?`;
+      const chatOnlyBlock = bound === undefined ? pv``
+        : bound.inChat
+          ? pv`Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from ${bound.host}, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`
+          : pv`Accepting saves this connection, but it lets no chat read from ${bound.host} without asking once that chat has read content from outside lynox. lynox then asks you each time, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\n`;
+      return pv`⚠ ${word}: saving “${shownName(name)}” needs your acceptance.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Accept and save this connection?`;
     },
     outsideSubProcessors: (oauth, _hosts, disclosures) => `This engine will send data${oauth ? ' — and, for its OAuth token, the managed access_token —' : ''} to host(s) outside lynox's listed sub-processors:\n\n${disclosures}`,
     redirect: (hosts) => `You will be sent to ${hosts.join(' and ')} in your own browser to authorize this connection. You sign in there, to that provider — not to lynox — and what comes back is stored here for this connection.`,
@@ -759,13 +765,17 @@ export const API_SETUP_DIALOG: Readonly<Record<DialogLanguage, ApiSetupDialog>> 
     },
   },
   de: {
-    save: (word, name, changes, disclosure, listsAll = false) => {
+    save: (word, name, changes, disclosure, listsAll = false, bound) => {
       const changeList = changes.reduce<PromptText | undefined>((acc, c) => acc === undefined ? pv`\n- ${c}` : pv`${acc}\n- ${c}`, undefined);
       const changeBlock = changeList === undefined ? pv``
         : listsAll ? pv`Die Verbindung ist neu, aber ihre Secrets dürfen schon an diese Adressen gehen. Darum steht hier alles, was sie damit tun darf:${changeList}\n\n`
         : pv`Das Speichern ändert:${changeList}\n\n`;
       const disclosureBlock = disclosure === '' ? pv`` : pv`${disclosure}\n\n`;
-      return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}Diese Verbindung annehmen und speichern?`;
+      const chatOnlyBlock = bound === undefined ? pv``
+        : bound.inChat
+          ? pv`Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von ${bound.host} liest, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`
+          : pv`Annehmen speichert diese Verbindung, erlaubt aber keinem Chat, ohne Rückfrage von ${bound.host} zu lesen, sobald er Inhalt von aussen gelesen hat. lynox fragt dich dann jedes Mal, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\n`;
+      return pv`⚠ ${word}: Zum Speichern von „${shownName(name)}“ braucht es deine Zustimmung.\n\n${changeBlock}${disclosureBlock}${chatOnlyBlock}Diese Verbindung annehmen und speichern?`;
     },
     outsideSubProcessors: (oauth, hosts, disclosures) => `lynox sendet Daten${oauth ? ' – und für das OAuth-Token das verwaltete access_token –' : ''} an Hosts ausserhalb der aufgeführten Unterauftragsverarbeiter von lynox: ${hosts.join(', ')}.\n\n${disclosures}`,
     redirect: (hosts) => `Zur Freigabe dieser Verbindung öffnet sich ${hosts.join(' und ')} in deinem eigenen Browser. Du meldest dich dort beim Anbieter an, nicht bei lynox, und was zurückkommt, wird hier für diese Verbindung gespeichert.`,
@@ -950,94 +960,95 @@ export const CONSENT_ACTION_LABELS: Readonly<Record<DialogLanguage, Readonly<Rec
 
 /**
  * The confirmation before a mail goes out (`mail_send`, `mail_reply`). Every `${…}` is a value,
- * as in any `pv`: addresses, subject, body and persona are shown as they are, never translated.
+ * as in any `pv`: addresses, subject and body are shown as they are, never translated.
  * The sending line (`account`, `from`) comes built (`previewSendingAccount`): the address, then
- * the display name in brackets and the marks of the language, which are frame.
+ * the display name in brackets and the marks of the language, which are frame. The account's
+ * persona is not on the card: it is an instruction to the model when it writes, not a detail of
+ * the sender, and shown here it read as part of the address and could contradict the mail below.
+ * The body comes built too (`buildBodyBlock`): one quoted line per line of the mail.
  */
 export interface MailDialog {
-  readonly massSend: (count: string, account: PromptText, persona: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
-  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, persona: PromptText, body: PromptText) => PromptText;
-  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, persona: PromptText, body: PromptText) => PromptText;
-  readonly persona: (persona: string) => PromptText;
+  readonly massSend: (count: string, account: PromptText, recipients: string, subject: string, body: PromptText) => PromptText;
+  readonly send: (to: string, copies: PromptText, subject: string, from: PromptText, body: PromptText) => PromptText;
+  readonly reply: (original: string, to: string, cc: PromptText, subject: string, from: PromptText, smart: PromptText, body: PromptText) => PromptText;
   readonly cc: (list: string) => PromptText;
   readonly bcc: (list: string) => PromptText;
   /** `account`: the id of the mailbox the mail was read from, already one line, capped and escaped (`quotedLineValue`); the marks are the question's own. */
   readonly smartReplyFrom: (account: string) => PromptText;
-  readonly replyPersona: (persona: string) => PromptText;
   readonly emptyBody: PromptText;
-  readonly bodyCut: (shown: string, total: string, shownChars: string) => PromptText;
+  /** `shown`: the quoted lines that fit (`buildBodyBlock`), frame and values already apart. */
+  readonly bodyCut: (shown: PromptText, total: string, shownChars: string) => PromptText;
+  /** Below the quoted lines when they print at least one character as its code point: the
+   *  approver should not have to guess what `⟨U+202E⟩` means in the middle of a mail. */
+  readonly markedNote: PromptText;
   readonly noSubject: string;
 }
 
 export const MAIL_DIALOG: Readonly<Record<DialogLanguage, MailDialog>> = {
   en: {
-    massSend: (count, account, persona, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
+    massSend: (count, account, recipients, subject, body) => pv`⚠ **MASS SEND** — ${count} recipients
 
-**Account:** ${account}${persona}
+**Account:** ${account}
 **Recipients:**
 ${recipients}
 **Subject:** ${subject}
 
 ${body}`,
-    send: (to, copies, subject, from, persona, body) => pv`**Send email?**
+    send: (to, copies, subject, from, body) => pv`**Send email?**
 
 **To:** ${to}${copies}
 **Subject:** ${subject}
-**From:** ${from}${persona}
+**From:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, persona, body) => pv`**Reply to “${escapeQuoted(original)}”?**
+    reply: (original, to, cc, subject, from, smart, body) => pv`**Reply to “${escapeQuoted(original)}”?**
 
 **To:** ${to}${cc}
 **Subject:** ${subject}
-**From:** ${from}${smart}${persona}
+**From:** ${from}${smart}
 
 ${body}`,
-    persona: (persona) => pv`
-**Persona:** ${persona}`,
     cc: (list) => pv`
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
     smartReplyFrom: (account) => pv` _(replies from a different account, read via “${account}”)_`,
-    replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(empty body)_`,
-    bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
+    bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Body is ${total} chars — only the first ${shownChars} are shown above.**`,
+    markedNote: pv`Marked characters cannot be seen, but they go out with the mail.`,
     noSubject: '(no subject)',
   },
   de: {
-    massSend: (count, account, persona, recipients, subject, body) => pv`⚠ **MASSENVERSAND** — ${count} Empfänger
+    massSend: (count, account, recipients, subject, body) => pv`⚠ **MASSENVERSAND** — ${count} Empfänger
 
-**Konto:** ${account}${persona}
+**Konto:** ${account}
 **Empfänger:**
 ${recipients}
 **Betreff:** ${subject}
 
 ${body}`,
-    send: (to, copies, subject, from, persona, body) => pv`**E-Mail senden?**
+    send: (to, copies, subject, from, body) => pv`**E-Mail senden?**
 
 **An:** ${to}${copies}
 **Betreff:** ${subject}
-**Von:** ${from}${persona}
+**Von:** ${from}
 
 ${body}`,
-    reply: (original, to, cc, subject, from, smart, persona, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
+    reply: (original, to, cc, subject, from, smart, body) => pv`**Auf „${escapeQuoted(original)}“ antworten?**
 
 **An:** ${to}${cc}
 **Betreff:** ${subject}
-**Von:** ${from}${smart}${persona}
+**Von:** ${from}${smart}
 
 ${body}`,
-    persona: (persona) => pv`
-**Persona:** ${persona}`,
     cc: (list) => pv`
 **Cc:** ${list}`,
     bcc: (list) => pv`
 **Bcc:** ${list}`,
     smartReplyFrom: (account) => pv` _(antwortet von einem anderen Konto, gelesen über „${account}“)_`,
-    replyPersona: (persona) => pv` · _${persona}_`,
     emptyBody: pv`> _(leerer Text)_`,
-    bodyCut: (shown, total, shownChars) => pv`> ${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
+    bodyCut: (shown, total, shownChars) => pv`${shown}\n\n⚠ **Der Text hat ${total} Zeichen — oben stehen nur die ersten ${shownChars}.**`,
+    markedNote: pv`Markiert sind Zeichen, die man nicht sieht, die aber mit der Mail hinausgehen.`,
     noSubject: '(kein Betreff)',
   },
 };

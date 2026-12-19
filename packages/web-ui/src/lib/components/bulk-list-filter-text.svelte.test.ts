@@ -25,7 +25,7 @@ describe('the filter line of a Shopify list, word for word', () => {
 	});
 
 	it('reads a list of values as ux decided it', () => {
-		expect(line('de', { product_type: ['Zubehör', 'Filter', 'Kartuschen'] })).toBe('Gelesen werden nur die Produkte vom Produkttyp „Zubehör“, „Filter“ oder „Kartuschen“.');
+		expect(line('de', { product_type: ['Zubehör', 'Filter', 'Deckel'] })).toBe('Gelesen werden nur die Produkte vom Produkttyp „Zubehör“, „Filter“ oder „Deckel“.');
 		expect(line('de', { vendor: ['A', 'B'] })).toBe('Gelesen werden nur die Produkte des Anbieters „A“ oder „B“.');
 		expect(line('de', { product_type: ['Tee', 'Kaffee'], vendor: 'Acme' })).toBe('Gelesen werden nur die Produkte vom Produkttyp „Tee“ oder „Kaffee“ und des Anbieters „Acme“.');
 		expect(line('en', { product_type: ['A', 'B', 'C'] })).toBe('Only the products of product type “A”, “B” or “C” are read.');

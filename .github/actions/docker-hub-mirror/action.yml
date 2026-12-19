@@ -16,8 +16,9 @@ description: >
 # What the mirror serves is checked only where a digest is pinned: the
 # Dockerfile's base image, and the `moby/buildkit` builder image, which every
 # setup-buildx step pins with `driver-opts: image=…@sha256:` because it builds
-# and pushes the release image. The CI test containers (greenmail, searxng) use
-# tags, so for those the mirror's copy of the tag is what runs.
+# and pushes the release image. The CI test containers (greenmail, searxng) come
+# from GHCR by digest; only a pull request from a fork pulls them from Docker
+# Hub, by the same digest.
 #
 # Merged, not overwritten: hosted runners ship a daemon.json of their own, and
 # replacing it would drop whatever the image put there. A file that is not valid

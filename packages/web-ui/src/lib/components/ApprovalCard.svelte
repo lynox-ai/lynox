@@ -120,7 +120,7 @@
 	{#if mail !== null}
 		<dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
 			<dt class="text-text-subtle">{t('approvals.from')}</dt>
-			<dd class="text-text break-all">{visibleText(mail.from, ADDRESS)}{#if mail.persona} ({visibleText(mail.persona)}){/if}</dd>
+			<dd class="text-text break-all" data-from>{visibleText(mail.from, ADDRESS)}</dd>
 			<dt class="text-text-subtle">{t('approvals.to')}</dt>
 			<dd class="text-text break-all" data-addresses="to">{@render addresses(mail.to)}</dd>
 			{#if mail.cc.length > 0}

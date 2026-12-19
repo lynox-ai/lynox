@@ -313,6 +313,14 @@ export interface CustomEndpointAck {
   redirect_hosts?: string[] | undefined;
   /** ISO-8601 timestamp of acceptance. */
   accepted_at: string;
+  /**
+   * Set when the acceptance was given in a tool batch that was not the owner's clean one
+   * (`ownersCleanBatch`): the conversation it was given in, or `''` for none. For a read after
+   * foreign content the acceptance then counts in that conversation only (`ApiStore.readKnownHosts`).
+   * Written by the engine with the acceptance, never taken from the input. Absent on an acceptance
+   * from a clean batch and on every acceptance from before this field: those count everywhere.
+   */
+  after_foreign_thread?: string | undefined;
 }
 
 /**

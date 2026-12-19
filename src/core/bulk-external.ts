@@ -53,8 +53,10 @@ export type ExternalRead =
   | { kind: 'redirect' }
   | { kind: 'too_large' }
   | { kind: 'not_json' }
-  /** A 4xx other than 401/403/404/429: the host will not serve this target. */
-  | { kind: 'refused' }
+  /** A 4xx other than 401/403/404/429: the host will not serve this target. `digestNotCurrent`:
+   *  a translation register Shopify refused with `INVALID_TRANSLATABLE_CONTENT` alone, its answer
+   *  for any digest that is not the text's current one (measured 2026-12-15). */
+  | { kind: 'refused'; digestNotCurrent?: true }
   /**
    * A GraphQL write the store refused because the target is no longer what the run read: a value
    * changed since (`STALE_OBJECT`, `INVALID_COMPARE_DIGEST`) or a type that no longer fits its
@@ -98,8 +100,10 @@ export type ExternalRead =
   | { kind: 'shop_inactive' }
   /** A GraphQL read answered `MAX_COST_EXCEEDED`: the engine's document costs too much — a defect of the form, not of the target. */
   | { kind: 'form_cost' }
-  /** A GraphQL read answered with an error none of the codes above name: its data, if any, is not used. */
-  | { kind: 'graphql_error' };
+  /** A GraphQL read answered with an error none of the codes above name: its data, if any, is not used.
+   *  `nothingRemoved`: a translation removal answered with `translations: null` and no error at all,
+   *  Shopify's answer when there was nothing to remove (measured 2026-12-15), but not only then. */
+  | { kind: 'graphql_error'; nothingRemoved?: true };
 
 /** Longest a `Retry-After` is honoured for within one tick (plan §6 Q3(c)). */
 export const BULK_RETRY_AFTER_CAP_MS = 60_000;
@@ -732,13 +736,19 @@ export function graphqlWriteAnswer(answer: ExternalRead): ExternalRead {
   if (!Array.isArray(userErrors)) return { kind: 'graphql_error' };
   // A refusal names its errors, and the object it returns is then null: refused, not unclear. One
   // that says the target moved on since the run read it is a conflict, never a failure.
+  const root = Object.keys(data)[0];
   if (userErrors.length > 0) {
     const stale = userErrors.some((e: unknown) => isPlainObject(e) && typeof e['code'] === 'string' && STALE_WRITE_CODES.has(e['code']));
-    return { kind: stale ? 'stale' : 'refused' };
+    if (stale) return { kind: 'stale' };
+    const digestNotCurrent = root === 'translationsRegister' && userErrors.every((e: unknown) => isPlainObject(e) && e['code'] === 'INVALID_TRANSLATABLE_CONTENT');
+    return digestNotCurrent ? { kind: 'refused', digestNotCurrent: true } : { kind: 'refused' };
   }
   // The object the write returns (`product`, `files`) is null — or, for a list, empty — when
   // nothing was written, even with no userErrors: not a success.
-  if (Object.entries(roots[0]).some(([key, value]) => key !== 'userErrors' && (value === null || value === undefined || (Array.isArray(value) && value.length === 0)))) return { kind: 'graphql_error' };
+  if (Object.entries(roots[0]).some(([key, value]) => key !== 'userErrors' && (value === null || value === undefined || (Array.isArray(value) && value.length === 0)))) {
+    const nothingRemoved = root === 'translationsRemove' && Object.keys(roots[0]).length === 2 && roots[0]['translations'] === null;
+    return nothingRemoved ? { kind: 'graphql_error', nothingRemoved: true } : { kind: 'graphql_error' };
+  }
   return answer;
 }
 

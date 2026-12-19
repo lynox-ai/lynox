@@ -8,6 +8,7 @@
 	import { isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import { MISTRAL_API_BASE, isMistralPresetBase } from '../utils/mistral-endpoint.js';
 	import { keyCheckError, type KeyCheck } from '../utils/setup-key-check.js';
+	import { bumpConfigEpoch } from '../stores/config-epoch.svelte.js';
 
 	type Provider = 'anthropic' | 'mistral' | 'openai';
 
@@ -230,6 +231,7 @@
 			// was the worst-offender entry point because the cross-field
 			// validation for the OpenAI-compat provider lives there).
 			await throwIfRefused(configRes);
+			bumpConfigEpoch();
 
 			saveSuccess = true;
 			apiKeyMissing = false;

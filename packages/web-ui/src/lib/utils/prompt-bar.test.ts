@@ -23,9 +23,9 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 		expect(shown([f('**Befehl:**\n\n```\n'), v('rm -rf /tmp/x'), f('\n```\n\n**Ziel:** '), v('srv1'), f('\n\n> > '), v('tief'), f('\n\n**Ende:** '), v('ok')])).toBe('Befehl: Ziel: [srv1] Ende: [ok]');
 	});
 
-	it('clears values and frames of both slot characters, so neither can force or shift a reading', () => {
+	it('clears frames of both slot characters and shows them in a value as code points, so neither can force or shift a reading', () => {
 		const block = String.fromCodePoint(0xe001);
-		expect(shown([f(`**A:** ${block}`), v(`x${block}y`), f('\n\n> '), v('Text'), f('\n\n**B:** '), v('z')])).toBe('A: [xy] B: [z]');
+		expect(shown([f(`**A:** ${block}`), v(`x${block}y`), f('\n\n> '), v('Text'), f('\n\n**B:** '), v('z')])).toBe('A: [x⟨U+E001⟩y] B: [z]');
 	});
 
 	it('keeps a value in a list item outside any quote boxed', () => {
@@ -54,9 +54,9 @@ describe('the answer bar shows a confirmation as one line of words', () => {
 		expect(out.filter((s) => s.kind === 'frame').map((s) => s.text)).toEqual(['Betreff: ', ' Von: ']);
 	});
 
-	it('clears a value of the slot the frame is read with, so it cannot shift the values', () => {
+	it('shows the slot the frame is read with in a value as its code point, so it cannot shift the values', () => {
 		const out = promptBarSegments([f('**A:** '), v(`x${VALUE_SLOT}y`), f(' **B:** '), v('z')]);
-		expect(out.filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['xy', 'z']);
+		expect(out.filter((s) => s.kind === 'value').map((s) => s.text)).toEqual(['x⟨U+E000⟩y', 'z']);
 	});
 
 	it('reads each frame alone when a value sits where markdown would lose it, and keeps every value in order', () => {

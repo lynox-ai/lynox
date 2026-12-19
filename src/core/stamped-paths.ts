@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getLynoxDir } from './config.js';
 
 /**
@@ -16,8 +16,19 @@ import { getLynoxDir } from './config.js';
  */
 export const STAMPED_DIRS = ['artifacts-contained'] as const;
 
+/**
+ * The directory of the stamped reports beside `cleanDir` (`<data>/artifacts-contained` by default).
+ * One derivation for the artifact store and for whoever must find that directory while no store is
+ * open (the erasure of a connection).
+ */
+export function stampedArtifactsDir(cleanDir?: string): string {
+  // In the data dir by its own name, which the data-dir inventory declares (`data-dir-inventory.ts`).
+  if (cleanDir === undefined) return join(getLynoxDir(), 'artifacts-contained');
+  return join(dirname(resolve(cleanDir)), `${basename(resolve(cleanDir))}-contained`);
+}
+
 /** A text as names are compared: compatibility forms joined (NFKC), then lower case. */
-const fold = (text: string): string => text.normalize('NFKC').toLowerCase();
+export const fold = (text: string): string => text.normalize('NFKC').toLowerCase();
 
 /** Whether one path segment names a stamped directory, letter case ignored. */
 export function isStampedDirName(segment: string): boolean {
@@ -26,7 +37,7 @@ export function isStampedDirName(segment: string): boolean {
 }
 
 /** The path with its closest existing ancestor resolved through links, the rest kept as written. */
-function realOf(path: string): string {
+export function realOf(path: string): string {
   const abs = resolve(path);
   let probe = abs;
   while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);

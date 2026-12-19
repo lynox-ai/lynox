@@ -10,7 +10,7 @@
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { foldInterfacePolls } from '../access-trail-fold.js';
-	import { readWord, routeText, bulkRead, BULK_READ_ACTION } from '../access-trail-words.js';
+	import { readWord, routeText, bulkRead, BULK_READ_ACTION, CATALOG_READ_ACTION } from '../access-trail-words.js';
 	import { stepWord } from '../access-trail-step-words.js';
 
 	type Status = 'running' | 'done' | 'halted' | 'ended' | 'refused' | 'failed' | 'interrupted' | 'review';
@@ -162,6 +162,10 @@
 	function isBulkRead(e: Step | Event): boolean {
 		return e.kind === 'event' && e.phase === 'read' && e.action === BULK_READ_ACTION;
 	}
+	/** A read of the shop's catalog for search terms: its own kind, never a bulk run's. */
+	function isCatalogRead(e: Step | Event): boolean {
+		return e.kind === 'event' && e.phase === 'read' && e.action === CATALOG_READ_ACTION;
+	}
 	/** A bulk run's read, said in words with its host; its route, form and key are the technical details. */
 	function bulkOf(e: Step | Event): ReturnType<typeof bulkRead> {
 		return e.kind === 'event' && e.phase === 'read' ? bulkRead(e.action, e.target) : null;
@@ -182,7 +186,7 @@
 	/** The route, cut after each `/`, `?`, `&` and `=`, so a narrow screen breaks it there and not inside a name. */
 	function routePieces(e: Step | Event): string[] {
 		// A bulk read without a word shows its row as it is: the kind already says where it came from.
-		const text = isBulkRead(e) && bulkOf(e) === null && e.target !== null ? e.target : routeText(e.action, e.target);
+		const text = (isBulkRead(e) || isCatalogRead(e)) && bulkOf(e) === null && e.target !== null ? e.target : routeText(e.action, e.target);
 		return text.split(/(?<=[/?&=])/);
 	}
 	function kindText(e: Entry): string {
@@ -190,6 +194,7 @@
 			if (e.action === REVOKED_ACTION) return t('access_trail.revoked');
 			if (e.phase === 'refused') return refusedText(e);
 			if (isBulkRead(e)) return t('access_trail.kind_bulk_read');
+			if (isCatalogRead(e)) return t('access_trail.kind_catalog_read');
 			return t(e.phase === 'read' ? 'access_trail.kind_read' : 'access_trail.kind_event');
 		}
 		// A workflow run started in a chat (660b) is a run like a plan's, without a trigger.

@@ -88,10 +88,11 @@ export function corruptOverHttp(s: StampedWriteSubject): string {
 }
 
 /**
- * What the owner's data export says about the tables it leaves out: those holding data read through
- * a store connection, which go with that connection, and those whose stamp cannot be read.
+ * What the owner's data exports say about the tables and reports they carry that hold data read
+ * through a store connection (stamped, or with a stamp that cannot be read): the owner reads them
+ * in lynox, so the owner's own copy holds them too.
  */
-export const STAMPED_TABLES_EXPORT_NOTE = 'Tables with data read through a store connection are not in this export. They are deleted together with that connection, and a copy in the export would outlast that deletion.';
+export const STORE_CONNECTION_EXPORT_NOTE = 'These tables and reports hold data read through a store connection. lynox deletes them when that store connection is removed, but not from this copy. Deleting them here is up to you.';
 
 /** Thrown by a read the rule for stamped data refuses; nothing was read. */
 export class StampedReadRefused extends Error {

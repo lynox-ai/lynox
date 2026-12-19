@@ -1,0 +1,94 @@
+name: CI images to GHCR
+
+# Copies the third-party images the CI test jobs run (GreenMail for the
+# greenmail job, SearXNG for the smoke compose file) from Docker Hub to GHCR,
+# byte for byte, so that CI can pull them from GHCR by digest instead of from
+# Docker Hub. Docker Hub pulls on GitHub's runners can fail for reasons outside
+# this repo (on 2026-12-16 they failed with an auth error although no job logs
+# in), and the registry mirror only serves what it already caches.
+#
+# Runs only by hand. It writes packages, so it never runs on a pull request.
+# The packages stay private: making them public would redistribute the images,
+# which brings license duties of its own.
+#
+# Copying a new version of either image:
+#   1. Read the digest of the multi-arch index on Docker Hub, for example
+#        docker buildx imagetools inspect searxng/searxng:<tag>
+#      and take the top-level "Digest:" line.
+#   2. Change that image's `source`, `tag` and `digest` in the matrix below,
+#      merge, then start this workflow:
+#        gh workflow run ci-images.yml --repo lynox-ai/lynox --ref main
+#   3. The run fails unless the copy on GHCR has exactly that digest, and
+#      unless the package is private (an anonymous pull token is refused).
+#   4. Put the same digest where the image is used: ci.yml (greenmail job:
+#      the GHCR copy and the upstream image for pull requests from forks; smoke
+#      job: SMOKE_SEARXNG_IMAGE) and the default in docker-compose.smoke.yml.
+#      tests/ci-images-pins.test.ts fails while any of them differs.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ci-greenmail
+            source: greenmail/standalone
+            tag: 2.1.8
+            digest: sha256:d556b8c7df01ba04a0e0f67dacab2c5f75a61207a51774e0654c179b83a671e1
+          - name: ci-searxng
+            source: searxng/searxng
+            tag: 2026.12.16-8394d4f5b
+            digest: sha256:dd79ab04f65f3a68b5fcf5530b6fb51958b2e1e965c9e771318571e600fcd5f2
+    steps:
+      - name: Copy by digest and check the copy
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ matrix.name }}
+          SOURCE: ${{ matrix.source }}
+          TAG: ${{ matrix.tag }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::digest is not sha256:<64 hex>"; exit 1; }
+          dest="ghcr.io/${OWNER,,}/${NAME}:${TAG}"
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username "$ACTOR" --password-stdin
+          # The source is named by digest, so skopeo refuses anything else.
+          # Docker Hub first; when it refuses, the mirror can serve the same
+          # bytes, but only if it has them cached.
+          copied=''
+          for registry in docker.io mirror.gcr.io; do
+            if skopeo copy --all --preserve-digests --retry-times 3 \
+                 "docker://${registry}/${SOURCE}@${DIGEST}" "docker://${dest}"; then
+              copied="$registry"
+              break
+            fi
+            echo "::warning::copy from ${registry} failed"
+          done
+          [ -n "$copied" ] || { echo "::error::no source served ${SOURCE}@${DIGEST}"; exit 1; }
+          got="sha256:$(skopeo inspect --raw "docker://${dest}" | sha256sum | cut -d' ' -f1)"
+          echo "copied from ${copied}: ${dest} -> ${got}"
+          if [ "$got" != "$DIGEST" ]; then
+            echo "::error::${dest} has digest ${got}, expected ${DIGEST}"
+            exit 1
+          fi
+          skopeo logout ghcr.io
+          # The package must stay private: an anonymous pull token must be refused.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 30 \
+                   "https://ghcr.io/token?scope=repository:${OWNER,,}/${NAME}:pull") \
+            || { echo "::error::could not ask ghcr.io whether ${OWNER,,}/${NAME} is private"; exit 1; }
+          if [ "$code" != 401 ] && [ "$code" != 403 ]; then
+            echo "::error::ghcr.io/${OWNER,,}/${NAME} hands out an anonymous pull token (HTTP ${code}): the package is public"
+            exit 1
+          fi
+          echo "anonymous pull token refused (HTTP ${code})"

@@ -10,6 +10,7 @@
 	import { saveFailedText, throwIfRefused } from '../api/save-refusal.js';
 	import { t } from '../i18n.svelte.js';
 	import { addToast } from '../stores/toast.svelte.js';
+	import { bumpConfigEpoch } from '../stores/config-epoch.svelte.js';
 	import { bulkRunsView, type BulkRunsView } from './bulk-runs-setting.js';
 
 	let view = $state<BulkRunsView | null>(null);
@@ -37,6 +38,7 @@
 				body: JSON.stringify({ bulk_runs_enabled: next }),
 			});
 			await throwIfRefused(res);
+			bumpConfigEpoch();
 			addToast(t('tools.saved'), 'success', 2000);
 		} catch (e) {
 			view = { ...view, on: !next };

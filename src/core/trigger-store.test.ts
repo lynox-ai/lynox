@@ -162,6 +162,19 @@ describe('TriggerStore (Foundation Rework v2 — S3b)', () => {
     const raw = engine.getDb().prepare("SELECT last_run_id FROM triggers WHERE id = 't1'").get() as { last_run_id: string | null };
     expect(raw.last_run_id).toBe('run-xyz'); // untouched by the mirror upsert
   });
+
+  it('a run end writes the run id it is given and clears the last one when given none', () => {
+    const { store, engine } = make();
+    store.upsert(baseRow());
+    const lastRunId = (): string | null => (engine.getDb().prepare("SELECT last_run_id FROM triggers WHERE id = 't1'").get() as { last_run_id: string | null }).last_run_id;
+    const end = { lastRunAt: '2026-12-15T10:00:00.000Z', lastRunResult: 'r', lastRunStatus: 'success', lastRunCause: null };
+    store.updateRunResult('t1', { ...end, lastRunId: 'wf-run-1' });
+    expect(lastRunId()).toBe('wf-run-1');
+    // A run with no workflow run of its own (an agent run, one refused before it started) holds no
+    // id, and the trigger must not keep pointing at an older run as if it were this one.
+    store.updateRunResult('t1', end);
+    expect(lastRunId()).toBeNull();
+  });
 });
 
 describe('triggerRecordToRow (record → engine.db row mapping)', () => {

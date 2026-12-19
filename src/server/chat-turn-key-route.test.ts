@@ -16,8 +16,8 @@ import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages
 
 const { mockProcess, extract } = vi.hoisted(() => ({
   mockProcess: vi.fn(),
-  /** When set, the document reader waits on it before it answers. */
-  extract: { gate: null as Promise<void> | null, calls: 0 },
+  /** When set, the document reader waits on it before it answers, from call `from` on. */
+  extract: { gate: null as Promise<void> | null, calls: 0, from: 1 },
 }));
 
 vi.mock('@anthropic-ai/sdk', () => {
@@ -40,7 +40,7 @@ vi.mock('../core/document-extract.js', async (importOriginal) => {
     ...actual,
     extractDocumentText: async (...args: Parameters<typeof actual.extractDocumentText>) => {
       extract.calls++;
-      if (extract.gate !== null) {
+      if (extract.gate !== null && extract.calls >= extract.from) {
         await extract.gate;
         return { format: 'pdf' as const, text: 'Zahlungsziel 30 Tage', truncated: false, omittedChars: 0 };
       }
@@ -148,6 +148,7 @@ describe('a chat message sent again with its key (real engine)', () => {
     mockProcess.mockReset();
     extract.gate = null;
     extract.calls = 0;
+    extract.from = 1;
   });
 
   afterAll(async () => {
@@ -486,6 +487,49 @@ describe('a chat message sent again with its key (real engine)', () => {
       expect(res.status).toBe(422);
       expect(res.json()['code']).toBe('mandate_key_input');
     }, 60_000);
+    it('a stop by the mandate does not reach the owner\'s message being prepared; the owner\'s stop reaches the mandate\'s', async () => {
+      const sid = await helperSession();
+      const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+      const send = (key: string): ReturnType<typeof post> => run(sid, { task: 'Lies das', client_key: key, files: [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }] });
+      mockProcess.mockResolvedValue(endTurn('gelesen'));
+
+      as(OWNER_PRINCIPAL);
+      let open: () => void = () => undefined;
+      extract.gate = new Promise<void>((r) => { open = r; });
+      const owner = send(randomUUID());
+      await until(() => extract.calls === 1, 'the owner\'s request is inside the document reader');
+      try {
+        as(HELPER);
+        await post(`/api/sessions/${sid}/abort`, {});
+        expect(internals().turnReservations.get(sid)).toMatchObject({ stopped: false });
+      } finally {
+        open();
+      }
+      as(OWNER_PRINCIPAL);
+      expect((await owner).status).toBe(200);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+
+      as(HELPER);
+      // A mandate's message is read once for a typed key before its reservation; the read held
+      // here is the second, after the reservation.
+      extract.gate = new Promise<void>((r) => { open = r; });
+      extract.from = 3;
+      const helper = send(randomUUID());
+      await until(() => extract.calls === 3, 'the mandate\'s request is inside the document reader, past its reservation');
+      expect(internals().turnReservations.has(sid)).toBe(true);
+      try {
+        as(OWNER_PRINCIPAL);
+        expect((await post(`/api/sessions/${sid}/abort`, {})).status).toBe(200);
+      } finally {
+        open();
+      }
+      as(HELPER);
+      const answer = await helper;
+      expect(answer.status).toBe(409);
+      expect(answer.json()['code']).toBe('turn_stopped');
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+    }, 60_000);
+
     it('the same key from another sender while the owner\'s turn runs: busy, never turn_in_progress', async () => {
       const sid = await helperSession();
       const key = randomUUID();
@@ -554,7 +598,7 @@ describe('a chat message sent again with its key (real engine)', () => {
     expect(internals().turnReservations.size).toBe(0);
   }, 60_000);
 
-  it('a client that drops its connection while its upload is read leaves the thread held: the repeat gets turn_in_progress with retryAfterMs, and one run follows', async () => {
+  it('a client that drops its connection while its upload is read leaves the thread held, and its message is not started: the repeat then runs it once', async () => {
     const sid = await newSession();
     const key = randomUUID();
     let openExtract: () => void = () => undefined;
@@ -580,11 +624,132 @@ describe('a chat message sent again with its key (real engine)', () => {
     } finally {
       openExtract();
     }
-    await until(() => runsOf(sid).some((r) => r.status !== 'running'), 'the dropped request\'s run ended');
+    await until(() => !internals().turnReservations.has(sid), 'the dropped request ended and freed the thread');
+    expect(mockProcess, 'the dropped request started no run').not.toHaveBeenCalled();
+    expect(runsOf(sid)).toEqual([]);
+    expect(internals().runningSessions.has(sid)).toBe(false);
+    const repeat = await run(sid, body);
+    expect(repeat.status, repeat.text).toBe(200);
     expect(mockProcess).toHaveBeenCalledTimes(1);
     expect(runsOf(sid)).toHaveLength(1);
-    expect(extract.calls).toBe(1);
   }, 60_000);
+
+  describe('a stop while a keyed message is still being prepared', () => {
+    const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+    const abort = (sid: string, body: Record<string, unknown> = {}): ReturnType<typeof post> => post(`/api/sessions/${sid}/abort`, body);
+
+    /** Sends a keyed message whose upload read waits; resolves once the request is inside it. */
+    async function heldInPreparation(sid: string, key: string): Promise<{ answer: ReturnType<typeof post>; open: () => void }> {
+      let open: () => void = () => undefined;
+      extract.gate = new Promise<void>((r) => { open = r; });
+      const answer = run(sid, { task: 'Lies das', client_key: key, files: [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }] });
+      await until(() => extract.calls === 1, 'the request is inside the document reader');
+      return { answer, open };
+    }
+
+    it('reaches the message: it is not started, its request gets 409 turn_stopped, and the thread is free again', async () => {
+      const sid = await newSession();
+      const key = randomUUID();
+      mockProcess.mockResolvedValue(endTurn('gelesen'));
+      const held = await heldInPreparation(sid, key);
+      try {
+        const stop = await abort(sid);
+        expect(stop.status, stop.text).toBe(200);
+      } finally {
+        held.open();
+      }
+      const answer = await held.answer;
+      expect(answer.status).toBe(409);
+      expect(answer.json()['code']).toBe('turn_stopped');
+      expect(answer.json()).not.toHaveProperty('runId');
+      expect(mockProcess).not.toHaveBeenCalled();
+      expect(runsOf(sid)).toEqual([]);
+      expect(internals().turnReservations.has(sid)).toBe(false);
+      expect(internals().runningSessions.has(sid)).toBe(false);
+    }, 60_000);
+
+    it('with the message\'s key reaches it; with another key it does not, and the message runs', async () => {
+      const sid = await newSession();
+      const key = randomUUID();
+      mockProcess.mockResolvedValue(endTurn('gelesen'));
+      const held = await heldInPreparation(sid, key);
+      try {
+        expect((await abort(sid, { client_key: randomUUID() })).status).toBe(200);
+      } finally {
+        held.open();
+      }
+      expect((await held.answer).status).toBe(200);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+
+      const sid2 = await newSession();
+      extract.calls = 0;
+      const held2 = await heldInPreparation(sid2, key);
+      try {
+        expect((await abort(sid2, { client_key: key })).status).toBe(200);
+      } finally {
+        held2.open();
+      }
+      const answer2 = await held2.answer;
+      expect(answer2.status).toBe(409);
+      expect(answer2.json()['code']).toBe('turn_stopped');
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+      expect(runsOf(sid2)).toEqual([]);
+    }, 60_000);
+
+    it('a stop with a key out of form is refused with 400 and reaches nothing', async () => {
+      const sid = await newSession();
+      mockProcess.mockResolvedValue(endTurn('gelesen'));
+      const held = await heldInPreparation(sid, randomUUID());
+      try {
+        const stop = await abort(sid, { client_key: 'short' });
+        expect(stop.status).toBe(400);
+      } finally {
+        held.open();
+      }
+      expect((await held.answer).status).toBe(200);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+    }, 60_000);
+
+    it('a message without a key whose client leaves while it is prepared still runs, headless as before', async () => {
+      const sid = await newSession();
+      let open: () => void = () => undefined;
+      extract.gate = new Promise<void>((r) => { open = r; });
+      mockProcess.mockResolvedValue(endTurn('gelesen'));
+      const controller = new AbortController();
+      const dropped = fetch(`${baseUrl}/api/sessions/${sid}/run`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${SECRET}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task: 'Lies das', files: [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }] }),
+        signal: controller.signal,
+      }).catch((err: unknown) => err);
+      await until(() => extract.calls === 1, 'the request is inside the document reader');
+      controller.abort();
+      expect(await dropped).toBeInstanceOf(Error);
+      // Time for the server to see the connection close before the request goes on: a run
+      // started anyway then shows that a message without a key is not refused for leaving.
+      await new Promise((r) => setTimeout(r, 200));
+      open();
+      await until(() => runsOf(sid).some((r) => r.status !== 'running'), 'the headless run ended');
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+      expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: null, client_author: null }]);
+    }, 60_000);
+
+    it('a message without a key is not held, so a stop before its start does not reach it', async () => {
+      const sid = await newSession();
+      let open: () => void = () => undefined;
+      extract.gate = new Promise<void>((r) => { open = r; });
+      mockProcess.mockResolvedValue(endTurn('gelesen'));
+      const answer = run(sid, { task: 'Lies das', files: [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }] });
+      await until(() => extract.calls === 1, 'the request is inside the document reader');
+      try {
+        expect((await abort(sid)).status).toBe(200);
+      } finally {
+        open();
+      }
+      expect((await answer).status).toBe(200);
+      expect(mockProcess).toHaveBeenCalledTimes(1);
+    }, 60_000);
+  });
 
   it('a keyed message whose run history cannot be read gets 503 turn_unknown with retryAfterMs, and nothing runs', async () => {
     const sid = await newSession();

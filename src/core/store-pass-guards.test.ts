@@ -122,7 +122,9 @@ describe('every mint of a store pass has its containment rule', () => {
 const FUNNEL_CALLERS: Record<string, string> = {
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(agent)': 'http_request: the calling chat',
   'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(deps.agent)': 'a write question\'s context read: the calling chat',
+  'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(toolAgent)': 'attachToolCredential (keyword_lookup): the calling chat',
   'tools/builtin/http.ts|attachEngineManagedAuth|{ bulkRunId: container.bulkRunId }': 'attachStoredCredential: the bulk run it is given',
+  'tools/builtin/http.ts|attachEngineManagedAuth|containerOf(chat)': 'attachChatReadCredential: the chat a catalog read is made for',
   'core/worker-loop.ts|attachStoredCredential|{ bulkRunId: run.id }': 'the bulk worker: the run it reads or writes for',
   'server/http-api.ts|attachStoredCredential|{ bulkRunId: runId }': 'the bulk reach check: the run it checks',
 };
@@ -203,7 +205,11 @@ describe('the exchange pass is minted in one place, for the connect callback alo
     // The refresh of an expiring store connection (`store-token-refresh.ts`) asks it before its pass.
     expect(callers).toEqual(['core/contained-providers.ts', 'core/session.ts', 'core/store-token-refresh.ts', 'tools/builtin/http.ts']);
     const session = readFileSync(join(SRC, 'core/session.ts'), 'utf-8');
-    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\)\)/g) ?? []).toHaveLength(2);
+    // The second argument is the plan lock, true when the turn's model may not plan a bulk run: the run
+    // mirror's and the agent's, by name.
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), mirrorPlanLocked, mirrorBulkOn\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(shopifyExchangeSwitchOn\(\), bulkPlanLocked, bulkRunsOn\)/g) ?? []).toHaveLength(1);
+    expect(session.match(/shopifyPresetSuffix\(/g) ?? []).toHaveLength(2);
   });
 
   it('the cause a store connect ends in is asked by the profile list and the callback\'s page alone, and decides nothing there', () => {

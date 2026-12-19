@@ -2,6 +2,7 @@ import { channels } from './observability.js';
 import { ALL_PROVENANCE_KINDS, DEFAULT_PROVENANCE_KIND, type ProvenanceKind } from '../types/memory.js';
 import { singleLine } from './prompt-value.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { registerRunScope } from './detached-context.js';
 import { noteOwnWrapped } from './call-connection.js';
 import { isErrorTextReducedForProcess } from './error-egress.js';
 
@@ -731,6 +732,7 @@ function ownBlock(block: string): string {
 }
 
 const ownBlockCollector = new AsyncLocalStorage<string[]>();
+registerRunScope(ownBlockCollector);
 
 /**
  * Run `fn` and add to `into` every block {@link wrapUntrustedData} produces while it runs,

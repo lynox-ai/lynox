@@ -107,6 +107,9 @@
 				// primitives (a callable endpoint profile vs a secret), so two tiles.
 				{ href: '/app/settings/apis', titleKey: 'settings.apis', descKey: 'settings.apis_desc' },
 				{ href: '/app/settings/llm/keys', titleKey: 'settings.keys', descKey: 'settings.keys_desc', ownerOnly: true },
+				// Country and language of keyword searches: next to the keys, where the DataForSEO key is.
+				// A mandate reads them (read-only rows), so the tile shows in every session.
+				{ href: '/app/settings/search-terms', titleKey: 'settings.search_terms', descKey: 'settings.search_terms_desc' },
 				// IA reorg (M6): ToolToggles unified from two identical tier-split
 				// mounts (workspace/tools Self-Host + privacy/tools Managed) into
 				// one all-tier entry here. The legacy routes 301 to /policy-tools.

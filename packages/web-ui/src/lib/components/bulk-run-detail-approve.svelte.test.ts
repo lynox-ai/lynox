@@ -1136,10 +1136,10 @@ describe('a hidden character a target adds in place', () => {
 	it('marks a soft hyphen in a title and in an HTML description, counts the targets, and names the kind only in the label', async () => {
 		run = makeRun({ hiddenAddsTargets: 2, total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [
-			{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Wasserfilter', 'Wasser\u00adfilter'), error: null, deselected: false,
+			{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Glaskaraffe', 'Glas\u00adkaraffe'), error: null, deselected: false,
 				hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] },
 			{ seq: 2, key: 'gid://shopify/Product/2', change: 'update', error: null, deselected: false,
-				diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Wasserfilter</p>', after: '<p>Wasser\u00adfilter</p>' }] } as BulkTarget['diff'],
+				diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Glaskaraffe</p>', after: '<p>Glas\u00adkaraffe</p>' }] } as BulkTarget['diff'],
 				hiddenAdds: [{ field: 'descriptionHtml', codePoints: [0x00ad] }] },
 		];
 		await render();
@@ -1161,7 +1161,7 @@ describe('a hidden character a target adds in place', () => {
 	// record of what was written, but turns grey with it and warns no more; it calls for no legend.
 	it('greys the mark of a value taken back, and shows the legend only for a value that still stands', async () => {
 		const marked = (seq: number, undone: boolean): BulkTarget => ({ seq, key: `gid://shopify/Product/${String(seq)}`, change: 'update', error: null, deselected: false,
-			written: true, undone, diff: fieldsDiff('Wasserfilter', 'Wasser\u00adfilter'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget);
+			written: true, undone, diff: fieldsDiff('Glaskaraffe', 'Glas\u00adkaraffe'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget);
 		run = makeRun({ phase: 'done', applied: 2, undone: 1, total: 2, changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [marked(1, true), marked(2, false)];
 		await render();
@@ -1184,7 +1184,7 @@ describe('a hidden character a target adds in place', () => {
 	it('shows no legend where every marked value is taken back', async () => {
 		run = makeRun({ phase: 'done', applied: 1, undone: 1, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', error: null, deselected: false, written: true, undone: true,
-			diff: fieldsDiff('Wasserfilter', 'Wasser\u00adfilter'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget];
+			diff: fieldsDiff('Glaskaraffe', 'Glas\u00adkaraffe'), hiddenAdds: [{ field: 'title', codePoints: [0x00ad] }] } as BulkTarget];
 		await render();
 		expect(marks()).toHaveLength(1);
 		expect(marks()[0]!.className).toContain('text-text-subtle');
@@ -1193,11 +1193,11 @@ describe('a hidden character a target adds in place', () => {
 
 	it('marks a new emoji behind the whole emoji, and a single target in the singular', async () => {
 		run = makeRun({ hiddenAddsTargets: 1, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
-		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Wasserfilter', 'Wasserfilter ❤\ufe0f'), error: null, deselected: false,
+		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', diff: fieldsDiff('Glaskaraffe', 'Glaskaraffe ❤\ufe0f'), error: null, deselected: false,
 			hiddenAdds: [{ field: 'title', codePoints: [0xfe0f] }] }];
 		await render();
 		expect(marks()).toHaveLength(1);
-		expect(marks()[0]!.closest('ins')?.textContent).toBe(`Wasserfilter \u2764\ufe0f${t('bulk.hidden.mark')}`);
+		expect(marks()[0]!.closest('ins')?.textContent).toBe(`Glaskaraffe \u2764\ufe0f${t('bulk.hidden.mark')}`);
 		expect(count()).toBe(t('bulk.hidden.count_products_one'));
 	});
 
@@ -1295,11 +1295,11 @@ describe('a hidden character a target adds in place', () => {
 	it('marks a soft hyphen an HTML description holds as its reference', async () => {
 		run = makeRun({ hiddenAddsTargets: 1, total: 1, changes: { update: 1, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
 		targets = [{ seq: 1, key: 'gid://shopify/Product/1', change: 'update', error: null, deselected: false,
-			diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Wasserfilter</p>', after: '<p>Wasser&shy;filter</p>' }] } as BulkTarget['diff'],
+			diff: { kind: 'fields', fields: [{ field: 'descriptionHtml', before: '<p>Glaskaraffe</p>', after: '<p>Glas&shy;karaffe</p>' }] } as BulkTarget['diff'],
 			hiddenAdds: [{ field: 'descriptionHtml', codePoints: [0x00ad], html: true }] }];
 		await render();
 		expect(marks()).toHaveLength(1);
-		expect(marks()[0]!.closest('ins')?.textContent).toBe(`<p>Wasser&shy;${t('bulk.hidden.mark')}filter</p>`);
+		expect(marks()[0]!.closest('ins')?.textContent).toBe(`<p>Glas&shy;${t('bulk.hidden.mark')}karaffe</p>`);
 	});
 
 	it('marks a reference in a value to copy, which is always HTML', async () => {

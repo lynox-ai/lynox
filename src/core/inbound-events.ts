@@ -10,7 +10,10 @@
  * Rows move `received` → `running` → `done` | `failed` | `dropped`, or `received` → `dropped`
  * when the drain refuses to run one. The receiver writes the first state; the drain, under the
  * trigger's lease, the others, each move a compare-and-set on the state it expects, so a writer
- * that lost the race changes nothing. Nothing here deletes a row, and no boot sweep
+ * that lost the race changes nothing. The erasure of a store connection clears the headers and
+ * values of the deliveries that name its shop (`store-host-remains.ts`), and drops the ones still
+ * waiting; their rows and keys stay. It also clears a reason that names the shop, on any row.
+ * Nothing deletes a row, and no boot sweep
  * touches the table: a `received` row survives a restart and runs after it, and a `running` row
  * a lost process left behind is reported once as of unknown outcome, never run again by itself.
  */

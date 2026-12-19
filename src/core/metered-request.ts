@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { currentRunGroup } from './run-group.js';
 import { checkPersistentBudget, reachedCap, recordSessionCost } from './session-budget.js';
-import type { Engine, RunContext } from './engine.js';
+import type { CostPot, Engine, RunContext } from './engine.js';
 import { fireAdmissionHooks, RunAdmissionRefusedError, SINGLE_CALL_WORST_CASE_CENTS } from './run-admission.js';
 import type { ModelTier, SessionCounters } from '../types/index.js';
 
@@ -65,6 +65,11 @@ export interface MeteredGateResult {
    * soon as a running run gives its reservation back.
    */
   refusedWithinBalance: boolean;
+  /**
+   * The pot the call was admitted on, to pass on to {@link reportMeteredCost}: the pot the
+   * caller asked for when a hook funds it, otherwise `null` (the customer's own budget).
+   */
+  pot: CostPot | null;
 }
 
 function buildRunContext(host: HookHost, runId: string, modelTier: ModelTier): RunContext {
@@ -94,32 +99,58 @@ function buildRunContext(host: HookHost, runId: string, modelTier: ModelTier): R
  * A single call cannot be stopped part-way, so it is admitted on its worst case: the hooks
  * see it as `maxCostCents` (the caller's, or {@link SINGLE_CALL_WORST_CASE_CENTS}), and a hook
  * that admits only within the balance refuses the call unless that much is free. What a hook
- * sets aside for the check is given back at once; nothing is held while the call runs.
+ * sets aside for the check is given back at once; nothing is held while the call runs, except
+ * on the pot, where the hook gives its hold back when the call reports.
  */
 export async function fireBeforeRunGate(
   host: HookHost | null,
   modelTier: ModelTier,
-  opts: { maxCostCents?: number | undefined } = {},
+  opts: { maxCostCents?: number | undefined; pot?: CostPot | undefined } = {},
 ): Promise<MeteredGateResult> {
   const runId = randomUUID();
-  const cap = checkPersistentBudget();
-  if (!cap.allowed) return { runId, blockedReason: cap.reason ?? 'Spending cap reached.', capReached: reachedCap(cap), refusedWithinBalance: false };
-  if (host === null) return { runId, blockedReason: null, capReached: null, refusedWithinBalance: false };
+  // A call lynox pays for is not the customer's spend: it is admitted on the pot alone, and
+  // the instance's own daily and monthly caps do not refuse it. (That they do not count it
+  // either is the caller's part: the caps add up what is written to the run history.) Only a hook that
+  // states it funds the pot makes it one; on any other instance (self-hosted, own key) the
+  // call is the customer's own money and goes through the caps like any other.
+  const pot = opts.pot !== undefined && host !== null && fundsPot(host, opts.pot) ? opts.pot : null;
+  if (pot === null) {
+    const cap = checkPersistentBudget();
+    if (!cap.allowed) return { runId, blockedReason: cap.reason ?? 'Spending cap reached.', capReached: reachedCap(cap), refusedWithinBalance: false, pot };
+  }
+  if (host === null) return { runId, blockedReason: null, capReached: null, refusedWithinBalance: false, pot };
   const runContext: RunContext = {
     ...buildRunContext(host, runId, modelTier),
     maxCostCents: opts.maxCostCents ?? SINGLE_CALL_WORST_CASE_CENTS,
+    ...(pot !== null ? { pot } : {}),
   };
   try {
-    (await fireAdmissionHooks(host.getHooks(), runId, runContext)).release();
+    const admission = await fireAdmissionHooks(host.getHooks(), runId, runContext);
+    // A call on the pot keeps what its admission holds until it reports: calls running side by
+    // side must not all be admitted on the same remainder. Any other call holds nothing.
+    // The rule for hooks: one that admits a call on the pot holds nothing but the pot, and gives
+    // that back itself when the call reports. Nothing here releases a pot call's admission.
+    if (pot === null) admission.release();
   } catch (err: unknown) {
     return {
       runId,
       blockedReason: err instanceof Error ? err.message : String(err),
       capReached: null,
       refusedWithinBalance: err instanceof RunAdmissionRefusedError,
+      pot,
     };
   }
-  return { runId, blockedReason: null, capReached: null, refusedWithinBalance: false };
+  return { runId, blockedReason: null, capReached: null, refusedWithinBalance: false, pot };
+}
+
+/** Whether a registered hook states that lynox pays for calls on `pot`; a hook that throws says no. */
+function fundsPot(host: HookHost, pot: CostPot): boolean {
+  for (const hook of host.getHooks()) {
+    try {
+      if (hook.fundsPot?.(pot) === true) return true;
+    } catch { /* a hook that cannot say is not a statement */ }
+  }
+  return false;
 }
 
 /**
@@ -127,8 +158,10 @@ export async function fireBeforeRunGate(
  * control-plane debit. Skips zero/negative cost (mirrors the managed hook).
  * Hook errors are non-fatal — the managed flush retries on the next run — so a
  * billing hiccup never breaks the audio response to the client.
+ * `pot` is the gate's {@link MeteredGateResult.pot}: the report then goes to that pot, never
+ * to the customer's balance.
  */
-export function reportMeteredCost(host: HookHost, runId: string, costUsd: number, modelTier: ModelTier): void {
+export function reportMeteredCost(host: HookHost, runId: string, costUsd: number, modelTier: ModelTier, pot: CostPot | null = null): void {
   // `> 0` (not `<= 0`) so undefined/NaN — e.g. cost derived from a malformed
   // pricing override — is a clean no-op rather than debiting NaN cents (mirrors
   // debitInRunHelperCost below).
@@ -138,6 +171,7 @@ export function reportMeteredCost(host: HookHost, runId: string, costUsd: number
   const runContext: RunContext = {
     ...buildRunContext(host, runId, modelTier),
     ...(runGroupId !== null ? { runGroupId } : {}),
+    ...(pot !== null ? { pot } : {}),
   };
   for (const hook of host.getHooks()) {
     if (hook.onAfterRun) {

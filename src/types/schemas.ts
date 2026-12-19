@@ -263,6 +263,10 @@ export const LynoxUserConfigSchema = z.object({
   // warning about this exact trap; the calendar row was added to config.ts and the env bridge
   // and missed here.
   calendar_enabled: z.boolean().optional(),
+  // Keyword lists (keyword_card_propose), operator-only, ships OFF. Here for the same reason as
+  // the calendar row above: the schema is `.strict()`, and a key the type knows but this
+  // schema does not makes readConfigFile drop the WHOLE config.
+  keyword_cards_enabled: z.boolean().optional(),
   // Bulk runs (bulk_plan/bulk_status), operator-only, ships OFF. Here for the same reason as
   // the calendar row above: the schema is `.strict()`, and a key the type knows but this
   // schema does not makes readConfigFile drop the WHOLE config.
@@ -325,6 +329,13 @@ export const LynoxUserConfigSchema = z.object({
   // deletes the key in the merge) and background runs return to `worker_profile`.
   // On a managed pool tier the config gate refuses any change to it, the clear included.
   background_model:        TierSlotSchema.nullable().optional(),
+  // The owner's country and language for keyword searches. Only the shape here: the config route
+  // checks the closed lists (`isKeywordSettingsValue`, 400), and the engine treats a stored value off
+  // them as not set, so a code a later version drops never fails the load of the whole config.
+  keyword_settings:        z.object({
+    location_code: z.number().int(),
+    language_code: z.string().max(8),
+  }).optional(),
 }).strict(); // reject unknown keys — prevents stale-tab ghost-writes from
               // landing GET-response-only fields (capabilities, locks,
               // managed, bugsink_dsn_configured) in ~/.lynox/config.json.

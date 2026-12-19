@@ -123,6 +123,10 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   },
   { name: 'memory', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: STEP },
   { name: 'artifacts', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
+  {
+    name: 'artifacts-contained', kind: 'dir', secret: false, backup: false, migrate: false, export: INCLUDE, erase: REMOVE,
+    why: 'Reports a chat saved from data read through a store connection (`artifact-store.ts`): they are deleted in lynox together with that connection, so no copy lynox keeps may outlast it. A backup or a migration would be such a copy, so neither carries them; the owner\'s own export does, as the owner reads them in lynox anyway.',
+  },
   { name: 'apis', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'workspace', kind: 'dir', secret: false, backup: 'unless-sidecar', migrate: true, export: INCLUDE, erase: REMOVE },
   { name: 'sweeps', kind: 'dir', secret: false, backup: true, migrate: true, export: INCLUDE, erase: REMOVE },
@@ -132,6 +136,15 @@ export const DATA_DIR_INVENTORY: readonly DataDirEntry[] = [
   // `spawn_agent` with the list of configured ones). The guard's `.lynox/` prefix also covers a
   // project's own `<project>/.lynox/config.json`, deliberately.
   { name: 'config.json', kind: 'file', secret: true, backup: true, migrate: true, export: INCLUDE, erase: STEP },
+  {
+    // Today's count of searches on lynox's shared search key (`integrations/search/daily-quota.ts`).
+    // Secret, so a shell command that names it is refused; the shell sidecar does not reach the
+    // data dir at all.
+    name: 'search-quota.json', kind: 'file', secret: true, backup: false, migrate: false,
+    export: named('a technical note or cache the software keeps for itself; it holds none of your content'),
+    erase: keep('a day\'s count of searches on a shared key; it holds no user content, and erasing it would reopen the bound'),
+    why: 'a day\'s count of searches on a shared key: it starts again on a new instance, and restoring an old count would only change today\'s bound',
+  },
 
   // ── Carried by backup, deliberately NOT by migration ───────────────────────
   {

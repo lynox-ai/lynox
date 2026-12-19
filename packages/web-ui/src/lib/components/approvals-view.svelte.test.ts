@@ -246,6 +246,16 @@ describe('what the card shows', () => {
 		expect(target.textContent).not.toContain('pay\u200Cpal');
 	});
 
+	// The persona is an instruction for writing, not a detail of the sender: "Von:" showed it in
+	// brackets behind the address. A server from before still sends it; the card does not show it.
+	it('shows only the address behind "Von:", never a persona the server still sends', async () => {
+		const mail = { ...(card().mail as Card), persona: 'Casual, warm, first-person.' } as Card;
+		lists.open = { entries: [card({ kind: 'mail_reply', mail })], pending: 1 };
+		await render();
+		expect(q('[data-from]')?.textContent).toBe('owner@example.com');
+		expect(target.textContent).not.toContain('Casual');
+	});
+
 	it('has no Reply-To line when the card carries none', async () => {
 		await render();
 		expect(q('[data-note="reply-to"]')).toBeNull();

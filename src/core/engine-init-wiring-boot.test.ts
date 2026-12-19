@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Engine } from './engine.js';
@@ -312,6 +312,73 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
 
     expect(engine.getBackupManager()).not.toBeNull();
     expect(engine.getBackupManager()!.getGDriveUploader()).toBeNull();
+  });
+
+  /** A backup folder as `createBackup` names it, `daysAgo` old by its manifest. */
+  function seedBackup(backupDir: string, daysAgo: number): string {
+    const at = new Date(Date.now() - daysAgo * 24 * 3600 * 1000);
+    const name = `${at.toISOString().replace(/[:.]/g, '').slice(0, 19)}Z`;
+    mkdirSync(join(backupDir, name), { recursive: true });
+    writeFileSync(join(backupDir, name, 'manifest.json'), JSON.stringify({ version: '0.0.1', created_at: at.toISOString(), lynox_dir: '/x', encrypted: false, files: [], checksum: '' }));
+    return name;
+  }
+
+  it('a start prunes backups past the bound on a provisioned instance, whatever the retention setting', async () => {
+    // The version the engine starts as, recorded as the last one: no version-change backup and
+    // no prune of its own, so what goes here goes by the start's prune alone.
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    for (const provisioned of [true, false]) {
+      const dir = freshDataDir(provisioned ? 'backup-bound' : 'backup-selfhost');
+      if (provisioned) setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0002');
+      writeFileSync(join(dir, '.last_version'), version);
+      // The owner asked to keep backups forever; the setting does not reach the bound.
+      writeUserConfig(dir, { backup_retention_days: 0 });
+      const backupDir = join(dir, 'backups');
+      const old = seedBackup(backupDir, 45);
+      const newest = seedBackup(backupDir, 40);
+      await boot();
+      expect(existsSync(join(backupDir, old)), provisioned ? 'past the bound' : 'self-host keeps its setting').toBe(!provisioned);
+      expect(existsSync(join(backupDir, newest)), 'the newest backup stays').toBe(true);
+    }
+  });
+
+  it('after a version change the start keeps the way back within the bound', async () => {
+    const dir = freshDataDir('backup-version-change');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0003');
+    // A version that is not the one the engine starts as: the start takes its pre-update backup.
+    writeFileSync(join(dir, '.last_version'), '0.0.1');
+    // A retention shorter than the bound; the way back is older than it and younger than the bound.
+    writeUserConfig(dir, { backup_retention_days: 7 });
+    const backupDir = join(dir, 'backups');
+    // Past the bound, of the version the update keeps the way back for: only the bound removes it.
+    const ancient = seedBackup(backupDir, 45);
+    const wayBack = seedBackup(backupDir, 10);
+    await boot();
+    const folders = readdirSync(backupDir).filter((n) => !n.endsWith('.tmp'));
+    expect(existsSync(join(backupDir, ancient)), 'nothing past the bound, way back or not').toBe(false);
+    expect(folders.length, 'the pre-update backup was taken').toBe(2);
+    expect(existsSync(join(backupDir, wayBack)), 'the copy from before the update stays').toBe(true);
+  });
+
+  it('a start prunes the default folder too when the backups went elsewhere, and only backups in it', async () => {
+    const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf-8')) as { version: string }).version;
+    const dir = freshDataDir('backup-moved');
+    setEnv('LYNOX_MANAGED_INSTANCE_ID', 'inst-test-0004');
+    writeFileSync(join(dir, '.last_version'), version);
+    writeUserConfig(dir, { backup_dir: join(dir, 'elsewhere') });
+    const inUse = seedBackup(join(dir, 'elsewhere'), 2);
+    const formerDir = join(dir, 'backups');
+    const old = seedBackup(formerDir, 45);
+    const lastThere = seedBackup(formerDir, 40);
+    // Not a backup's name: never touched in a folder that is not the one in use.
+    mkdirSync(join(formerDir, 'notes'));
+    writeFileSync(join(formerDir, 'notes', 'manifest.json'), JSON.stringify({ version: '0.0.1', created_at: new Date(0).toISOString() }));
+    await boot();
+    expect(existsSync(join(formerDir, old)), 'past the bound in the former folder').toBe(false);
+    // The folder in use holds a backup of its own: the former folder's newest is past the bound too.
+    expect(existsSync(join(formerDir, lastThere)), 'the newest there goes once the folder in use has one').toBe(false);
+    expect(existsSync(join(formerDir, 'notes')), 'a foreign folder stays').toBe(true);
+    expect(existsSync(join(dir, 'elsewhere', inUse)), 'the newest in use stays').toBe(true);
   });
 
   it('the SHIPPED default — setting absent — uploads nothing, end to end', async () => {

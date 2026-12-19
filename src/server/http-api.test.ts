@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll, onTestFinished } from 'vitest';
+import { projectMessages } from '../core/render-projection.js';
 import { recipientConfirmDigest } from '../core/recipient-confirm.js';
 import { CP_ADMIN_PRINCIPAL, principalFromTag, principalTag, OWNER_PRINCIPAL, ownerInstructionCounts, type RequestPrincipal } from '../core/request-principal.js';
 import { parseBrokerStartTokenV2 } from '../contract/broker-start.js';
@@ -239,6 +240,13 @@ const mockDeleteUploadedBackups = vi.fn().mockResolvedValue(DRIVE_DELETED);
 // The control plane's usage summary, as a managed instance would fetch it. Null by default,
 // which is also what the real fetch returns without the managed env vars.
 const mockCpUsageSummary = vi.fn().mockResolvedValue(null);
+// Where the Brave key came from at the start, for the secrets/status restart rule; `undefined`
+// leaves the real answer.
+const braveSourceForTest = vi.hoisted(() => ({ value: undefined as 'env' | 'vault' | 'managed' | null | undefined }));
+vi.mock('../core/engine-init.js', async (importActual) => {
+  const actual = await importActual<typeof import('../core/engine-init.js')>();
+  return { ...actual, braveKeySource: () => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
+});
 vi.mock('../core/managed-usage-summary.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/managed-usage-summary.js')>()),
   fetchControlPlaneUsageSummary: (...a: unknown[]) => mockCpUsageSummary(...a),
@@ -356,6 +364,8 @@ const bulkHolder: { ledger: BulkLedger | null; ownership: BulkOwnership } = { le
 vi.mock('../core/engine.js', () => ({
   Engine: vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.init = vi.fn().mockReturnValue(Promise.resolve(this));
+    // The tier a new chat starts on, read by GET /api/config for the bulk plan lock.
+    this.config = { model: 'balanced' };
     this.startWorkerLoop = vi.fn();
     this.getWorkerLoop = vi.fn().mockReturnValue(null);
     // The push channel registers here at boot; the order against startWorkerLoop is tested.
@@ -439,6 +449,10 @@ vi.mock('../core/engine.js', () => ({
       getPipelineOriginChats: () => [],
       // No chat wrote a plan or a workflow here: a plan reads whole to its readers (`planChatUnreadable`).
       getContentChats: () => [],
+      // No workflow here ran from a chat or was made by one: the guarded runner notes the words of
+      // the workflow it runs before its first step (`runCarryingWorkflowWords`), and these give none.
+      getWorkflowOriginChats: () => [],
+      workflowMadeFromChat: () => undefined,
       getRecentRuns: mockHistoryGetRecentRuns,
       searchRuns: mockHistorySearchRuns,
       getRun: mockHistoryGetRun,
@@ -4361,6 +4375,32 @@ describe('LynoxHTTPApi', () => {
           typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text')
         .map(b => b.text);
       expect(texts.some(t => t.includes('<untrusted_data'))).toBe(true);
+    });
+
+    // The chat's view reads every text block but the last as a possible file, because this route
+    // puts the user's words last. Tied here so a reordering of the blocks fails a test.
+    it('stores the words last, so a reopened chat shows them with one 📎 line naming the files', async () => {
+      mockSessionRun.mockResolvedValueOnce('ok');
+      const res = await jsonFetch('/api/sessions/test/run', {
+        method: 'POST',
+        body: JSON.stringify({
+          task: 'Was kostet A1?',
+          files: [
+            { name: 'preise.txt', type: 'text/plain', data: Buffer.from('sku;preis\nA1;12.50').toString('base64') },
+            { name: 'foto.png', type: 'image/png', data: Buffer.from('\x89PNG\r\n\x1a\n').toString('base64') },
+          ],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const taskArg = mockSessionRun.mock.calls[0]?.[0] as Array<{ type: string; text?: string }> | undefined;
+      expect(Array.isArray(taskArg)).toBe(true);
+      const texts = taskArg!.filter(b => b.type === 'text');
+      expect(texts[texts.length - 1]!.text).toBe('Was kostet A1?');
+      const shown = projectMessages([{
+        id: 1, thread_id: 't', seq: 1, role: 'user', content_json: JSON.stringify(taskArg),
+        usage_json: null, display_only: 0, author: null, created_at: '2026-12-15T00:00:00Z',
+      }]);
+      expect(shown[0]!.content).toBe('Was kostet A1?\n📎 preise.txt, foto.png');
     });
 
     it('sanitizes newlines from filename to prevent prompt-injection in [File: ...] header', async () => {
@@ -9394,7 +9434,7 @@ describe('LynoxHTTPApi', () => {
             'api_base_url', 'balanced_model', 'bugsink_enabled', 'bulk_runs_enabled', 'changeset_review',
             'context_cost_log', 'custom_endpoints', 'debug_wire_capture', 'default_tier', 'disabled_tools',
             'display_name', 'effort_level', 'escalation_mail', 'experience', 'greeting',
-            'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
+            'keyword_settings', 'knowledge_graph_enabled', 'llm_mode', 'max_context_window_tokens', 'max_daily_cost_usd',
             'max_monthly_cost_usd', 'max_session_cost_usd', 'memory_auto_scope', 'memory_extraction',
             'openai_model_id', 'provider', 'routing_mode', 'thinking_mode', 'tier_preset', 'tier_set', 'tts_voice',
           ]);
@@ -10134,7 +10174,7 @@ describe('LynoxHTTPApi', () => {
           const res = await jsonFetch('/api/config');
           expect(res.status).toBe(200);
           const body = await res.json() as Record<string, unknown>;
-          expect(body['bulk_runs']).toEqual({ on, ...expected, db: true, shopify: false, viewer: 'owner' });
+          expect(body['bulk_runs']).toEqual({ on, ...expected, db: true, shopify: false, viewer: 'owner', plan_locked: false });
         }
         vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '1');
         repayRateWindow();
@@ -10156,12 +10196,12 @@ describe('LynoxHTTPApi', () => {
       try {
         const res = await jsonFetch('/api/config');
         const body = await res.json() as Record<string, unknown>;
-        expect(body['bulk_runs']).toEqual({ on: false, source: 'config', allowed: false, db: false, shopify: false, viewer: 'owner' });
+        expect(body['bulk_runs']).toEqual({ on: false, source: 'config', allowed: false, db: false, shopify: false, viewer: 'owner', plan_locked: false });
         // On a pool tier lynox opened, the missing database is still the reason, not the tier.
         vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
         repayRateWindow();
         const pool = await (await jsonFetch('/api/config')).json() as Record<string, unknown>;
-        expect(pool['bulk_runs']).toEqual({ on: false, source: 'control-plane', allowed: false, db: false, shopify: false, viewer: 'owner' });
+        expect(pool['bulk_runs']).toEqual({ on: false, source: 'control-plane', allowed: false, db: false, shopify: false, viewer: 'owner', plan_locked: false });
       } finally {
         vi.stubEnv('LYNOX_FEATURE_BULK_RUNS', '');
         vi.stubEnv('LYNOX_BILLING_TIER', '');
@@ -15393,7 +15433,7 @@ describe('LynoxHTTPApi', () => {
       const AT = '2026-10-08T00:00:00.000Z';
       const history = {
         getTriggerStampConnections: (id: string) => { if (id === 'trg-bad') throw new Error('row unreadable'); return { confirmedAt: AT, stampConnections: null }; },
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => undefined,
       };
       const row = (id: string): Record<string, unknown> => ({ id, title: id, effect: 'run_agent', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', confirmed_at: AT });
@@ -15433,7 +15473,7 @@ describe('LynoxHTTPApi', () => {
       mockGetPipeline.mockImplementation((id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', confirmedAt: AT } : undefined));
       const history = {
         getTriggerStampConnections: () => ({ confirmedAt: AT, stampConnections: raw }),
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         // The list also says whether a plan's workflow waits for the owner's stamp; not the subject here.
         getWorkflowExact: (id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', goal: '', steps: [], reasoning: '', estimatedCost: 0, createdAt: AT, executed: false } : undefined),
         workflowStampState: () => 'holds',
@@ -16967,6 +17007,8 @@ describe('LynoxHTTPApi', () => {
       // The page words a target it leaves out and the halt's step by the stored form and whether the
       // judge decides the description.
       expect([shown['listForm'], shown['judgesHtml']]).toEqual(['shopify', false]);
+      // The run's HTML fields, as the engine knows them: a Shopify run's description.
+      expect(shown['htmlFields']).toEqual(['descriptionHtml']);
       const judge = normalizeJudgeRule({ rule: 'Write a description.', schema: { descriptionHtml: { type: 'string', maxLength: 100 } } }, { htmlFields: ['descriptionHtml'] });
       const judgedSource = parseListSource(host, { form: 'shopify', filters: { vendor: 'Acme' }, after: judgeTemplate(judge) }, 'PATCH', () => null);
       bulkDb.getDb().prepare('DELETE FROM bulk_runs').run();
@@ -17451,6 +17493,7 @@ describe('LynoxHTTPApi', () => {
         expect(shown['judgeRule']).toEqual({ rule: RULE.rule, schema: RULE.schema, tier: 'fast' });
         // A data-store run reads no list and has no HTML field, and its targets are no WooCommerce products.
         expect([shown['listForm'], shown['judgesHtml'], shown['wooProductsOnly']]).toEqual([null, false, false]);
+        expect(shown['htmlFields']).toEqual([]);
         expect(shown['judgeRuleHash']).toBe(bulkLedger.getJudgeRuleForOwner(id)!.hash);
         expect(typeof shown['judgeModel']).toBe('string');
         // Who judges, as the start names it: the provider whose decided model this is, and the
@@ -17814,7 +17857,7 @@ describe('LynoxHTTPApi', () => {
       const key = `https://${host}/products/1`;
       const planned = bulkLedger.recordExternalPlan({
         // The title gains a soft hyphen between letters: counted where the run is approved.
-        createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: [{ key, after: { price: '1', title: 'Wasser\u00adfilter' } }], contract: mintBulkContract(host, [key]),
+        createdBy: 't', principal: OWNER_PRINCIPAL, host, targets: [{ key, after: { price: '1', title: 'Glas\u00adkaraffe' } }], contract: mintBulkContract(host, [key]),
       });
       if (!planned.ok) throw new Error('not planned');
       const id = planned.status.id;
@@ -17829,7 +17872,7 @@ describe('LynoxHTTPApi', () => {
       // Not halted any more: nothing to resume.
       expect((await jsonFetch(`/api/bulk/runs/${id}/resume`, { method: 'POST', body: '{}' })).status).toBe(409);
 
-      bulkLedger.recordRead(id, 0, { before: { price: '2', title: 'Wasserfilter' } });
+      bulkLedger.recordRead(id, 0, { before: { price: '2', title: 'Glaskaraffe' } });
       expect(bulkLedger.finishPreview(id)).toBe(true);
       // The fixture shop's `/products/<id>` is not a measured write form.
       const approve = (extra: Record<string, unknown> = { unmeasuredConfirmed: true }): Promise<Response> =>
@@ -20044,6 +20087,34 @@ describe('LynoxHTTPApi', () => {
         expect(live.body.configured.search).toBe(true);
         expect(live.body.search_restart_pending).toBe(false);
         expect(live.text).not.toContain('BSA-test-secret-xyz');
+        // Brave runs on lynox's managed key and the owner stores a key of their own: it takes over
+        // at the next start, so a restart is pending; without a stored key nothing is.
+        braveSourceForTest.value = 'managed';
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.configured.search).toBe(true);
+        expect(body.search_restart_pending).toBe(true);
+        mockSecretListNames.mockReturnValue([]);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        // The owner's key runs: while it is stored nothing is pending; once the owner deletes it,
+        // the next start runs on another key (lynox's, or none), so a restart is pending.
+        braveSourceForTest.value = 'vault';
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        mockSecretListNames.mockReturnValue([]);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(true);
+        // An operator's key in the environment: the vault does not decide, nothing pending either way.
+        braveSourceForTest.value = 'env';
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        braveSourceForTest.value = undefined;
+        mockSecretListNames.mockReturnValue([]);
         // No key anywhere: nothing pending.
         delete process.env['BRAVE_SEARCH_API_KEY'];
         engineRef['getSearchProvider'] = (): unknown => null;
@@ -20053,6 +20124,7 @@ describe('LynoxHTTPApi', () => {
       } finally {
         engineRef['getSearchProvider'] = origSp;
         if (prev === undefined) delete process.env['BRAVE_SEARCH_API_KEY']; else process.env['BRAVE_SEARCH_API_KEY'] = prev;
+        braveSourceForTest.value = undefined;
       }
     });
 
@@ -21934,6 +22006,27 @@ describe('LynoxHTTPApi', () => {
       }
       const body = await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>;
       expect(body['foreign_grant']).toBe(false);
+    });
+
+    it('reports the owner\'s removal of the Google mailbox as mailbox_removed, connected or not', async () => {
+      repayRateWindow();
+      override('getGoogleClientSource', () => 'vault');
+      let mark: 'removed' | 'kept' | 'unknown' = 'removed';
+      override('getMailStateDb', () => ({ googleMailboxMark: () => mark }));
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(true);
+      override('getGoogleAuth', () => null);
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(true);
+      mark = 'kept';
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
+    });
+
+    it('a removal mark that cannot be read is not reported as removed, and the field stays a boolean', async () => {
+      repayRateWindow();
+      override('getGoogleClientSource', () => 'vault');
+      override('getMailStateDb', () => ({ googleMailboxMark: () => 'unknown' as const }));
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
+      override('getGoogleAuth', () => null);
+      expect((await (await jsonFetch('/api/google/status')).json() as Record<string, unknown>)['mailbox_removed']).toBe(false);
     });
 
     it('treats an EMPTY instance marker as not provisioned', async () => {
@@ -26065,6 +26158,189 @@ describe('mail custom-server defaults are the same on both routes', () => {
         expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
       });
 
+      // Two lists that each fit inline, but not together: a price-list comparison of two
+      // ~15k-char CSVs rode inline, the model retyped both into tool inputs to compare them,
+      // and a retyped copy lost a line it then reported as removed. The budget is the
+      // message's, not the file's.
+      describe('the inline budget counts all text uploads of a message together', () => {
+        const list = (rows: number, tag: string) => `nr;preis\n${Array.from({ length: rows }, (_, i) => `${tag}-${String(i)};1.00`).join('\n')}\n`;
+        async function runWith(files: Array<{ name: string; text: string }>) {
+          mockSessionRun.mockResolvedValueOnce('ok');
+          const res = await jsonFetch('/api/sessions/test/run', {
+            method: 'POST',
+            body: JSON.stringify({
+              task: 'compare the lists',
+              files: files.map(f => ({ name: f.name, type: 'text/csv', data: Buffer.from(f.text).toString('base64') })),
+            }),
+          });
+          expect(res.status).toBe(200);
+          return mockSessionRun.mock.calls.at(-1)?.[0] as Array<{ type: string; text?: string }>;
+        }
+
+        it('two uploads under the threshold each but over it together both land in the files area, in order', async () => {
+          repayRateWindow();
+          const alt = list(1_100, 'A'); // ~12.5k chars
+          const neu = list(1_100, 'N');
+          expect(alt.length).toBeLessThan(20_000);
+          expect(alt.length + neu.length).toBeGreaterThan(20_000);
+          const taskArg = await runWith([{ name: 'alt.csv', text: alt }, { name: 'neu.csv', text: neu }]);
+          // Order kept: the two file blocks, then the person's message.
+          expect(taskArg.map(b => (b.text ?? '').match(/\[File: (\w+\.csv)\]/)?.[1] ?? (b.text?.includes('compare the lists') ? 'task' : '?'))).toEqual(['alt.csv', 'neu.csv', 'task']);
+          for (const [name, text] of [['alt.csv', alt], ['neu.csv', neu]] as const) {
+            const block = taskArg.find(b => b.text?.includes(`[File: ${name}]`))!;
+            expect(block.text).toContain(`too large to inline together with the other uploads of this message (${String(alt.length + neu.length)} chars in all)`);
+            expect(block.text).toMatch(new RegExp(`read_file\\('/[^']*/uploads/[^']+${name.replace('.', '\\.')}'\\)`));
+            // Reference and preview only, never the whole list.
+            expect(block.text).not.toContain(text.slice(-200));
+            expect(containsUntrustedMarker(block.text!)).toBe(true);
+            const written = readdirSync(join(tmpArea, 'uploads')).filter(f => f.endsWith(name));
+            expect(written).toHaveLength(1);
+            expect(readFileSync(join(tmpArea, 'uploads', written[0]!), 'utf-8')).toBe(text);
+          }
+        });
+
+        it('an extracted document counts toward the same budget as a text file', async () => {
+          repayRateWindow();
+          mockSessionRun.mockResolvedValueOnce('ok');
+          const csvText = list(1_100, 'C');
+          const res = await jsonFetch('/api/sessions/test/run', {
+            method: 'POST',
+            body: JSON.stringify({
+              task: 'compare the lists',
+              files: [
+                { name: 'liste.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: buildDocx('D'.repeat(12_000)).toString('base64') },
+                { name: 'liste.csv', type: 'text/csv', data: Buffer.from(csvText).toString('base64') },
+              ],
+            }),
+          });
+          expect(res.status).toBe(200);
+          const taskArg = mockSessionRun.mock.calls.at(-1)?.[0] as Array<{ type: string; text?: string }>;
+          expect(taskArg.find(b => b.text?.includes('[File: liste.docx]'))!.text).toContain('too large to inline together with the other uploads of this message');
+          expect(taskArg.find(b => b.text?.includes('[File: liste.csv]'))!.text).toContain('too large to inline together with the other uploads of this message');
+          expect(readdirSync(join(tmpArea, 'uploads')).filter(f => f.endsWith('liste.docx.txt'))).toHaveLength(1);
+        });
+
+        it('two uploads under the threshold together still ride inline, whole', async () => {
+          repayRateWindow();
+          const a = list(300, 'A');
+          const b = list(300, 'B');
+          expect(a.length + b.length).toBeLessThanOrEqual(20_000);
+          const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
+          for (const [name, text] of [['a.csv', a], ['b.csv', b]] as const) {
+            const block = taskArg.find(bl => bl.text?.includes(`[File: ${name}]`))!;
+            expect(block.text).toContain(text);
+            expect(block.text).not.toContain('files area');
+          }
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+
+        // The exact threshold: a sum of 20000 stays inline, 20001 moves both lists.
+        const exactly = (total: number): [string, string] => {
+          const head = 'nr;preis\n';
+          const a = `${head}${'x'.repeat(10_000 - head.length)}`;
+          const b = `${head}${'y'.repeat(total - 10_000 - head.length)}`;
+          expect(a.length + b.length).toBe(total);
+          return [a, b];
+        };
+        it('a message whose text uploads sum to exactly the threshold rides inline', async () => {
+          repayRateWindow();
+          const [a, b] = exactly(20_000);
+          const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
+          expect(taskArg.find(bl => bl.text?.includes('[File: a.csv]'))!.text).toContain(a);
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+        it('one character past the threshold moves both uploads to the files area', async () => {
+          repayRateWindow();
+          const [a, b] = exactly(20_001);
+          const taskArg = await runWith([{ name: 'a.csv', text: a }, { name: 'b.csv', text: b }]);
+          expect(taskArg.find(bl => bl.text?.includes('[File: a.csv]'))!.text).toContain('(20001 chars in all)');
+          expect(taskArg.find(bl => bl.text?.includes('[File: b.csv]'))!.text).toContain('(20001 chars in all)');
+        });
+
+        it('each text upload keeps its place between images', async () => {
+          repayRateWindow();
+          const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+          const alt = list(1_100, 'A');
+          const neu = list(1_100, 'N');
+          mockSessionRun.mockResolvedValueOnce('ok');
+          const res = await jsonFetch('/api/sessions/test/run', {
+            method: 'POST',
+            body: JSON.stringify({
+              task: 'compare the lists',
+              files: [
+                { name: 'eins.png', type: 'image/png', data: png },
+                { name: 'alt.csv', type: 'text/csv', data: Buffer.from(alt).toString('base64') },
+                { name: 'zwei.png', type: 'image/png', data: png },
+                { name: 'neu.csv', type: 'text/csv', data: Buffer.from(neu).toString('base64') },
+              ],
+            }),
+          });
+          expect(res.status).toBe(200);
+          const taskArg = mockSessionRun.mock.calls.at(-1)?.[0] as Array<{ type: string; text?: string }>;
+          const label = (b: { type: string; text?: string }): string => b.type === 'image' ? 'image'
+            : b.text?.match(/\[(?:File|Image): ([\w.]+)\]/)?.[1] ?? (b.text?.includes('compare the lists') ? 'task' : '?');
+          expect(taskArg.map(label)).toEqual(['image', 'eins.png', 'alt.csv', 'image', 'zwei.png', 'neu.csv', 'task']);
+          expect(taskArg[2]!.text).toContain('files area');
+          expect(taskArg[5]!.text).toContain('files area');
+        });
+
+        it('exactly ten text uploads over the sum still all move to the files area', async () => {
+          repayRateWindow();
+          const files = Array.from({ length: 10 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
+          expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
+          const taskArg = await runWith(files);
+          for (const f of files) {
+            const block = taskArg.find(b => b.text?.includes(`[File: ${f.name}]`))!;
+            expect(block.text).toContain('too large to inline together with the other uploads of this message');
+            expect(block.text).not.toContain(f.text);
+          }
+          expect(readdirSync(join(tmpArea, 'uploads'))).toHaveLength(10);
+        });
+
+        it('past ten text uploads the shared budget moves none of them, so many small files are not as many writes', async () => {
+          repayRateWindow();
+          const files = Array.from({ length: 11 }, (_, i) => ({ name: `teil${String(i)}.csv`, text: list(200, `T${String(i)}`) }));
+          expect(files.reduce((n, f) => n + f.text.length, 0)).toBeGreaterThan(20_000);
+          const taskArg = await runWith(files);
+          for (const f of files) expect(taskArg.find(b => b.text?.includes(`[File: ${f.name}]`))!.text).toContain(f.text);
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+
+        it('a message refused because an erasure runs writes nothing into the files area', async () => {
+          repayRateWindow();
+          const flag = api as unknown as { erasureInProgress: boolean };
+          flag.erasureInProgress = true;
+          try {
+            const res = await jsonFetch('/api/sessions/test/run', {
+              method: 'POST',
+              body: JSON.stringify({
+                task: 'compare the lists',
+                files: [
+                  { name: 'alt.csv', type: 'text/csv', data: Buffer.from(list(1_100, 'A')).toString('base64') },
+                  { name: 'neu.csv', type: 'text/csv', data: Buffer.from(list(1_100, 'N')).toString('base64') },
+                ],
+              }),
+            });
+            expect(res.status).toBe(409);
+          } finally {
+            flag.erasureInProgress = false;
+          }
+          expect(existsSync(join(tmpArea, 'uploads'))).toBe(false);
+        });
+
+        it('a file-area write that fails keeps each upload inline instead of losing it', async () => {
+          repayRateWindow();
+          const asFile = join(tmpArea, 'not-a-dir');
+          writeFileSync(asFile, '');
+          setTenantWorkspace(asFile);
+          const alt = list(1_100, 'A');
+          const neu = list(1_100, 'N');
+          const taskArg = await runWith([{ name: 'alt.csv', text: alt }, { name: 'neu.csv', text: neu }]);
+          expect(taskArg.find(b => b.text?.includes('[File: alt.csv]'))!.text).toContain(alt);
+          expect(taskArg.find(b => b.text?.includes('[File: neu.csv]'))!.text).toContain(neu);
+        });
+      });
+
       // A capped upload names the cap in its HEADER line. The cap's own marker sits at the end
       // of the text, which an agent working from the preview never reaches.
       describe('a capped upload says so in its header line', () => {
@@ -29056,7 +29332,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let editAfter = Infinity;
       const history = {
         getTrigger: (id: string) => (id !== 'task-1' ? undefined : ++reads > editAfter ? { ...trigger, title: 'Report, then mail every customer' } : trigger),
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ({ createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-10-01 00:00:00' }),
       };
       ref['getRunHistory'] = () => history;
@@ -29099,7 +29375,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const eva = { createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, createdAt: AT, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
       let authorship: Record<string, unknown> = eva;
       let live = false;
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: (id: string) => live && id === MID, record: (): void => {} });
       const shownWorkflow = async (): Promise<unknown> => ((await (await jsonFetch('/api/tasks/task-1/stamp-preview')).json()) as { workflow: unknown }).workflow;
@@ -29137,7 +29413,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let live = (_id: string): boolean => true;
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? planned : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29207,7 +29483,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => (id === 'p-own' ? trigger : undefined),
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship(),
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29248,7 +29524,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let plans: Array<Record<string, unknown>> = [eva, agent];
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ownerWf,
         getWorkflowExact: (id: string) => (id === 'wf-own' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29287,7 +29563,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       // Arno changed the workflow after Eva's plan: the plan asks Arno.
       const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: 'mandate:arno@kanzlei.example', mandateEditorId: 'M-ARNO', mandateEditedAt: '2026-10-06 00:00:00' };
       let trigger: Record<string, unknown> = { id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z', mandate_editor: 'mandate:eva@kanzlei.example', mandate_editor_id: 'M-EVA', mandate_edited_at: '2026-10-05 00:00:00' };
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
       try {
@@ -29339,7 +29615,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           if (armed && ++reads === 2) authorship = { ...arnoWf, coveredCreatedBy: arnoWf.createdBy, coveredCreatedId: 'M-ARNO', coveredCreatedAt: arnoWf.createdAt };
           return id === 'p-own' ? trigger : undefined;
         },
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
       });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
@@ -29375,7 +29651,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const stamp = vi.fn((_id: string, _at: string, d?: string) => d === digest);
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => arnoWf,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => digest,
@@ -29975,7 +30251,7 @@ describe('mandate stance of every user route', () => {
 
     it('refuses a mandate at an owner-only GET when it comes as HEAD, which runs the GET handler', async () => {
       const closed = users().filter(r => r.method === 'GET' && r.stance?.kind === 'owner-only');
-      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
+      expect(closed.map(name).sort()).toEqual(['GET /api/access-trail', 'GET /api/api-profiles/stance-probe/client', 'GET /api/connections/erasures/stance-probe', 'GET /api/connections/records', 'GET /api/google/oauth-url', 'GET /api/keyword-settings', 'GET /api/secrets', 'GET /api/tasks/stance-probe/stamp-preview', 'GET /api/triggers/stance-probe/confirm-recipients-preview', 'GET /api/triggers/stance-probe/takeover-preview', 'GET /api/workflows/stance-probe/stamp-preview', 'GET /api/workflows/stance-probe/takeover-preview']);
       api.setPrincipalResolverForTesting(() => MANDATE);
       for (const r of closed) {
         const res = await jsonFetch(concrete(r.path), { method: 'HEAD' });

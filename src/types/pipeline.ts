@@ -349,6 +349,10 @@ export interface TriggerRecord {
    *  the owner reads them, and only through `lastRunResultFor`, which no reader of the trigger skips.
    *  The run's own record in the run history is a separate store and not covered by this. */
   last_run_member_notes?: string[] | undefined;
+  /** The `pipeline_runs` id of the last run a `run_workflow` trigger started; absent for every
+   *  other effect and a run refused before it started. Leaves the engine only as `last_run_link`,
+   *  for a reader who may read that run (`GET /api/triggers`). */
+  last_run_id?: string | undefined;
   /** When a parked trigger stops waiting (ISO-8601). Set only while `status` is
    *  `waiting`; undefined otherwise. Written by the park, read by the expiry
    *  sweep — see {@link TriggerStatus}. */

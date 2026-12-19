@@ -22,7 +22,7 @@ describe('the tools\' confirmations quote a value in the language\'s marks, esca
   for (const language of LANGUAGES) {
     it(`mail (${language}): the subject of the mail being answered`, () => {
       const said = MAIL_DIALOG[language];
-      quotedIn(language, said.reply(VALUE, 'a@x.com', said.cc(''), 's', 'me@x.com', said.replyPersona(''), said.persona(''), said.emptyBody));
+      quotedIn(language, said.reply(VALUE, 'a@x.com', said.cc(''), 's', 'me@x.com', said.smartReplyFrom(''), said.emptyBody));
     });
 
     it(`google (${language}): file names, ranges and the event title`, () => {

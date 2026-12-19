@@ -26,10 +26,13 @@ export function containedReason(value: unknown): ContainedRefusalReason | undefi
 	return typeof value === 'string' && REASONS.has(value) ? (value as ContainedRefusalReason) : undefined;
 }
 
-/** Whether a refusal is one the new chat can carry out: a store write or a bulk plan. A refused
- *  call of another tool gets no button; the bar above the input says what holds. */
+/** Whether a refusal gets the button under its answer: every refusal that carries a reason. A
+ *  store write or a bulk plan is planned in the new chat; a request to another service or a tool
+ *  this chat may not call runs there. The engine's text for each names the new chat
+ *  (`containment.ts`); a refusal without a reason gets no button, and the bar above the input
+ *  still has one. */
 export function refusalOffersNewChat(call: { contained?: ContainedRefusalReason | undefined }): boolean {
-	return call.contained === 'contained_write' || call.contained === 'contained_plan';
+	return call.contained !== undefined && REASONS.has(call.contained);
 }
 
 /** The most messages of the user's that go across. Older ones are marked with an ellipsis. */
@@ -105,7 +108,10 @@ export function originLineKeys(ok: boolean, data: unknown): string[] {
 	if (bulk === null) return [];
 	const bulkRuns = bulk['on'] === true;
 	const shopify = bulk['shopify'] === true;
-	if (bulkRuns && shopify) return ['contained.origin_line'];
+	if (bulkRuns && shopify) {
+		// The chat model may not plan a bulk run: no promise of one, but the switch that lifts it.
+		return bulk['plan_locked'] === true ? ['contained.origin_line_locked', 'contained.origin_line_draft'] : ['contained.origin_line'];
+	}
 	const managed = !!cfg!['managed'];
 	const mandate = bulk['viewer'] === 'mandate';
 	const keys = ['contained.origin_line_off'];
@@ -117,4 +123,49 @@ export function originLineKeys(ok: boolean, data: unknown): string[] {
 	}
 	keys.push('contained.origin_line_draft');
 	return keys;
+}
+
+/** A chat as far as the way back reads it: an entry of the thread list. */
+export interface WayBackThread {
+	id: string;
+	is_archived?: number | undefined;
+	contained?: boolean | undefined;
+	contained_unknown?: string | undefined;
+}
+
+/**
+ * The way back from a chat opened with "Plan in a new chat": the chat it came from, while the thread
+ * list still holds it, not archived, as a chat that only reads, on a record the engine could read.
+ * Otherwise none: a chat that was deleted, archived or is no longer known gets no button.
+ */
+export function wayBackTarget(origin: string | null, threads: readonly WayBackThread[]): string | null {
+	if (origin === null) return null;
+	const thread = threads.find((th) => th.id === origin);
+	if (!thread || (thread.is_archived ?? 0) !== 0 || thread.contained !== true || thread.contained_unknown !== undefined) return null;
+	return origin;
+}
+
+/**
+ * Whether the bar of a read-only chat adds the line that the chat model may not plan a bulk run,
+ * from `GET /api/config`: only where bulk runs are on, the Shopify read is on, and the engine
+ * locks their planning on this model (`bulk_runs.plan_locked`) — the same three the opened chat's
+ * line reads ({@link originLineKeys}), so the two never disagree. "Plan in a new chat" stays offered either way: the new chat
+ * still works for everything else, and after the switch for a bulk run too. A config that could
+ * not be read gives no line.
+ */
+export function planLockLineShown(ok: boolean, data: unknown): boolean {
+	const cfg = ok && typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
+	const bulk = cfg !== null && typeof cfg['bulk_runs'] === 'object' && cfg['bulk_runs'] !== null
+		? (cfg['bulk_runs'] as Record<string, unknown>) : null;
+	return bulk !== null && bulk['on'] === true && bulk['shopify'] === true && bulk['plan_locked'] === true;
+}
+
+/** The keys whose sentence names where the chat model is switched, filled in from these labels so
+ *  the path reads as the settings pages name it. */
+const PLAN_LOCK_KEYS: ReadonlySet<string> = new Set(['contained.plan_lock_line', 'contained.origin_line_locked']);
+export const MODEL_SWITCH_PATH_KEYS: readonly string[] = ['settings.title', 'settings.config', 'llm.main_model.heading'];
+
+/** A contained line's text: the plan-lock sentences get the path to the model switch. */
+export function containedLineText(key: string, t: (key: string) => string, tf: (key: string, vars: Record<string, string>) => string): string {
+	return PLAN_LOCK_KEYS.has(key) ? tf(key, { path: MODEL_SWITCH_PATH_KEYS.map((k) => t(k)).join(' → ') }) : t(key);
 }

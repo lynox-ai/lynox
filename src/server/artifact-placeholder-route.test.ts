@@ -66,24 +66,24 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
   const PLACEHOLDER = '[evicted after successful save — 5251 chars. The artifact is persisted; its id and file path are in the tool result below. read_file that path if you need the content again.]';
 
   it('is refused with 422, as a new artifact and as an update, and nothing is written', async () => {
-    const before = store().list().length;
+    const before = store().list({ kind: 'owner' }).length;
     const refused = await post({ title: 'Pitch', content: PLACEHOLDER });
     expect(refused.status).toBe(422);
     expect(refused.text).toContain("This is only the assistant's placeholder, not a document. Nothing was saved.");
     // The code is what the web UI reads to say this in the person's language.
     expect(JSON.parse(refused.text)).toMatchObject({ code: 'artifact_placeholder' });
-    expect(store().list()).toHaveLength(before);
+    expect(store().list({ kind: 'owner' })).toHaveLength(before);
 
     const doc = store().save({ title: 'Pitch', content: '<h1>Pitch</h1>' }, { kind: 'owner' });
     expect((await post({ id: doc.id, title: 'Pitch', content: PLACEHOLDER })).status).toBe(422);
-    expect(store().get(doc.id)?.content).toBe('<h1>Pitch</h1>');
+    expect(store().get(doc.id, { kind: 'owner' })?.content).toBe('<h1>Pitch</h1>');
   }, 60_000);
 
   it('control: a larger document that quotes the placeholder is saved', async () => {
     const quoting = `<h1>About the save bug</h1><p>The chat showed: ${PLACEHOLDER}</p>${'<p>Details.</p>'.repeat(200)}`;
     const ok = await post({ title: 'Bug report', content: quoting });
     expect(ok.status).toBe(201);
-    expect(store().list().some((a) => a.title === 'Bug report')).toBe(true);
+    expect(store().list({ kind: 'owner' }).some((a) => a.title === 'Bug report')).toBe(true);
   }, 60_000);
 
   it('refuses an update whose file is a link with 409, and writes nothing through it', async () => {
@@ -118,7 +118,7 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
     } finally {
       spy.mockRestore();
     }
-    expect(store().get(doc.id)?.content).toBe('<h1>v1</h1>');
+    expect(store().get(doc.id, { kind: 'owner' })?.content).toBe('<h1>v1</h1>');
   }, 60_000);
 
   it('gives no other refusal of the rule a 409 and a cause', async () => {
@@ -136,6 +136,6 @@ describe('POST /api/artifacts with the placeholder (real engine)', () => {
   it('control: real content is saved', async () => {
     const ok = await post({ title: 'Plan', content: '<h1>Plan</h1>' });
     expect(ok.status).toBe(201);
-    expect(store().list().some((a) => a.title === 'Plan')).toBe(true);
+    expect(store().list({ kind: 'owner' }).some((a) => a.title === 'Plan')).toBe(true);
   }, 60_000);
 });

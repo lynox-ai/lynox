@@ -16,11 +16,14 @@ import { MAPPING_MAX_ENTRIES, mintRouteToken, parseWebhookSpec, type WebhookVeri
 import { encodeStamp } from './plan-stamp.js';
 import type { StampEntry } from './plan-run-context.js';
 import { PAUSED_MODEL_TEXT, isPaused } from './plan-pause.js';
+import { STORE_ERASED_RESULT } from './trigger-store.js';
+import { LYNOX_END_SENTENCES } from './worker-notices.js';
 import { stripHidden } from './hidden-text.js';
 import { EngineLessRefused } from './engine-less-refusal.js';
 import { watchPolicyWordsEn, type WatchPolicyReason } from './watch-policy-reason.js';
 import { parseWatchFetchCause, type WatchFetchCause } from './watch-fetch-cause.js';
 import { parseStoredNotRunCause, type NotRunRunCause } from './not-run-cause.js';
+
 
 /**
  * The start of the title the engine gave a workflow scheduled without one, before it stored the
@@ -245,6 +248,8 @@ export interface TaskCreateParams {
   /** The chats the create comes from (`sourceChatsOf`): a trigger records them as chats that wrote
    *  its words (`content-chats.ts`). Only the `task_create` tool passes it; a to-do ignores it. */
   contentChat?: WritingChats;
+  /** Whether a chat makes it (`madeFromChatOf`); a trigger is then marked as made from a chat. */
+  madeFromChat?: boolean | undefined;
   /** Who wrote `title` and `description`: `lynox` when the model wrote them through a tool, the
    *  entering person's principal tag over HTTP. A trigger keeps it as `text_by`; absent when
    *  nothing wrote them (a workflow plan named by its workflow). A to-do does not record it. */
@@ -458,6 +463,7 @@ export class TaskManager {
         createdMandateId: params.createdMandateId,
         confirmedBy: params.confirmedAt ? params.confirmedBy : undefined,
         contentChat: params.contentChat,
+        madeFromChat: params.madeFromChat,
         textBy: params.textBy,
         textMandateId: params.textMandateId,
       });
@@ -1164,8 +1170,8 @@ export class TaskManager {
   }
 
   /** Update the watch_config JSON for a watch trigger (e.g. to store last_hash). */
-  updateWatchConfig(id: string, config: Record<string, unknown>): void {
-    this.history.updateTriggerWatchConfig(id, JSON.stringify(config));
+  updateWatchConfig(id: string, config: Record<string, unknown>, read?: string | null): void {
+    this.history.updateTriggerWatchConfig(id, JSON.stringify(config), read);
   }
 
   /** Record the result of a worker trigger execution. Updates last_run_at, result, status, and optionally next_run_at for recurring triggers. */
@@ -1243,7 +1249,26 @@ export class TaskManager {
    */
   recordTaskRun(
     id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
-    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
+  ): boolean {
+    // A run a store connection's erasure overlapped (`TriggerStore.erasureOverlapsRun`, from the
+    // start of the run that holds the trigger's lease) books STORE_ERASED_RESULT, without its cause
+    // or member lines: what it read may have come from that store, and the erasure clears the
+    // trigger's fields once. Checked in one transaction with the write, so an erasure that clears
+    // them before this write is seen, and one that clears them after it clears what it wrote.
+    // lynox's own sentences for a run's end carry nothing the run read, and other paths compare
+    // the stored result with them (a plan's takeover, the once-only notice of an ended plan), so
+    // they are booked as they are; the run's cause and member lines go either way.
+    return this.history.underRunErasureFence(id, (overlapped) => {
+      if (!overlapped) return this.#bookTaskRun(id, result, status, opts);
+      const { cause: _cause, memberNotes: _notes, ...rest } = opts ?? {};
+      return this.#bookTaskRun(id, LYNOX_END_SENTENCES.has(result) ? result : STORE_ERASED_RESULT, status, rest);
+    });
+  }
+
+  #bookTaskRun(
+    id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run',
+    opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined; leaseHolder?: string | undefined; onLeaseLost?: (() => void) | undefined },
   ): boolean {
     // @param opts.leaseHolder Book the run only while this holder holds the trigger's run lease,
     //   in one transaction with the check: for a bulk run, whose loop another engine process may
@@ -1260,7 +1285,7 @@ export class TaskManager {
     return this.#recordTaskRun(id, result, status, opts);
   }
 
-  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined }): boolean {
+  #recordTaskRun(id: string, result: string, status: 'success' | 'failed' | 'timeout' | 'stopped' | 'halted' | 'interrupted' | 'not_run', opts?: { noRetry?: boolean | undefined; keepSchedule?: boolean | undefined; retryAt?: string | undefined; cause?: RunCause | undefined; memberNotes?: readonly string[] | undefined; runId?: string | undefined }): boolean {
     // Written with the status on every run end, cleared when this run has none: a cause is never
     // older than the status it explains.
     const lastRunCause = opts?.cause === undefined ? null : JSON.stringify(opts.cause);
@@ -1304,6 +1329,7 @@ export class TaskManager {
         lastRunStatus: status,
         lastRunCause,
         lastRunMemberNotes: opts?.memberNotes,
+        lastRunId: opts?.runId,
         nextRunAt: !scheduleKept && oneShotNotRun ? opts?.retryAt : undefined,
         retryCount: undefined,
       });
@@ -1401,6 +1427,7 @@ export class TaskManager {
       lastRunStatus: status,
       lastRunCause,
       lastRunMemberNotes: opts?.memberNotes,
+      lastRunId: opts?.runId,
       nextRunAt,
       retryCount,
     });

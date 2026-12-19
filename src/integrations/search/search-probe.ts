@@ -144,6 +144,12 @@ export interface SearchProbeRunnerDeps {
   ctx?: ToolContext | undefined;
   log?: ((line: string) => void) | undefined;
   random?: (() => number) | undefined;
+  /**
+   * Call the provider at most once per UTC day: for a key shared by many instances, whose daily
+   * bound the probe spends like any search. A run later the same day keeps the last verdict.
+   */
+  oncePerUtcDay?: boolean | undefined;
+  now?: (() => Date) | undefined;
 }
 
 /**
@@ -155,6 +161,7 @@ export class SearchProbeRunner {
   private _timer: ReturnType<typeof setTimeout> | null = null;
   private _running = false;
   private _stopped = false;
+  private _lastProbeDay: string | null = null;
 
   constructor(private readonly deps: SearchProbeRunnerDeps) {}
 
@@ -177,6 +184,11 @@ export class SearchProbeRunner {
   /** One probe run. A run already in flight is not doubled. */
   async runOnce(): Promise<SearchProbeState> {
     if (this._running) return this._state;
+    if (this.deps.oncePerUtcDay === true) {
+      const today = (this.deps.now ?? (() => new Date()))().toISOString().slice(0, 10);
+      if (this._lastProbeDay === today) return this._state;
+      this._lastProbeDay = today;
+    }
     this._running = true;
     const log = this.deps.log ?? ((line: string) => { process.stderr.write(`${line}\n`); });
     try {

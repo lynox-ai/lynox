@@ -109,6 +109,9 @@ export interface ToolContext {
   /** The bulk-run ledger in engine.db. Null unless `bulk_runs_enabled` is on and
    *  engine.db opened. */
   bulkLedger: import('./bulk-ledger.js').BulkLedger | null;
+  /** The keyword cards in engine.db (`keyword-cards.ts`), where `keyword_card_propose` stores a
+   *  proposal. Null or absent without engine.db. */
+  keywordCards?: import('./keyword-cards.js').KeywordCardStore | null | undefined;
   /** One pass of the connection erasure sweep (PRD source-connection R8-3), run by the delete
    *  that wrote an erasure record. Null without engine.db or run history. */
   connectionErasureSweep: (() => void) | null;

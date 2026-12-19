@@ -22,6 +22,8 @@ export const BULK_MANDATE_KEYS: ReadonlySet<string> = new Set([
 	'bulk.skipped.products', 'bulk.skipped.targets', 'bulk.skipped.both_products', 'bulk.skipped.both_targets', 'bulk.skipped.taken_out',
 	'bulk.halt.probeRequired', 'bulk.halt.shopifyWriteOff', 'bulk.halt.costCap', 'bulk.halt.superseded', 'bulk.halt.discarded',
 	'bulk.halt.mandateEnded', 'bulk.halt.checksum', 'bulk.markup.restores_note', 'bulk.markup.restores_note_active',
+	// Only the owner starts a new undo: a mandate reads that the owner can.
+	'bulk.undo_failed',
 	// Only the owner approves: a mandate reads that the owner can still approve the rest.
 	'bulk.invalid.html_too_long', 'bulk.invalid.html_too_long_woocommerce',
 	'bulk.halt.consentOutdated', 'bulk.halt.consentOutdated_more',
@@ -151,6 +153,14 @@ export interface BulkRun {
 
 export interface BulkRunDetailData extends BulkRun {
 	checksum: string | null;
+	/** Whether the values can come from shop data (planned in a chat that read store data, or the
+	 *  run reads data that carries a store's stamp): the
+	 *  approval then says they become public, can hold text from orders or customers, and stay
+	 *  after disconnecting. Absent from an engine that does not send it. */
+	valuesFromShopData?: boolean;
+	/** Whether the run was planned in a chat opened from a chat that read store data: what was copied
+	 *  into it can hold text from orders or customers. Absent from an engine that does not send it. */
+	plannedFromShopChat?: boolean;
 	/** Why the run may not go past one target, and where it stands towards a probe (the engine's
 	 *  `step`), read now; served at a halt for want of a probe and at a halt at the maximum, null
 	 *  where its probe holds. Absent from an engine that does not send it. `stuck`: with `step` null,
@@ -337,6 +347,9 @@ const BULK_RESTART_NONE = new Set(['contract', 'listFormWithdrawn', 'listFilterW
 	// A run holding a store chat's data whose target or connections the lock refuses: going on meets
 	// the same refusal.
 	'containedTarget',
+	// A data-store run that may not write to its table (removed and created again, or holding data
+	// a store chat read): going on meets the same table.
+	'targetCollectionChanged',
 	// The store's pass refuses the request as it is formed: going on sends the same one again.
 	'storeRequestRefused']);
 
@@ -485,7 +498,10 @@ export function bulkUndoNeedsConfirm(run: Pick<BulkRunDetailData, 'writeForm'> &
 /** Halts writing on would not get past: the run has changed since it was approved (the engine
  *  refuses), or a target lies outside what it may write (it would halt there again), or a target
  *  sets a WooCommerce field lynox cannot read as stored (the send refuses it again). */
-const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'shownFormOnly']);
+// `ownerOnly` (an owner-only halt as another reader reads it, U-752) stands in no such set on purpose:
+// one of the causes behind it lets the owner write on and the other does not, and the reader is told
+// only that the run cannot go on for now.
+const BULK_RESUME_NONE = new Set(['checksum', 'contract', 'consentOutdated', 'storeRequestRefused', 'productWriteNotAsked', 'markupRuleChanged', 'connectionErasing', 'containedTarget', 'targetCollectionChanged', 'shownFormOnly']);
 
 /** The fields a connection does not cover yet, by name with their article, joined with "und"/"and";
  *  "these fields" where one has no name on this page (U-281). */
@@ -857,6 +873,23 @@ export function bulkSentUnknownParts(
 ): { before: string; link: string; after: string } | null {
 	if (run.kind !== 'undo' || run.sentUnknown <= 0 || run.sourceRunId === null || bulkEngineWorking(run)) return null;
 	const [before = '', after = ''] = i18n.tf(bulkSentUnknownKey(run), { count: String(run.sentUnknown) }).split('{link}');
+	return { before, link: i18n.t('bulk.resume.none_undo_link'), after };
+}
+
+/** A finished undo's sentence about the targets it could not take back, split around the words
+ *  the page links to the run it undoes: their sends failed, so they still hold values of that run,
+ *  and a new undo from that run's page reads each target first and takes back what is still there.
+ *  A failed target whose send is unclear (`passUnclear`, both at once) has its own sentence
+ *  ({@link bulkSentUnknownParts}), so this one counts the rest. Null for a
+ *  write, for an undo that is not done (a halted one is resumed, not planned anew), an atomic one
+ *  (it rolls back as a whole), and one without such a target or a run it undoes. */
+export function bulkUndoFailedParts(
+	run: Pick<BulkRun, 'kind' | 'phase' | 'atomic' | 'failed' | 'sourceRunId'> & Pick<BulkRunDetailData, 'passUnclear'>,
+	i18n: BulkI18n,
+): { before: string; link: string; after: string } | null {
+	const n = run.failed - (run.passUnclear ?? 0);
+	if (run.kind !== 'undo' || run.phase !== 'done' || run.atomic || n <= 0 || run.sourceRunId === null) return null;
+	const [before = '', after = ''] = i18n.tf(bulkOne('bulk.undo_failed', n), { count: String(n) }).split('{link}');
 	return { before, link: i18n.t('bulk.resume.none_undo_link'), after };
 }
 
@@ -1500,27 +1533,51 @@ export function bulkIsShopifyHost(host: string | null): boolean {
  *  form gets no link). */
 const SHOPIFY_PRODUCT_GID = /^gid:\/\/shopify\/Product\/(\d+)$/;
 
-/** How a target is named to the owner. On a Shopify run with a product key: its number and the
- *  link to it in the store's admin (https, the run's own host). Anything else is named by its key
- *  alone. No product title: the before-image holds only the fields a run writes, so a title is
- *  there only on a run that rewrites it — and then it is the old one, which the diff already shows. */
+/** A translation target's key, exactly as the engine builds it (`shopifyTranslationTargetKey`,
+ *  core/src/core/shopify-graphql.ts): the product, the locale it writes, and the text's key. The
+ *  key is never shown: the product is named by its title or number, the locale by its language. */
+const SHOPIFY_TRANSLATION_TARGET = /^gid:\/\/shopify\/Product\/([1-9][0-9]*)#([a-z]{2,3}(?:-(?:[A-Z]{2}|[A-Z][a-z]{3}))?)\/[a-z_]+$/;
+
+/** How a target is named to the owner. On a Shopify run with a product key, or a translation
+ *  target of one: its number and the link to it in the store's admin (https, the run's own host),
+ *  and on a translation target the locale it writes (`locale`). Anything else is named by its key
+ *  alone. The title, where the engine stored one, comes beside it from the target itself. */
 export interface BulkTargetName {
 	number: string | null;
 	adminUrl: string | null;
+	locale?: string | undefined;
 }
 
 export function bulkTargetName(targetSystem: string, target: { key: string }): BulkTargetName {
 	const host = bulkHostOf(targetSystem);
-	const m = bulkIsShopifyHost(host) ? SHOPIFY_PRODUCT_GID.exec(target.key) : null;
-	if (m === null) return { number: null, adminUrl: null };
-	return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
+	if (!bulkIsShopifyHost(host)) return { number: null, adminUrl: null };
+	const m = SHOPIFY_PRODUCT_GID.exec(target.key);
+	if (m !== null) return { number: m[1]!, adminUrl: `https://${host}/admin/products/${m[1]}` };
+	const tr = SHOPIFY_TRANSLATION_TARGET.exec(target.key);
+	if (tr === null) return { number: null, adminUrl: null };
+	return { number: tr[1]!, adminUrl: `https://${host}/admin/products/${tr[1]}`, locale: tr[2]! };
 }
 
-/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, else its key. */
-export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>): string {
+/** A locale's language in the page's language (`de`: „Französisch“, `en`: „French“), from the
+ *  browser's own names; where it has none, the locale itself. Never the target's key. */
+export function bulkLanguageName(locale: string, uiLang: string): string {
+	try {
+		const name = new Intl.DisplayNames([uiLang], { type: 'language', fallback: 'none' }).of(locale);
+		return name === undefined || name === '' ? locale : name;
+	} catch {
+		return locale;
+	}
+}
+
+/** A target's name in a sentence: „Produkt <Zahl>“ for a Shopify product, with „ · <Sprache>“ on a
+ *  translation target where the page's language is given, else its key. The dot and the language are
+ *  joined by a no-break space: a line breaks only before the dot (U-782). */
+export function bulkTargetLabel(targetSystem: string, target: { key: string }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): string {
 	const name = bulkTargetName(targetSystem, target);
 	// A key is a name: every hidden character marked, as the target list shows it (U-610).
-	return name.number !== null ? i18n.tf('bulk.target.product', { n: name.number }) : bulkVisibleName(target.key);
+	if (name.number === null) return bulkVisibleName(target.key);
+	const product = i18n.tf('bulk.target.product', { n: name.number });
+	return name.locale !== undefined && uiLang !== undefined ? `${product} ·\u00A0${bulkLanguageName(name.locale, uiLang)}` : product;
 }
 
 /** Whether a run's key may be read as a WooCommerce address: only on an external run
@@ -1566,17 +1623,19 @@ export function bulkWooVariationIds(targetSystem: string, key: string): { produc
  *  product's id does (`variation`, {@link bulkProbeNameAfter}): no word of lynox's stands before the
  *  store's text. Every text is made visible (control and bidi characters shown). */
 export type BulkProbeTarget =
-	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined }
+	| { kind: 'name'; name: string; id: string | null; variation?: { product: string; variation: string } | undefined; language?: string | undefined }
 	| { kind: 'product'; text: string }
 	| { kind: 'key'; key: string };
-export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>): BulkProbeTarget {
+export function bulkProbeTarget(targetSystem: string, target: { key: string; title?: string | undefined }, i18n: Pick<BulkI18n, 'tf'>, uiLang?: string): BulkProbeTarget {
 	const name = bulkTargetName(targetSystem, target);
 	if (target.title !== undefined && target.title.trim() !== '') {
 		const variation = name.adminUrl === null ? bulkWooVariationIds(targetSystem, target.key) : null;
 		if (variation !== null) return { kind: 'name', name: bulkVisibleText(target.title), id: null, variation };
-		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(targetSystem, target.key) : null };
+		// A translation target's language follows its product's title, as in the target list.
+		const language = name.locale !== undefined && uiLang !== undefined ? { language: bulkLanguageName(name.locale, uiLang) } : {};
+		return { kind: 'name', name: bulkVisibleText(target.title), id: name.adminUrl === null ? bulkWooProductId(targetSystem, target.key) : null, ...language };
 	}
-	if (name.number !== null) return { kind: 'product', text: i18n.tf('bulk.target.product', { n: name.number }) };
+	if (name.number !== null) return { kind: 'product', text: bulkTargetLabel(targetSystem, target, i18n, uiLang) };
 	// A key is a name: every hidden character marked, and the box shows it in storage order (U-610).
 	return { kind: 'key', key: bulkVisibleName(target.key) };
 }
@@ -1599,10 +1658,11 @@ export function bulkNameWords(name: string): string[] {
 /** The room the probe's name box leaves on its last line for what is bound to it (U-550): the no-break
  *  space, the text glued to the box (`glued` of {@link bulkProbeNameAfterParts}, never the whole of a
  *  variation's ids) and one character more for its letters, some wider than a digit, and one
- *  punctuation mark. „(ID 11)“ takes nine, a variation's „(Variante“ eleven. Null: none, the box may
- *  take the full width. */
-export function bulkProbeNameRoom(after: string | null, bound: boolean): string | null {
-	const chars = (after !== null ? after.length + 2 : 0) + (bound ? 1 : 0);
+ *  punctuation mark. „(ID 11)“ takes nine, a variation's „(Variante“ eleven. A translation target's
+ *  „ · <Sprache>“ (`language`) is held on that line too: its space, dot and no-break space, its letters
+ *  and one more (U-782). Null: none, the box may take the full width. */
+export function bulkProbeNameRoom(after: string | null, bound: boolean, language: string | null = null): string | null {
+	const chars = (after !== null ? after.length + 2 : 0) + (bound ? 1 : 0) + (language !== null ? language.length + 4 : 0);
 	return chars === 0 ? null : `calc(100% - ${String(chars)}ch)`;
 }
 
@@ -1639,6 +1699,11 @@ const SHOPIFY_FIELD_KEYS: Readonly<Record<string, string>> = {
 	productType: 'bulk.field.shopify.productType',
 	vendor: 'bulk.field.shopify.vendor',
 	tags: 'bulk.field.shopify.tags',
+	// A translation run's texts, each named as the text it translates (U-772).
+	tr_title: 'bulk.field.shopify.tr_title',
+	tr_meta_title: 'bulk.field.shopify.tr_meta_title',
+	tr_meta_description: 'bulk.field.shopify.tr_meta_description',
+	tr_body_html: 'bulk.field.shopify.tr_body_html',
 };
 
 /** The WooCommerce product fields a run can write or its judge reads (U-597), each with the i18n key
@@ -2440,6 +2505,9 @@ export function bulkHaltCause(
 	/** Whether that refusal was an undo's as stale (`staleUndo` on the page). */
 	staleUndo = false,
 ): string {
+	// A halt whose cause is the owner's alone: the server gives any other reader this key in place of
+	// the cause (U-752), and the page says no more than that the owner sees why.
+	if (run.haltKey === 'ownerOnly') return i18n.t('bulk.halt.ownerOnly');
 	if (bulkAtProbe(run) && run.haltKey === 'maxTargets') return i18n.t('bulk.halted_after_probe');
 	// Turned off by the lynox team: where the owner's block below says what stays — the line under
 	// writing on (`kept_write`, `kept_undo`, not their `_none`), or under a stale undo's refusal
@@ -2819,6 +2887,12 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	element_not_allowed: 'markup_not_allowed', attribute_not_allowed: 'markup_not_allowed', content_changed: 'content_changed',
 	new_img: 'new_img', not_canonical: 'not_canonical',
 	comment_added: 'comment_added_shopify', html_too_long: 'html_too_long',
+	// A translation checked against the German text it translates.
+	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number',
+	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup', translation_body_markup: 'translation_body_markup',
+	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
+	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
+	translation_source_too_long: 'translation_source_too_long', translation_context_too_long: 'translation_context_too_long',
 };
 /** The rule a model's answer broke, as the engine keeps it with `verdict_invalid`. */
 export interface BulkRefusalDetail {
@@ -3573,4 +3647,16 @@ export function bulkFieldSourceCheck(
 	const type = typeof shape === 'object' && shape !== null ? (shape as { type?: unknown }).type : undefined;
 	if (type === 'number' || type === 'integer') return 'unchecked';
 	return literal.length > 0 ? 'free' : null;
+}
+
+/**
+ * The second sentence of the notice above every button that writes a run's values into a store, or
+ * `null` when no notice stands: values that can come from shop data say so, and a run planned in a
+ * chat opened from a shop chat says that what was copied into it can. Both true: the first, which
+ * claims no more than the run's values have.
+ */
+export function bulkShopDataCheckKey(run: Pick<BulkRunDetailData, 'valuesFromShopData' | 'plannedFromShopChat'>): string | null {
+	if (run.valuesFromShopData === true) return 'bulk.shop_data.check';
+	if (run.plannedFromShopChat === true) return 'bulk.shop_data.check_planner';
+	return null;
 }

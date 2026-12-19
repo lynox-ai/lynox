@@ -49,8 +49,8 @@ export interface DataForSeoEndpoint {
   readonly path: string;
   readonly doc: string;
   readonly seed: SeedShape;
-  /** Fixed numeric settings the engine sends; never taken from a caller. */
-  readonly fixed: Readonly<Record<string, number>>;
+  /** Fixed settings the engine sends (numbers and switches); never taken from a caller. */
+  readonly fixed: Readonly<Record<string, number | boolean>>;
   /** The item fields read from a response. Anything else in an item is dropped. */
   readonly itemFields: readonly string[];
   readonly price: DataForSeoPrice;
@@ -69,7 +69,7 @@ const LABS_PRICE_SOURCE = 'https://dataforseo.com/pricing/dataforseo-labs/datafo
 /** Keyword Suggestions and Keyword Ideas carry the term and its data at the top of an item. */
 const LABS_ITEM_FIELDS = ['keyword', 'keyword_info'] as const;
 /** Billed items per Labs task: the engine always asks for this many and prices for this many. */
-const LABS_LIMIT = 100;
+export const LABS_LIMIT = 100;
 
 export const DATAFORSEO_ENDPOINTS: Readonly<Record<DataForSeoEndpointId, DataForSeoEndpoint>> = deepFreeze({
   search_volume: {
@@ -104,7 +104,10 @@ export const DATAFORSEO_ENDPOINTS: Readonly<Record<DataForSeoEndpointId, DataFor
     path: '/v3/dataforseo_labs/google/keyword_suggestions/live',
     doc: 'https://docs.dataforseo.com/v3/dataforseo_labs/google/keyword_suggestions/live/',
     seed: { kind: 'single', field: 'keyword', maxChars: 700 },
-    fixed: { limit: LABS_LIMIT },
+    // The seed's own data comes back only with `include_seed_keyword`; without it the term the
+    // owner chose has no numbers here. Whether the seed is billed as an item is not documented, so
+    // the cost bound counts it as one (`maxDataForSeoTaskUsd`).
+    fixed: { limit: LABS_LIMIT, include_seed_keyword: true },
     itemFields: [...LABS_ITEM_FIELDS],
     price: { perTaskUsd: 0.012, perItemUsd: 0.00012, source: LABS_PRICE_SOURCE, inferred: true },
   },
@@ -161,6 +164,31 @@ const SEARCH_OPERATOR = /(?<![\p{L}\p{N}])(?:site|inurl|intitle|intext|filetype|
 export const SERP_OPERATOR_FACTOR = 5;
 const LANGUAGE_CODE = /^[a-z]{2}$/;
 const MAX_LOCATION_CODE = 9_999_999;
+
+/**
+ * The countries an owner may set for keyword searches, as DataForSEO location codes (2000 plus the
+ * ISO 3166 numeric code). A closed list: the card names each of them, so nothing it cannot name is set.
+ */
+export const KEYWORD_LOCATION_CODES = [2040, 2056, 2250, 2276, 2380, 2438, 2442, 2528, 2724, 2756, 2826, 2840] as const;
+/** The languages an owner may set for keyword searches. */
+export const KEYWORD_LANGUAGE_CODES = ['de', 'en', 'es', 'fr', 'it', 'nl'] as const;
+export type KeywordLocationCode = (typeof KEYWORD_LOCATION_CODES)[number];
+export type KeywordLanguageCode = (typeof KEYWORD_LANGUAGE_CODES)[number];
+
+/**
+ * Whether `value` is keyword settings an owner may set: exactly a location code and a language code
+ * from the lists above, nothing else. The config route refuses anything else, and the engine treats
+ * a stored value that fails it (a code a later version no longer lists) as not set; the config
+ * loader only checks the shape, so such a value never drops the rest of the stored config.
+ */
+export function isKeywordSettingsValue(value: unknown): value is { location_code: KeywordLocationCode; language_code: KeywordLanguageCode } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !keys.includes('location_code') || !keys.includes('language_code')) return false;
+  const v = value as Record<string, unknown>;
+  return (KEYWORD_LOCATION_CODES as readonly unknown[]).includes(v['location_code'])
+    && (KEYWORD_LANGUAGE_CODES as readonly unknown[]).includes(v['language_code']);
+}
 
 /** The form every check reads: compatibility forms folded (fullwidth colon and digits, some dots). */
 function normalizedTerm(term: string): string {
@@ -223,7 +251,10 @@ export function buildDataForSeoTask(id: string, input: DataForSeoTaskInput): Dat
 export function maxDataForSeoTaskUsd(id: string, terms: readonly string[]): number {
   if (!isDataForSeoEndpointId(id)) return Number.POSITIVE_INFINITY;
   const { price, fixed } = DATAFORSEO_ENDPOINTS[id];
-  const items = price.perItemUsd > 0 ? (fixed['limit'] ?? 0) * price.perItemUsd : 0;
+  // A requested seed is counted as one more item: the price page does not say it is free.
+  const limit = typeof fixed['limit'] === 'number' ? fixed['limit'] : 0;
+  const seed = fixed['include_seed_keyword'] === true ? 1 : 0;
+  const items = price.perItemUsd > 0 ? (limit + seed) * price.perItemUsd : 0;
   const operator = id === 'serp_organic' && terms.some((t) => normalizedTerm(t).includes(':'));
   return price.perTaskUsd * (operator ? SERP_OPERATOR_FACTOR : 1) + items;
 }

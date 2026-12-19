@@ -7,7 +7,7 @@ import {
 } from './search-probe.js';
 import type { ProbeObservation } from './search-probe.js';
 import type { SearchProvider, SearchResult } from './search-provider.js';
-import { FallbackSearchProvider, SearXNGProvider, hashQuery } from './search-provider.js';
+import { BraveSearchProvider, FallbackSearchProvider, SearXNGProvider, hashQuery } from './search-provider.js';
 import { channels } from '../../core/observability.js';
 
 const hit = (url: string): SearchResult => ({ title: 't', url, snippet: 's' });
@@ -128,6 +128,51 @@ describe('the timed search probe', () => {
 		const runner = new SearchProbeRunner({ provider: probeTarget(pair), log: () => {} });
 		expect(await runner.runOnce()).toBe('degraded');
 		expect(secondary.search).not.toHaveBeenCalled();
+	});
+
+	it('on a shared key, calls the provider at most once per UTC day and keeps the verdict between', async () => {
+		let now = new Date('2026-12-18T01:00:00Z');
+		const p = provider('brave', async () => answer);
+		const runner = new SearchProbeRunner({ provider: p, log: () => {}, oncePerUtcDay: true, now: () => now });
+		expect(await runner.runOnce()).toBe('ok');
+		now = new Date('2026-12-18T07:00:00Z');
+		expect(await runner.runOnce()).toBe('ok');
+		now = new Date('2026-12-18T23:30:00Z');
+		await runner.runOnce();
+		expect(p.search).toHaveBeenCalledTimes(1);
+		now = new Date('2026-12-19T00:10:00Z');
+		await runner.runOnce();
+		expect(p.search).toHaveBeenCalledTimes(2);
+	});
+
+	it('on a shared key, a probe that fails still counts as the day\'s one call', async () => {
+		const now = new Date('2026-12-18T01:00:00Z');
+		const p = provider('brave', async () => { throw new Error('Brave Search daily limit for this instance reached'); });
+		const runner = new SearchProbeRunner({ provider: p, log: () => {}, oncePerUtcDay: true, now: () => now });
+		expect(await runner.runOnce()).toBe('degraded');
+		expect(await runner.runOnce()).toBe('degraded');
+		expect(p.search).toHaveBeenCalledTimes(1);
+	});
+
+	it('without the shared-key setting, probes on every run', async () => {
+		const p = provider('brave', async () => answer);
+		const runner = new SearchProbeRunner({ provider: p, log: () => {}, now: () => new Date('2026-12-18T01:00:00Z') });
+		await runner.runOnce();
+		await runner.runOnce();
+		expect(p.search).toHaveBeenCalledTimes(2);
+	});
+
+	it('spends the daily bound like any search: the probe goes through the Brave provider and its count', async () => {
+		const take = vi.fn((): 'ok' => 'ok');
+		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ web: { results: [] } }) })));
+		try {
+			const pair = new FallbackSearchProvider(new BraveSearchProvider('BSA-probe-test-key', { quota: { take } }), null);
+			const runner = new SearchProbeRunner({ provider: probeTarget(pair), log: () => {}, oncePerUtcDay: true });
+			await runner.runOnce();
+			expect(take).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it('probes any other provider as it is', () => {

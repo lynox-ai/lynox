@@ -301,6 +301,8 @@ export interface ProviderConfigSnapshot {
 
 export interface IAgent {
   readonly name:   string;
+  /** The turn's model may not plan a bulk run (`core/bulk-plan-model-lock.ts`); read by tools whose refusals name that way. */
+  readonly bulkPlanModelLocked?: boolean;
   /**
    * The agents this one's chain may abort — inherited by every sub-agent it builds, and
    * the only thing a session's abort reaches. REQUIRED rather than optional on purpose:
