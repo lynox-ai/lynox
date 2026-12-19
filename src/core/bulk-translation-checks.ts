@@ -32,6 +32,9 @@
 
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
+import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
+import { BLOCK_ELEMENTS, parseHtmlFragment } from './html-tree.js';
+import { TRANSLATION_BLOCKS } from './bulk-html.js';
 
 /** The product fields a translation run writes. */
 export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
@@ -525,8 +528,12 @@ function digitRunsOf(text: string, tokens: readonly NumberToken[]): string[] {
  * Character references are read as what a page shows.
  */
 function numbersCarried(source: string, target: string): boolean {
-  const from = decoded(source);
-  const to = decoded(target);
+  return numbersCarriedIn(decoded(source), decoded(target));
+}
+
+/** {@link numbersCarried} on texts already decoded, as a reader sees them: decoding them again would
+ *  read a written `&#53;` as the digit it names. */
+function numbersCarriedIn(from: string, to: string): boolean {
   const held = numberTokensOf(from);
   const wanted = numberTokensOf(to);
   return contained(held.map((t) => t.key), wanted.map((t) => t.key), countOf)
@@ -569,6 +576,107 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
   const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
   const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
   if (n < low || n > high) return 'length_out_of_band';
+  return null;
+}
+
+/** Where a description's text parts into blocks: the skeleton a translation keeps, and every
+ *  other block element. */
+const TEXT_BLOCKS: ReadonlySet<string> = new Set([...BLOCK_ELEMENTS, ...TRANSLATION_BLOCKS]);
+
+/**
+ * The ways a description's text is read for what it states. A line break and a cell's edge are read
+ * three ways, because each way hides something another shows: `parted`, a line break parts the words
+ * on its two sides and a cell is a block of its own (a host split at a break cannot hide behind a
+ * dot rule); `spaced`, a line break is a space (a number keeps its unit across it); `joined`, a line
+ * break and a cell's edge part nothing (a host split there reads whole). A block element parts the
+ * text on every reading.
+ */
+const BODY_READINGS = ['parted', 'spaced', 'joined'] as const;
+type BodyReading = typeof BODY_READINGS[number];
+
+/** The text of a description on `reading`, block by block, and the text of its `alt` and `title`
+ *  attributes: text nodes with their references decoded, a template's content left out, white space
+ *  between blocks not counted. A block with no text is no block. */
+function bodyTextOf(value: string, reading: BodyReading): { blocks: string[]; attributes: string[] } {
+  const blocks: string[] = [];
+  const attributes: string[] = [];
+  const parts = reading === 'joined' ? BLOCK_ELEMENTS : TEXT_BLOCKS;
+  const lineBreak = reading === 'parted' ? '\n' : reading === 'spaced' ? ' ' : '';
+  let current = '';
+  const flush = (): void => {
+    if (current.trim() !== '') blocks.push(current);
+    current = '';
+  };
+  const visit = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
+    for (const node of defaultTreeAdapter.getChildNodes(parent)) {
+      if (defaultTreeAdapter.isTextNode(node)) current += node.value;
+      else if (defaultTreeAdapter.isElementNode(node)) {
+        if (node.tagName === 'template') continue;
+        for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
+        if (node.tagName === 'br') {
+          current += lineBreak;
+          continue;
+        }
+        const block = parts.has(node.tagName);
+        if (block) flush();
+        visit(node);
+        if (block) flush();
+      }
+    }
+  };
+  visit(parseHtmlFragment(value));
+  flush();
+  return { blocks, attributes };
+}
+
+/**
+ * Why the translated description `target` of the German description `source` may not be written,
+ * read on its text, or null: the markup is {@link checkTranslatedMarkup}'s, checked before this, so
+ * the two hold the same blocks in the same order. On the text of all blocks, a link, an address or a
+ * number the source does not state, and in the text and the `alt` and `title` attributes a character
+ * the source does not hold and no target may (white space between blocks aside); on each block, the
+ * length band against the source's block of the same place, so a dropped paragraph shows. No SEO
+ * check and no length bound: it is no SEO text. References are read decoded, as the reader sees them.
+ *
+ * Invariant: links, addresses and numbers are compared on every one of {@link BODY_READINGS}, source
+ * and target read the same way, and a refusal on any one reading refuses. A reading only adds
+ * refusals; none vouches for what another refuses.
+ */
+export function translatedBodyRefusal(source: string, target: string): TranslationRefusal | null {
+  const from = bodyTextOf(source, 'parted');
+  const to = bodyTextOf(target, 'parted');
+  const fromText = from.blocks.join('\n');
+  const toText = to.blocks.join('\n');
+  if (fromText.trim() === '') return 'empty_source';
+  if (toText.trim() === '') return 'empty';
+  const spaced = (text: string): string => text.replace(/[\t\n\f\r]/g, ' ');
+  const own = new Set(Array.from(spaced([fromText, ...from.attributes].join(' '))));
+  for (const ch of spaced([toText, ...to.attributes].join(' '))) {
+    if (NEVER.test(ch) || !(allowedChar(ch) || own.has(ch))) return 'foreign_character';
+  }
+  const readings = BODY_READINGS.map((reading) => [
+    bodyTextOf(source, reading).blocks.join('\n'),
+    bodyTextOf(target, reading).blocks.join('\n'),
+  ] as const);
+  for (const [fromRead, toRead] of readings) {
+    const had = markersOf(fromRead);
+    for (const [kind, found] of markersOf(toRead)) {
+      for (const marker of found) {
+        if (!had.get(kind)!.has(marker)) return MARKER_REFUSAL[kind];
+      }
+    }
+  }
+  for (const [fromRead, toRead] of readings) {
+    if (!numbersCarriedIn(fromRead, toRead)) return 'new_number';
+  }
+  if (from.blocks.length !== to.blocks.length) return 'length_out_of_band';
+  for (let i = 0; i < from.blocks.length; i++) {
+    const m = length(from.blocks[i]!.trim());
+    const n = length(to.blocks[i]!.trim());
+    const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
+    const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
+    if (n < low || n > high) return 'length_out_of_band';
+  }
   return null;
 }
 

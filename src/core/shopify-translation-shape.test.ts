@@ -4,9 +4,10 @@
  * writes, register and remove. Each assumption is pinned here by name, so a measurement that
  * differs changes this file and the shape module, nothing else.
  */
+import { createHash } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import {
-  SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_DIGEST, SHOPIFY_TRANSLATION_KEYS, SHOPIFY_TRANSLATION_LOCALE,
+  SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_BODY_MAX_BYTES, isShopifyTranslationValue, SHOPIFY_TRANSLATION_DIGEST, SHOPIFY_TRANSLATION_KEYS, SHOPIFY_TRANSLATION_LOCALE,
   SHOPIFY_TRANSLATION_MAX_LENGTH, SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT,
   SHOPIFY_TRANSLATION_REMOVE_DOCUMENT, shopifyLocaleStanding, shopifyTranslationField, shopifyTranslationKeyOf, shopifyTranslationReadAnswer,
 } from './shopify-translation-shape.js';
@@ -17,14 +18,16 @@ import {
 
 const P1 = 'gid://shopify/Product/101';
 const D1 = '0123456789abcdef'.repeat(4);
+const sha = (t: string): string => createHash('sha256').update(t, 'utf8').digest('hex');
 const body = (b: string | null): { query: string; variables: Record<string, unknown> } => JSON.parse(b!) as { query: string; variables: Record<string, unknown> };
 const ALL_DOCUMENTS = [SHOPIFY_TRANSLATION_READ_DOCUMENT, SHOPIFY_SHOP_LOCALES_DOCUMENT, SHOPIFY_TRANSLATION_REGISTER_DOCUMENT, SHOPIFY_TRANSLATION_REMOVE_DOCUMENT];
 
 describe('the assumptions', () => {
-  it('writes the title and the two SEO texts, never the handle and not the description', () => {
-    expect(SHOPIFY_TRANSLATION_KEYS).toEqual(['title', 'meta_title', 'meta_description']);
+  it('writes the title, the two SEO texts and the description, never the handle', () => {
+    expect(SHOPIFY_TRANSLATION_KEYS).toEqual(['title', 'meta_title', 'meta_description', 'body_html']);
     expect(Object.isFrozen(SHOPIFY_TRANSLATION_KEYS)).toBe(true);
-    expect(Object.keys(SHOPIFY_TRANSLATION_MAX_LENGTH).sort()).toEqual([...SHOPIFY_TRANSLATION_KEYS].sort());
+    // Every key but the description is bounded by characters; the description by its bytes.
+    expect(Object.keys(SHOPIFY_TRANSLATION_MAX_LENGTH).sort()).toEqual(SHOPIFY_TRANSLATION_KEYS.filter((k) => k !== 'body_html').sort());
   });
 
   it('takes a digest of 64 lower-case hex digits (measured) and no other shape', () => {
@@ -65,7 +68,8 @@ describe('the translation field', () => {
   it('names a key with its prefix and reads back only a key a run writes', () => {
     expect(shopifyTranslationField('title')).toBe('tr_title');
     expect(shopifyTranslationKeyOf('tr_meta_description')).toBe('meta_description');
-    for (const field of ['tr_handle', 'tr_body_html', 'tr_', 'title', 'tr_Title', 'xtr_title', 'dg_title']) expect(shopifyTranslationKeyOf(field), field).toBeNull();
+    expect(shopifyTranslationKeyOf('tr_body_html')).toBe('body_html');
+    for (const field of ['tr_handle', 'tr_', 'title', 'tr_Title', 'xtr_title', 'dg_title']) expect(shopifyTranslationKeyOf(field), field).toBeNull();
   });
 
   it('is no field of the product write, so a translation never becomes a product body', () => {
@@ -127,6 +131,16 @@ describe('the bodies', () => {
     expect(shopifyTranslationRegisterBody(P1, { tr_meta_description: 'x'.repeat(320) }, 'fr', d)).not.toBeNull();
   });
 
+  it('bounds a description by its bytes in UTF-8, not by its characters', () => {
+    expect(SHOPIFY_TRANSLATION_BODY_MAX_BYTES).toBe(512 * 1024);
+    expect(isShopifyTranslationValue('body_html', 'x'.repeat(SHOPIFY_TRANSLATION_BODY_MAX_BYTES))).toBe(true);
+    expect(isShopifyTranslationValue('body_html', 'x'.repeat(SHOPIFY_TRANSLATION_BODY_MAX_BYTES + 1))).toBe(false);
+    expect(isShopifyTranslationValue('body_html', 'ö'.repeat(SHOPIFY_TRANSLATION_BODY_MAX_BYTES / 2))).toBe(true);
+    expect(isShopifyTranslationValue('body_html', `${'ö'.repeat(SHOPIFY_TRANSLATION_BODY_MAX_BYTES / 2)}x`)).toBe(false);
+    expect(isShopifyTranslationValue('body_html', '')).toBe(false);
+    expect(isShopifyTranslationValue('handle', 'x')).toBe(false);
+  });
+
   it('register nothing for another resource or locale', () => {
     expect(shopifyTranslationRegisterBody('gid://shopify/Collection/1', { tr_title: 'x' }, 'fr', { tr_title: D1 })).toBeNull();
     expect(shopifyTranslationRegisterBody(P1, { tr_title: 'x' }, 'fr-fr', { tr_title: D1 })).toBeNull();
@@ -148,7 +162,7 @@ describe('a product\'s translation as read (measured)', () => {
   const resource = (over: Record<string, unknown> = {}): unknown => ({
     translatableResource: {
       resourceId: P1,
-      translatableContent: [{ key: 'title', value: 'Olivenöl', digest: D1, locale: 'de' }, { key: 'body_html', value: '<p>x</p>', digest: 'f'.repeat(64), locale: 'de' }],
+      translatableContent: [{ key: 'title', value: 'Olivenöl', digest: D1, locale: 'de' }, { key: 'body_html', value: '<p>x</p>', digest: sha('<p>x</p>'), locale: 'de' }],
       translations: [{ key: 'title', value: 'Huile', outdated: true, locale: 'fr' }],
       ...over,
     },
@@ -161,6 +175,15 @@ describe('a product\'s translation as read (measured)', () => {
   it('answers the text translated of the key read, never of another key', () => {
     const answer = shopifyTranslationReadAnswer(resource(), P1, 'body_html', 'fr');
     expect(answer).toMatchObject({ kind: 'ok', source: '<p>x</p>' });
+  });
+
+  it('reads a description only with the digest of the text read (its SHA-256), a title with any digest of the shape', () => {
+    const withBody = (value: unknown, digest: string): unknown => resource({ translatableContent: [{ key: 'title', value: 'Olivenöl', digest: D1, locale: 'de' }, { key: 'body_html', value, digest, locale: 'de' }] });
+    expect(shopifyTranslationReadAnswer(withBody('<p>Öl</p>', sha('<p>Öl</p>')), P1, 'body_html', 'fr')).toMatchObject({ kind: 'ok', digest: sha('<p>Öl</p>'), source: '<p>Öl</p>' });
+    expect(shopifyTranslationReadAnswer(withBody('<p>Öl</p>', sha('<p>Ol</p>')), P1, 'body_html', 'fr')).toEqual({ kind: 'unreadable' });
+    expect(shopifyTranslationReadAnswer(withBody('<p>Öl</p>', D1), P1, 'body_html', 'fr')).toEqual({ kind: 'unreadable' });
+    expect(shopifyTranslationReadAnswer(withBody(null, sha('')), P1, 'body_html', 'fr')).toEqual({ kind: 'unreadable' });
+    expect(shopifyTranslationReadAnswer(withBody('<p>Öl</p>', sha('<p>Ol</p>')), P1, 'title', 'fr')).toMatchObject({ kind: 'ok', digest: D1, source: 'Olivenöl' });
   });
 
   it('answers no text translated where the store answers none as a string', () => {

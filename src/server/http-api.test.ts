@@ -240,6 +240,13 @@ const mockDeleteUploadedBackups = vi.fn().mockResolvedValue(DRIVE_DELETED);
 // The control plane's usage summary, as a managed instance would fetch it. Null by default,
 // which is also what the real fetch returns without the managed env vars.
 const mockCpUsageSummary = vi.fn().mockResolvedValue(null);
+// Where the Brave key came from at the start, for the secrets/status restart rule; `undefined`
+// leaves the real answer.
+const braveSourceForTest = vi.hoisted(() => ({ value: undefined as 'env' | 'vault' | 'managed' | null | undefined }));
+vi.mock('../core/engine-init.js', async (importActual) => {
+  const actual = await importActual<typeof import('../core/engine-init.js')>();
+  return { ...actual, braveKeySource: () => (braveSourceForTest.value === undefined ? actual.braveKeySource() : braveSourceForTest.value) };
+});
 vi.mock('../core/managed-usage-summary.js', async (importActual) => ({
   ...(await importActual<typeof import('../core/managed-usage-summary.js')>()),
   fetchControlPlaneUsageSummary: (...a: unknown[]) => mockCpUsageSummary(...a),
@@ -20080,6 +20087,34 @@ describe('LynoxHTTPApi', () => {
         expect(live.body.configured.search).toBe(true);
         expect(live.body.search_restart_pending).toBe(false);
         expect(live.text).not.toContain('BSA-test-secret-xyz');
+        // Brave runs on lynox's managed key and the owner stores a key of their own: it takes over
+        // at the next start, so a restart is pending; without a stored key nothing is.
+        braveSourceForTest.value = 'managed';
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.configured.search).toBe(true);
+        expect(body.search_restart_pending).toBe(true);
+        mockSecretListNames.mockReturnValue([]);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        // The owner's key runs: while it is stored nothing is pending; once the owner deletes it,
+        // the next start runs on another key (lynox's, or none), so a restart is pending.
+        braveSourceForTest.value = 'vault';
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        mockSecretListNames.mockReturnValue([]);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(true);
+        // An operator's key in the environment: the vault does not decide, nothing pending either way.
+        braveSourceForTest.value = 'env';
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        mockSecretListNames.mockReturnValue(['BRAVE_SEARCH_API_KEY']);
+        ({ body } = await status());
+        expect(body.search_restart_pending).toBe(false);
+        braveSourceForTest.value = undefined;
+        mockSecretListNames.mockReturnValue([]);
         // No key anywhere: nothing pending.
         delete process.env['BRAVE_SEARCH_API_KEY'];
         engineRef['getSearchProvider'] = (): unknown => null;
@@ -20089,6 +20124,7 @@ describe('LynoxHTTPApi', () => {
       } finally {
         engineRef['getSearchProvider'] = origSp;
         if (prev === undefined) delete process.env['BRAVE_SEARCH_API_KEY']; else process.env['BRAVE_SEARCH_API_KEY'] = prev;
+        braveSourceForTest.value = undefined;
       }
     });
 

@@ -22,6 +22,7 @@ vi.mock('node:dns/promises', () => ({
 }));
 
 import dns from 'node:dns/promises';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -57,6 +58,8 @@ interface Store {
   answer?: (query: string) => Response | null;
   /** Someone else's change to the store, made just before it takes the next write. */
   beforeMutation?: () => void;
+  /** How the store keeps a text it takes, where it does not keep it byte for byte. */
+  storedAs?: (value: string) => string;
 }
 let s: Store;
 
@@ -118,7 +121,7 @@ function mutate(query: string, variables: Record<string, unknown>): unknown {
   if (variables['d'] !== p.content[key]?.digest) {
     return { translationsRegister: { translations: [], userErrors: [{ field: ['translations', '0', 'translatableContentDigest'], message: 'Translatable content hash is invalid', code: 'INVALID_TRANSLATABLE_CONTENT' }] } };
   }
-  (p.translations[locale] ??= {})[key] = { value: variables['v'] as string, outdated: false };
+  (p.translations[locale] ??= {})[key] = { value: s.storedAs?.(variables['v'] as string) ?? variables['v'] as string, outdated: false };
   return { translationsRegister: { translations: [{ key, value: variables['v'], locale }], userErrors: [] } };
 }
 
@@ -553,5 +556,243 @@ describe('a judged translation run', () => {
     expect((await runBulkPreview(id, deps())).status).toBe('halted');
     expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract });
     expect(s.requests.filter((r) => r.variables['l'] !== undefined)).toEqual([]);
+  });
+});
+
+describe('a translated description, from its preview to its undo', () => {
+  const ALL = ['read_products', 'write_products', 'write_translations', 'read_translations', 'read_locales'];
+  const sha = (t: string): string => createHash('sha256').update(t, 'utf8').digest('hex');
+  const GERMAN = '<p>Feines <strong>Olivenöl</strong> aus <a href="https://acme.myshopify.com/pages/ligurien">Ligurien</a>, kalt gepresst.</p><p>Für Salate und zum Kochen.</p>';
+  const FRENCH = '<p>Une fine <strong>huile d’olive</strong> de <a href="https://acme.myshopify.com/pages/ligurien">Ligurie</a>, pressée à froid.</p><p>Pour les salades et la cuisine.</p>';
+  const OLD = '<p>Ancienne description de l’huile.</p><p>Pour la cuisine.</p>';
+  const apply = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
+    ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION, asked_scope: ALL, granted_scope: ALL }),
+    writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
+      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      return granted === null ? null : client(granted);
+    })),
+  });
+  const registers = (): Record<string, unknown>[] => s.requests.filter((r) => r.query.includes('translationsRegister')).map((r) => r.variables);
+  const frenchBody = (): string | undefined => s.products.get(10)!.translations['fr']?.['body_html']?.value;
+
+  beforeEach(() => { consent.versions.splice(0, consent.versions.length, SHOPIFY_CONSENT_VERSION); });
+  afterEach(() => { consent.versions.splice(0, consent.versions.length); });
+
+  /** One product whose German description is `german` (its digest the store's own unless named), its French one `old`. */
+  function store(german = GERMAN, old: string | null = OLD, storeDigest = sha(german)): void {
+    s.products.set(10, {
+      content: { title: { value: 'Olivenöl', digest: digest('a') }, body_html: { value: german, digest: storeDigest } },
+      translations: { fr: old === null ? {} : { body_html: { value: old, outdated: true } } },
+    });
+    s.locales = [{ locale: 'de', primary: true, published: true }, { locale: 'fr', primary: false, published: true }];
+  }
+
+  /** The run previewed, approved for its one target and applied. */
+  async function written(planned = FRENCH): Promise<string> {
+    const { id, status } = await previewed({ tr_body_html: planned });
+    expect(status).toBe('done');
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    await apply(id);
+    return id;
+  }
+
+  function plannedUndo(id: string): string {
+    const undo = ledger.planUndo(id);
+    if (!undo.ok) throw new Error(undo.reason);
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    return undo.status.id;
+  }
+
+  it('reads the German description with its digest as its source, and the French one it replaces as its before-image', async () => {
+    store();
+    const { id } = await previewed({ tr_body_html: FRENCH });
+    expect(decoded(id)).toEqual([{
+      key: `${product(10)}#fr/body_html`, change: 'update', error: null,
+      before: { absent: false, value: { tr_body_html: OLD }, digests: { tr_body_html: sha(GERMAN) }, outdated: { tr_body_html: true }, sources: { tr_body_html: GERMAN } },
+    }]);
+  });
+
+  it('shows the markup a description adds and drops against the translation the store holds, as a description\'s preview does', async () => {
+    store();
+    const { id } = await previewed({ tr_body_html: FRENCH });
+    const [target] = ledger.getPreview(id);
+    expect(target!.markupChanges?.map((c) => [c.field, c.added.map((i) => i.element), c.removed.map((i) => i.element)])).toEqual([['tr_body_html', ['a'], []]]);
+  });
+
+  it('reads no description whose digest is not the SHA-256 of its text, and writes nothing for it', async () => {
+    store(GERMAN, OLD, digest('f'));
+    const { id } = await previewed({ tr_body_html: FRENCH });
+    expect(decoded(id).map((t) => [t.change, t.before])).toEqual([['invalid', null]]);
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: false });
+    expect(registers()).toEqual([]);
+  });
+
+  it.each([
+    ['a link of its own added', FRENCH.replace('pressée à froid', '<a href="https://acme.myshopify.com/pages/x">pressée à froid</a>')],
+    ['a paragraph dropped', FRENCH.replace('<p>Pour les salades et la cuisine.</p>', '')],
+    ['a paragraph split in two', FRENCH.replace('</strong> de', '</strong></p><p>de')],
+  ])('leaves out a description with %s, as formatted differently from its source', async (_what, planned) => {
+    store();
+    const { id } = await previewed({ tr_body_html: planned });
+    expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_body_markup']]);
+  });
+
+  it('writes a description that leaves out a link of its source: the check holds what a translation adds, not what it drops', async () => {
+    store();
+    const { id } = await previewed({ tr_body_html: FRENCH.replace('<a href="https://acme.myshopify.com/pages/ligurien">Ligurie</a>', 'Ligurie') });
+    expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['update', null]]);
+  });
+
+  it('leaves out a description whose text states a number its source does not, on the description\'s own check', async () => {
+    store();
+    const { id } = await previewed({ tr_body_html: FRENCH.replace('pressée à froid', 'pressée à froid en 2019') });
+    expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_new_number']]);
+  });
+
+  it('writes the checked description against the digest of the German text, and reads it back as kept', async () => {
+    store();
+    const id = await written();
+    expect(registers()).toEqual([{ id: product(10), k: 'body_html', v: FRENCH, l: 'fr', d: sha(GERMAN) }]);
+    expect(frenchBody()).toBe(FRENCH);
+    expect(ledger.getStatus(id)).toMatchObject({ applied: 1, failed: 0, conflicts: 0 });
+    const row = engineDb.getDb().prepare('SELECT shop_added_markup, host_rewrote FROM bulk_targets WHERE run_id = ?').get(id);
+    expect(row).toEqual({ shop_added_markup: 0, host_rewrote: 0 });
+  });
+
+  it('counts a description the store keeps with markup of its own as added, one it only reformats as rewritten', async () => {
+    store();
+    s.storedAs = (v) => v.replace('<a href=', '<a onclick="x()" href=');
+    const added = await written();
+    expect(engineDb.getDb().prepare('SELECT shop_added_markup, host_rewrote FROM bulk_targets WHERE run_id = ?').get(added)).toEqual({ shop_added_markup: 1, host_rewrote: 0 });
+    store();
+    s.storedAs = (v) => v.replace('<p>Pour', '<p>\nPour');
+    const rewritten = await written();
+    expect(engineDb.getDb().prepare('SELECT shop_added_markup, host_rewrote FROM bulk_targets WHERE run_id = ?').get(rewritten)).toEqual({ shop_added_markup: 0, host_rewrote: 1 });
+  });
+
+  it('takes it back to the description the store held before the run, byte for byte, as its preview read it', async () => {
+    store();
+    const undo = plannedUndo(await written());
+    await apply(undo, 'bulk_undo');
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 1, failed: 0, conflicts: 0 });
+    expect(registers()).toEqual([{ id: product(10), k: 'body_html', v: OLD, l: 'fr', d: sha(GERMAN) }]);
+    expect(frenchBody()).toBe(OLD);
+  });
+
+  it('writes no undo whose description is not its run\'s before-image: never a text from the plan or anywhere else', async () => {
+    store();
+    const undo = ledger.planUndo(await written());
+    if (!undo.ok) throw new Error(undo.reason);
+    const row = engineDb.getDb().prepare('SELECT seq, after_planned FROM bulk_targets WHERE run_id = ?').get(undo.status.id) as { seq: number; after_planned: string };
+    expect(JSON.parse(engineDb.dec(row.after_planned))).toEqual({ tr_body_html: OLD });
+    // The undo's planned text no longer its run's before-image, and approved as it stands: the
+    // approval does not vouch for it, the before-image does.
+    const other = '<p>Ancienne description de l’huile.</p><p>Pour la cuisine et les salades.</p>';
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ? AND seq = ?').run(engineDb.enc(JSON.stringify({ tr_body_html: other })), undo.status.id, row.seq);
+    expect(ledger.approve(undo.status.id, { checksum: ledger.computeChecksum(undo.status.id)! })).toMatchObject({ ok: true });
+    s.requests.length = 0;
+    await apply(undo.status.id, 'bulk_undo');
+    expect(registers()).toEqual([]);
+    expect(frenchBody()).toBe(FRENCH);
+    expect(ledger.getStatus(undo.status.id)).toMatchObject({ applied: 0, failed: 1 });
+  });
+
+  it('writes no undo whose description the store kept for another run\'s write with markup of its own, marked after the undo was planned', async () => {
+    store();
+    const other = await written();
+    store();
+    const undo = plannedUndo(await written());
+    // Since the undo was planned: the other run's write read back as the store keeping its own
+    // text, the description this undo would put back, where that run sent another.
+    const row = engineDb.getDb().prepare('SELECT seq, after_actual FROM bulk_targets WHERE run_id = ?').get(other) as { seq: number; after_actual: string };
+    const actual = JSON.parse(engineDb.dec(row.after_actual)) as { value: unknown };
+    actual.value = { tr_body_html: OLD };
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_actual = ?, shop_added_markup = 1 WHERE run_id = ? AND seq = ?').run(engineDb.enc(JSON.stringify(actual)), other, row.seq);
+    await apply(undo, 'bulk_undo');
+    expect(registers()).toEqual([]);
+    expect(frenchBody()).toBe(FRENCH);
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 0, failed: 1 });
+  });
+
+  it('writes no undo over a description someone changed since the run wrote it: a conflict, the change kept', async () => {
+    store();
+    const undo = plannedUndo(await written());
+    const edited = FRENCH.replace('Pour les salades', 'Idéale pour les salades');
+    s.products.get(10)!.translations['fr']!['body_html'] = { value: edited, outdated: false };
+    await apply(undo, 'bulk_undo');
+    expect(registers()).toEqual([]);
+    expect(frenchBody()).toBe(edited);
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 0, conflicts: 1 });
+  });
+
+  /** The run previewed and approved for its one target, not yet applied. */
+  async function approvedRun(planned = FRENCH): Promise<string> {
+    const { id, status } = await previewed({ tr_body_html: planned });
+    expect(status).toBe('done');
+    expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+    return id;
+  }
+  /** The run's planned description replaced in the ledger since its approval. */
+  function replan(id: string, value: string): void {
+    engineDb.getDb().prepare('UPDATE bulk_targets SET after_planned = ? WHERE run_id = ?').run(engineDb.enc(JSON.stringify({ tr_body_html: value })), id);
+  }
+
+  it('grants the write of a description as its preview checked it', async () => {
+    store();
+    const id = await approvedRun();
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [{ op: 'register', after: { tr_body_html: FRENCH } }], markupRuleChanged: false });
+  });
+
+  it('grants no write for a description that states a number its source does not, changed since its preview', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('pressée à froid', 'pressée à froid en 2019'));
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+  });
+
+  it('grants no write for a description whose markup its source does not have, changed since its preview', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('pressée à froid', '<em>pressée</em> à froid'));
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+  });
+
+  it('grants no write for a description whose bytes are not the ones its check serialised, changed since its preview', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('<p>Pour', '<!-- note --><p>Pour'));
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: false });
+  });
+
+  it('halts a run previewed under an older markup rule at a description the current rule refuses', async () => {
+    store();
+    const id = await approvedRun();
+    replan(id, FRENCH.replace('pressée à froid', '<em>pressée</em> à froid'));
+    engineDb.getDb().prepare('UPDATE bulk_runs SET markup_rule_version = ? WHERE id = ?').run(1, id);
+    expect(ledger.shopifyApplyOf(id)).toMatchObject({ writes: [], markupRuleChanged: true });
+  });
+
+  it('stores and writes a description as its check serialised it against its source: a comment dropped', async () => {
+    store();
+    const id = await written(FRENCH.replace('<p>Pour', '<!-- note --><p>Pour'));
+    const row = engineDb.getDb().prepare('SELECT after_planned FROM bulk_targets WHERE run_id = ?').get(id) as { after_planned: string };
+    expect(JSON.parse(engineDb.dec(row.after_planned))).toEqual({ tr_body_html: FRENCH });
+    expect(registers()).toEqual([{ id: product(10), k: 'body_html', v: FRENCH, l: 'fr', d: sha(GERMAN) }]);
+  });
+
+  it('takes a description with a link of its source the translation it replaces does not have: its source vouches for the markup, not its before-image', async () => {
+    const away = (t: string): string => t.replace('https://acme.myshopify.com/pages/ligurien', 'https://www.olivenhain-ligurien.it/');
+    store(away(GERMAN));
+    const { id } = await previewed({ tr_body_html: away(FRENCH) });
+    expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['update', null]]);
+  });
+
+  it('counts a description the store keeps with a stretch the parser drops as added', async () => {
+    store();
+    s.storedAs = (v) => `${v}<body onload="x()">`;
+    const id = await written();
+    expect(engineDb.getDb().prepare('SELECT shop_added_markup, host_rewrote FROM bulk_targets WHERE run_id = ?').get(id)).toEqual({ shop_added_markup: 1, host_rewrote: 0 });
   });
 });

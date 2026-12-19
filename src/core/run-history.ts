@@ -4194,6 +4194,21 @@ export class RunHistory {
     return this._requireTriggerStore().underLease(id, holder, fn);
   }
 
+  /** See {@link TriggerStore.underRunErasureFence}. Without a trigger store nothing overlapped. */
+  underRunErasureFence<T>(id: string, fn: (overlapped: boolean) => T): T {
+    return this._triggerStore ? this._triggerStore.underRunErasureFence(id, fn) : fn(false);
+  }
+
+  /** See {@link TriggerStore.erasureOverlapsRun}. Without a trigger store nothing overlapped. */
+  erasureOverlapsRun(id: string): boolean {
+    return this._triggerStore?.erasureOverlapsRun(id) ?? false;
+  }
+
+  /** See {@link TriggerStore.erasureWithholdsName}. Without a trigger store there is no erasure. */
+  erasureWithholdsName(id: string): boolean {
+    return this._triggerStore?.erasureWithholdsName(id) ?? false;
+  }
+
   /** Durable wait state (§0 A10): every parked trigger, deadline or not. */
   getWaitingTriggers(): TriggerRecord[] {
     return this._triggerStore?.getWaiting() ?? [];
