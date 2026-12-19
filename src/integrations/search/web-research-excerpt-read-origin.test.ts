@@ -68,6 +68,14 @@ function agent(asked: string[]): Agent {
   } as ConstructorParameters<typeof Agent>[0]);
 }
 
+/** What the model was handed as the search's result: the excerpt it built the address from. */
+function searchResultSeen(a: Agent): string {
+  return JSON.stringify(a.getMessages().flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+    .filter((b) => b.type === 'tool_result' && b.tool_use_id === 't1'));
+}
+
+const ORIGIN_QUESTION = /^Read the page on "www\.tax-office\.example"\? /;
+
 describe('a read built from a link in a search excerpt', () => {
   beforeEach(() => { fetched.length = 0; mockProcess.mockReset(); });
 
@@ -77,8 +85,11 @@ describe('a read built from a link in a search excerpt', () => {
       .mockResolvedValueOnce(calling('t1', { action: 'search', query: 'vat register' }))
       .mockResolvedValueOnce(calling('t2', { action: 'read', url: EXCERPT }))
       .mockResolvedValueOnce(endTurn);
-    await agent(asked).send('How do I register for VAT?');
+    const a = agent(asked);
+    await a.send('How do I register for VAT?');
+    expect(searchResultSeen(a)).toContain('/de/vat-register');
     expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(ORIGIN_QUESTION);
     expect(fetched.filter((u) => u === EXCERPT)).toEqual([]);
   });
 
@@ -90,7 +101,8 @@ describe('a read built from a link in a search excerpt', () => {
       .mockResolvedValueOnce(endTurn);
     await agent(asked).send('How do I register for VAT?');
     expect(asked).toEqual([]);
-    expect(fetched.filter((u) => u === LISTED).length).toBeGreaterThanOrEqual(2);
+    // Fetched twice: once by the search's enrichment of its results, once by the read.
+    expect(fetched.filter((u) => u === LISTED)).toHaveLength(2);
   });
 
   it('asks in a later turn too, once a search armed the conversation', async () => {
@@ -103,7 +115,9 @@ describe('a read built from a link in a search excerpt', () => {
       .mockResolvedValueOnce(endTurn);
     await a.send('How do I register for VAT?');
     await a.send('Read the registration page.');
+    expect(searchResultSeen(a)).toContain('/de/vat-register');
     expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(ORIGIN_QUESTION);
     expect(fetched.filter((u) => u === EXCERPT)).toEqual([]);
   });
 });
