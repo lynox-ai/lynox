@@ -193,7 +193,7 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
     { marker: 'search failed (', count: 1, forms: ['.name', '.name'], why: 'the names of the two search providers' },
   ],
   'server/http-api.ts': [
-    { marker: '${method} ${url} ${status}', count: 1, forms: ['url'], why: 'the request URL through requestLogUrl: every query value, addresses, CRM contacts and webhook tokens replaced; other path segments are kept as sent' },
+    { marker: '${method} ${url} ${status}', count: 1, forms: ['url'], why: 'the request URL through requestLogUrl: every query value, addresses, CRM contacts, DataStore table names and webhook tokens replaced; other path segments are kept as sent' },
     { marker: 'droppedAllowedOriginWarning(entry)', count: 1, forms: ['entry'], why: 'an allowed-origin entry of the operator\'s configuration' },
     { marker: 'failed, the sweep tries again', count: 1, forms: ['.name'], why: 'the name of a registered sink, a lynox literal' },
     { marker: 'Grant for the credential write to', count: 1, forms: ['name'], why: 'the name of a vault entry, never its value' },
