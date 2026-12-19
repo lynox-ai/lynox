@@ -398,8 +398,31 @@ describe('the notice that a locked tier holds a run back', () => {
   });
 });
 
+describe('a push that leaves while an erasure overlaps a run (a reminder)', () => {
+  it.each([
+    ['recorded after the start gate let the reminder in', true],
+    ['control, not recorded', false],
+  ])('is still held back for a plan the erasure recorded (%s)', async (_what, erased) => {
+    const p = boot();
+    p.history.insertTrigger({
+      id: 'r', title: TITLE, description: DESCRIPTION, source: 'cron', effect: 'notify',
+      scheduleCron: '0 9 * * 1', nextRunAt: DUE, confirmedAt: '2026-01-01T00:00:00.000Z', confirmedBy: 'owner',
+    });
+    // The erasure records the plan between the start gate and the push: right as the reminder
+    // books its delivery, the step before it pushes.
+    const start = p.manager.startEscalation.bind(p.manager);
+    vi.spyOn(p.manager, 'startEscalation').mockImplementation((...args: Parameters<typeof start>) => {
+      if (erased) recordErased(p, 'r');
+      return start(...args);
+    });
+    await tick(p);
+    expect(p.manager.startEscalation).toHaveBeenCalled();
+    expect(told(p).length > 0).toBe(!erased);
+  });
+});
+
 describe('the worker\'s ways to the owner (source guard)', () => {
-  // Every push about a plan goes through `#notify` and every escalation through `#escalate`, which
+  // Every push about a plan goes through `#pushOut` and every escalation through `#escalateEnd`, which
   // send nothing about a plan an erasure recorded. The router and the engine's escalation are named
   // nowhere else in the worker, in any form (a call, `?.`, a bracket read, a copy into a local), save
   // the router's field and its `hasChannels()`; and nothing but types is imported from the escalation
@@ -411,7 +434,7 @@ describe('the worker\'s ways to the owner (source guard)', () => {
     const found: string[] = [];
     const inGate = (node: ts.Node): boolean => {
       for (let n: ts.Node | undefined = node; n !== undefined; n = n.parent) {
-        if (ts.isMethodDeclaration(n) && ts.isPrivateIdentifier(n.name) && (n.name.text === '#notify' || n.name.text === '#escalate')) return true;
+        if (ts.isMethodDeclaration(n) && ts.isPrivateIdentifier(n.name) && (n.name.text === '#pushOut' || n.name.text === '#escalateEnd')) return true;
       }
       return false;
     };
@@ -441,11 +464,11 @@ describe('the worker\'s ways to the owner (source guard)', () => {
   };
   const source = read(readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8'));
 
-  it('names the router and the engine\'s escalation only inside #notify and #escalate, and imports only types from escalation.js', () => {
+  it('names the router and the engine\'s escalation only inside #pushOut and #escalateEnd, and imports only types from escalation.js', () => {
     expect(outsideGates(source)).toEqual([]);
   });
 
-  it('control: each gate holds its one call, and every form of a way around them is caught', () => {
+  it('control: each gate reads the record first and holds its one call, and every form of a way around them is caught', () => {
     const calls = (gate: string): string[] => {
       const found: string[] = [];
       const visit = (node: ts.Node): void => {
@@ -458,8 +481,11 @@ describe('the worker\'s ways to the owner (source guard)', () => {
       visit(source);
       return found;
     };
-    expect(calls('#notify')).toContain('this.notificationRouter.notify');
-    expect(calls('#escalate')).toContain('this.engine.escalateToUser');
+    expect(calls('#pushOut')).toContain('this.notificationRouter.notify');
+    expect(calls('#escalateEnd')).toContain('this.engine.escalateToUser');
+    // Each gate reads the erasure record before anything else it does.
+    expect(calls('#pushOut')[0]).toBe('this.#erasedNow');
+    expect(calls('#escalateEnd')[0]).toBe('this.#erasedNow');
     const wrapped = (body: string): ts.SourceFile => read(`class W {\n  constructor(private readonly notificationRouter: unknown) {}\n  m(): void {\n    ${body}\n  }\n}\n`);
     for (const bypass of [
       'this.notificationRouter.notify(msg);',
