@@ -45,10 +45,11 @@ const LABEL = 'this conversation read outside content';
 // The lines the model reads, written out in full: a change to either text has to change this test.
 const GUARDED_LINE = '- refused "result.example" port 443: not reachable from shell commands under the current network policy. '
   + 'Do not try other spellings. Tell the user in one sentence that if the owner of this instance writes this host name in this chat, '
-  + 'shell commands in this chat may reach it from then on, sending data to it included, so the owner should write it only if they trust that host.';
-const ALLOW_LIST_LINE = '- refused "result.example" port 443: not on the operator\'s list of allowed hosts, and only that list decides. '
-  + 'Writing this host name in the chat does not add it. Do not try other spellings. '
-  + 'Tell the user in one sentence that only the operator of this instance can add this host to that list.';
+  + 'shell commands and, as far as the network policy allows, other tools in this chat may then reach it, '
+  + 'sending data to it included, so the owner should write it only if they trust that host.';
+const ALLOW_LIST_LINE = '- refused "result.example" port 443: not reachable from shell commands under the current network policy. '
+  + 'Do not try other spellings. Tell the user in one sentence that writing it in the chat would not make it reachable '
+  + 'for shell commands in this chat, and that only the operator of this instance decides that.';
 
 let daemonServer: Server | null = null;
 let admin: HttpServer | null = null;

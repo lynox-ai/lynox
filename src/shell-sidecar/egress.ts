@@ -219,58 +219,33 @@ const REASON_TEXT: Record<Exclude<DenialReason, 'not-in-set'>, string> = {
 };
 
 /**
- * What the owner writing `host` in this chat would let reach it, for a call under `input`:
- * `'shell'` (shell commands only), `'every-tool'`, or `'none'`. Decided by `computeShellSet` itself,
- * with the host added as the newest typed host, so the line a refused host gets cannot promise
- * what the set does not do: an IP literal, a set the policy's own hosts already fill, and
- * `allow-list` (which takes no typed hosts) all come out `'none'`. Under `guarded` the engine's own
- * requests still reach only the baseline, the floor and accepted hosts (`assertHostPolicy`), so a
- * typed host opens the shell alone; under `allow-all` and no policy a typed host is known to every
- * tool (`OwnerKnownTargets`).
+ * Whether the owner writing `host` in this chat would put it in the set of a later shell call
+ * under `input`. Asked of `computeShellSet` itself, with the host where typing it would really put
+ * it: a host the owner already typed keeps its first place (`OwnerKnownTargets.typedHosts`), any
+ * other joins as the newest. So the line a refused host gets cannot promise what the set does not
+ * do: an IP literal, a set the policy's own hosts already fill and `allow-list` all come out false.
  */
-export function typedHostReach(host: string, input: ShellPolicyInput): 'shell' | 'every-tool' | 'none' {
-  const set = computeShellSet({ ...input, typedHosts: [...(input.typedHosts ?? []), host] });
-  const admitted = set.kind === 'all' || (set.kind === 'hosts' && set.hosts.includes(host));
-  if (!admitted) return 'none';
-  return input.networkPolicy === 'guarded' ? 'shell' : 'every-tool';
+export function typedHostAdmits(host: string, input: ShellPolicyInput): boolean {
+  const typed = input.typedHosts ?? [];
+  const set = computeShellSet({ ...input, typedHosts: typed.includes(host) ? typed : [...typed, host] });
+  return set.kind === 'all' || (set.kind === 'hosts' && set.hosts.includes(host));
 }
 
-/** The lines a host outside the call's set gets, by what writing it in the chat would do (U-779). */
+/** The two lines a host outside the call's set gets: writing it in the chat admits it, or not (U-779). */
 const NOT_IN_SET_TEXT = {
-  shell: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
-    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands in this chat '
-    + 'may reach it from then on, sending data to it included, so the owner should write it only if they trust that host',
-  everyTool: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
-    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, every tool in this chat '
-    + 'may reach it from then on, sending data to it included, so the owner should write it only if they trust that host',
-  notOnList: 'not on the operator\'s list of allowed hosts, and only that list decides. Writing this host name in the chat does not add it. '
-    + 'Do not try other spellings. Tell the user in one sentence that only the operator of this instance can add this host to that list',
-  setFull: 'not reachable from shell commands under the current network policy, and writing it in the chat would not change that. '
-    + 'Do not try other spellings. Tell the user in one sentence that only the operator of this instance can make it reachable for shell commands',
-  address: 'shell commands reach hosts by name only, never by an IP address, and nothing in this chat or in the settings changes that. '
-    + 'Do not try other spellings and do not look up a name for this address. '
-    + 'Tell the user in one sentence that shell commands reach hosts only by name, so this needs the host\'s name instead of its address',
+  admits: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands and, '
+    + 'as far as the network policy allows, other tools in this chat may then reach it, sending data to it included, '
+    + 'so the owner should write it only if they trust that host',
+  doesNotAdmit: 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+    + 'Tell the user in one sentence that writing it in the chat would not make it reachable for shell commands in this chat, '
+    + 'and that only the operator of this instance decides that',
 } as const;
 
-/** An IP address as the proxy reports a target: IPv6 (a colon), or a last label that is a number,
- *  the form `isExactHostname` turns away. */
-function isAddressLiteral(host: string): boolean {
-  if (host.includes(':')) return true;
-  const last = host.slice(host.lastIndexOf('.') + 1);
-  return /^(?:[0-9]+|0x[0-9a-f]*)$/i.test(last);
-}
-
-/** The reason a line gives. A host outside the set says what would let a shell call reach it. */
+/** The reason a line gives. A host outside the set says whether writing it in the chat would change that. */
 function reasonText(reason: DenialReason, host: string, input: ShellPolicyInput): string {
   if (reason !== 'not-in-set') return REASON_TEXT[reason];
-  switch (typedHostReach(host, input)) {
-    case 'shell': return NOT_IN_SET_TEXT.shell;
-    case 'every-tool': return NOT_IN_SET_TEXT.everyTool;
-    case 'none':
-      // The set takes names only, from every source: no list and no chat makes an address reachable.
-      if (isAddressLiteral(host)) return NOT_IN_SET_TEXT.address;
-      return input.networkPolicy === 'allow-list' ? NOT_IN_SET_TEXT.notOnList : NOT_IN_SET_TEXT.setFull;
-  }
+  return typedHostAdmits(host, input) ? NOT_IN_SET_TEXT.admits : NOT_IN_SET_TEXT.doesNotAdmit;
 }
 
 function shownHost(raw: string): string {
