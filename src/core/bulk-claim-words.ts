@@ -118,29 +118,41 @@ function stemsOf(w: string): ClaimStem[] {
     && stem.forms.some((f) => w.startsWith(f) || (stem.inner === true && f.length >= INNER_MIN && w.includes(f))));
 }
 
-/** For each place of `w`, how many places before it a `not` part of the stem covers (a running
- *  count, one longer than `w`): a span `[a, b)` holds one where the counts at `a` and `b` differ. */
-function notCovers(stem: ClaimStem, w: string): Int32Array {
+/**
+ * Where the `not` parts of a stem stand in `w`, the joined word whose parts start at the places
+ * `bounds` marks (with its end). A not-part inside one part, or one that ends where a part ends
+ * ("Plastik-frei", "Bio-graf"), rules out every part it covers: `count`, a running count of such
+ * places, one longer than `w`. One that reaches over a joiner and ends inside a part rules out only
+ * the parts it reaches into from before ("Baum-wolle"), never the part it starts in ("Glas-Urne"
+ * is glass, not "glasur"): `reached` marks the places such a one covers after its first.
+ */
+function notCovers(stem: ClaimStem, w: string, bounds: Uint8Array): { count: Int32Array; reached: Uint8Array } {
   const covered = new Uint8Array(w.length);
+  const reached = new Uint8Array(w.length + 1);
+  const inner = new Int32Array(w.length + 1);
+  for (let i = 1; i < w.length; i++) inner[i + 1] = inner[i]! + bounds[i]!;
   for (const n of stem.not ?? []) {
-    const f = n.startsWith('^') ? n.slice(1) : n;
+    const anchored = n.startsWith('^');
+    const f = anchored ? n.slice(1) : n;
     if (f === '') continue;
-    for (let at = w.indexOf(f); at >= 0; at = n.startsWith('^') ? -1 : w.indexOf(f, at + 1)) {
-      if (n.startsWith('^') && at !== 0) break;
-      covered.fill(1, at, at + f.length);
+    for (let at = w.indexOf(f); at >= 0 && (!anchored || at === 0); at = anchored ? -1 : w.indexOf(f, at + 1)) {
+      const end = at + f.length;
+      const crosses = inner[end]! - inner[at + 1]! > 0;
+      if (!crosses || bounds[end] === 1) covered.fill(1, at, end);
+      else reached.fill(1, at + 1, end);
     }
   }
   const count = new Int32Array(w.length + 1);
   for (let i = 0; i < w.length; i++) count[i + 1] = count[i]! + covered[i]!;
-  return count;
+  return { count, reached };
 }
 
 /**
  * The ids of the claim stems one word names, in list order. `word` as the text has it. A word whose
  * parts are joined ({@link JOINERS}) names what the whole names and what each part names, so a dash
- * cannot hide a claim ("Extra-Bio", "Made-in-Germany"); a part's stem counts only where no `not` part
- * the whole word holds covers that part, so "Plastik-frei" names no plastic and "Bio-graf" no organic
- * claim, while "Schurwolle-Baumwolle" still names wool.
+ * cannot hide a claim ("Extra-Bio", "Made-in-Germany"); a part's stem counts unless a `not` part of
+ * the whole word rules that part out ({@link notCovers}), so "Plastik-frei" names no plastic and
+ * "Bio-graf" no organic claim, while "Schurwolle-Baumwolle" still names wool and "Glas-Urne" glass.
  */
 export function claimIdsOf(word: string): string[] {
   const folded = word.normalize('NFKC').toLowerCase().replace(ZERO_WIDTHS, '');
@@ -148,16 +160,20 @@ export function claimIdsOf(word: string): string[] {
   const ids = new Set(stemsOf(w).map((s) => s.id));
   const parts = folded.split(JOINERS);
   if (parts.length > 1) {
-    // Each stem's covered places are counted once for the whole word, so a long word costs its
-    // length, not its length for each part.
-    const covers = new Map<ClaimStem, Int32Array>();
+    const bounds = new Uint8Array(w.length + 1);
     let at = 0;
+    for (const p of parts) { bounds[at] = 1; at += p.length; }
+    bounds[w.length] = 1;
+    // Each stem's not-parts are placed once for the whole word, so a long word costs its length,
+    // not its length for each part.
+    const covers = new Map<ClaimStem, { count: Int32Array; reached: Uint8Array }>();
+    at = 0;
     for (const p of parts) {
       for (const stem of p === '' ? [] : stemsOf(p)) {
         if (ids.has(stem.id)) continue;
-        let count = covers.get(stem);
-        if (count === undefined) { count = notCovers(stem, w); covers.set(stem, count); }
-        if (count[at + p.length] === count[at]) ids.add(stem.id);
+        let c = covers.get(stem);
+        if (c === undefined) { c = notCovers(stem, w, bounds); covers.set(stem, c); }
+        if (c.count[at + p.length] === c.count[at] && c.reached[at] !== 1) ids.add(stem.id);
       }
       at += p.length;
     }

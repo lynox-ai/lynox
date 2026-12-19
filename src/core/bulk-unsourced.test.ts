@@ -308,6 +308,11 @@ describe('the marks read a text as the page shows it', () => {
     expect(claimsOf('Schurwolle\u2013Baumwolle Tasche')).toEqual(['cotton|#w', 'wool|#w']);
     // The not-part covers the part itself: no claim, as before.
     expect(claimIdsOf('Baum\u2013wolle')).toEqual(['cotton']);
+    // A not-part that starts in a part and ends inside the next does not rule out the part it starts in.
+    expect(claimIdsOf('Glas-Urne')).toEqual(['glass']);
+    expect(claimIdsOf('Eco-Nomade')).toEqual(['eco']);
+    expect(claimIdsOf('Glasur')).toEqual([]);
+    expect(claimIdsOf('Economic')).toEqual([]);
   });
 
   it('a word of many joined parts is read in time linear in its length', () => {
@@ -410,6 +415,45 @@ describe('the marks read a text as the page shows it', () => {
     expect(placed('1<?x>500 ml', true)).toEqual(['1500|ml@0-11']);
   });
 
+  it('markup is parsed as a page holds it, inside a div, so a table tag drops no text after it', () => {
+    expect(claimsOf('Kaffee<col>100% Bio aus Deutschland, 500 ml', true)).toEqual(['100|%', '500|ml', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('<col><p>100% Bio aus Deutschland</p><b>500 ml</b>', true)).toEqual(['100|%', '500|ml', 'germany|#w', 'organic|#w']);
+    expect(claimsOf('Bio<col>Baumwolle', true)).toEqual(['cotton|#w', 'organic|#w']);
+    expect(placed('<td>7 cm</td><caption>5 kg</caption>', true)).toEqual(['7|cm@4-8', '5|kg@22-26']);
+  });
+
+  it('svg and math elements are read in their own namespace, and none of them throws', () => {
+    expect(placed('<svg><template>5 kg</template></svg>', true)).toEqual(['5|kg@15-19']);
+    expect(placed('<math><template>7 cm</template></math>', true)).toEqual(['7|cm@16-20']);
+    expect(placed('<template>3 l</template>', true)).toEqual(['3|l@10-13']);
+    expect(claimsOf('<svg><text>5<mark>9</mark>00 ml</text></svg>', true)).not.toContain('5900|ml');
+    expect(claimsOf('<svg><foreignObject><b>Bio</b>graf</foreignObject></svg>', true)).toEqual([]);
+    expect(claimsOf('<math><annotation-xml encoding="text/html"><b>Bio</b></annotation-xml></math>', true)).toEqual(['organic|#w']);
+  });
+
+  it('a tag the parser drops inside text reads as main read it, so the text around it still joins', () => {
+    expect(claimsOf('B</i>io', true)).toEqual(['organic|#w']);
+    expect(claimsOf('Made in Ger</b>many', true)).toEqual(['germany|#w']);
+    expect(placed('5</b>00 ml', true)).toEqual(['500|ml@0-10']);
+    expect(claimsOf('B<body>io aus Glas', true)).toEqual(['glass|#w']);
+    expect(placed('1<body>500 ml', true)).toEqual(['1|@0-1', '500|ml@7-13']);
+  });
+
+  it('markup past the reading bounds reads as plain text, quickly and without a deep stack', () => {
+    const deep = `${'<span>'.repeat(5_000)}100% Bio${'</span>'.repeat(5_000)}`;
+    let t = performance.now();
+    expect(claimsOf(deep, true)).toEqual(['100|%', 'organic|#w']);
+    expect(performance.now() - t).toBeLessThan(2_000);
+    const flat = `${'<i>x</i>'.repeat(40_000)} 100% Bio`;
+    t = performance.now();
+    expect(claimsOf(flat, true)).toEqual(['100|%', 'organic|#w']);
+    expect(performance.now() - t).toBeLessThan(2_000);
+    const within = `${'<i>x</i> '.repeat(20_000)}100% Bio`;
+    t = performance.now();
+    expect(claimsOf(within, true)).toEqual(['100|%', 'organic|#w']);
+    expect(performance.now() - t).toBeLessThan(2_000);
+  });
+
   it('with a style sheet in the value, every element reads as a blank, as the sheet may hide it', () => {
     expect(claimsOf('<style>b{display:none}</style>Inhalt 5<b>0</b>0 ml', true)).toEqual(['0|', '0|ml', '5|']);
     expect(claimsOf('<style>b{display:none}</style>Aus Glas<b>ur</b>', true)).toEqual(['glass|#w']);
@@ -423,7 +467,9 @@ describe('the marks read a text as the page shows it', () => {
     expect(claimsOf('<span class="a">Bio</span>graf', true)).toEqual(['organic|#w']);
     expect(claimsOf('<div style="display:none"><b>x</b></div>Bio', true)).toEqual(['organic|#w']);
     expect(claimsOf('<p hidden>Bio<b>graf</b></p>', true)).toEqual(['organic|#w']);
-    expect(claimsOf('Bio</b>graf', true)).toEqual(['organic|#w']);
+    // A stray end tag is dropped: the page shows "Biograf", read as main read it.
+    expect(claimsOf('Bio</b>graf', true)).toEqual([]);
+    expect(claimsOf('Bio</p>graf', true)).toEqual(['organic|#w']);
     expect(placed('<b><i>5</i></b>00 ml', true)).toEqual(['500|ml@6-20']);
   });
 
