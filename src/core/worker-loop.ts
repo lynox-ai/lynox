@@ -1296,6 +1296,9 @@ export class WorkerLoop {
       this.#recordRun(tm, task.id, notice, 'halted');
     }
     if (this.#slotLockedTold.get(task.id) === tier) return;
+    // Not marked told while `#notify` holds the notice back (`#erasedNow`): marked, it would not be
+    // sent once the record reads again and the plan is not one an erasure deletes.
+    if (this.#erasedNow(task.id) !== false) return;
     if (this.#slotLockedTold.size >= 1024) this.#slotLockedTold.clear();
     this.#slotLockedTold.set(task.id, tier);
     if (!this.notificationRouter.hasChannels()) return;
@@ -4778,7 +4781,7 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
-    this.#escalate(task, {
+    this.#escalate(task, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
@@ -4787,7 +4790,7 @@ export class WorkerLoop {
         : failedRunBody(notices, { title: task.title, status: result.status, run: result, grantLines, ref, positionOf }),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
-    });
+    }));
     // The escalation goes to the owner's devices only (`escalateToUser`): its report carries the
     // run's errors, free text no one else reads. The person the run is for (its planner, or who
     // started it) hears it here where they may read the plan: under its title, with no errors and
@@ -5138,10 +5141,12 @@ export class WorkerLoop {
    * or bumps the plan's own chat thread and records a delivery (`escalateToUser`). None for a plan
    * an erasure recorded, or might have (`#erasedNow`), as `#notify` sends no push about it: the
    * report carries the plan's title and words, and the thread would keep them past the erasure.
+   * The report is built only once it is sent (`opts`): building it records on the plan that an
+   * escalation started (`#recordEscalation`), which one that is not sent must not overwrite.
    */
-  #escalate(task: Pick<TriggerRecord, 'id'>, opts: EscalateOpts): void {
+  #escalate(task: Pick<TriggerRecord, 'id'>, opts: () => EscalateOpts): void {
     if (this.#erasedNow(task.id) !== false) return;
-    this.engine.escalateToUser(opts);
+    this.engine.escalateToUser(opts());
   }
 
   /**
@@ -5518,19 +5523,21 @@ export class WorkerLoop {
       // A watch someone the owner let in set up: the address and the analysis stay out (PRD B6).
       const othersWatch = setUpByOther(task);
       const notices = this.#notices();
-      this.#escalate(task, {
+      // Read before the report is built, where `config.url` is still known to be set.
+      const url = config.url;
+      this.#escalate(task, () => ({
         key: task.id,
         title: othersWatch ? notices.helperWatchTitle(shownMandate(task)) : `\uD83D\uDD0D ${task.title}`,
         opener: notices.reportOpener,
         // The helper's case is lynox's own bubble to the owner, so in the owner's language.
-        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, config.url, truncatedAnalysis),
-        pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(config.url, truncatedAnalysis),
+        body: othersWatch ? notices.helperWatchChanged : watchChangedSeed(notices, url, truncatedAnalysis),
+        pushBody: othersWatch ? notices.helperWatchChangedPush : notices.watchChanged(url, truncatedAnalysis),
         // The analysis is a model's summary of a page someone else controls: the owner's reply in
         // this thread has read outside content. The helper's body is lynox's fixed sentence.
         readOutside: !othersWatch,
         data: { taskId: task.id },
         onReported: this.#recordEscalation(task.id),
-      });
+      }));
       // The escalation is the owner's alone (`escalateToUser`): the address and the analysis are
       // free text. The person with access the watch is for hears only that it found a change.
       const setter = othersWatch ? planMandate(planAuthorshipOf(task))?.principal : undefined;

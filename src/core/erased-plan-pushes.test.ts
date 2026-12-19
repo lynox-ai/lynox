@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import ts from 'typescript';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { WorkerLoop } from './worker-loop.js';
@@ -32,6 +33,9 @@ const runner = vi.hoisted(() => ({
   run: vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; status?: string; runId?: string; error?: string }>>(),
   hasher: { value: null as EngineDb | null },
 }));
+// A tier holding a model the engine does not know holds a run back (`#holdForLockedSlot`); none by default.
+const slots = vi.hoisted(() => ({ locked: (): Array<{ tier: string }> => [] }));
+vi.mock('./config.js', async (importOriginal) => ({ ...(await importOriginal<object>()), lockedTierSlots: () => slots.locked() }));
 vi.mock('./saved-workflow-runner.js', () => ({ runGuardedSavedWorkflow: (...args: unknown[]) => runner.run(...args) }));
 vi.mock('../tools/builtin/pipeline.js', async (importOriginal) => {
   const { withOwnerStamp } = await import('./workflow-stamp.js');
@@ -85,6 +89,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   resetPersistentBudget();
   runner.hasher.value = null;
+  slots.locked = () => [];
   for (const c of closers.splice(0).reverse()) c();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -318,9 +323,10 @@ describe('a run that is going when the erasure records its plan', () => {
 
 describe('a workflow run that ends failed after the erasure recorded its plan', () => {
   it.each([
-    ['recorded', true],
-    ['control, not recorded', false],
-  ])('escalates nothing, so no push and no thread under its title (%s)', async (_what, erased) => {
+    ['recorded', 'recorded'],
+    ['might be recorded: an erasure\'s plans are unknown', 'unknown'],
+    ['control, not recorded', 'none'],
+  ] as const)('escalates nothing, so no push and no thread under its title, and records no escalation start (%s)', async (_what, erased) => {
     const p = boot();
     p.history.insertTrigger({
       id: 'w', title: TITLE, description: DESCRIPTION, source: 'cron', effect: 'run_workflow', pipelineId: 'wf-orders',
@@ -328,7 +334,8 @@ describe('a workflow run that ends failed after the erasure recorded its plan', 
     });
     // The erasure records the plan while its workflow runs, after the run's start gate let it in.
     runner.run.mockImplementation(async () => {
-      if (erased) recordErased(p, 'w');
+      if (erased === 'recorded') recordErased(p, 'w');
+      if (erased === 'unknown') p.db.prepare('INSERT INTO erased_plans_unknown (erasure_id) VALUES (?)').run('er-unknown');
       // Ran, and ended failed: the end the worker escalates (a refusal before the run is `ok: false`).
       return { ok: true, status: 'failed', runId: 'run-1' };
     });
@@ -336,12 +343,15 @@ describe('a workflow run that ends failed after the erasure recorded its plan', 
     await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1), { timeout: 5_000 });
     await vi.waitFor(() => expect(p.loop.isPlanRunning('w')).toBe(false), { timeout: 5_000 });
     await settle();
-    if (erased) {
+    const started = (p.db.prepare('SELECT last_escalation_at FROM triggers WHERE id = ?').get('w') as { last_escalation_at: string | null }).last_escalation_at;
+    if (erased !== 'none') {
       expect(p.escalated()).toEqual([]);
       expect(told(p)).toEqual([]);
+      expect(started).toBeNull();
     } else {
       expect(p.escalated()).toHaveLength(1);
       expect(JSON.stringify(p.escalated()[0])).toContain(TITLE);
+      expect(started).not.toBeNull();
     }
   });
 });
@@ -365,27 +375,106 @@ describe('the consent reminder of a plan that is not being deleted', () => {
   });
 });
 
+describe('the notice that a locked tier holds a run back', () => {
+  it('is not marked told while the record cannot be read, and goes out once it reads again', async () => {
+    const p = boot();
+    plan(p);
+    let first = true;
+    slots.locked = () => {
+      // The record becomes unreadable after the run's start gate read it, before the hold tells the owner.
+      if (first) p.db.prepare('INSERT INTO erased_plans_unknown (erasure_id) VALUES (?)').run('er-slot');
+      first = false;
+      return [{ tier: 'balanced' }];
+    };
+    await tick(p);
+    expect(p.agentRuns()).toBe(0);
+    expect(p.sent).toEqual([]);
+    // The record reads again, and the plan comes due again: the hold tells the owner now.
+    p.db.prepare('DELETE FROM erased_plans_unknown').run();
+    p.db.prepare('UPDATE triggers SET next_run_at = ? WHERE id = ?').run(DUE, 'p');
+    await tick(p);
+    expect(p.agentRuns()).toBe(0);
+    expect(told(p)).toHaveLength(1);
+  });
+});
+
 describe('the worker\'s ways to the owner (source guard)', () => {
   // Every push about a plan goes through `#notify` and every escalation through `#escalate`, which
-  // send nothing about a plan an erasure recorded. A call of the router or of the engine's
-  // escalation anywhere else in the worker would go around both.
-  const source = readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8');
-  /** The body of the private method `name`, from its signature to the first line that closes it. */
-  const body = (name: string): string => {
-    const start = source.indexOf(`\n  ${name}(`);
-    expect(start, name).toBeGreaterThan(-1);
-    return source.slice(start, source.indexOf('\n  }\n', start) + 4);
+  // send nothing about a plan an erasure recorded. The router and the engine's escalation are named
+  // nowhere else in the worker, in any form (a call, `?.`, a bracket read, a copy into a local), save
+  // the router's field and its `hasChannels()`; and nothing but types is imported from the escalation
+  // module, whose functions would reach the router and a thread past both gates.
+  const read = (text: string): ts.SourceFile => ts.createSourceFile('worker-loop.ts', text, ts.ScriptTarget.Latest, true);
+  const GATED = /^(escalateToUser|notificationRouter)$/;
+  /** Where `file` names the router or the engine's escalation outside the two gates, and what it imports from escalation.js as a value. */
+  const outsideGates = (file: ts.SourceFile): string[] => {
+    const found: string[] = [];
+    const inGate = (node: ts.Node): boolean => {
+      for (let n: ts.Node | undefined = node; n !== undefined; n = n.parent) {
+        if (ts.isMethodDeclaration(n) && ts.isPrivateIdentifier(n.name) && (n.name.text === '#notify' || n.name.text === '#escalate')) return true;
+      }
+      return false;
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === './escalation.js') {
+        const clause = node.importClause;
+        const valueNames = clause === undefined ? ['(side effect)']
+          : clause.isTypeOnly ? []
+          : [...(clause.name ? [clause.name.text] : []), ...(clause.namedBindings && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements.filter((e) => !e.isTypeOnly).map((e) => e.name.text) : clause.namedBindings ? ['*'] : [])];
+        for (const v of valueNames) found.push(`import ${v} from ./escalation.js`);
+      }
+      // An import is judged above, by what it imports; its names are not uses.
+      if (ts.isImportDeclaration(node)) return;
+      const name = ts.isIdentifier(node) ? node.text : ts.isStringLiteralLike(node) ? node.text : undefined;
+      if (name !== undefined && GATED.test(name) && !inGate(node)) {
+        const p = node.parent;
+        // The field itself, as the constructor declares it.
+        const field = ts.isParameter(p) && p.name === node;
+        // `this.notificationRouter.hasChannels()`: asks whether a channel is set up, and sends nothing.
+        const asks = ts.isPropertyAccessExpression(p) && p.name === node && ts.isPropertyAccessExpression(p.parent) && p.parent.expression === p && p.parent.name.text === 'hasChannels';
+        if (!field && !asks) found.push(`${name} at line ${String(file.getLineAndCharacterOfPosition(node.getStart()).line + 1)}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return found;
   };
-  const DIRECT = /\.(notificationRouter\.notify|escalateToUser)\(/g;
+  const source = read(readFileSync(new URL('./worker-loop.ts', import.meta.url), 'utf8'));
 
-  it('calls the router only inside #notify, and the engine\'s escalation only inside #escalate', () => {
-    const notify = body('#notify');
-    const escalate = body('#escalate');
-    const outside = source.replace(notify, '').replace(escalate, '');
-    expect(outside.match(DIRECT) ?? []).toEqual([]);
-    // The control: each gate holds the one call it guards, so the guard reads the calls it means.
-    expect(notify.match(DIRECT)).toEqual(['.notificationRouter.notify(']);
-    expect(escalate.match(DIRECT)).toEqual(['.escalateToUser(']);
+  it('names the router and the engine\'s escalation only inside #notify and #escalate, and imports only types from escalation.js', () => {
+    expect(outsideGates(source)).toEqual([]);
+  });
+
+  it('control: each gate holds its one call, and every form of a way around them is caught', () => {
+    const calls = (gate: string): string[] => {
+      const found: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isMethodDeclaration(node) && ts.isPrivateIdentifier(node.name) && node.name.text === gate) {
+          const inner = (n: ts.Node): void => { if (ts.isCallExpression(n)) found.push(n.expression.getText()); ts.forEachChild(n, inner); };
+          inner(node);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      return found;
+    };
+    expect(calls('#notify')).toContain('this.notificationRouter.notify');
+    expect(calls('#escalate')).toContain('this.engine.escalateToUser');
+    const wrapped = (body: string): ts.SourceFile => read(`class W {\n  constructor(private readonly notificationRouter: unknown) {}\n  m(): void {\n    ${body}\n  }\n}\n`);
+    for (const bypass of [
+      'this.notificationRouter.notify(msg);',
+      'this.notificationRouter?.notify(msg);',
+      'this.engine.escalateToUser(opts);',
+      'this.engine.escalateToUser?.(opts);',
+      "this.engine['escalateToUser'](opts);",
+      'const r = this.notificationRouter; r.notify(msg);',
+      'send(this.notificationRouter, msg);',
+    ]) expect(outsideGates(wrapped(bypass)), bypass).not.toEqual([]);
+    expect(outsideGates(read("import { escalateToUser } from './escalation.js';\n"))).toEqual(['import escalateToUser from ./escalation.js']);
+    expect(outsideGates(read("import { sendWakeup, type EscalateOpts } from './escalation.js';\n"))).toEqual(['import sendWakeup from ./escalation.js']);
+    // What the worker may do: ask the router whether a channel is set up, and import a type.
+    expect(outsideGates(wrapped('if (!this.notificationRouter.hasChannels()) return;'))).toEqual([]);
+    expect(outsideGates(read("import type { EscalateOpts } from './escalation.js';\n"))).toEqual([]);
   });
 });
 

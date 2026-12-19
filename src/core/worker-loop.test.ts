@@ -851,9 +851,10 @@ describe('WorkerLoop', () => {
   });
 
   it.each([
-    ['recorded while the page was analysed', true],
-    ['control, not recorded', false],
-  ])('executeWatch escalates no change of a watch a store erasure %s, so no thread is opened under its title', async (_what, erased) => {
+    ['recorded while the page was analysed', 'recorded'],
+    ['might have recorded: its plans are unknown', 'unknown'],
+    ['control, not recorded', 'none'],
+  ] as const)('executeWatch escalates no change of a watch a store erasure %s, opens no thread under its title, and records no escalation start', async (_what, erased) => {
     vi.useRealTimers();
     const dir = mkdtempSync(join(tmpdir(), 'lynox-watch-erased-'));
     const engineDb = new EngineDb(join(dir, 'engine.db'));
@@ -861,7 +862,8 @@ describe('WorkerLoop', () => {
     const { recordErasedPlanIds } = await import('./erased-plans.js');
     // The erasure records the plan while its check runs, after the run's start gate let it in.
     const analysisSession = { run: vi.fn(async () => {
-      if (erased) recordErasedPlanIds(engineDb.getDb(), 'er-watch', ['t-erased']);
+      if (erased === 'recorded') recordErasedPlanIds(engineDb.getDb(), 'er-watch', ['t-erased']);
+      if (erased === 'unknown') engineDb.getDb().prepare('INSERT INTO erased_plans_unknown (erasure_id) VALUES (?)').run('er-watch');
       return 'Price changed.';
     }), _recreateAgent: vi.fn(), promptUser: undefined } as unknown as Session;
     const taskManager = { recordTaskRun: vi.fn(), updateWatchConfig: vi.fn(), startEscalation: vi.fn(() => true), recordEscalationOutcome: vi.fn(() => true) } as unknown as TaskManager;
@@ -880,10 +882,13 @@ describe('WorkerLoop', () => {
     mockFetchPinned.mockResolvedValueOnce(new Response('CONTENT v2', { status: 200 }));
     await fire(makeTask({ id: 't-erased', title: 'Prices at the Kim shop', source: 'watch', effect: 'run_agent', watch_config: JSON.stringify({ url: 'https://x.test', interval_minutes: 60, last_hash: 'old' }) }));
     expect(analysisSession.run).toHaveBeenCalledTimes(1);
-    if (erased) {
+    if (erased !== 'none') {
       expect(engine.escalateToUser).not.toHaveBeenCalled();
+      // The report is not built either: building it records on the plan that an escalation started.
+      expect(taskManager.startEscalation).not.toHaveBeenCalled();
     } else {
       expect(engine.escalateToUser).toHaveBeenCalledTimes(1);
+      expect(taskManager.startEscalation).toHaveBeenCalledTimes(1);
       expect((vi.mocked(engine.escalateToUser).mock.calls[0]![0] as { title: string }).title).toBe('\uD83D\uDD0D Prices at the Kim shop');
     }
   });
