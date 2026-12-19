@@ -169,7 +169,7 @@ describe('a product\'s translation as read (measured)', () => {
   });
 
   it('answers the digest, the text translated, the translation and its mark for the key read', () => {
-    expect(shopifyTranslationReadAnswer(resource(), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, source: 'Olivenöl', translation: 'Huile', outdated: true });
+    expect(shopifyTranslationReadAnswer(resource(), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, source: 'Olivenöl', translation: 'Huile', outdated: true, title: 'Olivenöl' });
   });
 
   it('answers the text translated of the key read, never of another key', () => {
@@ -189,17 +189,27 @@ describe('a product\'s translation as read (measured)', () => {
   it('answers no text translated where the store answers none as a string', () => {
     for (const value of [undefined, null, 7, { de: 'x' }]) {
       const content = [{ key: 'title', ...(value === undefined ? {} : { value }), digest: D1, locale: 'de' }];
-      expect(shopifyTranslationReadAnswer(resource({ translatableContent: content }), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, source: null, translation: 'Huile', outdated: true });
+      expect(shopifyTranslationReadAnswer(resource({ translatableContent: content }), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, source: null, translation: 'Huile', outdated: true, title: null });
     }
   });
 
+  it('answers the product\'s title in the store\'s own language beside any text read, never its translation, and none where it is not one string', () => {
+    expect(shopifyTranslationReadAnswer(resource(), P1, 'body_html', 'fr')).toMatchObject({ kind: 'ok', title: 'Olivenöl' });
+    const twoTitles = [{ key: 'title', value: 'Olivenöl', digest: D1, locale: 'de' }, { key: 'title', value: 'Öl', digest: D1, locale: 'de' }, { key: 'body_html', value: '<p>x</p>', digest: sha('<p>x</p>'), locale: 'de' }];
+    expect(shopifyTranslationReadAnswer(resource({ translatableContent: twoTitles }), P1, 'body_html', 'fr')).toMatchObject({ kind: 'ok', title: null });
+    const noTitle = [{ key: 'body_html', value: '<p>x</p>', digest: sha('<p>x</p>'), locale: 'de' }];
+    expect(shopifyTranslationReadAnswer(resource({ translatableContent: noTitle }), P1, 'body_html', 'fr')).toMatchObject({ kind: 'ok', title: null });
+    // A text the product does not have still names the product.
+    expect(shopifyTranslationReadAnswer(resource(), P1, 'meta_title', 'fr')).toEqual({ kind: 'no_source', title: 'Olivenöl' });
+  });
+
   it('answers no translation for a text that has none', () => {
-    expect(shopifyTranslationReadAnswer(resource({ translations: [] }), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, source: 'Olivenöl', translation: null, outdated: false });
+    expect(shopifyTranslationReadAnswer(resource({ translations: [] }), P1, 'title', 'fr')).toEqual({ kind: 'ok', digest: D1, source: 'Olivenöl', translation: null, outdated: false, title: 'Olivenöl' });
   });
 
   it('tells a product that is gone and a text the product does not have apart', () => {
     expect(shopifyTranslationReadAnswer({ translatableResource: null }, P1, 'title', 'fr')).toEqual({ kind: 'not_found' });
-    expect(shopifyTranslationReadAnswer(resource(), P1, 'meta_title', 'fr')).toEqual({ kind: 'no_source' });
+    expect(shopifyTranslationReadAnswer(resource(), P1, 'meta_title', 'fr')).toEqual({ kind: 'no_source', title: 'Olivenöl' });
   });
 
   it.each([

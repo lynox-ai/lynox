@@ -134,8 +134,8 @@ export type ShopifyTranslationReadAnswer =
   | { readonly kind: 'not_found' }
   /** Not the answer to this product, or not in the shape assumed. */
   | { readonly kind: 'unreadable' }
-  /** The product has no translatable text of the key. */
-  | { readonly kind: 'no_source' }
+  /** The product has no translatable text of the key; its title as in `ok`, to name it by. */
+  | { readonly kind: 'no_source'; readonly title: string | null }
   | {
     readonly kind: 'ok';
     /** The digest of the text translated, as a write of it must send it. */
@@ -148,6 +148,9 @@ export type ShopifyTranslationReadAnswer =
     readonly translation: string | null;
     /** Whether Shopify marks that translation as older than the text it translates. */
     readonly outdated: boolean;
+    /** The product's title in the store's primary language, from the same read's `title` entry, to
+     *  name the target by; `null` where the read holds none as one string. Never the translation's. */
+    readonly title: string | null;
   };
 
 /**
@@ -168,8 +171,9 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   const content = resource['translatableContent'];
   const translations = resource['translations'];
   if (!Array.isArray(content) || !Array.isArray(translations)) return { kind: 'unreadable' };
+  const title = productTitleOfContent(content);
   const sources = content.filter((c) => isObject(c) && c['key'] === key);
-  if (sources.length === 0) return { kind: 'no_source' };
+  if (sources.length === 0) return { kind: 'no_source', title };
   const source = sources[0];
   if (sources.length > 1 || !isObject(source) || !isShopifyTranslationDigest(source['digest'])) return { kind: 'unreadable' };
   const sourceText = typeof source['value'] === 'string' ? source['value'] : null;
@@ -177,9 +181,17 @@ export function shopifyTranslationReadAnswer(data: unknown, gid: string, key: st
   const found = translations.filter((t) => isObject(t) && t['key'] === key);
   if (found.length > 1) return { kind: 'unreadable' };
   const translation = found[0];
-  if (translation === undefined) return { kind: 'ok', digest: source['digest'], source: sourceText, translation: null, outdated: false };
+  if (translation === undefined) return { kind: 'ok', digest: source['digest'], source: sourceText, translation: null, outdated: false, title };
   if (!isObject(translation) || translation['locale'] !== locale || typeof translation['value'] !== 'string' || typeof translation['outdated'] !== 'boolean') return { kind: 'unreadable' };
-  return { kind: 'ok', digest: source['digest'], source: sourceText, translation: translation['value'], outdated: translation['outdated'] };
+  return { kind: 'ok', digest: source['digest'], source: sourceText, translation: translation['value'], outdated: translation['outdated'], title };
+}
+
+/** The product's title among a read's `translatableContent`: its one `title` entry's value, in the
+ *  store's primary language; `null` for none, two, or one not a string. It names the target only. */
+function productTitleOfContent(content: readonly unknown[]): string | null {
+  const titles = content.filter((c) => isObject(c) && c['key'] === 'title');
+  const entry = titles[0];
+  return titles.length === 1 && isObject(entry) && typeof entry['value'] === 'string' ? entry['value'] : null;
 }
 
 /** How a store's locales, as {@link SHOPIFY_SHOP_LOCALES_DOCUMENT} answers them, stand to a locale a run writes. */

@@ -773,7 +773,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.probe.sample_first_single': { de: 'Weiterschreiben geht, sobald die Beurteilung oben in der Liste im Bild war.', en: 'The run can write on once the verdict at the top of the list has been on screen.' },
 	'bulk.probe.sample_first': { de: 'Weiterschreiben geht, sobald alle {m} Beurteilungen oben in der Liste im Bild waren.', en: 'The run can write on once all {m} verdicts at the top of the list have been on screen.' },
 	'bulk.target.sampled': { de: 'Stichprobe', en: 'Sample' },
-	'bulk.approve.only_one': { de: 'Es gibt nur dieses eine Ziel, deshalb kommt vorher keine Probe: Du gibst gleich den ganzen Lauf frei.', en: 'There is only this one target, so there is no probe first: you approve the whole run now.' },
+	'bulk.approve.only_one': { de: 'Nur ein Ziel wird geschrieben, deshalb kommt vorher keine Probe: Du gibst gleich den ganzen Lauf frei.', en: 'Only one target will be written, so there is no probe first: you approve the whole run now.' },
 	'bulk.approve.at_most': { de: 'Höchstens', en: 'Write at most' },
 	'bulk.approve.targets_write': { de: 'Ziele schreiben', en: 'targets' },
 	'bulk.approve.write_one': { de: 'Ein Ziel schreiben', en: 'Write one target' },

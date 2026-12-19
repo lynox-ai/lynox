@@ -448,7 +448,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
       // after-state is narrowed to the target's own text: a list holds one template for all of them.
       const image = shopifyTranslationBeforeImage(read.value, target.key);
       const field = 'invalid' in image ? undefined : Object.keys(image.value)[0];
-      if ('invalid' in image) ledger.recordRead(runId, seq, image);
+      if ('invalid' in image) ledger.recordRead(runId, seq, { invalid: image.invalid }, null, undefined, image.title ?? undefined);
       else if (field === undefined) ledger.recordRead(runId, seq, { invalid: 'before_not_object' });
       else {
         const after = { [field]: Object.hasOwn(target.after, field) ? target.after[field] : undefined };
@@ -458,13 +458,16 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         // Without that text, or with one longer than a judge is sent, nothing is sent: never cut.
         const source = image.sources?.[field] ?? null;
         const language = contextFields.length > 0 ? translationLanguageOf(translated!.locale) : null;
-        if (markup !== null) ledger.recordRead(runId, seq, markup);
+        // A target left out is named like one kept: by the title this read answered.
+        if (markup !== null) ledger.recordRead(runId, seq, markup, null, undefined, image.title);
         else if (contextFields.length > 0 && language === null) return halt(BULK_HALT_REASONS.contract);
-        else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' });
-        else if (contextFields.length > 0 && translationSourceRefusal(source!, language!) !== null) ledger.recordRead(runId, seq, { invalid: translationSourceRefusal(source!, language!)! });
+        else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' }, null, undefined, image.title);
+        else if (contextFields.length > 0 && translationSourceRefusal(source!, language!) !== null) ledger.recordRead(runId, seq, { invalid: translationSourceRefusal(source!, language!)! }, null, undefined, image.title);
         else {
+          // The product's title from this same read names the target in the preview (beside its
+          // language, which its key holds); a translation run is never compared by it.
           ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after,
-            undefined, contextFields.length > 0 ? { source, language } : undefined);
+            image.title, contextFields.length > 0 ? { source, language } : undefined);
         }
       }
       consecutive = 0;

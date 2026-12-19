@@ -507,7 +507,7 @@ describe('the approved unchecked-change texts', () => {
 
 	it('holds the sentence and the button for a run of one target to write', () => {
 		expect(line('bulk.approve.only_one')).toBe(entry('bulk.approve.only_one',
-			'Es gibt nur dieses eine Ziel, deshalb kommt vorher keine Probe: Du gibst gleich den ganzen Lauf frei.', 'There is only this one target, so there is no probe first: you approve the whole run now.'));
+			'Nur ein Ziel wird geschrieben, deshalb kommt vorher keine Probe: Du gibst gleich den ganzen Lauf frei.', 'Only one target will be written, so there is no probe first: you approve the whole run now.'));
 		expect(line('bulk.approve.write_only')).toBe(entry('bulk.approve.write_only', 'Das Ziel schreiben', 'Write the target'));
 	});
 

@@ -213,6 +213,29 @@ describe('a translation run\'s preview', () => {
     ]);
   });
 
+  it('names each target by its product\'s title in the store\'s own language, from the same read, never by a translation', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Huile d’olive vierge', tr_meta_title: 'Huile' });
+    // Product 20 has no SEO title: that target is left out, and named all the same.
+    const keys = [`${product(10)}#fr/meta_title`, `${product(10)}#fr/title`, `${product(20)}#fr/meta_title`, `${product(20)}#fr/title`];
+    expect(Object.fromEntries(ledger.targetTitlesOf(id, new Set(keys)))).toEqual({
+      [keys[0]!]: 'Huile d’olive', [keys[1]!]: 'Huile d’olive', [keys[2]!]: 'Olivenseife', [keys[3]!]: 'Olivenseife',
+    });
+    // The title costs no read of its own: every read is the translation read.
+    expect(s.requests.filter((r) => 'id' in r.variables).every((r) => r.query.includes('translatableResource'))).toBe(true);
+  });
+
+  it('tells apart by its number only a title two products hold, not one a product\'s texts share', async () => {
+    fill();
+    const { id } = await previewed({ tr_title: 'Huile d’olive vierge', tr_meta_title: 'Huile' });
+    // Product 10's title and SEO title both hold its title: one product, so nothing to tell apart.
+    expect([...ledger.sharedTitlesOf(id)]).toEqual([]);
+    fill();
+    s.products.set(30, { content: { title: { value: 'Huile d’olive', digest: digest('d') } }, translations: {} });
+    const again = await previewed({ tr_title: 'Huile d’olive vierge' });
+    expect(ledger.sharedTitlesOf(again.id).size).toBe(1);
+  });
+
   it('leaves out a translation that states what the German text it read does not, and only that one', async () => {
     fill();
     s.products.get(20)!.content['title'] = { value: 'Olivenseife 500 g', digest: digest('c') };
@@ -633,10 +656,12 @@ describe('a translated description, from its preview to its undo', () => {
     ['a link of its own added', FRENCH.replace('pressée à froid', '<a href="https://acme.myshopify.com/pages/x">pressée à froid</a>')],
     ['a paragraph dropped', FRENCH.replace('<p>Pour les salades et la cuisine.</p>', '')],
     ['a paragraph split in two', FRENCH.replace('</strong> de', '</strong></p><p>de')],
-  ])('leaves out a description with %s, as formatted differently from its source', async (_what, planned) => {
+  ])('leaves out a description with %s, as formatted differently from its source, and names its product', async (_what, planned) => {
     store();
     const { id } = await previewed({ tr_body_html: planned });
     expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_body_markup']]);
+    const key = `${product(10)}#fr/body_html`;
+    expect(ledger.targetTitlesOf(id, new Set([key])).get(key)).toBe('Olivenöl');
   });
 
   it('writes a description that leaves out a link of its source: the check holds what a translation adds, not what it drops', async () => {
