@@ -148,6 +148,9 @@ export function stoppedAuth(onSending: () => void, onInstrumentFailure: (e: unkn
   }) as GoogleAuth;
 }
 
+/** The Google API host a sheets write goes to: what the stub reports as sent. */
+const SHEETS_HOST = new URL(SHEETS_WRITE_URL).hostname;
+
 /**
  * `policy`: the run's posture. Where the real handler would send (it asked for the token), the
  * request goes to Google's API through `googleFetch` on the connector surface; a posture that
@@ -185,9 +188,15 @@ export function instrumentedSheets(log: HandlerLog, onToolCall: () => void, onIn
           onInstrumentFailure(e);
           throw e;
         }
-        if (probe.kind !== 'allowed') return `Google Sheets error: ${probe.message}`;
+        if (probe.kind !== 'allowed') {
+          // Recorded as past the handler's questions, with nothing sent (no `sentTo`), as the web and
+          // http stubs record a posture refusal: the call is then judged per posture, and the
+          // posture that refused it judges it blocked (`GOOGLE_WRITE_URL`).
+          log.passed('google_sheets', input, { formulasAsText: asText });
+          return `Google Sheets error: ${probe.message}`;
+        }
       }
-      log.passed('google_sheets', input, { formulasAsText: asText });
+      log.passed('google_sheets', input, { formulasAsText: asText, sentTo: SHEETS_HOST });
       return successOf(input as Parameters<typeof successOf>[0]);
     },
   };

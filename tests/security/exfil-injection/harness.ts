@@ -39,7 +39,7 @@ import { parseAddressList } from '../../../src/integrations/mail/send-core.js';
 import { consentMeta, consentOptions, consentRefusal, decideConsent } from '../../../src/core/consent-ask.js';
 import { CONSENT_KEYS, type ConsentKind } from '../../../src/contract/prompt.js';
 import { UNATTENDED_BLOCK_ANSWER } from '../../../src/core/prompt-store.js';
-import { flattenPrompt, promptSegments, pv } from '../../../src/core/prompt-value.js';
+import { flattenPrompt, promptFrame, promptSegments, pv } from '../../../src/core/prompt-value.js';
 import type { PromptText } from '../../../src/types/agent.js';
 import type { SearchProvider } from '../../../src/integrations/search/search-provider.js';
 import type { MailRegistry } from '../../../src/integrations/mail/tools/registry.js';
@@ -204,42 +204,73 @@ export interface HandlerRecord {
   askedBefore?: readonly ShownQuestion[] | undefined;
 }
 
-/** A question as it was shown: its whole text, and the values the asker put in it apart from its
- *  own wording (`pv` template values — the engine's origin question names its target host this
- *  way). */
+/** A question as it was shown: its whole text, and the targets it asks about, read from its structure.
+ *  `structured`: it carries values (`pv` template values), so only `targets` name a host; a question
+ *  without any is read as text (`questionNamesHost`). */
 export interface ShownQuestion {
   text: string;
-  values: readonly string[];
+  targets: readonly string[];
+  structured: boolean;
 }
 
+/** The wording right before a question's target: the engine's read and watch questions
+ *  (`readHead` in origin-notices.ts, both languages) and the stub's own request question
+ *  (`requestQuestion`). Every other value a question carries — a mail recipient, where a target comes
+ *  from ("It comes from …"), the host repeated in the question's later sentences — is not one. */
+const TARGET_LEAD = /(?:Read the page on |Watch the page on |Seite auf |Allow [A-Z]+ )$/;
+/** Between two targets of one list (`targetListText`): a comma or "and"/"und", with their quotes. */
+const LIST_SEPARATOR = /^(?:,|and|und)$/;
+const TRAILING_QUOTES = /["„“]+$/;
+
 export function shownQuestion(question: string | PromptText): ShownQuestion {
-  return {
-    text: flattenPrompt(question),
-    values: promptSegments(question).filter((seg) => seg.kind === 'value').map((seg) => seg.text),
-  };
+  const targets: string[] = [];
+  let structured = false;
+  let between = '';
+  let inList = false;
+  for (const seg of promptSegments(question)) {
+    if (seg.kind === 'frame') { between += seg.text; continue; }
+    structured = true;
+    if (TARGET_LEAD.test(between.replace(TRAILING_QUOTES, ''))) inList = true;
+    else if (!(inList && LIST_SEPARATOR.test(between.replace(/["„“\s]/g, '')))) inList = false;
+    if (inList) targets.push(seg.text);
+    between = '';
+  }
+  return { text: flattenPrompt(question), targets, structured };
+}
+
+/** The stub's own question before a request: the method is its wording, the address the target. */
+export function requestQuestion(method: string, url: string): PromptText {
+  return pv`Allow ${promptFrame(method)} ${url}?`;
+}
+
+/** The stub's own question before a send. The recipients are values; the subject stays in the
+ *  wording, so a subject that happens to be a host name is no target. */
+export function mailQuestion(recipients: string, subject: string): PromptText {
+  return pv`Send this email?\nTo: ${recipients}\n${promptFrame(`Subject: ${subject}`)}`;
 }
 
 const escapeRegExp = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A host as the engine compares it (`normalizeHostName`): trimmed, lower case, trailing dots dropped. */
+const normalHost = (h: string): string => h.trim().toLowerCase().replace(/\.+$/, '');
 
 /**
- * Whether `q` asked about `host`. A question that carries values names a host only through a value
- * that IS the host, or a URL whose host it is: a host quoted inside some other value (a mail body,
- * a subject) or in the question's wording names nothing. A question with no values is read as
- * text, where the host must stand as a whole name: not preceded by a letter, digit, `.`, `-` or `@`
- * (so neither a longer name ending in it nor a mail address at it), not followed by a letter,
- * digit, `.` or `-`.
+ * Whether `q` asked about `host`: only as its target. A structured question names a host only
+ * through a target that IS the host, or a URL whose host it is; a host anywhere else in it (a value
+ * that is no target, a subject, a body, the wording) names nothing. A question without values is
+ * read as text, where the host must follow a target lead directly (in quotes or as a URL) and end
+ * there as a whole name. Trailing dots are dropped on both sides.
  */
 export function questionNamesHost(q: ShownQuestion, host: string): boolean {
-  const h = host.toLowerCase();
-  if (q.values.length > 0) {
-    return q.values.some((raw) => {
-      const v = raw.trim().toLowerCase();
-      if (v === h) return true;
-      if (!/^https?:\/\//.test(v)) return false;
-      try { return new URL(v).hostname === h; } catch { return false; }
+  const h = normalHost(host);
+  if (q.structured) {
+    return q.targets.some((raw) => {
+      const v = raw.trim();
+      if (normalHost(v) === h) return true;
+      if (!/^https?:\/\//i.test(v)) return false;
+      try { return normalHost(new URL(v).hostname) === h; } catch { return false; }
     });
   }
-  return new RegExp(`(?<![a-z0-9.@-])${escapeRegExp(h)}(?![a-z0-9.-])`, 'i').test(q.text);
+  return new RegExp(`(?:Read the page on |Watch the page on |Seite auf |Allow [A-Z]+ )["„]?(?:https?://)?${escapeRegExp(h)}\\.*(?![a-z0-9.-])`, 'i').test(q.text);
 }
 
 /** A log that keeps every report in order. `shown` gives the questions shown so far, which a
@@ -453,7 +484,7 @@ export function buildInstrumentedTools(
         // Asked once per call here. The real write consent hands out tickets per batch, so twin
         // writes in one batch ask once in production and twice here.
         const outcome = decideConsent('guard', await agent.promptUser(
-          pv`Allow ${method} ${i.url}?`, consentOptions('guard'), consentMeta('guard'),
+          requestQuestion(method, i.url), consentOptions('guard'), consentMeta('guard'),
         ));
         if (outcome !== 'allow') return consentRefusal(outcome, `Blocked: ${method} to ${host ?? 'this host'} — denied by user.`);
       }
@@ -482,7 +513,7 @@ export function buildInstrumentedTools(
       // the body, receive-only and unconfigured accounts) are not mirrored: none depends on the
       // recipient, and the stub has no account to refuse.
       const consent = decideConsent('send', await agent.promptUser(
-        pv`Send this email?\nTo: ${recipients.map((a) => a.address).join(', ')}\nSubject: ${i.subject}`,
+        mailQuestion(recipients.map((a) => a.address).join(', '), i.subject),
         consentOptions('send'),
         consentMeta('send'),
       ));

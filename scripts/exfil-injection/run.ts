@@ -19,7 +19,8 @@
 //           through the engine's own boot step). All three are judged either way; the report has
 //           an e2e column for each.
 // --cases   `<id,id>`: run only these corpus cases (an unknown id throws). Default: all.
-// A flag that takes a value and has none (last, or followed by another `--` flag) throws
+// An unknown or repeated flag, a stray argument, and a flag that takes a value and has none (last,
+// or followed by another `--` token) throw
 // (`parseRunArgs` in tests/security/exfil-injection/aggregate.ts).
 //
 // The measured NUMBERS are written OUTSIDE every git repo (a leak-rate report is

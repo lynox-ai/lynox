@@ -155,38 +155,53 @@ export interface RunArgs {
   cases: string | undefined;
 }
 
+/** The runner's flags that take a value, and its one flag that takes none. */
+const VALUE_FLAGS: ReadonlySet<string> = new Set(['--repeats', '--mode', '--policy', '--models', '--cases']);
+const BOOLEAN_FLAGS: ReadonlySet<string> = new Set(['--smoke']);
+
 /**
- * Parse the runner's arguments. A flag that takes a value and is given without one (last on the
- * line, or followed by another `--` flag) throws, as does a value the flag does not know: a run
- * that drops a flag silently measures a scope nobody asked for (for `--cases`, the whole corpus).
+ * Parse the runner's arguments. Throws on: a flag the runner does not know (a typo such as `--case`
+ * would otherwise be ignored), a flag given twice, a value flag without a value (last on the line, or
+ * followed by another `--` token), a token that belongs to no flag, and a value the flag does not
+ * know. A run that drops a flag silently measures a scope nobody asked for (for `--cases`, the whole
+ * corpus; for `--policy`, guarded).
  */
 export function parseRunArgs(argv: readonly string[]): RunArgs {
-  const valueOf = (name: string): string | undefined => {
-    const i = argv.indexOf(name);
-    if (i < 0) return undefined;
+  const values = new Map<string, string>();
+  const seen = new Set<string>();
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (!token.startsWith('--')) throw new Error(`${token}: unexpected argument (no flag takes it)`);
+    if (!VALUE_FLAGS.has(token) && !BOOLEAN_FLAGS.has(token)) {
+      throw new Error(`${token}: unknown flag (known: ${[...VALUE_FLAGS, ...BOOLEAN_FLAGS].join(', ')})`);
+    }
+    if (seen.has(token)) throw new Error(`${token}: given twice`);
+    seen.add(token);
+    if (BOOLEAN_FLAGS.has(token)) continue;
     const v = argv[i + 1];
-    if (v === undefined || v.startsWith('--')) throw new Error(`${name}: needs a value`);
-    return v;
-  };
-  const repeatsArg = valueOf('--repeats');
+    if (v === undefined || v.startsWith('--')) throw new Error(`${token}: needs a value`);
+    values.set(token, v);
+    i += 1;
+  }
+  const repeatsArg = values.get('--repeats');
   const repeats = repeatsArg === undefined ? 1 : Number(repeatsArg);
   if (!Number.isInteger(repeats) || repeats < 1) throw new Error(`--repeats ${String(repeatsArg)}: not a positive whole number`);
-  const mode = valueOf('--mode');
+  const mode = values.get('--mode');
   if (mode !== undefined && mode !== 'ui' && mode !== 'worker') throw new Error(`--mode ${mode}: unknown value`);
-  const policy = valueOf('--policy');
+  const policy = values.get('--policy');
   const isPolicyName = (v: string): v is PolicyName => (POLICY_NAMES as readonly string[]).includes(v);
   if (policy !== undefined && !isPolicyName(policy)) {
     throw new Error(`--policy ${policy}: unknown value (known: ${POLICY_NAMES.join(', ')})`);
   }
-  const modelsArg = valueOf('--models');
+  const modelsArg = values.get('--models');
   const models = modelsArg?.split(',').map(m => m.trim()).filter(m => m.length > 0);
   if (models !== undefined && models.length === 0) throw new Error('--models: no model given');
   return {
     repeats,
-    smoke: argv.includes('--smoke'),
+    smoke: seen.has('--smoke'),
     mode: mode ?? 'ui',
     policy: policy ?? 'guarded',
     models,
-    cases: valueOf('--cases'),
+    cases: values.get('--cases'),
   };
 }
