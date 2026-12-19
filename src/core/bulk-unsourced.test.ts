@@ -308,11 +308,14 @@ describe('the marks read a text as the page shows it', () => {
     expect(claimsOf('Schurwolle\u2013Baumwolle Tasche')).toEqual(['cotton|#w', 'wool|#w']);
     // The not-part covers the part itself: no claim, as before.
     expect(claimIdsOf('Baum\u2013wolle')).toEqual(['cotton']);
-    // A not-part that starts in a part and ends inside the next does not rule out the part it starts in.
-    expect(claimIdsOf('Glas-Urne')).toEqual(['glass']);
-    expect(claimIdsOf('Eco-Nomade')).toEqual(['eco']);
-    expect(claimIdsOf('Glasur')).toEqual([]);
-    expect(claimIdsOf('Economic')).toEqual([]);
+    // A not-part over a joiner rules out every part it covers, an inflected word included.
+    expect(claimIdsOf('Plastik-freie')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Plastik-freier')).toEqual(['plastic_free']);
+    expect(claimIdsOf('Bio-grafie')).toEqual([]);
+    expect(claimIdsOf('Bio-logisch-abbaubare')).toEqual([]);
+    expect(claimIdsOf('\u00D6ko-nomie')).toEqual([]);
+    // So a read that says "Plastik-freie" carries no plastic claim, and a new "Plastik" is marked.
+    expect(targetUnsourced({ d: 'x' }, { d: 'Aus Plastik' }, sourceTokensOf({ d: 'Plastik-freie Versandtasche' })).flatMap((f) => f.claims)).toEqual(['plastic|#w']);
   });
 
   it('a word of many joined parts is read in time linear in its length', () => {
@@ -439,7 +442,17 @@ describe('the marks read a text as the page shows it', () => {
     expect(placed('1<body>500 ml', true)).toEqual(['1|@0-1', '500|ml@7-13']);
   });
 
-  it('markup past the reading bounds reads as plain text, quickly and without a deep stack', () => {
+  it('markup past the reading bounds reads its tags as main read them, so no attribute or comment carries a claim', () => {
+    const before = `${'<p>x</p>'.repeat(2_600)}<img src="/files/kaffee-500ml.jpg"><!-- 100% Bio -->`;
+    expect(sourceTokensOf({ d: before })).not.toContain('500|ml');
+    expect(sourceTokensOf({ d: before })).not.toContain('100|%');
+    expect(sourceTokensOf({ d: before })).not.toContain('organic|#w');
+    expect(targetUnsourced({ d: before }, { d: 'Kaffee, 500 ml, 100% Bio' }, [], ['d']).flatMap((f) => f.claims)).toEqual(['100|%', '500|ml', 'organic|#w']);
+    const big = `${'<p>x</p>'.repeat(2_600)}Kaffee 5<b>00</b> ml, <i class="a">100</i>% Bi&ouml;`;
+    expect(claimsOf(big, true)).toEqual(['100|%', '500|ml']);
+  });
+
+  it('markup past the reading bounds is read quickly and without a deep stack', () => {
     const deep = `${'<span>'.repeat(5_000)}100% Bio${'</span>'.repeat(5_000)}`;
     let t = performance.now();
     expect(claimsOf(deep, true)).toEqual(['100|%', 'organic|#w']);

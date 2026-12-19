@@ -196,8 +196,9 @@ function readable(text: string): { read: string; place: (start: number, end: num
  *  written without attributes, reads as nothing. */
 const INLINE_ELEMENTS: ReadonlySet<string> = new Set(['b', 'strong', 'i', 'em', 'u', 'span', 'small', 'mark']);
 /** A tag as a page has one: `<` followed by a letter, `/`, `!` or `?`, up to its `>`; one of the
- *  inline elements without attributes. Read inside text the parser kept: where its tree builder drops
- *  a tag, the text on both sides becomes one text node that spans the tag. */
+ *  inline elements without attributes. Read inside text the parser kept (where its tree builder drops
+ *  a tag, the text on both sides becomes one text node that spans the tag), and in a value past the
+ *  reading bounds, which is not parsed. */
 const STRAY_TAG = /<[A-Za-z/!?][^<>]*>/y;
 const STRAY_INLINE_TAG = /^<\/?(?:b|strong|i|em|u|span|small|mark)\s*\/?>$/i;
 const HTML_NS: string = p5.NS.HTML;
@@ -227,20 +228,22 @@ function commentEnds(raw: string): boolean {
  * every other tag reads as one blank, and so does anything the parser drops; a tag the parser drops
  * inside text it keeps reads as main read it ({@link STRAY_TAG}). Text reads as text, a
  * reference in it as the character a browser shows for it. The value is parsed as a page holds it,
- * inside a `div`. A value past the bounds a markup check reads within (`html-tree.ts`) is no markup
- * to read: null, and the caller reads it as plain text, which reads every tag's text and so marks
- * more, never less.
+ * inside a `div`. A value past the bounds a markup check reads within (`html-tree.ts`) is not parsed:
+ * all of it is read as text, so every tag in it, a comment included, reads as {@link STRAY_TAG} reads
+ * a tag, as main read markup. Never as raw text: an attribute value or a comment would then carry a
+ * claim on the reading side that the page does not show.
  */
-function shownOf(text: string): { shown: string; from: number[]; to: number[] } | null {
-  if (!withinReadingBounds(text)) return null;
+function shownOf(text: string): { shown: string; from: number[]; to: number[] } {
   const reads = new Uint8Array(text.length);
+  const parsed = withinReadingBounds(text);
+  if (!parsed) reads.fill(Reads.Text);
   const mark = (a: number, b: number, r: Reads): void => { reads.fill(r, Math.max(0, a), Math.min(b, text.length)); };
   const joins = !STYLE_SHEET.test(text);
   // One node at a time from a stack, not by recursion: the depth is bounded, but a stack of calls
   // is not the place to spend it.
   const stack: [Node5, boolean][] = [];
   const push = (nodes: readonly Node5[], hiding: boolean): void => { for (let k = nodes.length - 1; k >= 0; k--) stack.push([nodes[k]!, hiding]); };
-  push(parseHtmlFragmentWithLocations(text).childNodes, false);
+  if (parsed) push(parseHtmlFragmentWithLocations(text).childNodes, false);
   for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
     const [node, hiding] = top;
     const at = node.sourceCodeLocation;
@@ -316,7 +319,7 @@ export const CLAIM_EXCERPT_MAX = 120;
  * An id the text does not hold is left out.
  */
 export function claimExcerpts(text: string, html: boolean, ids: readonly string[]): { id: string; excerpt: string }[] {
-  const shown = (html ? shownOf(text)?.shown : undefined) ?? text;
+  const shown = html ? shownOf(text).shown : text;
   const read = readable(shown);
   const want = new Set(ids);
   const out: { id: string; excerpt: string }[] = [];
