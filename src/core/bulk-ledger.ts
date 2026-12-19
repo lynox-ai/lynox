@@ -24,16 +24,16 @@ import { MANDATE_TAG_PREFIX, OWNER_PRINCIPAL, isMandateTag, isOwnerPrincipal, pr
 import { AUDIT_RETENTION_MS } from './audit-retention.js';
 import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
-import { isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
+import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { MARKUP_RULE_VERSION, checkMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_RULE_VERSION, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
-import { isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
-import { isTranslationKey, translationRefusal } from './bulk-translation-checks.js';
+import { SHOPIFY_TRANSLATION_BODY_KEY, isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
+import { isTranslationKey, translatedBodyRefusal, translationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -240,6 +240,8 @@ export type BulkInvalidReason =
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */
   | 'translation_markup'
+  /** a translated description's markup is not its source's, or it writes what no translation may (`checkTranslatedMarkup`) */
+  | 'translation_body_markup'
   /** a translated meta title or meta description is longer than search results show */
   | 'translation_too_long'
   /** a translation is far shorter or far longer than its source */
@@ -3842,10 +3844,12 @@ export class BulkLedger {
    */
   private shopifyTranslationApplyOf(runId: string, run: RunRow): { form: ShopifyWriteForm; reads: string[]; writes: ShopifyWrite[]; markupRuleChanged: boolean } | null {
     const rows = this.engineDb.getDb().prepare(
-      `SELECT target_key, change, before, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
-    ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null }[];
+      `SELECT target_key, change, before, after_planned, source_seq, ${RESUMABLE_SQL} AS to_send FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} ORDER BY seq`,
+    ).all(runId) as { target_key: string; change: BulkChange; before: string | null; after_planned: string | null; source_seq: number | null; to_send: number }[];
+    const html = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM);
     const reads: string[] = [];
     const writes: ShopifyWrite[] = [];
+    let ruleRefused = false;
     for (const r of rows) {
       const key = this.engineDb.dec(r.target_key);
       const target = shopifyTranslationTargetOf(key);
@@ -3860,12 +3864,52 @@ export class BulkLedger {
       const digest = before.digests?.[field];
       if (value === null) {
         if (run.kind === 'undo') writes.push({ form: 'shopify_product_translation', op: 'remove', gid: target.gid, after: { [field]: null }, locale: target.locale });
-      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)
-        && (run.kind === 'undo' || this.translationPassesSource(target.key, before.sources?.[field], value))) {
+      } else if (isShopifyTranslationValue(target.key, value) && isShopifyTranslationDigest(digest)) {
+        if (run.kind === 'undo') {
+          // An undo of a description puts back its source run's before-image, byte for byte: the
+          // store's own text as that run read it, never a model's. And `planUndo`'s check once more,
+          // as for a product: the ledger may have marked that value since the undo was planned.
+          if (html.includes(field) && !this.restoresUnmarkedSourceBefore(run, r.source_seq, key, field, after, value)) continue;
+        } else {
+          if (!this.translationPassesSource(target.key, before.sources?.[field], value)) continue;
+          if (html.includes(field)) {
+            // The markup check once more, against the source the read stored, on the bytes that are
+            // sent: the serialisation it checked, unchanged.
+            const source = before.sources?.[field];
+            const checked = typeof source === 'string' ? checkTranslatedMarkup(source, value) : null;
+            if (checked === null || !checked.ok || checked.serialized !== value) {
+              if (r.to_send === 1) ruleRefused = true;
+              continue;
+            }
+          }
+        }
         writes.push({ form: 'shopify_product_translation', op: 'register', gid: target.gid, after: { [field]: value }, locale: target.locale, digests: { [field]: digest } });
       }
     }
-    return { form: 'shopify_product_translation', reads, writes, markupRuleChanged: false };
+    // As for a product run: a write the current markup rule refused, in a run previewed under an
+    // older rule, halts the run with that cause before anything is sent.
+    const markupRuleChanged = ruleRefused && (run.markup_rule_version === null || run.markup_rule_version < MARKUP_RULE_VERSION);
+    return { form: 'shopify_product_translation', reads, writes, markupRuleChanged };
+  }
+
+  /** {@link restoresSourceBefore}, and the value is not one the store kept with markup a write never
+   *  sent, down the family or in another ({@link restoresShopAddedMarkup}, {@link shopMarkedWriteOf}). */
+  private restoresUnmarkedSourceBefore(run: RunRow, sourceSeq: number | null, key: string, field: string, after: Record<string, unknown>, value: unknown): boolean {
+    if (run.source_run_id === null || sourceSeq === null || !this.restoresSourceBefore(run, sourceSeq, field, value)) return false;
+    return !this.restoresShopAddedMarkup(run.source_run_id, sourceSeq, after, [field])
+      && this.shopMarkedWriteOf(key, after, run.source_run_id) === null;
+  }
+
+  /** Whether an undo's value for `field` is its source run's before-image of the same target, byte
+   *  for byte: what the store held when that run read it. */
+  private restoresSourceBefore(run: RunRow, sourceSeq: number | null, field: string, value: unknown): boolean {
+    if (run.source_run_id === null || sourceSeq === null) return false;
+    const src = this.engineDb.getDb().prepare('SELECT before FROM bulk_targets WHERE run_id = ? AND seq = ?')
+      .get(run.source_run_id, sourceSeq) as { before: string | null } | undefined;
+    if (!src || src.before === null) return false;
+    const image = this.parsedImage(src.before);
+    if (image === undefined || image.absent || !isPlainRecord(image.value)) return false;
+    return Object.hasOwn(image.value, field) && image.value[field] === value;
   }
 
   /**
@@ -3876,7 +3920,9 @@ export class BulkLedger {
    * that was there and is not checked: it states what the store held, not what a model wrote.
    */
   private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
-    return isTranslationKey(key) && typeof source === 'string' && translationRefusal(key, source, value) === null;
+    if (typeof source !== 'string') return false;
+    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyRefusal(source, value) === null;
+    return isTranslationKey(key) && translationRefusal(key, source, value) === null;
   }
 
   /**
@@ -3997,14 +4043,24 @@ export class BulkLedger {
    * A field equal to its before-image is the store's own value and stays byte for byte: the check
    * skips it, and rewriting it would turn an unchanged field into a write.
    * Comments and text keep their characters (a block comment, a shortcode); text is re-escaped.
+   * A translation's HTML field is stored as {@link checkTranslatedMarkup} serialised it against the
+   * field's source, the text the read stored beside the before-image: comments dropped, nothing else
+   * changed. Without a source, or where the check refuses, it is left as it is and refused.
    */
-  private canonicalAfterOf(runId: string, after: unknown, before: unknown): unknown {
+  private canonicalAfterOf(runId: string, after: unknown, before: unknown, sources?: Readonly<Record<string, string | null>>): unknown {
     if (!isPlainRecord(after)) return after;
     const held = isPlainRecord(before) ? before : {};
     const fields = this.htmlFieldsOf(runId).filter((f) => typeof after[f] === 'string' && after[f] !== held[f]);
     if (fields.length === 0) return after;
     const out: Record<string, unknown> = { ...after };
+    const translation = this.writesTranslations(runId);
     for (const f of fields) {
+      if (translation) {
+        const source = sources !== undefined && Object.hasOwn(sources, f) ? sources[f] : null;
+        const checked = typeof source === 'string' ? checkTranslatedMarkup(source, after[f] as string) : null;
+        if (checked?.ok === true) out[f] = checked.serialized;
+        continue;
+      }
       // A value beyond the reading bounds is left as it is: the markup check refuses it.
       if (!withinReadingBounds(after[f] as string)) continue;
       const canonical = canonicalHtml(after[f] as string);
@@ -5281,7 +5337,7 @@ export class BulkLedger {
     }
     // Stored canonical in its HTML fields (1130): the preview checked this after-state against this
     // before-image just now, and the write sends what is stored.
-    const after = this.canonicalAfterOf(runId, completedAfter ?? JSON.parse(this.engineDb.dec(row.after_planned)) as unknown, read.before);
+    const after = this.canonicalAfterOf(runId, completedAfter ?? JSON.parse(this.engineDb.dec(row.after_planned)) as unknown, read.before, read.sources);
     // The before-image holds exactly F, so comparing whole images compares over F (§6 P4). A
     // judged target's after-state is its template until the verdict: its change is not known.
     const html = this.comparedAsHtml(runId);
@@ -5705,7 +5761,7 @@ export class BulkLedger {
       // Stored canonical in its HTML fields (1130), as the markup check read it.
       const after = this.canonicalAfterOf(runId, run !== undefined && this.isShopifyRun(run) && !before.absent && isPlainRecord(before.value) && isPlainRecord(verdict.after)
         ? shopifyPairedAfter(verdict.after, before.value)
-        : verdict.after, before.absent ? null : before.value);
+        : verdict.after, before.absent ? null : before.value, before.absent ? undefined : before.sources);
       // The rule bounds the verdict as the model wrote it; the canonical form, which is what is
       // stored, checked and sent, re-escapes text and can be longer (N6). Bounded again here.
       if (run !== undefined && this.canonicalOverBound(run, after, before.absent ? null : before.value)) {

@@ -252,6 +252,9 @@ describe('a Shopify run\'s field names and note', () => {
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'vendor')).toBe('bulk.field.shopify.vendor');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'productType')).toBe('bulk.field.shopify.productType');
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'tags')).toBe('bulk.field.shopify.tags');
+		for (const f of ['tr_title', 'tr_meta_title', 'tr_meta_description', 'tr_body_html']) expect(bulkFieldLabelKey('acme.myshopify.com', f), f).toBe(`bulk.field.shopify.${f}`);
+		expect(bulkFieldLabelKey('acme.myshopify.com', 'tr_handle')).toBeNull();
+		expect(bulkFieldLabelKey('shop.example.com', 'tr_title', true)).toBeNull();
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'handle')).toBeNull();
 		expect(bulkFieldLabelKey('acme.myshopify.com', 'constructor')).toBeNull();
 		expect(bulkFieldLabelKey('shop.example.com', 'title')).toBeNull();
@@ -483,7 +486,10 @@ describe('the approved unchecked-change texts', () => {
 			'For published products, everything this run writes is live in your shop right away.'));
 		// It names no field: an image-alt run gets it as well, and is not told about titles.
 		expect(line('bulk.approve.shopify_visible')).not.toMatch(/Titel|SEO|title/);
-		for (const [key, de, en] of [['title', 'Titel', 'Title'], ['descriptionHtml', 'Beschreibung', 'Description'], ['seo_title', 'SEO-Titel', 'SEO title'], ['seo_description', 'SEO-Beschreibung', 'SEO description']] as const) {
+		for (const [key, de, en] of [['title', 'Titel', 'Title'], ['descriptionHtml', 'Beschreibung', 'Description'], ['seo_title', 'SEO-Titel', 'SEO title'], ['seo_description', 'SEO-Beschreibung', 'SEO description'],
+			// A translation run's texts (U-772).
+			['tr_title', 'Titel (Übersetzung)', 'Title (translation)'], ['tr_meta_title', 'SEO-Titel (Übersetzung)', 'SEO title (translation)'],
+			['tr_meta_description', 'SEO-Beschreibung (Übersetzung)', 'SEO description (translation)'], ['tr_body_html', 'Beschreibung (Übersetzung)', 'Description (translation)']] as const) {
 			expect(line(`bulk.field.shopify.${key}`)).toBe(entry(`bulk.field.shopify.${key}`, de, en));
 		}
 	});

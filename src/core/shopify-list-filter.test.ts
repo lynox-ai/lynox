@@ -416,6 +416,8 @@ describe('where the stored Shopify list form is read', () => {
   // takes `shopify` and `shopify_media`, never `shopify_filtered`. A new place fails here until
   // it is sorted into one of them.
   const READ = [
+    'core/bulk-judge.ts | if (htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM).incl',
+    'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM && html.i',
     'core/bulk-judge.ts | if (run.listForm === SHOPIFY_TRANSLATION_LIST_FORM) {',
     'core/bulk-judge.ts | import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescri',
     'core/bulk-list.ts | : isShopifyListForm(form) ? SHOPIFY_LIST_PAGE_SIZE',
@@ -445,6 +447,11 @@ describe('where the stored Shopify list form is read', () => {
     'core/bulk-list.ts | case SHOPIFY_TRANSLATION_LIST_FORM: return \'shopify_product_',
     'core/bulk-list.ts | export const SHOPIFY_TRANSLATION_LIST_FORM = \'shopify_transl',
     'core/bulk-list.ts | if (source.form === SHOPIFY_TRANSLATION_LIST_FORM) {',
+    // A translation run's HTML field, at its write: its description.
+    'core/bulk-ledger.ts | const html = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_F',
+    // ... and at its read-back.
+    'core/bulk-external-writer.ts | const fields = htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST',
+    'core/bulk-external-writer.ts | import { SHOPIFY_TRANSLATION_LIST_FORM } from \'./bulk-list.j',
     'core/bulk-list.ts | if (source.locale !== undefined && source.form !== SHOPIFY_T',
     'core/bulk-list.ts | || form === SHOPIFY_TRANSLATION_LIST_FORM;',
     // The page's filters: a store's products without a filter are {} (every status), any other list null.
@@ -470,7 +477,7 @@ describe('where the stored Shopify list form is read', () => {
     'server/http-api.ts | listFirstPage: listRun ? (isShopifyListSource(listRun.source',
     // The write form of each stored form: the image list writes images, the metafield list a
     // product's metafields, every other stored form, filtered or not, products.
-    'core/bulk-ledger.ts | import { isShopifyListForm, shopifyWriteFormOfList, type Bul',
+    'core/bulk-ledger.ts | import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, s',
     'core/bulk-ledger.ts | return form !== null && isShopifyListForm(form) ? shopifyWri',
     'core/bulk-list.ts | case SHOPIFY_LIST_FORM: case SHOPIFY_FILTERED_LIST_FORM: ret',
     'core/bulk-list.ts | case SHOPIFY_MEDIA_LIST_FORM: return \'shopify_media_alt\';',

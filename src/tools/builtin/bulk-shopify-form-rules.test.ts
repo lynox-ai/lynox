@@ -675,6 +675,15 @@ describe('a bulk_plan in the translation form', () => {
     expect(ledger.getListRun(row.id)?.source).toEqual(expect.objectContaining({ form: 'shopify_translation', locale: 'fr', after: { tr_meta_description: null }, filters: {} }));
   });
 
+  it('records a judged plan of the description, and tells the planner its markup must stay', async () => {
+    const answer = await plan({ source_list: { form: 'shopify_translation', locale: 'it' }, judge: rule({ tr_body_html: { type: 'string', maxLength: 20000 } }) });
+    expect(answer, answer).toMatch(/^List dry run recorded/);
+    const row = engineDb.getDb().prepare('SELECT id FROM bulk_runs').get() as { id: string };
+    expect(ledger.getListRun(row.id)?.source).toEqual(expect.objectContaining({ form: 'shopify_translation', locale: 'it', after: { tr_body_html: null }, filters: {} }));
+    const refused = await plan({ source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_title: { type: 'string', maxLength: 255 }, tr_body_html: { type: 'string', maxLength: 20000 } }) });
+    expect(refused).toContain('tr_body_html is the description, HTML: the translation adds no tag, link or image the text it translates does not hold, keeps its paragraphs and {{ placeholders }} in their order');
+  });
+
   it('refuses a run of several fields and tells the planner to plan one run per field', async () => {
     for (const schema of [
       { tr_title: { type: 'string', maxLength: 255 }, tr_meta_description: { type: 'string', maxLength: 320 } },
@@ -695,8 +704,9 @@ describe('a bulk_plan in the translation form', () => {
     ['a locale that names an inherited key', { source_list: { form: 'shopify_translation', locale: 'constructor' }, judge: rule() }, 'source_list.locale must be one of: fr, it.'],
     ['filters', { source_list: { form: 'shopify_translation', locale: 'fr', filters: { vendor: 'Acme' } }, judge: rule() }, 'source_list.filters is not given for form shopify_translation'],
     ['a path', { source_list: { form: 'shopify_translation', locale: 'fr', path: '/admin/products' }, judge: rule() }, 'source_list.path is not given for form shopify_translation'],
-    ['a product field', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ title: { type: 'string', maxLength: 255 } }) }, 'source_list.after may only name tr_title, tr_meta_title and tr_meta_description'],
-    ['the description, not in this slice', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_body_html: { type: 'string', maxLength: 2000 } }) }, 'source_list.after may only name tr_title, tr_meta_title and tr_meta_description'],
+    ['a product field', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ title: { type: 'string', maxLength: 255 } }) }, 'source_list.after may only name tr_title, tr_meta_title, tr_meta_description and tr_body_html'],
+    ['the product description field', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ descriptionHtml: { type: 'string', maxLength: 2000 } }) }, 'source_list.after may only name tr_title, tr_meta_title, tr_meta_description and tr_body_html'],
+    ['the handle', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_handle: { type: 'string', maxLength: 255 } }) }, 'source_list.after may only name tr_title, tr_meta_title, tr_meta_description and tr_body_html'],
     ['a field of another type', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule({ tr_title: { type: 'number' } }) }, 'judge.schema.tr_title must be type "string" for form shopify_translation'],
     ['a context of its own', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(undefined, { context: ['title'] }) }, 'judge.context names title, which this form does not read. It reads: source, language.'],
     ['a context in another order', { source_list: { form: 'shopify_translation', locale: 'fr' }, judge: rule(undefined, { context: ['language', 'source'] }) }, 'judge.context must be exactly ["source","language"]'],

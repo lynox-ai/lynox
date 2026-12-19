@@ -392,9 +392,9 @@ describe('the translation list', () => {
     expect(() => parseListSource('example.com', input, 'PATCH', () => null, { judged: true })).toThrow(/target_host must be <store>\.myshopify\.com/);
   });
 
-  it('has its texts checked as SEO texts, and none as HTML', () => {
+  it('has its title and SEO texts checked as SEO texts, and its description as HTML', () => {
     expect(seoFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual(['tr_title', 'tr_meta_title', 'tr_meta_description']);
-    expect(htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual([]);
+    expect(htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM)).toEqual(['tr_body_html']);
   });
 });
 
