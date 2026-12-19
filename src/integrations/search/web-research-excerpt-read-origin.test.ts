@@ -74,7 +74,7 @@ function searchResultSeen(a: Agent): string {
     .filter((b) => b.type === 'tool_result' && b.tool_use_id === 't1'));
 }
 
-const ORIGIN_QUESTION = /^Read the page on "www\.tax-office\.example"\? /;
+const ORIGIN_QUESTION = /^Read the page on "www\.tax-office\.example"\? This conversation contains content from outside, and you haven't named "www\.tax-office\.example"\. /;
 
 describe('a read built from a link in a search excerpt', () => {
   beforeEach(() => { fetched.length = 0; mockProcess.mockReset(); });
