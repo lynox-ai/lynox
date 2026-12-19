@@ -12,7 +12,7 @@
 // in any of the stem's forms. A colour or a name is not on the list.
 
 import { createHash } from 'node:crypto';
-import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/decode';
+import { DecodingMode, EntityDecoder, htmlDecodeTree, replaceCodePoint } from 'entities/decode';
 import { CLAIM_UNIT, claimWordsIn, stemSpanIn, ZERO_WIDTH } from './bulk-claim-words.js';
 import { UNIT_WORDS } from './bulk-translation-checks.js';
 import { printCodePoint } from './hidden-chars.js';
@@ -134,12 +134,18 @@ function claimsIn(text: string): TokenAt[] {
   return [...numbersIn(text), ...claimWordsIn(text)].sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
+/** Named references a product text uses for a character that may stand in a number or beside it;
+ *  any other named one reads as a blank, never as a digit. */
+const NAMED_REFS: Readonly<Record<string, string>> = { nbsp: '\u00a0', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", deg: '°', frac12: '½', times: '×' };
+
+// Leading zeros as a browser reads them (`&#x0000035;` is a 5).
+const REF_RE = /&(#0*\d{1,7}|#[xX]0*[\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});/y;
+
 /**
  * The numbers, measures and claim words a new text holds where a reader of the page may meet them,
  * each at its place in the raw text (UTF-16 offsets, end excluded): the union of every reading the
- * page may show ({@link readingsOf}), so a claim one reading finds is never lost to another. Only
- * ever more than one reading finds: the side whose claims are marked. What a read carries is read
- * once, as {@link readOnce} reads it.
+ * page may show ({@link readingsOf}), so a claim one reading finds is never lost to another. This
+ * side is the one whose claims are marked; a read is read once, as {@link readOnce} reads it.
  */
 export function placesOf(text: string, html: boolean, alsoText = false): TokenAt[] {
   const all: TokenAt[] = [];
@@ -153,19 +159,23 @@ export function placesOf(text: string, html: boolean, alsoText = false): TokenAt
   return all.sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
-/** How a text is read: as it stands, as markup with every tag as one blank, or as markup with a tag
- *  inside a line as nothing ({@link shownOf}). */
-type Reading = 'text' | 'markup' | 'joined';
+/** How a text is read ({@link shownOf}): as it stands; as markup with every tag as one blank and the
+ *  references the marks have always known (`markup`, the reading a read is checked in); as markup
+ *  with every reference as a browser reads it (`decoded`); or that with a tag inside a line as
+ *  nothing (`joined`). */
+type Reading = 'text' | 'markup' | 'decoded' | 'joined';
 
 /**
- * The readings of a new text: markup is read with every tag as one blank, as the page shows a tag
- * that breaks the text or is styled apart, and, where it holds a tag inside a line, with that tag as
- * nothing, as the page joins `B<a>io` to "Bio". `alsoText`: a plain field read as markup only because
- * it holds a `<` or `&` ({@link readsAsText}) is read as it stands too, as a shop may show it escaped.
+ * The readings of a new text: markup is read as a read is ({@link readOnce}); where it holds a
+ * reference, with every reference as a browser reads it too (`&Ouml;sterreich`); where it holds a tag
+ * inside a line, with that tag as nothing too, as the page joins `B<a>io` to "Bio". `alsoText`: a
+ * plain field read as markup only because it holds a `<` or `&` ({@link readsAsText}) is read as it
+ * stands too, as a shop may show it escaped. Every reading after the first only adds marks.
  */
 function readingsOf(text: string, html: boolean, alsoText: boolean): Reading[] {
   if (!html) return ['text'];
   const out: Reading[] = ['markup'];
+  if (text.includes('&')) out.push('decoded');
   if (joinsSomewhere(text)) out.push('joined');
   if (alsoText) out.push('text');
   return out;
@@ -177,7 +187,7 @@ function readingsOf(text: string, html: boolean, alsoText: boolean): Reading[] {
  *  shows, marked where it is written. A hidden character reads as {@link readAs} reads it; every other
  *  character as it stands. */
 function placesIn(text: string, reading: Reading): TokenAt[] {
-  const shown = reading === 'text' ? null : shownOf(text, reading === 'joined');
+  const shown = reading === 'text' ? null : shownOf(text, reading);
   const read = readable(shown?.shown ?? text);
   return claimsIn(read.read).map((t) => {
     const [a, b] = read.place(t.start, t.end);
@@ -219,8 +229,9 @@ function readable(text: string): { read: string; place: (start: number, end: num
 }
 
 /** A tag where the page has one: `<` followed by a letter, `/`, `!` or `?`, up to its first `>`. A
- *  `<` before a digit or a blank is text ("<5 % Zucker", "Flasche <500 ml>"). A comment ends at its
- *  first `>` too, and one holding a `<` is no tag: what follows reads as text, as before. */
+ *  `<` before a digit or a blank is text ("<5 % Zucker", "Flasche <500 ml>"). A comment ends here at
+ *  its first `>` (a browser ends it at `-->`), and one holding a `<` is no tag: the rest reads as
+ *  text, so its numbers are marked, the harmless direction. */
 const TAG_RE = /<[A-Za-z/!?][^<>]*>/y;
 
 /** The name of an element's tag, lower case; none for a comment or a declaration. */
@@ -268,10 +279,12 @@ function referenceAt(text: string, at: number): { shown: string; length: number 
   return { shown: String.fromCodePoint(...refCodes), length };
 }
 
-/** Markup as a reader of the page meets it: a tag as one blank, or with `join` one that may stand
- *  inside a word ({@link joins}) as nothing; a reference as the characters a browser shows for it
- *  ({@link referenceAt}); with each shown unit's raw place. */
-function shownOf(text: string, join = false): { shown: string; from: number[]; to: number[] } {
+/** Markup as a reader of the page meets it, with each shown unit's raw place: a tag as one blank, or
+ *  in the `joined` reading one that may stand inside a word ({@link joins}) as nothing; a reference
+ *  in the `markup` reading as the marks have always read it ({@link NAMED_REFS}, a valid number,
+ *  otherwise one blank), in the others as the characters a browser shows for it ({@link referenceAt}). */
+function shownOf(text: string, reading: Exclude<Reading, 'text'>): { shown: string; from: number[]; to: number[] } {
+  const join = reading === 'joined';
   let shown = '';
   const from: number[] = [];
   const to: number[] = [];
@@ -281,9 +294,22 @@ function shownOf(text: string, join = false): { shown: string; from: number[]; t
       TAG_RE.lastIndex = i;
       const m = TAG_RE.exec(text);
       if (m !== null) { put(join && joins(m[0]) ? '' : ' ', i, i + m[0].length); i += m[0].length; continue; }
-    } else if (text[i] === '&') {
+    } else if (text[i] === '&' && reading !== 'markup') {
       const ref = referenceAt(text, i);
       if (ref !== null) { put(ref.shown, i, i + ref.length); i += ref.length; continue; }
+    } else if (text[i] === '&') {
+      REF_RE.lastIndex = i;
+      const m = REF_RE.exec(text);
+      if (m !== null) {
+        const name = m[1]!;
+        const cp = name.startsWith('#x') || name.startsWith('#X') ? parseInt(name.slice(2), 16) : name.startsWith('#') ? parseInt(name.slice(1), 10) : -1;
+        // A number as a browser reads it: one of 128 to 159 names the character of Windows-1252
+        // (`&#150;` is a dash); one a browser shows as a replacement sign reads as a blank.
+        const c = cp >= 0 ? (cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(replaceCodePoint(cp)) : ' ') : (Object.hasOwn(NAMED_REFS, name) ? NAMED_REFS[name]! : ' ');
+        put(c, i, i + m[0].length);
+        i += m[0].length;
+        continue;
+      }
     }
     put(text[i]!, i, i + 1);
     i++;
@@ -306,7 +332,7 @@ export function claimExcerpts(text: string, html: boolean, ids: readonly string[
   const out: { id: string; excerpt: string }[] = [];
   // Each claim in the first reading that holds it ({@link readingsOf}), in the words that reading shows.
   for (const reading of readingsOf(text, html, alsoText)) {
-    const shown = reading === 'text' ? text : shownOf(text, reading === 'joined').shown;
+    const shown = reading === 'text' ? text : shownOf(text, reading).shown;
     const read = readable(shown);
     for (const t of claimsIn(read.read)) {
       const id = tokenKey(t);
@@ -511,11 +537,11 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
   // A reading the marks add on the new side ({@link readingsOf}) is compared with the same reading of
   // the before-image too, so a word a tag splits in both, or a reference left as it was, states
   // nothing new. The read side's own reading stays the one it is checked against in every reading.
-  const extra = (reading: 'joined' | 'text'): { known: Set<string>; values: Set<string> } => {
+  const extra = (reading: Exclude<Reading, 'markup'>): { known: Set<string>; values: Set<string> } => {
     const more = new Set(known);
     for (const [f, v] of priorFields) {
       if (typeof v !== 'string' || looksLikeAddress(v) || !isHtml(f, v, htmlFields)) continue;
-      if (reading === 'text' ? !readsAsText(f, v, htmlFields) : !joinsSomewhere(v)) continue;
+      if (!readingsOf(v, true, readsAsText(f, v, htmlFields)).includes(reading)) continue;
       const measure = namesMeasure(f) && !namesPicture(f);
       for (const t of placesIn(v, reading)) more.add(measure && t.unit === '' ? `${tokenKey(t)}${MEASURE_UNIT}` : tokenKey(t));
     }
@@ -523,12 +549,13 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
   };
   // The text reading of a value read as markup is an added reading; of a plain value, the only one.
   const base = { known, values };
-  let joinedSource: { known: Set<string>; values: Set<string> } | undefined;
-  let textSource: { known: Set<string>; values: Set<string> } | undefined;
-  const sourceFor = (reading: Reading, alsoText: boolean): { known: Set<string>; values: Set<string> } =>
-    reading === 'joined' ? (joinedSource ??= extra('joined'))
-      : reading === 'text' && alsoText ? (textSource ??= extra('text'))
-        : base;
+  const added = new Map<Reading, { known: Set<string>; values: Set<string> }>();
+  const sourceFor = (reading: Reading, alsoText: boolean): { known: Set<string>; values: Set<string> } => {
+    if (reading === 'markup' || (reading === 'text' && !alsoText)) return base;
+    let s = added.get(reading);
+    if (s === undefined) { s = extra(reading); added.set(reading, s); }
+    return s;
+  };
   const one = (field: string, before: unknown, next: unknown): FieldUnsourced[] => {
     if (typeof next !== 'string' || next === before || !/\p{L}/u.test(next)) return [];
     // A number as the page shows it, at its place: one in an attribute is no part of the text, and

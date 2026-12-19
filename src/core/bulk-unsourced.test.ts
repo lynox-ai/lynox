@@ -540,14 +540,34 @@ describe('a new text read in every way the page may show it', () => {
     expect(claimsOf('Becher <Bio>', 'Becher <Bio>, neu', [])).toEqual([]);
   });
 
+  it('reads a plain field held as markup as it stands too, references and attributes included', () => {
+    const text = 'Inhalt &#50;&#53;&#48; ml, 2&#53;0 g';
+    expect(claimsOf('x', text, [])).toEqual(['0|g', '250|g', '250|ml', '2|', '48|', '50|', '53|']);
+    expect(claimsOf('x', '<img width="80"> Kanne', [])).toEqual(['80|']);
+  });
+
+  it('keeps the reading the marks have always made of a reference as the first reading, on both sides', () => {
+    // A browser shows a letter or a sign right after the digits; read as a blank, the number stays one the marks see.
+    expect(claimsOf('x', '<p>Waschbar bis 40&ordm;</p>')).toContain('40|');
+    expect(targetUnsourced({ d: 'x' }, { d: '<p>Inhalt 500&zz;ml</p>' }, ['500|g'], ['d']).flatMap((f) => f.claims)).toContain('500|ml');
+    expect(targetUnsourced({ d: 'x' }, { d: '<p>Inhalt 500&#0;ml</p>' }, ['500|g'], ['d']).flatMap((f) => f.claims)).toContain('500|ml');
+    // A read carries only what that reading reads: no reference without its semicolon.
+    const read = sourceTokensOf({ d: 'Set &#50&#48 Stk' });
+    expect(read).toEqual(expect.arrayContaining(['50|', '48|stk']));
+    expect(read).not.toContain('20|stk');
+  });
+
   it('reads a reference as a browser does, a name without its semicolon included', () => {
     expect(claimsOf('Tasche', 'Made in &Ouml;sterreich')).toEqual(['austria|#w']);
     expect(claimsOf('Tasche', '&Oumlko-Tasche')).toEqual(['eco|#w']);
-    expect(claimsOf('Tasche', 'Inhalt &#49&#50&#48 ml')).toEqual(['120|ml']);
+    // The first reading takes the references without a semicolon as text, as the marks always have.
+    expect(claimsOf('Tasche', 'Inhalt &#49&#50&#48 ml')).toEqual(['120|ml', '48|ml', '49|', '50|']);
     expect(claimsOf('Tasche', 'Fasst 5&#150;7 l')).toEqual(['5|', '7|l']);
     expect(placesOf('Made in &Ouml;sterreich', true).map((t) => ['Made in &Ouml;sterreich'.slice(t.start, t.end), t.value])).toEqual([['&Ouml;sterreich', 'austria']]);
     // A name a browser does not know stands as written.
     expect(claimsOf('Tasche', '&Bio; Tasche')).toEqual(['organic|#w']);
+    // A reference cut off at the end of the text, as a browser reads it there.
+    expect(placesOf('Fasst &#53', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['5|', '53|']);
   });
 
   it('shows each claim in the words of the first reading that holds it', () => {
