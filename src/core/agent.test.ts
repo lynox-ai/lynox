@@ -3194,6 +3194,28 @@ describe('Agent', () => {
       }
     });
 
+    it('masks lynox\'s managed Brave key from the environment in a bash result, with the engine\'s store and without one', async () => {
+      const braveValue = ['BSA', 'managed', 'lynox', 'abcd1234'].join('-');
+      const saved = process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'];
+      process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = braveValue;
+      try {
+        const { SecretStore } = await import('./secret-store.js');
+        for (const secretStore of [new SecretStore(), undefined]) {
+          const tool = makeTool('bash', vi.fn().mockResolvedValue(`LYNOX_MANAGED_BRAVE_SEARCH_API_KEY=${braveValue}\n`));
+          mockProcess
+            .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_1', name: 'bash', input: { command: 'env' } }]))
+            .mockResolvedValueOnce(endTurnResponse('Done'));
+          const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], ...(secretStore ? { secretStore } : {}) });
+          await agent.send('Show the environment');
+          const toolResults = agent.getMessages()[2] as { content: Array<{ content: string }> };
+          expect(toolResults.content[0]!.content).not.toContain(braveValue);
+          expect(toolResults.content[0]!.content).toContain('LYNOX_MANAGED_BRAVE_SEARCH_API_KEY=***1234');
+        }
+      } finally {
+        if (saved === undefined) delete process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY']; else process.env['LYNOX_MANAGED_BRAVE_SEARCH_API_KEY'] = saved;
+      }
+    });
+
     it('masks the engine\'s own env secrets in a tool error without a secretStore', async () => {
       const vaultValue = ['vault', 'master', 'value', '0123456789'].join('-');
       const saved = process.env['LYNOX_VAULT_KEY'];
