@@ -22,6 +22,7 @@ import { onBoxBlock, promptSegments, promptValue, pv, singleLine } from '../core
 import { dialogToolHead, dialogToolWord } from './tool-words.js';
 import { GUARD_TEXT, QUOTE_MARKS, actionWords, endsSentence, escapeQuoted, ruleLabel, type DialogLanguage } from './dialog-text.js';
 import { BUILTIN_TOOL_NAMES } from '../core/builtin-tool-names.js';
+import { brandOf, followsReviewedRules, inheritBrand, issueCatalogReadBrand, type ContractBrand } from './contract-proof.js';
 
 // lynox-internal secret files. Specific names, NOT the whole `~/.lynox/` dir — the agent may
 // still read the entries that are not marked secret, `apis/` among them. Prefix is fuzzy
@@ -862,11 +863,11 @@ export function contractGrants(toolName: string, input: unknown, contract: Capab
   if (isMailProviderTarget(obj.url)) return false;
   const listQuery = LIST_QUERIES.get(contract);
   if (listQuery === undefined) {
-    if (contract.origin === 'reviewed' && !isReviewableUrl(parsed, obj.url)) return false;
+    if (followsReviewedRules(contract) && !isReviewableUrl(parsed, obj.url)) return false;
   } else if (!grantsListRead(input, obj.url, method, listQuery)) {
     return false;
   }
-  if (contract.origin === 'reviewed' && carriesUnreviewedHeader((input as { headers?: unknown }).headers)) return false;
+  if (followsReviewedRules(contract) && carriesUnreviewedHeader((input as { headers?: unknown }).headers)) return false;
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   if (!_matchesAnyGlob(host, contract.hostPatterns)) return false;
   if (!_matchesAnyGlob(parsed.pathname, contract.pathPatterns)) return false;
@@ -948,13 +949,17 @@ const LIST_QUERIES = new WeakMap<CapabilityContract, ListQueryConstraints>();
 /**
  * A reviewed contract that also admits the query `constraints` describe, on a GET — the read
  * of one paginated list by a bulk run, whose address the engine built (`bulk-list.ts`).
- * The returned contract is a frozen copy; only it carries the constraints. That a query only
- * ever rides on a GET is decided per request ({@link grantsListRead}), not here, so it holds
- * whatever contract the constraints were attached to.
+ * Reviewed means branded, not the field (`contract-proof.ts`): a bulk run's contract as the
+ * ledger hands it out, for its reads or after its approval, or a checked workflow grant. The
+ * returned contract is a frozen copy that keeps the brand; only it carries the constraints. That
+ * a query only ever rides on a GET is decided per request ({@link grantsListRead}), not here, so
+ * it holds whatever contract the constraints were attached to.
  */
 export function withListQuery(contract: CapabilityContract, constraints: ListQueryConstraints): CapabilityContract {
-  if (contract.origin !== 'reviewed') throw new Error('a list read is only granted by a reviewed contract');
+  const kind = brandOf(contract)?.kind;
+  if (kind !== 'workflow' && kind !== 'bulk' && kind !== 'engine_read') throw new Error('a list read is only granted by a reviewed contract');
   const copy = Object.freeze({ ...contract });
+  inheritBrand(contract, copy);
   LIST_QUERIES.set(copy, Object.freeze({ ...constraints }));
   return copy;
 }
@@ -1089,12 +1094,44 @@ function definitionReadBodies(fields: readonly string[]): (string | null)[] {
  * the grant, and copying it again (as `withListQuery` does) drops the grant.
  */
 export function withShopifyRead(contract: CapabilityContract, host: string, read: ShopifyReadPhase): CapabilityContract {
+  // A bulk run's reads: on its contract as the ledger hands it out, for its reads or after its
+  // approval. A catalog page is never read on a contract from outside: `withShopifyCatalogRead`.
+  const fits = (brand: ContractBrand | undefined): boolean => read.phase !== 'catalog' && (brand?.kind === 'bulk' || brand?.kind === 'engine_read');
   const bodies = shopifyReadBodies(read);
   if (bodies.some((b) => b === null)) {
-    mintShopify(contract, host, [], []);
+    mintShopify(contract, host, [], [], fits);
     throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, GIDs of the form the run writes and metafields of custom');
   }
-  return mintShopify(contract, host, bodies as string[], []);
+  return mintShopify(contract, host, bodies as string[], [], fits);
+}
+
+/**
+ * The grant a chat's catalog page after `afterId` is read with, on the store `host`: the reviewed,
+ * read-only contract of the store's one host and its GraphQL path, built here and nowhere else, and
+ * minted on the spot, so it never leaves the guard without its one body. Its brand admits the
+ * catalog page and nothing else: no other read phase, no list query, no write. Throws as
+ * {@link withShopifyRead} does for a host that is not a store's.
+ */
+export function withShopifyCatalogRead(host: string, afterId: number): CapabilityContract {
+  const endpoint = shopifyGraphqlEndpoint(host);
+  if (endpoint === null) throw new Error('the Shopify preset pins no API version');
+  const base = issueCatalogReadBrand({
+    version: 1,
+    origin: 'reviewed',
+    grantedTools: ['http_request'],
+    httpMethods: ['GET'],
+    hostPatterns: [host],
+    pathPatterns: [new URL(endpoint).pathname],
+    paramConstraints: {},
+  });
+  const read: ShopifyReadPhase = { phase: 'catalog', afterId };
+  const fits = (brand: ContractBrand | undefined): boolean => brand?.kind === 'catalog_read';
+  const bodies = shopifyReadBodies(read);
+  if (bodies.some((b) => b === null)) {
+    mintShopify(base, host, [], [], fits);
+    throw new Error('a Shopify read is only granted for a safe cursor, filters the value rule takes, GIDs of the form the run writes and metafields of custom');
+  }
+  return mintShopify(base, host, bodies as string[], [], fits);
 }
 
 /** The bodies of one read phase, built from the engine's documents; null for a value that does not fit. */
@@ -1134,7 +1171,10 @@ export interface ShopifyApplyPhase {
  * run's ledger rows; the same checks on the contract as for a read, and the same throw for a
  * value that does not fit.
  */
-export function withShopifyApply(contract: CapabilityContract, host: string, apply: ShopifyApplyPhase): CapabilityContract {
+export function withShopifyApply(contract: CapabilityContract, host: string, apply: ShopifyApplyPhase, runId: string): CapabilityContract {
+  // Only the contract the ledger read back from this very run's approved row: no read-only brand,
+  // no workflow grant, no other run's approval.
+  const fits = (brand: ContractBrand | undefined): boolean => brand?.kind === 'bulk' && brand.runId === runId;
   const { form, metafields } = apply;
   // Every write of the run's one form, and fields named exactly for the metafield form: a product
   // read must never stand in for the read a metafield write is checked against.
@@ -1146,21 +1186,24 @@ export function withShopifyApply(contract: CapabilityContract, host: string, app
     : form === 'shopify_product_translation' ? shopifyTranslationReadBodies(apply.reads) ?? [null] : apply.reads.map((t) => shopifyTargetReadBody(form, t));
   const writes = apply.writes.map(shopifyWriteRequest);
   if (!formsFit || reads.some((b) => b === null) || writes.some((b) => b === null)) {
-    mintShopify(contract, host, [], []);
+    mintShopify(contract, host, [], [], fits);
     throw new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
   }
-  return mintShopify(contract, host, reads as string[], writes as string[]);
+  return mintShopify(contract, host, reads as string[], writes as string[], fits);
 }
 
 /**
  * The checks every Shopify grant makes on the contract it is minted on, then the frozen copy that
- * carries it. A contract that is not reviewed, a host that is not exactly a store host, a contract
+ * carries it, with the contract's brand. A contract whose brand does not fit the grant (`fits`, from
+ * `contract-proof.ts`: the field `origin` says nothing here), a host that is not exactly a store host, a contract
  * whose hosts are not exactly `host`, or one that grants a write verb throws: a run whose contract
  * names a write verb is read everywhere else as a run that writes with it (`writeMethodOf`, the
  * probe), while a Shopify run writes only through its form.
  */
-function mintShopify(contract: CapabilityContract, host: string, reads: readonly string[], writes: readonly string[]): CapabilityContract {
-  if (contract.origin !== 'reviewed') throw new Error('a Shopify read is only granted by a reviewed contract');
+function mintShopify(
+  contract: CapabilityContract, host: string, reads: readonly string[], writes: readonly string[], fits: (brand: ContractBrand | undefined) => boolean,
+): CapabilityContract {
+  if (!fits(brandOf(contract))) throw new Error('a Shopify read is only granted by a reviewed contract');
   if (!isShopifyAdminHost(host) || !isShopifyStoreHostName(host)) throw new Error('a Shopify read is only granted on a store host');
   if (contract.hostPatterns.length !== 1 || contract.hostPatterns[0] !== host) throw new Error('a Shopify read is only granted on the contract\'s one host');
   if ((contract.httpMethods ?? []).some((m) => !isReadMethod(m.toUpperCase()))) {
@@ -1169,6 +1212,7 @@ function mintShopify(contract: CapabilityContract, host: string, reads: readonly
   const endpoint = shopifyGraphqlEndpoint(host);
   if (endpoint === null) throw new Error('the Shopify preset pins no API version');
   const copy = Object.freeze({ ...contract });
+  inheritBrand(contract, copy);
   SHOPIFY_GRANTS.set(copy, Object.freeze({ endpoint, reads: new Set(reads), writes: new Set(writes) }));
   return copy;
 }

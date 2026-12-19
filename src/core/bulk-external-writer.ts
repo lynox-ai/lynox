@@ -67,24 +67,26 @@ export function externalRunWriter(
 }
 
 /**
- * The contract a run's client is built with: the stored one, or a copy granted one of a list
- * page's query, a Shopify run's reads, or its apply — made here, in memory, so the stored contract
- * never carries such a grant. The copies are never combined: each drops the others' grants. Null
- * when the phase cannot be granted (a run without a host, a phase its minting refuses).
+ * The contract a run's client is built with: the one the ledger handed out for the run `runId`
+ * (its reads, or its approved writes), or a copy granted one of a list page's query, a Shopify
+ * run's reads, or its apply — made here, in memory, so the stored contract never carries such a
+ * grant. The copies are never combined: each drops the others' grants. An apply is granted only on
+ * the approved contract of this same run. Null when the phase cannot be granted (a run without a
+ * host, a phase its minting refuses).
  */
-export function bulkRunContract(stored: CapabilityContract, targetSystem: string, phase: {
+export function bulkRunContract(handed: CapabilityContract, targetSystem: string, phase: {
   listQuery?: ListQueryConstraints | undefined; shopifyRead?: ShopifyReadPhase | undefined; shopifyApply?: ShopifyApplyPhase | undefined;
-}): CapabilityContract | null {
+}, runId: string): CapabilityContract | null {
   try {
     if (phase.shopifyApply !== undefined) {
       const host = externalHostOf(targetSystem);
-      return host === null ? null : withShopifyApply(stored, host, phase.shopifyApply);
+      return host === null ? null : withShopifyApply(handed, host, phase.shopifyApply, runId);
     }
     if (phase.shopifyRead !== undefined) {
       const host = externalHostOf(targetSystem);
-      return host === null ? null : withShopifyRead(stored, host, phase.shopifyRead);
+      return host === null ? null : withShopifyRead(handed, host, phase.shopifyRead);
     }
-    return phase.listQuery !== undefined ? withListQuery(stored, phase.listQuery) : stored;
+    return phase.listQuery !== undefined ? withListQuery(handed, phase.listQuery) : handed;
   } catch {
     return null;
   }

@@ -24,6 +24,7 @@ import { Agent } from '../../core/agent.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
 import { runInCallSlot } from '../../core/call-connection.js';
 import { boundSheetId, withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
+import { acceptedWorkflowContract, approvedRunContract, engineReadContract } from '../../../tests/helpers/contract-brands.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -133,10 +134,10 @@ const targetsContract: CapabilityContract = {
   version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
   targets: { documents: [SHEET], calendars: [CAL], sheets: { [SHEET]: GID } },
 };
-/** As the run holds it: with the grant ID only the stamp check of the workflow's own run sets. */
-const runContract = withGrantId(targetsContract, 'grant-1');
+/** As the run holds it: decided and branded by the stamp check of the workflow's own run. */
+const runContract = acceptedWorkflowContract(targetsContract, { grantId: 'grant-1' });
 /** A grant accepted before sheets were bound: it names the file, but no sheet in it. */
-const runContractWithoutSheet = withGrantId({ ...targetsContract, targets: { documents: [SHEET], calendars: [CAL] } }, 'grant-1');
+const runContractWithoutSheet = acceptedWorkflowContract({ ...targetsContract, targets: { documents: [SHEET], calendars: [CAL] } }, { grantId: 'grant-1' });
 
 /** A run nobody watches: autonomous, no prompt. */
 function runAgent(contract: CapabilityContract | undefined, tainted = false): Agent {
@@ -212,6 +213,10 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     ['a write with a field outside the form', () => runAgent(runContract), 'google_sheets', write(SHEET, { format_requests: [] })],
     ['a contract without the grant ID (not the workflow\'s own run, e.g. a bulk contract)', () => runAgent(targetsContract), 'google_sheets', write(SHEET)],
     ['a contract that is not reviewed', () => runAgent(withGrantId({ ...targetsContract, origin: 'authorship' }, 'grant-1')), 'google_sheets', write(SHEET)],
+    ['the reviewed field and the grant ID with no acceptance the engine checked', () => runAgent(withGrantId(targetsContract, 'grant-1')), 'google_sheets', write(SHEET)],
+    ['a bulk run\'s read contract', () => runAgent(engineReadContract(targetsContract)), 'google_sheets', write(SHEET)],
+    ['an approved bulk run\'s contract, which names no grant', () => runAgent(approvedRunContract(targetsContract)), 'google_sheets', write(SHEET)],
+    ['a copy of the run\'s contract, spread into a new object', () => runAgent({ ...runContract }), 'google_sheets', write(SHEET)],
     ['no contract', () => runAgent(undefined), 'google_sheets', write(SHEET)],
   ];
   it.each(blocked)('stays blocked for %s, Google is not asked, and nothing is sent', async (_label, agent, tool, input) => {

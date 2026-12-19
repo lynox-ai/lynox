@@ -35,6 +35,7 @@ import { withShopifyApply, withShopifyRead, type ListQueryConstraints, type Shop
 import { bulkPlanTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { BULK_MAX_TARGETS } from './bulk-plan.js';
 import type { IAgent } from '../types/index.js';
+import { approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 // The store connection of HOST, granted the scope image alt texts need (`shopifyMediaAccess`), so a
@@ -208,19 +209,19 @@ describe('the grants for a media run', () => {
   const base = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET'], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} } as const;
 
   it('mints the media list page, an image\'s read and its write, each under its own body only', async () => {
-    const list = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, form: 'shopify_media_list' });
-    const products = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: {} });
+    const list = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, form: 'shopify_media_list' });
+    const products = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: {} });
     expect(await client(list).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).not.toEqual({ kind: 'not_granted' });
     expect(await client(list).graphqlRead(ENDPOINT, { form: 'shopify_products_list', afterId: 0, filters: {} })).toEqual({ kind: 'not_granted' });
     expect(await client(products).graphqlRead(ENDPOINT, { form: 'shopify_media_list', afterId: 0 })).toEqual({ kind: 'not_granted' });
-    const read = withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [image(1)] });
+    const read = withShopifyRead(engineReadContract(base), HOST, { phase: 'read', form: 'shopify_media_alt', targets: [image(1)] });
     expect(await client(read).graphqlRead(ENDPOINT, { form: 'shopify_media_read', gid: image(2) })).toEqual({ kind: 'not_granted' });
-    expect(() => withShopifyRead(base, HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/GIDs of the form the run writes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'read', form: 'shopify_media_alt', targets: [video(1)] })).toThrow(/GIDs of the form the run writes/);
     // The whole refusal, word for word: it names the run's form, never a GID's type.
     const refusal = new Error('a Shopify write is only granted for GIDs of the form the run writes, after-states that form can write and, for the metafield form only, metafields of custom');
-    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] })).toThrow(refusal);
+    expect(() => withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: image(1), after: { alt: 'a'.repeat(513) } }] }, 'run-approved')).toThrow(refusal);
     // A valid GID of the other form is refused with the same words.
-    expect(() => withShopifyApply(base, HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] })).toThrow(refusal);
+    expect(() => withShopifyApply(approvedRunContract(base), HOST, { form: 'shopify_media_alt', reads: [image(1)], writes: [{ form: 'shopify_media_alt', gid: product(1), after: { alt: 'x' } }] }, 'run-approved')).toThrow(refusal);
   });
 });
 
@@ -306,7 +307,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
 let minted: (ShopifyReadPhase | 'none')[];
 const workerClientFor = (run: BulkRunForPreview, _listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   return client(shopifyRead === undefined ? stored : withShopifyRead(stored, HOST, shopifyRead));
 };
@@ -428,8 +429,8 @@ describe('applying a media run', () => {
     ledger, trailFor: () => null, shopifyGrantOf: () => grant,
     // The worker's own writer: the form it reads and writes with comes from the run's rows.
     writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      const stored = ledger.approvedRunContract(rr.id);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
       return granted === null ? null : client(granted);
     })),
   });

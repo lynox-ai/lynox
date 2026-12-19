@@ -38,6 +38,8 @@ import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } fr
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { issueApprovedRunBrand, issueEngineReadBrand, parseStoredContract } from '../tools/contract-proof.js';
+import { isReadMethod } from './outbound-write.js';
 import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
 import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
@@ -3267,6 +3269,44 @@ export class BulkLedger {
 
   private runRow(runId: string): RunRow | undefined {
     return this.engineDb.getDb().prepare('SELECT * FROM bulk_runs WHERE id = ?').get(runId) as RunRow | undefined;
+  }
+
+  // ── The run's contract as the worker is handed it ──────────────────────────
+
+  /** The approval checksum of each run this ledger recomputed and found equal, so a run's many
+   *  clients do not decrypt its targets again; a new approval writes a new checksum and is checked. */
+  private readonly verifiedApprovals = new Map<string, string>();
+
+  /**
+   * The contract a run's reads are granted on: the one stored on its row, with every verb that
+   * writes taken out, branded as the engine's reads of this run (`contract-proof.ts`). A preview,
+   * a judge's reads and a list page read through it, before any approval and after it; nothing
+   * that writes is granted on it. Read from the row here, never handed in: a contract a caller
+   * built carries no brand. Null for a run without a readable contract.
+   */
+  runReadContract(runId: string): CapabilityContract | null {
+    const stored = parseStoredContract(this.runRow(runId)?.contract_json ?? null);
+    if (stored === null) return null;
+    return issueEngineReadBrand({ ...stored, httpMethods: stored.httpMethods.filter((m) => isReadMethod(m.toUpperCase())) }, runId);
+  }
+
+  /**
+   * The contract a run writes under: the one stored on its row, branded as accepted by the person
+   * who approved this run. Only while the run is approved or writing (an apply's later passes and
+   * every resume run in `writing`), and only when the approval checksum recomputed over the row
+   * as it is now equals the one the approval recorded: a run whose plan, targets or contract changed
+   * after the approval gets none. Null otherwise. The checksum binds only with a vault key, as the
+   * approval itself does ({@link BulkRunStatus.checksumBinding}).
+   */
+  approvedRunContract(runId: string): CapabilityContract | null {
+    const run = this.runRow(runId);
+    if (!run || (run.phase !== 'approved' && run.phase !== 'writing') || run.approval_checksum === null) return null;
+    if (this.verifiedApprovals.get(runId) !== run.approval_checksum) {
+      if (this.computeChecksum(runId) !== run.approval_checksum) return null;
+      this.verifiedApprovals.set(runId, run.approval_checksum);
+    }
+    const stored = parseStoredContract(run.contract_json);
+    return stored === null ? null : issueApprovedRunBrand(stored, runId);
   }
 
   // ── Approval ────────────────────────────────────────────────────────────────

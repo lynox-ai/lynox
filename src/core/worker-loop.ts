@@ -3241,7 +3241,7 @@ export class WorkerLoop {
     const dataStore = this.engine.getDataStore();
     // Built only for an external run: a local run needs none of the stores it reads.
     const external = ledger.getRunForApply(task.bulk_run_id)?.targetSystem.startsWith('http:') === true;
-    const clientFor = external ? await this.bulkClientFactory() : (): null => null;
+    const clientFor = external ? await this.bulkClientFactory('write', ledger) : (): null => null;
     const { namedTarget, newCorrelationId } = await import('./audit-log.js');
     const { externalHostOf } = await import('./bulk-ledger.js');
     const trailTools = { namedTarget, newCorrelationId, externalHostOf };
@@ -3325,7 +3325,7 @@ export class WorkerLoop {
     let outcome: Awaited<ReturnType<typeof import('./bulk-preview.js').runBulkPreview>>;
     try {
       const { runBulkPreview } = await import('./bulk-preview.js');
-      const clientFor = await this.bulkClientFactory();
+      const clientFor = await this.bulkClientFactory('read', ledger);
       const apiStore = this.engine.getApiStore();
       const run = ledger.getRunForPreview(task.bulk_run_id);
       const host = run ? externalHostOf(run.targetSystem) : null;
@@ -3450,7 +3450,7 @@ export class WorkerLoop {
       const { checkPersistentBudget } = await import('./session-budget.js');
       const { getActiveProvider } = await import('./llm-client.js');
       const { detectSecretInContent } = await import('../tools/builtin/http.js');
-      const clientFor = await this.bulkClientFactory();
+      const clientFor = await this.bulkClientFactory('read', ledger);
       const apiStore = this.engine.getApiStore();
       const secretStore = this.engine.getSecretStore();
       const dataStore = this.engine.getDataStore();
@@ -3541,13 +3541,20 @@ export class WorkerLoop {
   }
 
   /**
-   * How an external bulk run reaches its host: the run's own contract, the engine's
-   * network policy and profile store, and the credential attach `http_request` uses.
-   * Null when the contract is unreadable or the stores are missing — the run then halts
-   * as unavailable rather than sending anything.
+   * How an external bulk run reaches its host: the run's own contract as the ledger hands it out,
+   * the engine's network policy and profile store, and the credential attach `http_request` uses.
+   * `mode` says which contract: `read` for a preview, a judge's reads and a list page (the stored
+   * contract with its write verb taken out), `write` for an apply or an undo (the stored contract
+   * of an approved run whose checksum still holds). A preview and a write go through the same
+   * phase-less client otherwise, so the mode is the caller's, never read off the arguments.
+   * Null when the contract is unreadable, not approved, or the stores are missing — the run then
+   * halts as unavailable rather than sending anything.
    */
-  private async bulkClientFactory(): Promise<(run: Pick<import('./bulk-ledger.js').BulkRunForPreview, 'id' | 'targetSystem' | 'contractJson' | 'delegatedPlanner'>, listQuery?: import('../tools/permission-guard.js').ListQueryConstraints, shopifyRead?: import('../tools/permission-guard.js').ShopifyReadPhase, shopifyApply?: import('../tools/permission-guard.js').ShopifyApplyPhase) => import('./bulk-external.js').ExternalClient | null> {
-    const { externalClient, parseBulkContract } = await import('./bulk-external.js');
+  private async bulkClientFactory(
+    mode: 'read' | 'write',
+    ledger: Pick<import('./bulk-ledger.js').BulkLedger, 'runReadContract' | 'approvedRunContract'>,
+  ): Promise<(run: Pick<import('./bulk-ledger.js').BulkRunForPreview, 'id' | 'targetSystem' | 'contractJson' | 'delegatedPlanner'>, listQuery?: import('../tools/permission-guard.js').ListQueryConstraints, shopifyRead?: import('../tools/permission-guard.js').ShopifyReadPhase, shopifyApply?: import('../tools/permission-guard.js').ShopifyApplyPhase) => import('./bulk-external.js').ExternalClient | null> {
+    const { externalClient } = await import('./bulk-external.js');
     const { httpTarget, outwardReadRecorder } = await import('./audit-log.js');
     const { bulkRunContract } = await import('./bulk-external-writer.js');
     const { attachStoredCredential, connectedAccountProfiles, detectSecretInContent, isWriteMethod } = await import('../tools/builtin/http.js');
@@ -3557,14 +3564,16 @@ export class WorkerLoop {
     const toolContext = this.engine.getToolContext();
     const auditLog = this.engine.getAuditLog();
     return (run, listQuery, shopifyRead, shopifyApply) => {
-      const stored = parseBulkContract(run.contractJson);
-      if (!stored || !apiStore || !secretStore) return null;
-      // A list page's query is granted only on a copy made here, in memory, from the stored
+      // Read from the run's row by the ledger, never parsed here: only the ledger's copy carries
+      // the brand the grants below ask for (`contract-proof.ts`).
+      const handed = mode === 'write' ? ledger.approvedRunContract(run.id) : ledger.runReadContract(run.id);
+      if (!handed || !apiStore || !secretStore) return null;
+      // A list page's query is granted only on a copy made here, in memory, from the run's
       // read contract: the stored contract itself never carries it (`withListQuery`). A Shopify
       // run's reads likewise, by the exact bodies the engine sends (`withShopifyRead`), from
       // what the preview took from this run's ledger rows. The two copies are never combined:
       // each drops the other's grant.
-      const contract = bulkRunContract(stored, run.targetSystem, { listQuery, shopifyRead, shopifyApply });
+      const contract = bulkRunContract(handed, run.targetSystem, { listQuery, shopifyRead, shopifyApply }, run.id);
       if (contract === null) return null;
       return externalClient({
         contract,

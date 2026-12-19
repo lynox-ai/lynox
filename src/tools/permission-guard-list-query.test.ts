@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { contractGrants, reviewableQuery, withListQuery, type ListQueryConstraints } from './permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const LIST = 'https://shop.example.com/wp-json/wc/v3/products';
 const base: CapabilityContract = {
@@ -12,7 +13,7 @@ const constraints: ListQueryConstraints = {
   per_page: { enum: ['50'] }, page: { regex: '[1-9][0-9]{0,2}' },
 };
 const PAGE = `${LIST}?category=12&orderby=id&order=asc&per_page=50&page=3`;
-const grants = (url: string, extra: Record<string, unknown> = {}, contract = withListQuery(base, constraints)): boolean =>
+const grants = (url: string, extra: Record<string, unknown> = {}, contract = withListQuery(engineReadContract(base), constraints)): boolean =>
   contractGrants('http_request', { method: 'GET', url, ...extra }, contract);
 
 describe('a reviewed contract without a list query — unchanged', () => {
@@ -24,12 +25,12 @@ describe('a reviewed contract without a list query — unchanged', () => {
 
   it('stays so after a list-read copy was made from it: only the copy carries the query', () => {
     const fresh: CapabilityContract = { ...base };
-    expect(grants(PAGE, {}, withListQuery(fresh, constraints))).toBe(true);
+    expect(grants(PAGE, {}, withListQuery(engineReadContract(fresh), constraints))).toBe(true);
     expect(contractGrants('http_request', { method: 'GET', url: PAGE }, fresh)).toBe(false);
   });
 
   it('a stored or parsed copy of a list-read contract is such a contract: the query grant does not survive serialisation', () => {
-    const live = withListQuery(base, constraints);
+    const live = withListQuery(engineReadContract(base), constraints);
     expect(grants(PAGE, {}, live)).toBe(true);
     const roundTripped = JSON.parse(JSON.stringify(live)) as CapabilityContract;
     expect(grants(PAGE, {}, roundTripped)).toBe(false);
@@ -43,13 +44,16 @@ describe('withListQuery', () => {
     expect(grants(`${LIST}?page=1`)).toBe(true);
   });
 
+  // Reviewed means a contract the engine handed out as such, never what the field says.
   it('is only made from a reviewed contract', () => {
-    expect(() => withListQuery({ ...base, origin: 'authorship' }, constraints)).toThrow(/reviewed/);
+    for (const origin of ['authorship', 'reviewed', undefined] as const) {
+      expect(() => withListQuery({ ...base, origin }, constraints), String(origin)).toThrow(/reviewed/);
+    }
   });
 
   it('grants the query on a GET only, whatever else the contract grants', () => {
     const plain: CapabilityContract = { ...base, httpMethods: ['GET', 'POST'] };
-    const readAndPost = withListQuery(plain, constraints);
+    const readAndPost = withListQuery(engineReadContract(plain), constraints);
     expect(contractGrants('http_request', { method: 'POST', url: PAGE }, readAndPost)).toBe(false);
     expect(contractGrants('http_request', { method: 'GET', url: PAGE }, readAndPost)).toBe(true);
     // The copy grants list reads and nothing else; the contract it was made from keeps its own grant.
@@ -144,7 +148,7 @@ describe('reviewableQuery', () => {
     'never admits %j, a name that could select a method — even when the constraints list it',
     (name) => {
       expect(reviewableQuery(`${name}=DELETE`, { [name]: { enum: ['DELETE'] } })).toBe(false);
-      expect(grants(`${LIST}?${name}=DELETE`, {}, withListQuery(base, { [name]: { enum: ['DELETE'] } }))).toBe(false);
+      expect(grants(`${LIST}?${name}=DELETE`, {}, withListQuery(engineReadContract(base), { [name]: { enum: ['DELETE'] } }))).toBe(false);
     },
   );
 });

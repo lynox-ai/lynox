@@ -15,6 +15,7 @@ import { listPageUrl, listQueryParams, parseListSource, type BulkListSource } fr
 import { shopifyInFilter } from './bulk-shopify.js';
 import { contractGrants, withShopifyRead } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
@@ -219,11 +220,11 @@ describe('a status filter', () => {
     const base: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} };
     const post = (contract: CapabilityContract, body: unknown): boolean =>
       contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
-    const active = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { status: 'active' } });
+    const active = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { status: 'active' } });
     expect(post(active, shopifyListBody(0, { status: 'active' }))).toBe(true);
     expect(post(active, shopifyListBody(0, {}))).toBe(false);
     expect(post(active, shopifyListBody(0, { status: 'draft' }))).toBe(false);
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { status: 'published' } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { status: 'published' } })).toThrow(/filters the value rule takes/);
   });
 });
 
@@ -300,17 +301,17 @@ describe('the grant of a filtered list page', () => {
     contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
 
   it('grants the body with its own filters and no other — not the whole store, not another group', () => {
-    const tee = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee' } });
+    const tee = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee' } });
     expect(post(tee, shopifyListBody(0, { product_type: 'Tee' }))).toBe(true);
     expect(post(tee, shopifyListBody(0, {}))).toBe(false);
     expect(post(tee, shopifyListBody(0, { product_type: 'Mug' }))).toBe(false);
     expect(post(tee, shopifyListBody(0, { product_type: 'Tee', vendor: 'Acme' }))).toBe(false);
-    const all = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: {} });
+    const all = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: {} });
     expect(post(all, shopifyListBody(0, { product_type: 'Tee' }))).toBe(false);
   });
 
   it('refuses a body whose $q differs in any part — order, an extra term, a prefix', () => {
-    const tee = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee', vendor: 'Acme' } });
+    const tee = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: 'Tee', vendor: 'Acme' } });
     const body = (q: string): string => JSON.stringify({ query: SHOPIFY_READ_DOCUMENTS.shopify_products_list, variables: { n: SHOPIFY_LIST_PAGE_SIZE, q } });
     expect(post(tee, body('id:>0 AND product_type:"Tee" AND vendor:"Acme"'))).toBe(true);
     for (const q of ['id:>0 AND vendor:"Acme" AND product_type:"Tee"', 'id:>0 AND product_type:"Tee" AND vendor:"Acme" OR id:>0', 'id:>0 AND product_type:"Tee"', 'id:>0 AND product_type:"Tee" AND vendor:"Acme2"']) {
@@ -319,7 +320,7 @@ describe('the grant of a filtered list page', () => {
   });
 
   it('is not minted for filters the rule refuses', () => {
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { vendor: 'a OR b' } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { vendor: 'a OR b' } })).toThrow(/filters the value rule takes/);
   });
 });
 
@@ -365,12 +366,12 @@ describe('a filter with a list of values', () => {
     const base: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} };
     const post = (contract: CapabilityContract, body: unknown): boolean =>
       contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
-    const g = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee', 'Kaffee'] } });
+    const g = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee', 'Kaffee'] } });
     expect(post(g, shopifyListBody(0, { product_type: ['Tee', 'Kaffee'] }))).toBe(true);
     for (const f of [{ product_type: ['Kaffee', 'Tee'] }, { product_type: 'Tee' }, { product_type: ['Tee', 'Kaffee', 'Mug'] }, {}]) {
       expect(post(g, shopifyListBody(0, f)), JSON.stringify(f)).toBe(false);
     }
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee'] } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { product_type: ['Tee'] } })).toThrow(/filters the value rule takes/);
   });
 
   it('holds a product whose field equals any one value, by the same rule as one value, and none of an empty list', () => {
