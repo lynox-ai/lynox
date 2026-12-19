@@ -2701,6 +2701,9 @@ describe('a body whose headers declare an encoding or a charset it is not read i
     expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-16' })).toBe(true);
     expect(held(EMPLOYEE, PLAIN, { 'content-type': 'application/json; charset=utf-8; charset=utf-7' })).toBe(true);
     expect(held(EMPLOYEE, 'first_name=Ana', { 'content-type': 'application/x-www-form-urlencoded; charset=utf-32' })).toBe(true);
+    // Any spelling of the header name or the parameter counts.
+    expect(held(EMPLOYEE, PLAIN, { ...JSON_CT, Content_Type: 'application/json; charset=utf-16' })).toBe(true);
+    expect(held(EMPLOYEE, PLAIN, { 'Content-Type': 'application/json; CHARSET=UTF-16' })).toBe(true);
   });
 
   it('holds such a write on a path WordPress serves by the route reason, since a route in it is not read either', () => {
