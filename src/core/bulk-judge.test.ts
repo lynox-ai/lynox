@@ -1401,6 +1401,9 @@ describe('a field the verdict leaves unwritten carries why, to the preview, the 
     const preview = ledger.getPreview(id);
     expect(preview.map((t) => t.change)).toEqual(['update', 'invalid']);
     expect(preview.map((t) => t.unwritten)).toEqual([undefined, undefined]);
+    // A refused target writes nothing of its own: a reason its row holds is not shown beside the refusal.
+    engineDb.getDb().prepare(`UPDATE bulk_targets SET unwritten_fields = '[{"field":"title","reason":"not_found"}]' WHERE run_id = ?`).run(id);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.unwritten ?? null])).toEqual([['update', [{ field: 'title', reason: 'not_found' }]], ['invalid', null]]);
   });
 
   it('names no reason on a verdict that keeps the target: it is folded with the unchanged ones', async () => {
