@@ -108,8 +108,9 @@ const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 /**
  * The words a unit is written as, in German, French and Italian, each with the unit it is read as.
  * A closed list, each unit in every form it takes after a number: singular, plural and the German
- * dative (`mit 40 Zentimetern`). A word after a number that it does not hold is a unit of its own, as written, when
- * it is short or holds a sign (`µ`, `°`, `%`, a digit); a longer word (`assiettes`, `Gläser`)
+ * dative (`mit 40 Zentimetern`). `Grad` has one form as a measure; `Grade` and `Graden` are levels
+ * and stay out. A word after a number that the list does not hold is a unit of its own, as written,
+ * when it is short or holds a sign (`µ`, `°`, `%`, a digit); a longer word (`assiettes`, `Gläser`)
  * names what is counted, not a measure. Keys are lower case, after NFKC (`m²` is `m2`). A word of
  * up to three letters is a symbol, and its case is part of it (`mW` is no `MW`): it reads as the
  * table says only written all lower or all upper case, or as {@link CASED_UNITS} lists it.
@@ -137,7 +138,7 @@ export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
   w: 'w', watt: 'w', watts: 'w', v: 'v', volt: 'v', volts: 'v', amp: 'A', amps: 'A', ampere: 'A', amperes: 'A', 'amp\u00e8re': 'A', 'amp\u00e8res': 'A',
   kcal: 'kcal', kalorie: 'kcal', kalorien: 'kcal', caloria: 'kcal', calorie: 'kcal', calories: 'kcal',
   j: 'j', joule: 'j', joules: 'j', kj: 'kj', kilojoule: 'kj', kilojoules: 'kj', lm: 'lm', lumen: 'lm', lumens: 'lm', mmol: 'mmol',
-  '\u00b0': '\u00b0', grad: '\u00b0', graden: '\u00b0', 'degr\u00e9': '\u00b0', 'degr\u00e9s': '\u00b0', grado: '\u00b0', gradi: '\u00b0',
+  '\u00b0': '\u00b0', grad: '\u00b0', 'degr\u00e9': '\u00b0', 'degr\u00e9s': '\u00b0', grado: '\u00b0', gradi: '\u00b0',
   t: 't', tonne: 't', tonnen: 't', tonnes: 't', tonnellata: 't', tonnellate: 't',
   in: 'in', inch: 'in', inches: 'in',
   'unit\u00e9': 'ie', 'unit\u00e9s': 'ie', 'unit\u00e0': 'ie',
@@ -178,6 +179,10 @@ const CURRENCY_UNITS = new Set(['chf', '\u20ac', '$', '\u00a3']);
  *  (`5 mille litres`); any other word after it is what is counted (`5 Millionen Mal`). */
 const SCALE_UNITS = new Set(['e3', 'e6', 'e9']);
 const MEASURES: ReadonlySet<string> = new Set(Object.values(UNIT_WORDS));
+
+/** What French and Italian put between a scale word and what it scales: `2 millions de litres`,
+ *  `1 million d'unités`, `2 milioni di pezzi`. German puts nothing there (`2 Millionen Liter`). */
+const SCALE_LINK = /^[ \u00a0\u202f\u2009]+(?:d[ei][ \u00a0\u202f\u2009]|d['\u2019])/iu;
 
 /** Words that make the measure after a currency one per (`CHF 24.90 pro kg`, `12 € le kg`). */
 const PER_WORDS = new Set(['pro', 'je', 'par', 'le', 'la', '\u00e0', 'per', 'al']);
@@ -480,9 +485,10 @@ function numberTokensOf(text: string): NumberToken[] {
       }
     }
     // A currency or a scale word takes along the measure after it (`CHF 2 Millionen`, `5 mille
-    // litres`, `5 Millionen CHF`), or a measure per (`€ 12 / kg`, `CHF 24.90 pro kg`).
+    // litres`, `5 Millionen CHF`, `2 millions de litres`), or a measure per (`€ 12 / kg`, `CHF 24.90 pro kg`).
     if (CURRENCY_UNITS.has(unit) || SCALE_UNITS.has(unit)) {
-      const after = unitAfter(i, CURRENCY_UNITS.has(unit));
+      const link = SCALE_UNITS.has(unit) ? SCALE_LINK.exec(chars.slice(i, i + 8).join(''))?.[0].length ?? 0 : 0;
+      const after = unitAfter(i + link, CURRENCY_UNITS.has(unit));
       if (after !== null && (after.per
         || (MEASURES.has(after.unit) && !(CURRENCY_UNITS.has(unit) && CURRENCY_UNITS.has(after.unit))))) {
         unit = after.per ? `${unit}${after.unit}` : `${unit} ${after.unit}`;

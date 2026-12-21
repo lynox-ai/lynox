@@ -26,9 +26,8 @@ const OWN_UNITS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /** Words of the unit table of the translation checks that are no plain unit word in a product text:
- *  "3 chili" is a spice, "2 livres" are books. "Graden" stays out as "Grad" does (under five letters):
- *  the two forms of one word read alike. */
-const UNIT_WORDS_AMBIGUOUS: ReadonlySet<string> = new Set(['chili', 'livre', 'livres', 'graden']);
+ *  "3 chili" is a spice, "2 livres" are books. */
+const UNIT_WORDS_AMBIGUOUS: ReadonlySet<string> = new Set(['chili', 'livre', 'livres']);
 /** Forms of that table that scale or price a number: no measure of the product. */
 const NO_MEASURE: ReadonlySet<string> = new Set(['e3', 'e6', 'e9', 'chf', '\u20ac', '$', '\u00a3']);
 

@@ -171,7 +171,7 @@ describe('translationRefusal: unit words', () => {
     ['kcal', 'kcal'], ['kalorie', 'kcal'], ['kalorien', 'kcal'], ['calorie', 'kcal'], ['caloria', 'kcal'], ['calories', 'kcal'],
     ['j', 'J'], ['joule', 'J'], ['joules', 'J'], ['kj', 'kJ'], ['kilojoule', 'kJ'], ['kilojoules', 'kJ'],
     ['lm', 'lm'], ['lumen', 'lm'], ['lumens', 'lm'], ['mmol', 'mmol'],
-    ['°', '°'], ['grad', '°'], ['graden', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
+    ['°', '°'], ['grad', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
     ['t', 't'], ['tonne', 't'], ['tonnen', 't'], ['tonnes', 't'], ['tonnellata', 't'], ['tonnellate', 't'],
     ['in', 'Zoll'], ['inch', 'Zoll'], ['inches', 'Zoll'],
     ['unité', 'IE'], ['unités', 'IE'], ['unità', 'IE'],
@@ -200,16 +200,15 @@ describe('translationRefusal: unit words', () => {
 
   // Each unit word by language, in the forms it takes after a number: German singular, plural and
   // dative plural, the others singular and plural. A German dative ends in `n` unless its plural is
-  // foreign (`Kilos`, `Joules`, `Lumens`) or the measure has one form only (`5 Volt`, `3 Zoll`).
+  // foreign (`Kilos`, `Joules`, `Lumens`) or the measure has one form only (`5 Volt`, `60 Grad`).
   const DE: ReadonlyArray<readonly [string, string, string]> = [
     ...['Liter', 'Milliliter', 'Zentiliter', 'Deziliter', 'Mikroliter', 'Meter', 'Zentimeter', 'Millimeter', 'Kilometer']
       .map((w): [string, string, string] => [w, w, `${w}n`]),
     ...['Gramm', 'Kilogramm', 'Milligramm', 'Mikrogramm', 'Stück', 'Prozent'].map((w): [string, string, string] => [w, `${w}e`, `${w}en`]),
     ...['Unze', 'Tonne', 'Kalorie', 'Milliarde'].map((w): [string, string, string] => [w, `${w}n`, `${w}n`]),
-    // `Grade` after a number are levels, no temperature: `60 Grad`, `bei 60 Graden`.
-    ['Grad', 'Grad', 'Graden'], ['Million', 'Millionen', 'Millionen'],
+    ['Million', 'Millionen', 'Millionen'],
     ['Kilo', 'Kilos', 'Kilos'], ['Joule', 'Joules', 'Joules'], ['Kilojoule', 'Kilojoules', 'Kilojoules'], ['Lumen', 'Lumens', 'Lumens'],
-    ...['Zoll', 'Watt', 'Volt', 'Ampere', 'Tausend', 'Euro'].map((w): [string, string, string] => [w, w, w]),
+    ...['Grad', 'Zoll', 'Watt', 'Volt', 'Ampere', 'Tausend', 'Euro'].map((w): [string, string, string] => [w, w, w]),
   ];
   const OTHER: ReadonlyArray<readonly [string, string]> = [
     // French
@@ -245,13 +244,37 @@ describe('translationRefusal: unit words', () => {
   it.each([...DE])('matches "%s", "%s" and "%s" with the symbol, never with another value', (one, many, dative) => {
     const unit = UNIT_WORDS[one.toLowerCase()]!;
     // The micro sign as a page writes it, not the Greek mu the table holds.
-    const symbol = Object.keys(UNIT_WORDS).find((w) => UNIT_WORDS[w] === unit)!.replace('μ', 'µ');
+    const symbol = Object.keys(UNIT_WORDS).find((w) => UNIT_WORDS[w] === unit && ![one, many, dative].some((f) => f.toLowerCase() === w))!.replace('μ', 'µ');
     const price = CURRENCY_FORMS.has(unit);
     for (const w of [one, many, dative]) {
       expect(translationRefusal('title', `Mit 500 ${w} dabei`, `Avec 500 ${symbol} inclus`), w).toBe(price ? 'price' : null);
       expect(translationRefusal('title', `Mit 50 ${w} dabei`, `Avec 500 ${symbol} inclus`), w).toBe('new_number');
       expect(translationRefusal('title', `Mit 500 ${w} dabei`, 'Avec 500 xy inclus'), w).toBe('new_number');
     }
+  });
+
+  it('reads levels as no degrees', () => {
+    expect(translationRefusal('title', 'Schleifstein in 3 Graden', 'Pierre à aiguiser en 3 niveaux')).toBeNull();
+    expect(translationRefusal('title', 'Schleifstein in 3 Graden', 'Pierre à aiguiser à 3 °')).toBe('new_number');
+  });
+
+  // The word between a scale word and the measure it scales belongs to neither.
+  const SCALED: ReadonlyArray<readonly [string, string, string]> = [
+    ['2 Millionen Stücke', '2 millions de pièces', '2 millions de litres'],
+    ['2 Millionen Litern', '2 millions de litres', '2 millions de kilos'],
+    ['2 Millionen Liter', '2 milioni di litri', '3 milioni di litri'],
+    ['1 Million IE', "1 million d'unités", "1 million d'onces"],
+    ['1 Million IE', '1 million d\u2019unités', '1 million d\u2019onces'],
+    ['3 Milliarden Tonnen', '3 milliards\u00a0de\u00a0tonnes', '3 milliards\u00a0de\u00a0litres'],
+  ];
+  it.each(SCALED)('matches "%s" with "%s" and refuses "%s"', (source, right, wrong) => {
+    expect(translationRefusal('title', `Über ${source} im Jahr`, `Plus de ${right} par an`)).toBeNull();
+    expect(translationRefusal('title', `Über ${source} im Jahr`, `Plus de ${wrong} par an`)).toBe('new_number');
+  });
+
+  it('refuses a measure after a scale word that the source does not name', () => {
+    expect(translationRefusal('title', 'Über 2 Millionen Autos', 'Plus de 2 millions de voitures')).toBeNull();
+    expect(translationRefusal('title', 'Über 2 Millionen Autos', 'Plus de 2 millions de litres')).toBe('new_number');
   });
 
   it('reads a unit word in any case and refuses it under another value or unit', () => {

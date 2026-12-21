@@ -464,9 +464,6 @@ describe('the marks read a text as the page shows it', () => {
     expect(marks('Mit 500 Millilitern Inhalt', 'Inhalt 50 ml')).toEqual(['500|ml']);
     // The same value under another unit does not carry it.
     expect(marks('Mit 500 Millilitern Inhalt', 'Gewicht 500 g')).toEqual(['500|ml']);
-    // "Grad" is no measure here, so its dative is none either: one form carries the other.
-    expect(marks('Bei 60 Graden waschen', 'Bei 60 Grad waschen')).toEqual([]);
-    expect(marks('Bei 60 Graden waschen', 'Bei 40 Grad waschen')).toEqual(['60|']);
   });
 
   it('a unit sign is a unit, and a sign glued to a word leaves the bounds as they are', () => {
