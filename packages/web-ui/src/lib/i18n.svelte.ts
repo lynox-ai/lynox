@@ -2342,6 +2342,19 @@ const translations: Record<string, Record<Locale, string>> = {
 	// the user can rely on, and it has to stay true even when the name says
 	// something else entirely.
 	'chat.prompt_origin_subagent': { de: 'Ein Unter-Agent fragt', en: 'A sub-agent is asking' },
+	// The head of a workflow card: the name (`chat.prompt_origin_workflow`), then one of these.
+	'chat.workflow_step_of': { de: 'Schritt {n} von {m}', en: 'step {n} of {m}' },
+	'chat.workflow_step_of_waiting': { de: 'Schritt {n} von {m}, wartet auf dich', en: 'step {n} of {m}, waiting for you' },
+	'chat.workflow_done': { de: 'fertig', en: 'done' },
+	'chat.workflow_done_skipped': { de: 'fertig, {s} übersprungen', en: 'done, {s} skipped' },
+	'chat.workflow_partly': { de: '{k} von {m} fertig, {f} gescheitert', en: '{k} of {m} done, {f} failed' },
+	'chat.workflow_partly_skipped': { de: '{k} von {m} fertig, {f} gescheitert, {s} übersprungen', en: '{k} of {m} done, {f} failed, {s} skipped' },
+	'chat.workflow_step_pending': { de: 'noch nicht gestartet', en: 'not started yet' },
+	'chat.workflow_step_running': { de: 'läuft', en: 'running' },
+	'chat.workflow_step_waiting': { de: 'wartet auf dich', en: 'waiting for you' },
+	'chat.workflow_step_completed': { de: 'fertig', en: 'done' },
+	'chat.workflow_step_failed': { de: 'gescheitert', en: 'failed' },
+	'chat.workflow_step_skipped': { de: 'übersprungen', en: 'skipped' },
 	'chat.batch_mode': { de: 'Fragen beantworten', en: 'Answer questions' },
 
 	// Pipeline status v2 — prompt anchor (sticky bar above the chat input)
