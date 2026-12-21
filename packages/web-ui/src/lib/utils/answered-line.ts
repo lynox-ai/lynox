@@ -1,5 +1,5 @@
 import { promptBarSegments, type BarSegment } from './prompt-bar.js';
-import { FRAME_MARK_AFTER, boxedSegments, type BoxedSegment } from './value-box.js';
+import { FRAME_MARK_AFTER, type BoxedSegment } from './value-box.js';
 
 /** The words a question ends on that offer the button, not what was asked: "… — Allow?", and for a
  *  request that carries data "… — Allow outbound data?". Read in lynox's own last words only. */
@@ -12,25 +12,13 @@ const LEADING_WARNING = /^\s*\u26A0\uFE0F?\s*/u;
  * is the value's and ends nothing, so the cut goes by the segments, never by the joined text.
  * Each value stays a value, for its box: a foreign word must not read as lynox's own here either.
  *
- * A question that opens with how things stand before the answer ("KEY is sent only to …") and asks
- * further down gives the line that asks: "Allowed: KEY is sent only to …" would be wrong after a yes.
- * One that opens with lynox's warning mark names its subject there and keeps its first line.
- *
- * `segments` is absent from an older engine; the question then reads as lynox's text throughout, as
- * it does on the card.
+ * `undefined` where the line would leave out a value of the question (`namesAll`): "Send email"
+ * says nothing of the recipient, and two approvals of one key for two addresses would read the same.
+ * The question then stands whole. So it does without segments, which only an older engine sends.
  */
-export function answeredLine(question: string, segments: readonly BarSegment[] | undefined): BoxedSegment[] {
-	const all: readonly BarSegment[] = segments !== undefined && segments.length > 0 ? segments : [{ kind: 'frame', text: question }];
-	const first = firstLine(all);
-	const opening = first[0];
-	const warns = opening?.kind === 'frame' && LEADING_WARNING.test(opening.text);
-	const asks = warns || asksIn(first) ? first : firstLine(lines(all).find(asksIn) ?? all);
-	const only = asks[0];
-	// A line that is one value holds no word of lynox's: nothing in it is cut.
-	if (asks.length === 1 && only?.kind === 'value') return boxedSegments(asks);
-	// Read as words first: a cut through `**Send email?**` would leave its marks behind.
-	const read = promptBarSegments(asks);
-	const line = upToQuestionMark(read.length > 0 ? read : promptBarSegments(all)).line;
+export function answeredLine(segments: readonly BarSegment[] | undefined): BoxedSegment[] | undefined {
+	const line = upToQuestionMark(firstLineRead(segments ?? [])).line;
+	if (line.length === 0 || !namesAll(line, segments ?? [])) return undefined;
 	const head = line[0];
 	if (head?.kind === 'frame') head.text = head.text.replace(LEADING_WARNING, '');
 	const last = line.at(-1);
@@ -40,18 +28,29 @@ export function answeredLine(question: string, segments: readonly BarSegment[] |
 
 /**
  * The sentence an open confirmation asks, for the bar: its first line up to and with the question
- * mark lynox wrote there. `undefined` where the first line holds none, where the question came
- * without segments, or where it is one value: the end of the sentence is not guessed.
+ * mark lynox wrote there. `undefined` where the first line holds none or the question came without
+ * segments, as the end of the sentence is not guessed, and where a value stands only after it:
+ * "Save this connection?" must not leave out the host it is about.
  */
 export function askedSentence(segments: readonly BarSegment[] | undefined): BoxedSegment[] | undefined {
-	if (segments === undefined) return undefined;
-	const first = firstLine(segments);
-	if (!asksIn(first)) return undefined;
-	const { line, asked } = upToQuestionMark(promptBarSegments(first));
-	return asked ? line : undefined;
+	const { line, asked } = upToQuestionMark(firstLineRead(segments ?? []));
+	return asked && namesAll(line, segments ?? []) ? line : undefined;
 }
 
-const asksIn = (line: readonly BarSegment[]): boolean => line.some((s) => s.kind === 'frame' && s.text.includes('?'));
+/** The first line, read as words: a cut through `**Send email?**` would leave its marks behind. */
+function firstLineRead(all: readonly BarSegment[]): BoxedSegment[] {
+	const first = firstLine(all);
+	// A line that is one value holds no word of lynox's, and would be read as if it did.
+	return first.some((s) => s.kind === 'frame') ? promptBarSegments(first) : [];
+}
+
+/** Whether the line, which holds the question's first values, leaves none of the others unsaid. */
+function namesAll(line: readonly BoxedSegment[], all: readonly BarSegment[]): boolean {
+	const values = all.filter((s) => s.kind === 'value').map((s) => s.text);
+	const count = line.filter((s) => s.kind === 'value').length;
+	const named = new Set(values.slice(0, count));
+	return values.slice(count).every((text) => named.has(text));
+}
 
 function upToQuestionMark(read: readonly BoxedSegment[]): { line: BoxedSegment[]; asked: boolean } {
 	const line: BoxedSegment[] = [];
@@ -61,19 +60,6 @@ function upToQuestionMark(read: readonly BoxedSegment[]): { line: BoxedSegment[]
 		if (end !== -1) return { line, asked: true };
 	}
 	return { line, asked: false };
-}
-
-/** The question by the line breaks lynox wrote; one inside a value is the value's. */
-function lines(all: readonly BarSegment[]): BarSegment[][] {
-	const out: BarSegment[][] = [[]];
-	for (const segment of all) {
-		const parts = segment.kind === 'value' ? [segment.text] : segment.text.split(/[\r\n]+/u);
-		parts.forEach((text, i) => {
-			if (i > 0) out.push([]);
-			if (text !== '') out.at(-1)?.push({ kind: segment.kind, text });
-		});
-	}
-	return out;
 }
 
 /** The segments up to the first line break after the question has begun, in a frame or in a value. */

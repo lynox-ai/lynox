@@ -227,6 +227,21 @@ describe('the engine\'s own confirmation', () => {
 		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
 	});
 
+	it('an answered confirmation whose first line leaves out the address stands whole, with nothing to open', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'value', text: 'API_KEY' }, { kind: 'frame', text: ' wird nur gesendet an: ' }, { kind: 'value', text: 'https://a.example' }, { kind: 'frame', text: '.\n\nDiese Verbindung würde den Wert auch senden an: ' }, { kind: 'value', text: 'https://b.example' }, { kind: 'frame', text: '.\n\nDarf ' }, { kind: 'value', text: 'API_KEY' }, { kind: 'frame', text: ' auch dorthin gesendet werden?' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = await renderPrompt(['allow', 'deny'], 'guard', undefined, { question, segments });
+		await click(bar, i18n.t('chat.allow'));
+		run.send('prompt', { question: '⚠ Share: y', options: ['allow', 'deny'], promptId: 'p2', agent: 'lynox', consent: 'guard' });
+		await settle();
+		svelte.flushSync();
+		const row = target.querySelector('[data-answered-line]');
+		expect(row?.tagName).toBe('DIV');
+		expect(row?.querySelector('[data-answered-state]')?.getAttribute('data-answered-state')).toBe('allowed');
+		expect(row?.querySelector('[data-answered-whole]')?.textContent).toBe(question);
+	});
+
 	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {
 		i18n.setLocale('de');
 		const segments = [{ kind: 'frame', text: 'Seite auf „' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '“ lesen? Ein Ja gilt nur für dieses eine Lesen.' }];
