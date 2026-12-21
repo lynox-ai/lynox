@@ -3645,16 +3645,6 @@ export class ApiStore {
     return hosts;
   }
 
-  /** The `base_url` host of every profile, counted for reads or not: what a question may point at. */
-  profileHosts(): Set<string> {
-    const hosts = new Set<string>();
-    for (const profile of this.profiles.values()) {
-      const host = profileReadHost(profile);
-      if (host !== null) hosts.add(host);
-    }
-    return hosts;
-  }
-
   getAcceptedEgressHosts(): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {

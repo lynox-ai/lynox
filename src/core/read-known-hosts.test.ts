@@ -56,7 +56,6 @@ describe('ApiStore.readKnownHosts', () => {
     store.register(profile('ackother', 'https://api.ackother.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['auth.ackother.example'], accepted_at: '2026-11-20T00:00:00Z' } }));
     expect([...store.readKnownHosts()].sort()).toEqual(['api.clean.example']);
     expect([...store.readKnownHosts('thread-a')].sort()).toEqual(['api.clean.example']);
-    expect([...store.profileHosts()].sort()).toEqual(['api.acked.example', 'api.ackother.example', 'api.clean.example', 'api.mandate.example', 'api.moved.example', 'api.plain.example']);
   });
 
   it('counts an acceptance given after foreign content only in the conversation it was given in, and one from before that mark nowhere', () => {
@@ -230,9 +229,9 @@ function http(): ToolEntry & { sent: string[] } {
   } as unknown as ToolEntry & { sent: string[] };
 }
 
-function agentWith(tool: ToolEntry, store: ApiStore, asked: string[], thread?: string): Agent {
+function agentWith(tool: ToolEntry, store: ApiStore, asked: string[], thread?: string, lang: 'en' | 'de' = 'en'): Agent {
   const agent = new Agent({
-    name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en',
+    name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: lang,
     tools: [tool],
     promptUser: async (q: string | PromptText) => { asked.push(flattenPrompt(q)); return 'deny'; },
     ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
@@ -273,20 +272,20 @@ describe('a GET to a connected API after foreign content', () => {
     expect(tool.sent).toEqual([]);
   });
 
-  it('to the host of a profile without stamp or acceptance is asked about, and the question says how it would count', async () => {
-    const tool = http(); const asked: string[] = [];
-    await call(agentWith(tool, store, asked), { url: 'https://api.old.example/v1/items' });
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain('belongs to a saved connection. Ask lynox in a new conversation to save that connection again');
-    expect(tool.sent).toEqual([]);
-  });
-
-  it('CONTROL: a host no profile names gets the question without that sentence', async () => {
-    const tool = http(); const asked: string[] = [];
-    await call(agentWith(tool, store, asked), { url: 'https://elsewhere.example/p' });
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).not.toContain('saved connection');
-  });
+  for (const lang of ['en', 'de'] as const) {
+    it(`to the host of a profile without stamp or acceptance is asked about in ${lang} word for word as a host no profile names, with no advice to save the connection again`, async () => {
+      const toolOld = http(); const askedOld: string[] = [];
+      await call(agentWith(toolOld, store, askedOld, undefined, lang), { url: 'https://api.old.example/p' });
+      const toolElse = http(); const askedElse: string[] = [];
+      await call(agentWith(toolElse, store, askedElse, undefined, lang), { url: 'https://elsewhere.example/p' });
+      expect(askedOld).toHaveLength(1);
+      expect(askedElse).toHaveLength(1);
+      expect(askedOld[0]).toMatch(lang === 'de' ? /^Seite auf „api\.old\.example“ lesen\? / : /^Read the page on "api\.old\.example"\? /);
+      expect(askedOld[0]!.replaceAll('api.old.example', 'elsewhere.example')).toBe(askedElse[0]);
+      expect(askedOld[0]).not.toMatch(/saved connection|save that connection|gespeicherten Verbindung|noch einmal zu speichern/);
+      expect(toolOld.sent).toEqual([]);
+    });
+  }
 });
 
 describe('a GET after foreign content to a host the owner accepted in another conversation', () => {

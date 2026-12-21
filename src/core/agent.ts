@@ -5702,15 +5702,6 @@ export class Agent implements IAgent {
     }
   }
 
-  /** {@link ApiStore.profileHosts}, or none when no store can answer. */
-  private _profileHosts(): ReadonlySet<string> {
-    try {
-      return this.toolContext?.apiStore?.profileHosts() ?? new Set();
-    } catch {
-      return new Set();
-    }
-  }
-
   /** Where a target the owner did not name comes from in this run, as far as the run knows. */
   originOfTargets(): SendOrigin {
     if (this.sendOrigin !== undefined) return this.sendOrigin;
@@ -5895,11 +5886,8 @@ export class Agent implements IAgent {
     const lang = this._noticeLanguage();
     // Blocked: a reader who does not watch this run refuses it before anything is stored or parked
     // (`PromptStore.insertQuestion`), and the call is refused here.
-    // A host a stored profile names but that does not count for reads: the question says how it would.
-    const profileHosts = asRead ? this._profileHosts() : new Set<string>();
-    const connected = shownTargets.filter((h) => profileHosts.has(h));
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
-      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, connected, lookupFailed);
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed);
     const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
     // Only the guard's own key allows; every other answer refuses (`decideConsent`).
