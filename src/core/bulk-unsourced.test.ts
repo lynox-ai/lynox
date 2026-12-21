@@ -475,7 +475,7 @@ describe('the marks read a text as the page shows it', () => {
       ['Bio-Baumwolle, 500 ml, Made in Germany', false, ['organic|#w', 'cotton|#w', '500|ml', 'germany|#w']],
       ['Größe – Farbe: Blau, 40 cm', false, ['40|cm']],
       ['Größe–Farbe', false, []],
-      ['Écologique et durable, 2 kg', false, ['durable|#w', '2|kg']],
+      ['Écologique et durable, 2 kg', false, ['eco|#w', 'durable|#w', '2|kg']],
       ['Lavabile in lavatrice, 30 gradi', false, ['30|\u00B0']],
       ['5 \u03BCg Vitamin D und \u03B2-Carotin', false, ['5|\u00B5g']],
       ['10 k\u03A9 Widerstand', false, ['10|']],
@@ -580,5 +580,70 @@ describe('a new text read in every way the page may show it', () => {
     expect(claimExcerpts('Tasche aus B<a href="/bio">io</a>', true, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
     expect(claimExcerpts('Becher <Bio>', true, ['organic|#w'], true)).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
     expect(claimExcerpts('Becher <Bio>', true, ['organic|#w'])).toEqual([]);
+  });
+});
+
+describe('a claim read by its plain letters', () => {
+  const claims = (before: string, after: string, source: string[] | null = [], html: string[] = []): string[] =>
+    targetUnsourced({ d: before }, { d: after }, source, html).flatMap((f) => f.claims);
+
+  it('is marked and counted, at the word as written', () => {
+    expect(targetUnsourced({ d: 'Tasche' }, { d: 'Tasche, \u0412io' }, [])).toEqual([{ field: 'd', spans: [[8, 11]], words: [[8, 11]], claims: ['organic|#w'] }]);
+    expect(claims('Sac', 'Sac v\u00e9gan')).toEqual(['vegan|#w']);
+    expect(claims('Sac', '<p>Sac v&eacute;gan</p>', [], ['d'])).toEqual(['vegan|#w']);
+  });
+
+  it('is marked for a unit, as that measure and not as a bare number', () => {
+    // A Cyrillic em in "ml", capital or small, a Cyrillic es in the degree sign's C.
+    expect(claims('Kanne 500 g', 'Kanne 500 \u043cl')).toEqual(['500|ml']);
+    expect(targetUnsourced({ d: 'Kanne 500 g' }, { d: 'Kanne 500 \u041cl' }, [])).toEqual([{ field: 'd', spans: [[6, 12]], claims: ['500|ml'] }]);
+    expect(claims('Kanne', 'Bis 40 \u00b0\u0421')).toEqual(['40|\u00b0c']);
+    // An accent inside the unit: the text as it stands reads "500 m", and that mark stays.
+    expect(claims('Kanne', 'Kanne 500 m\u0301l')).toEqual(['500|m', '500|ml']);
+    // Two places, the bare number at the other one still marked.
+    expect(claims('Kanne', '500 \u041cl, 500 Mal')).toEqual(['500|', '500|ml']);
+  });
+
+  it('reads no second number where the unit is written with an accent', () => {
+    expect(claims('Kalender', 'Kalender mit 365 St\u00fcck')).toEqual(['365|stk']);
+    expect(numbersIn('365 St\u00fcck, 100 unit\u00e9s').map((t) => [t.value, t.plain])).toEqual([['365', undefined], ['100', undefined]]);
+  });
+
+  it('leaves the micro units what they are, with the micro sign and the Greek mu', () => {
+    for (const mu of ['\u00b5', '\u03bc']) {
+      const units = ['g', 'm', 'l'].map((u) => numbersIn(`5 ${mu}${u}`));
+      expect(units.flat().filter((t) => t.plain), mu).toEqual([]);
+    }
+    // The capital mu of a microgram is read as that unit already; before an "m" it is only seen as an em.
+    expect(numbersIn('5 \u039cG').map((t) => [t.unit, t.plain])).toEqual([['\u00b5g', undefined]]);
+    expect(numbersIn('5 \u039cm').filter((t) => t.plain).map((t) => t.unit)).toEqual(['mm']);
+  });
+
+  it('is carried by a read that states it outright, or the same way', () => {
+    expect(claims('Tasche aus Bio', 'Tasche, \u0412io')).toEqual([]);
+    expect(claims('Tasche, \u0412io', 'Tasche, neu, \u0412io')).toEqual([]);
+    expect(claims('Tasche', 'Tasche, \u0412io', sourceTokensOf({ x: 'v\u00e9gan, \u0412io' }))).toEqual([]);
+    expect(claims('Kanne 500 \u041cl', 'Kanne, 500 \u041cl')).toEqual([]);
+    expect(claims('<p>Sac v&eacute;gan</p>', '<p>Sac v&eacute;gan, neuf</p>', [], ['d'])).toEqual([]);
+  });
+
+  it('never carries a claim or a number the new text states outright', () => {
+    const read = sourceTokensOf({ x: 'Tasche, \u0412io, 500 \u041cl' });
+    expect(read).toEqual(['500|', '500|ml#p', 'organic|#w#p']);
+    expect(claims('Tasche', 'Tasche, Bio', read)).toEqual(['organic|#w']);
+    expect(claims('Kanne', 'Kanne 500 ml', read)).toEqual(['500|ml']);
+    expect(claims('Kanne 5\u030800 ml', 'Kanne 500 Stk')).toEqual(['500|stk']);
+    expect(claims('Kanne 5\u030800 ml', 'Kanne Nr. 500')).toEqual(['500|']);
+  });
+
+  it('counts words only where the run kept what it read', () => {
+    expect(claims('Sac', 'Sac v\u00e9gan', null)).toEqual([]);
+  });
+
+  it('names in the list the letters that only look Latin, and leaves an accent as it is', () => {
+    expect(claimExcerpts('Tasche, \u0412\u0456\u043e', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: '\u0412\u0456\u043e \u27e8U+0412\u27e9 \u27e8U+0456\u27e9 \u27e8U+043E\u27e9' }]);
+    expect(claimExcerpts('B\u0430um\u0461\u043ell\u0435', false, ['cotton|#w'])[0]!.excerpt).toBe('B\u0430um\u0461\u043ell\u0435 \u27e8U+0430\u27e9 \u27e8U+0461\u27e9 \u27e8U+043E\u27e9 (+1)');
+    expect(claimExcerpts('Sac v\u00e9gan', false, ['vegan|#w'])).toEqual([{ id: 'vegan|#w', excerpt: 'v\u00e9gan' }]);
+    expect(claimExcerpts('500 \u041cl', false, ['500|ml'])).toEqual([{ id: '500|ml', excerpt: '500 \u041cl \u27e8U+041C\u27e9' }]);
   });
 });

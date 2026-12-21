@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CLAIM_STEMS, CLAIM_UNIT, claimIdsOf, claimWordsIn } from './bulk-claim-words.js';
+import { CLAIM_STEMS, CLAIM_UNIT, claimIdsOf, claimWordsIn, isLookalike, plainClaimIdsOf, plainLetters, stemSpanIn } from './bulk-claim-words.js';
 import { claimExcerpts, numbersIn, placesOf, tokenKey, sourceTokensOf, targetUnsourced, CLAIM_EXCERPT_MAX } from './bulk-unsourced.js';
 import type { FieldUnsourced } from './bulk-unsourced.js';
 
@@ -228,5 +228,61 @@ describe('the words the list shows for a claim word', () => {
     const [e] = claimExcerpts(text, false, ids);
     expect([...e.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e.excerpt.endsWith('ml')).toBe(true);
+  });
+});
+
+describe('a claim word read by its plain letters', () => {
+  it('names the claim its letters show without their accents', () => {
+    for (const w of ['v\u00e9gan', 'v\u00e9ganes', 've\u0301gan', 'V\u00c9GAN']) expect([claimIdsOf(w), plainClaimIdsOf(w)], w).toEqual([[], ['vegan']]);
+    expect(plainClaimIdsOf('\u00e9cologique')).toEqual(['eco']);
+    expect(plainClaimIdsOf('r\u00e9gional')).toEqual(['regional']);
+    expect(plainClaimIdsOf('europ\u00e9en')).toEqual(['europe']);
+    // A stem that has accents of its own, written without them.
+    expect(plainClaimIdsOf('t\u00fav-gepr\u00fbft')).toEqual(['tested']);
+  });
+
+  it('names the claim a look-alike letter hides, in either case', () => {
+    expect(plainClaimIdsOf('B\u0456o')).toEqual(['organic']);
+    expect(plainClaimIdsOf('\u0412io')).toEqual(['organic']);
+    // A Cyrillic capital that looks like a Latin one where its small letter does not.
+    expect(plainClaimIdsOf('BAU\u041cWOLLE')).toEqual(['cotton']);
+    expect(plainClaimIdsOf('\u041dOLZ')).toEqual(['wood']);
+    // A small Cyrillic letter drawn as its capital.
+    expect(plainClaimIdsOf('\u043aunststoff')).toEqual(['plastic']);
+    expect(plainClaimIdsOf('b\u0131o')).toEqual(['organic']);
+    expect(plainClaimIdsOf('Extra-\u0412io')).toEqual(['organic']);
+  });
+
+  it('adds nothing to a word that names the claim as written', () => {
+    for (const w of ['Bio', '\u00d6ko', '\u00d6sterreich', 'gepr\u00fcft', 'vegan', 'Baumwolle']) expect(plainClaimIdsOf(w), w).toEqual([]);
+    expect(claimIdsOf('\u00d6ko')).toEqual(['eco']);
+  });
+
+  it('leaves the words that name a claim only once their accents are gone', () => {
+    for (const w of ['\u00e9corce', '\u00e9cole', '\u00e9coles', '\u00e9colier', '\u00e9couteurs', '\u00e9coulement', '\u00e9corn\u00e9', '\u00c9cosse', '\u00e9cossais', '\u00e9cope', '\u00e9copier', '\u00e9coin\u00e7on', 'Okoum\u00e9', 'T\u00favalu', 'Geh\u00f6lzschere', '\u00e9conomie', '\u00d6konom', 'Kle\u00efnen']) {
+      expect(plainClaimIdsOf(w), w).toEqual([]);
+    }
+    // Beside each, the claim it must not take along.
+    for (const w of ['\u00e9colabel', '\u00e9cotaxe', '\u00e9coresponsable', '\u00e9co-con\u00e7u', '\u00e9cosyst\u00e8me', '\u00e9coproduit']) expect(plainClaimIdsOf(w), w).toEqual(['eco']);
+    expect(plainClaimIdsOf('t\u00fav')).toEqual(['tested']);
+    expect(plainClaimIdsOf('H\u00f6lzern')).toEqual(['wood']);
+    // As written, the accents alone never ruled a word out: these stay as they were.
+    expect(claimIdsOf('ecole')).toEqual(['eco']);
+  });
+
+  it('keeps every ordinary accented word free of a claim', () => {
+    const text = 'Gr\u00f6\u00dfe K\u00fcche fl\u00fcssig S\u00e4ge gro\u00dfz\u00fcgig \u2013 th\u00e9i\u00e8re \u00e0 caf\u00e9, bo\u00eete cr\u00e8me br\u00fbl\u00e9e \u2013 perch\u00e9 citt\u00e0 pi\u00f9 qualit\u00e0 \u2013 \u03b2-Carotin, \u03b1-Tocopherol, 5 \u00b5m, 3 \u03a9';
+    expect(claimWordsIn(text)).toEqual([]);
+  });
+
+  it('places the form in a long word by its plain letters', () => {
+    const w = `Extra-v\u00e9gan${'x'.repeat(4)}`;
+    expect(stemSpanIn(w, 'vegan')).toEqual([6, 11]);
+    expect(stemSpanIn('Tasse', 'vegan')).toBeNull();
+  });
+
+  it('reads letters plainly, and tells which only look Latin', () => {
+    expect(plainLetters('\u00c9\u0410\u00f6 5 %')).toBe('Eao 5 %');
+    expect(['\u0430', '\u043a', '\u0448', '\u0436', '\u03bc', '\u00e9', 'a', '5'].map(isLookalike)).toEqual([true, true, true, false, false, false, false, false]);
   });
 });
