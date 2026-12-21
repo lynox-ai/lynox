@@ -121,5 +121,6 @@ describe('a translated description that names a price', () => {
   it('is not seen in an address, a tag or a template', () => {
     expect(bodyNamesPrice('<p class="chf"><a href="https://acme.myshopify.com/pages/chf-49">Tasse</a></p>')).toBe(false);
     expect(bodyNamesPrice('<p>Tasse</p><template>CHF 9</template>')).toBe(false);
+    expect(bodyNamesPrice('<p>Tasse</p><template title="CHF 9"></template>')).toBe(false);
   });
 });
