@@ -13,10 +13,10 @@ import { ThreadStore } from './thread-store.js';
 import { PromptStore } from './prompt-store.js';
 import { FALLBACK_MARKER } from './connection-erasure.js';
 import { CONTAINED_KEYWORD_TOOLS, CONTAINED_STORE_TOOLS, CONTAINED_TOOLS } from './containment.js';
-import { KEYWORD_CARDS_SINK, keywordCardsSink } from './keyword-cards.js';
-import ts from 'typescript';
-import { parseSource } from '../../tests/helpers/source-calls.js';
-import { artifactsStampedSink, datastoreStampedSink } from './stamped-sinks.js';
+import { KEYWORD_CARDS_SINK } from './keyword-cards.js';
+import { reloadConfig } from './config.js';
+import { Engine } from './engine.js';
+import type { LynoxConfig } from '../types/index.js';
 import { FOLLOW_UP_TOOL_NAME } from './follow-up-fallback.js';
 import {
   ContainedSinkRegistry, NO_CONTAINED_IDS, type ContainedAfterCommitSink, type ContainedOwnSink, type ContainedSink, type ContainedSinkCtx,
@@ -669,54 +669,25 @@ describe('the registry', () => {
   };
 
   /**
-   * What the engine's `getContainedSinks()` hands its registry, read from engine.ts's syntax tree
-   * (that method only): a sink passed by name (`register(keywordCardsSink)`), a sink built in place
-   * (`register(datastoreStampedSink(…))`, by the name of the function that builds it), and a
-   * function that registers a group of sinks on it (`registerThreadContentSinks(this._containedSinks,
-   * …)`, by its name). A sink missing from this list is one an erasure never runs.
+   * The sinks a built engine registers, by name, without starting it: an erasure runs these and no
+   * others. Built with the contained-tools switch unset, so a sink registered only while it is on
+   * is missing here: what a chat wrote while it was on must still go after it is turned off.
    */
-  const engineRegisteredSinks = (): string[] => {
-    const sf = parseSource(readFileSync(join(import.meta.dirname, 'engine.ts'), 'utf8'), 'engine.ts');
-    const isRegistry = (e: ts.Expression): boolean => ts.isPropertyAccessExpression(e)
-      && e.expression.kind === ts.SyntaxKind.ThisKeyword && e.name.text === '_containedSinks';
-    const registered: string[] = [];
-    let getters = 0;
-    const visit = (n: ts.Node): void => {
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'register'
-        && isRegistry(n.expression.expression) && n.arguments.length === 1) {
-        const arg = n.arguments[0]!;
-        if (ts.isIdentifier(arg)) registered.push(arg.text);
-        else if (ts.isCallExpression(arg) && ts.isIdentifier(arg.expression)) registered.push(arg.expression.text);
-      } else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.arguments.length > 0 && isRegistry(n.arguments[0]!)) {
-        registered.push(n.expression.text);
-      }
-      ts.forEachChild(n, visit);
-    };
-    const findGetter = (n: ts.Node): void => {
-      if (ts.isMethodDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'getContainedSinks' && n.body !== undefined) {
-        getters++;
-        visit(n.body);
-        return;
-      }
-      ts.forEachChild(n, findGetter);
-    };
-    findGetter(sf);
-    expect(getters).toBe(1);
-    return registered;
+  const engineSinks = (): Set<string> => {
+    vi.stubEnv('LYNOX_DATA_DIR', dir);
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', undefined);
+    reloadConfig();
+    try {
+      return new Set(new Engine({} as LynoxConfig).getContainedSinks().names());
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfig();
+    }
   };
 
-  it('names a sink for every table and report tool behind the switch, and every sink named is registered by the engine', () => {
+  it('names a sink for every table and report tool behind the switch, and the engine registers every sink named with the switch off', () => {
     expect(Object.keys(STORE_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_STORE_TOOLS].sort());
-    const registered = engineRegisteredSinks();
-    expect(registered).toContain('registerThreadContentSinks');
-    expect(registered).toContain('datastoreStampedSink');
-    expect(registered).toContain('artifactsStampedSink');
-    const names = new Set([
-      // The chat's own sinks, as `registerThreadContentSinks` registers them (`registry()` above).
-      ...(registered.includes('registerThreadContentSinks') ? registry().names() : []),
-      ...(registered.includes('artifactsStampedSink') ? [artifactsStampedSink(() => null, () => null, { stampedDir: () => join(dir, 'none'), historyDb: () => join(dir, 'none-history.db') }).name] : []),
-      ...(registered.includes('datastoreStampedSink') ? [datastoreStampedSink(() => null, () => join(dir, 'none.db')).name] : []),
-    ]);
+    const names = engineSinks();
     for (const [tool, sinks] of Object.entries(STORE_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
   });
 
@@ -730,14 +701,9 @@ describe('the registry', () => {
     keyword_lookup: [KEYWORD_CARDS_SINK, 'run-content'],
   };
 
-  it('names a sink for every keyword list tool behind the switch, and every sink named exists', () => {
+  it('names a sink for every keyword list tool behind the switch, and the engine registers every sink named with the switch off', () => {
     expect(Object.keys(KEYWORD_SINK_OF_TOOL).sort()).toEqual([...CONTAINED_KEYWORD_TOOLS].sort());
-    // The keyword card sink is registered by the engine, not with the chat's own sinks: it exists
-    // only if the engine registers it with its contained sink registry.
-    const registered = engineRegisteredSinks();
-    expect(registered).toContain('keywordCardsSink');
-    expect(keywordCardsSink.name).toBe(KEYWORD_CARDS_SINK);
-    const names = new Set([...registry().names(), ...(registered.includes('keywordCardsSink') ? [keywordCardsSink.name] : [])]);
+    const names = engineSinks();
     for (const [tool, sinks] of Object.entries(KEYWORD_SINK_OF_TOOL)) for (const s of sinks) expect(names.has(s), `${tool} ${s}`).toBe(true);
   });
 
