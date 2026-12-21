@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { decodeHTML } from 'entities';
 import type { FieldUnsourced } from './bulk-unsourced.js';
-import { claimExcerpts, looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, readAs, sourceTokensOf, targetUnsourced, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNIT_FORM, UNSOURCED_SPANS_MAX, VALUE_MAX } from './bulk-unsourced.js';
+import { claimExcerpts, fieldUnsourced, looksLikeAddress, namesMeasure, namesPicture, PICTURE_WORDS, numbersIn, placesOf, readAs, sourceTokensOf, targetUnsourced, tokenKey, unsourcedPlaces, MEASURE_WORDS, SOURCE_TOKENS_MAX, UNIT_FORM, UNSOURCED_SPANS_MAX, VALUE_MAX } from './bulk-unsourced.js';
 import { claimIdsOf, claimWordsIn, stemSpanIn } from './bulk-claim-words.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 
@@ -8,6 +9,26 @@ import { hiddenCharIndexes } from './hidden-chars.js';
 const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.flatMap((f) => f.claims)).size;
 
 const keys = (text: string): string[] => numbersIn(text).map((t) => `${t.value}|${t.unit}`);
+
+/** The excerpts of `ids`, each at its first place in the text. */
+const excerpts = (text: string, html: boolean, ids: readonly string[], alsoText = false): { id: string; excerpt: string }[] =>
+  claimExcerpts(text, html, placesOf(text, html, alsoText).filter((t) => ids.includes(tokenKey(t))), alsoText);
+
+/** Ordinary product text: the text, whether it is markup, and the claims it states. */
+const ORDINARY: ReadonlyArray<readonly [string, boolean, readonly string[]]> = [
+  ['Bio-Baumwolle, 500 ml, Made in Germany', false, ['organic|#w', 'cotton|#w', '500|ml', 'germany|#w']],
+  ['Größe – Farbe: Blau, 40 cm', false, ['40|cm']],
+  ['Größe–Farbe', false, []],
+  ['Écologique et durable, 2 kg', false, ['eco|#w', 'durable|#w', '2|kg']],
+  ['Lavabile in lavatrice, 30 gradi', false, ['30|\u00B0']],
+  ['5 \u03BCg Vitamin D und \u03B2-Carotin', false, ['5|\u00B5g']],
+  ['10 k\u03A9 Widerstand', false, ['10|']],
+  ['Was\u00ADser\u00ADfla\u00ADsche aus Edel\u00ADstahl, 750 ml', false, ['stainless_steel|#w', '750|ml']],
+  ['<p>Kanne <b>Edelstahl</b>, 1,5&nbsp;l</p>', true, ['stainless_steel|#w', '1.5|l']],
+  ['<p>Gr&ouml;&szlig;e: 40 cm</p><p>Preis 19&euro;</p>', true, ['40|cm', '19|']],
+  ['Okoumé-Holz, 2 Stück', false, ['wood|#w', '2|stk']],
+  ['Set mit 4 Tassen, 2 in 1', false, ['4|', '2|', '1|']],
+];
 
 describe('numbersIn', () => {
   it('reads numbers with and without a unit, a comma as the decimal point and the unit in one form', () => {
@@ -462,30 +483,16 @@ describe('the marks read a text as the page shows it', () => {
   });
 
   it('the excerpt prints each hidden character the marks read past, and counts those past the most', () => {
-    expect(claimExcerpts('Bi\u200Bo Tasche', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bi\u27E8U+200B\u27E9o' }]);
-    expect(claimExcerpts('1\u2060500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+2060\u27E9500 ml' }]);
-    expect(claimExcerpts('1\uFEFF500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+FEFF\u27E9500 ml' }]);
-    expect(claimExcerpts('Bi\u2028o', false, ['organic|#w'])).toEqual([]);
+    expect(excerpts('Bi\u200Bo Tasche', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bi\u27E8U+200B\u27E9o' }]);
+    expect(excerpts('1\u2060500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+2060\u27E9500 ml' }]);
+    expect(excerpts('1\uFEFF500 ml', false, ['1500|ml'])).toEqual([{ id: '1500|ml', excerpt: '1\u27E8U+FEFF\u27E9500 ml' }]);
+    expect(excerpts('Bi\u2028o', false, ['organic|#w'])).toEqual([]);
     const many = `B${'\u200B'.repeat(12)}io`;
-    expect(claimExcerpts(many, false, ['organic|#w'])[0]!.excerpt).toBe(`B${'\u27E8U+200B\u27E9'.repeat(8)}io (+4)`);
+    expect(excerpts(many, false, ['organic|#w'])[0]!.excerpt).toBe(`B${'\u27E8U+200B\u27E9'.repeat(8)}io (+4)`);
   });
 
   it('counter: ordinary product text reads as before; a micro unit and a long unit word are units now', () => {
-    const ordinary: ReadonlyArray<readonly [string, boolean, readonly string[]]> = [
-      ['Bio-Baumwolle, 500 ml, Made in Germany', false, ['organic|#w', 'cotton|#w', '500|ml', 'germany|#w']],
-      ['Größe – Farbe: Blau, 40 cm', false, ['40|cm']],
-      ['Größe–Farbe', false, []],
-      ['Écologique et durable, 2 kg', false, ['eco|#w', 'durable|#w', '2|kg']],
-      ['Lavabile in lavatrice, 30 gradi', false, ['30|\u00B0']],
-      ['5 \u03BCg Vitamin D und \u03B2-Carotin', false, ['5|\u00B5g']],
-      ['10 k\u03A9 Widerstand', false, ['10|']],
-      ['Was\u00ADser\u00ADfla\u00ADsche aus Edel\u00ADstahl, 750 ml', false, ['stainless_steel|#w', '750|ml']],
-      ['<p>Kanne <b>Edelstahl</b>, 1,5&nbsp;l</p>', true, ['stainless_steel|#w', '1.5|l']],
-      ['<p>Gr&ouml;&szlig;e: 40 cm</p><p>Preis 19&euro;</p>', true, ['40|cm', '19|']],
-      ['Okoumé-Holz, 2 Stück', false, ['wood|#w', '2|stk']],
-      ['Set mit 4 Tassen, 2 in 1', false, ['4|', '2|', '1|']],
-    ];
-    for (const [text, html, want] of ordinary) expect(placesOf(text, html).map((t) => `${t.value}|${t.unit}`), text).toEqual(want);
+    for (const [text, html, want] of ORDINARY) expect(placesOf(text, html).map((t) => `${t.value}|${t.unit}`), text).toEqual(want);
   });
 });
 
@@ -577,9 +584,9 @@ describe('a new text read in every way the page may show it', () => {
   });
 
   it('shows each claim in the words of the first reading that holds it', () => {
-    expect(claimExcerpts('Tasche aus B<a href="/bio">io</a>', true, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
-    expect(claimExcerpts('Becher <Bio>', true, ['organic|#w'], true)).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
-    expect(claimExcerpts('Becher <Bio>', true, ['organic|#w'])).toEqual([]);
+    expect(excerpts('Tasche aus B<a href="/bio">io</a>', true, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
+    expect(excerpts('Becher <Bio>', true, ['organic|#w'], true)).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
+    expect(excerpts('Becher <Bio>', true, ['organic|#w'])).toEqual([]);
   });
 });
 
@@ -642,18 +649,73 @@ describe('a claim read by its plain letters', () => {
     expect(claims('Sac', 'Sac v\u00e9gan', null)).toEqual([]);
   });
 
-  it('is listed after a place that states the claim outright, which may be the new one', () => {
-    expect(claims('H\u00f6lzerne Optik', 'H\u00f6lzerne Optik, aus Holz')).toEqual(['wood|#w']);
-    expect(claimExcerpts('H\u00f6lzerne Optik, aus Holz', false, ['wood|#w'])).toEqual([{ id: 'wood|#w', excerpt: 'Holz' }]);
-    expect(claimExcerpts('500 \u041cl, 500 ml', false, ['500|ml'])).toEqual([{ id: '500|ml', excerpt: '500 ml' }]);
-    // Also where the outright place shows only in a later reading.
-    expect(claimExcerpts('<p>v\u00e9gan, v<b>egan</b></p>', true, ['vegan|#w'])).toEqual([{ id: 'vegan|#w', excerpt: 'vegan' }]);
+  /** The list of a text field `d`: each claim with the words shown for it. */
+  const listed = (before: string, after: string, html = false): string[] => {
+    const fields = html ? ['d'] : [];
+    return unsourcedPlaces({ d: before }, { d: after }, [], fields).flatMap((f) => claimExcerpts(after, html, f.places)).map((e) => `${e.id} ${e.excerpt}`);
+  };
+
+  it('is listed in the words of the place it is new at, never of one a read carries', () => {
+    expect(listed('H\u00f6lzerne Optik', 'H\u00f6lzerne Optik, aus Holz')).toEqual(['wood|#w Holz']);
+    expect(listed('Kanne 500 \u041cl', 'Kanne 500 \u041cl, 500 ml')).toEqual(['500|ml 500 ml']);
+    // The carried word stands before the new one, and shows only in a later reading.
+    expect(listed('<p>gepr&uuml;ft</p>', '<p>gepr&uuml;ft, Dermatest-g\u0435pr\u00fcft</p>', true)).toEqual(['tested|#w Dermatest-g\u0435pr\u00fcft \u27e8U+0435\u27e9']);
+    expect(listed('<p>v<b>egan</b></p>', '<p>v<b>egan</b>, v\u00e9gan</p>', true)).toEqual(['vegan|#w v\u00e9gan']);
+    // A place marked for another claim holds the carried word: the list still names the new one.
+    expect(listed('\u0412\u0456\u043e-Tasche', '\u0412\u0456\u043e-v\u00e9gan-Tasche, Bio')).toEqual(['vegan|#w \u0412\u0456\u043e-v\u00e9gan-Tasche \u27e8U+0412\u27e9 \u27e8U+0456\u27e9 \u27e8U+043E\u27e9', 'organic|#w Bio']);
+  });
+
+  it('is listed in exactly the words that stand at its marked place, in every pair', () => {
+    const pairs: [string, string, boolean][] = [
+      ...ORDINARY.map(([text, html]): [string, string, boolean] => ['', text, html]),
+      ['H\u00f6lzerne Optik', 'H\u00f6lzerne Optik, aus Holz', false],
+      ['\u0412\u0456\u043e-Tasche', '\u0412\u0456\u043e-v\u00e9gan-Tasche, Bio', false],
+      ['Kanne 500 \u041cl', 'Kanne 500 \u041cl, 500 ml', false],
+      ['Kanne', '500 \u041cl, 500 Mal', false],
+      ['<p>gepr&uuml;ft</p>', '<p>gepr&uuml;ft, Dermatest-g\u0435pr\u00fcft</p>', true],
+      ['<p>v<b>egan</b></p>', '<p>v<b>egan</b>, v\u00e9gan</p>', true],
+      ['<p>Kanne</p>', '<p>5<b>00</b> \u041cl, B<i>io</i></p>', true],
+    ];
+    // The words of a span as the page shows them, without blanks: they are folded in the list.
+    const page = (s: string, html: boolean): string => (html ? decodeHTML(s.replace(/<[^>]*>/g, '')) : s).replace(/[\s\p{Cf}]/gu, '');
+    let seen = 0;
+    for (const [before, after, html] of pairs) {
+      for (const f of unsourcedPlaces({ d: before }, { d: after }, [], html ? ['d'] : [])) {
+        const list = claimExcerpts(after, html, f.places);
+        expect(list.map((e) => e.id).sort(), after).toEqual(fieldUnsourced(f).claims);
+        for (const e of list) {
+          const place = f.places.find((t) => tokenKey(t) === e.id)!;
+          expect(e.excerpt.replace(/(?: ?\u27e8U\+[0-9A-F]+\u27e9)+/g, '').replace(/\s/g, ''), `${after} ${e.id}`).toBe(page(after.slice(place.start, place.end), html));
+          seen++;
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(25);
+  });
+
+  it('is left out of the list where the text does not hold it at its place', () => {
+    const [f] = unsourcedPlaces({ d: 'Tasche' }, { d: 'Tasche, Bio' }, []);
+    expect(claimExcerpts('Bio, Tasche', false, f!.places)).toEqual([]);
+  });
+
+  it('names no letter as a look-alike where the text is written in its script', () => {
+    const russian = '\u0421\u0443\u043c\u043a\u0430 \u0438\u0437 \u0445\u043b\u043e\u043f\u043a\u0430 40 \u0441\u043c';
+    expect(listed('', russian)).toEqual(['40|cm 40 \u0441\u043c']);
+    expect(listed('', '10 \u0441\u043c')).toEqual(['10|cm 10 \u0441\u043c']);
+    expect(listed('', '\u039c\u03ae\u03ba\u03bf\u03c2 40 \u039c\u039c')).toEqual(['40|mm 40 \u039c\u039c']);
+    expect(listed('', '\u03a4\u03c3\u03ac\u03bd\u03c4\u03b1 \u0392\u03b9\u03bf \u03b3\u03b9\u03b1 \u03c4\u03b7\u03bd \u03b1\u03b3\u03bf\u03c1\u03ac')).toEqual(['organic|#w \u0392\u03b9\u03bf']);
+    // A Latin name in such a text does not make its own script the odd one.
+    expect(listed('', `Lynox: ${russian}`)).toEqual(['40|cm 40 \u0441\u043c']);
+    // A word that mixes both is named in any text.
+    expect(listed('', `${russian}, \u0412io`)).toEqual(['40|cm 40 \u0441\u043c', 'organic|#w \u0412io \u27e8U+0412\u27e9']);
+    // Alone in another script in a Latin text; the micro sign there is no letter of another one.
+    expect(listed('', 'Tasche 40 \u0441\u043c, 5 \u00b5g')).toEqual(['40|cm 40 \u0441\u043c \u27e8U+0441\u27e9 \u27e8U+043C\u27e9', '5|\u00b5g 5 \u00b5g']);
   });
 
   it('names in the list the letters that only look Latin, and leaves an accent as it is', () => {
-    expect(claimExcerpts('Tasche, \u0412\u0456\u043e', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: '\u0412\u0456\u043e \u27e8U+0412\u27e9 \u27e8U+0456\u27e9 \u27e8U+043E\u27e9' }]);
-    expect(claimExcerpts('B\u0430um\u0461\u043ell\u0435', false, ['cotton|#w'])[0]!.excerpt).toBe('B\u0430um\u0461\u043ell\u0435 \u27e8U+0430\u27e9 \u27e8U+0461\u27e9 \u27e8U+043E\u27e9 (+1)');
-    expect(claimExcerpts('Sac v\u00e9gan', false, ['vegan|#w'])).toEqual([{ id: 'vegan|#w', excerpt: 'v\u00e9gan' }]);
-    expect(claimExcerpts('500 \u041cl', false, ['500|ml'])).toEqual([{ id: '500|ml', excerpt: '500 \u041cl \u27e8U+041C\u27e9' }]);
+    expect(excerpts('Tasche, \u0412\u0456\u043e', false, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: '\u0412\u0456\u043e \u27e8U+0412\u27e9 \u27e8U+0456\u27e9 \u27e8U+043E\u27e9' }]);
+    expect(excerpts('B\u0430um\u0461\u043ell\u0435', false, ['cotton|#w'])[0]!.excerpt).toBe('B\u0430um\u0461\u043ell\u0435 \u27e8U+0430\u27e9 \u27e8U+0461\u27e9 \u27e8U+043E\u27e9 (+1)');
+    expect(excerpts('Sac v\u00e9gan', false, ['vegan|#w'])).toEqual([{ id: 'vegan|#w', excerpt: 'v\u00e9gan' }]);
+    expect(excerpts('500 \u041cl', false, ['500|ml'])).toEqual([{ id: '500|ml', excerpt: '500 \u041cl \u27e8U+041C\u27e9' }]);
   });
 });

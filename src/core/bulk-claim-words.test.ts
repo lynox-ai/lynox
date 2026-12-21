@@ -11,6 +11,10 @@ function marked(text: string, f: { spans: [number, number][] } | undefined): str
   return (f?.spans ?? []).map(([a, b]) => text.slice(a, b));
 }
 
+/** The excerpts of `ids`, each at its first place in the text. */
+const excerpts = (text: string, html: boolean, ids: readonly string[], alsoText = false): { id: string; excerpt: string }[] =>
+  claimExcerpts(text, html, placesOf(text, html, alsoText).filter((t) => ids.includes(tokenKey(t))), alsoText);
+
 describe('claimIdsOf', () => {
   it('names each stem by every one of its forms, in either case and with a hyphen inside', () => {
     for (const stem of CLAIM_STEMS) {
@@ -163,17 +167,17 @@ describe('a claim word in the new text', () => {
 
 describe('the words the list shows for a claim word', () => {
   it('shows a word up to the most whole', () => {
-    expect(claimExcerpts('Eine Kanne aus Bio-Baumwolle.', false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: 'Bio-Baumwolle' }]);
+    expect(excerpts('Eine Kanne aus Bio-Baumwolle.', false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: 'Bio-Baumwolle' }]);
     // 61 characters: past the old cut at 60, whole now, its form at the end.
     const word = `${'x'.repeat(52)}baumwolle`;
     expect([...word]).toHaveLength(61);
-    expect(claimExcerpts(`Aus ${word}.`, false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: word }]);
+    expect(excerpts(`Aus ${word}.`, false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: word }]);
   });
 
   it('keeps the form that names the stem whole in a word past the most, cut around it', () => {
     // 61 letters before the form: a cut at the start alone would show none of it.
     const word = `${'a'.repeat(CLAIM_EXCERPT_MAX + 1)}baumwolle${'b'.repeat(200)}`;
-    const [e] = claimExcerpts(`Aus ${word}.`, false, ['cotton|#w']);
+    const [e] = excerpts(`Aus ${word}.`, false, ['cotton|#w']);
     expect(e!.excerpt).toContain('baumwolle');
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e!.excerpt.startsWith('…')).toBe(true);
@@ -181,17 +185,17 @@ describe('the words the list shows for a claim word', () => {
   });
 
   it('keeps a form at the very end of a long word, and one at its start', () => {
-    const end = claimExcerpts(`${'x'.repeat(500)}recycelt`, false, ['recycled|#w'])[0]!.excerpt;
+    const end = excerpts(`${'x'.repeat(500)}recycelt`, false, ['recycled|#w'])[0]!.excerpt;
     expect(end.endsWith('recycelt')).toBe(true);
     expect([...end].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
-    const start = claimExcerpts(`Bio${'x'.repeat(500)}`, false, ['organic|#w'])[0]!.excerpt;
+    const start = excerpts(`Bio${'x'.repeat(500)}`, false, ['organic|#w'])[0]!.excerpt;
     expect(start.startsWith('Bio')).toBe(true);
     expect([...start].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
   });
 
   it('counter: a form whose last letter carries more marks than the bound stays within the most', () => {
     const word = `Patent${'\u0301'.repeat(300)}`;
-    const [e] = claimExcerpts(word, false, ['patented|#w']);
+    const [e] = excerpts(word, false, ['patented|#w']);
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e!.excerpt.startsWith('Patent')).toBe(true);
     expect(e!.excerpt.endsWith('…')).toBe(true);
@@ -199,7 +203,7 @@ describe('the words the list shows for a claim word', () => {
 
   it('counter: a form inside a word, its last letter carrying more marks than the bound, stays within the most', () => {
     const word = `xxxBaumwoll${'\u0303'.repeat(300)}`;
-    const [e] = claimExcerpts(word, false, ['cotton|#w']);
+    const [e] = excerpts(word, false, ['cotton|#w']);
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e!.excerpt.startsWith('…Baumwoll')).toBe(true);
     expect(e!.excerpt.endsWith('…')).toBe(true);
@@ -208,7 +212,7 @@ describe('the words the list shows for a claim word', () => {
   it('finds the form in a word whose letters are written as a letter and a combining mark', () => {
     // `geprüft` with `u` and U+0308: the word is read as one with `ü`, and so is its form's place.
     const word = `${'x'.repeat(150)}gepru\u0308ft${'y'.repeat(150)}`;
-    const [e] = claimExcerpts(word, false, ['tested|#w']);
+    const [e] = excerpts(word, false, ['tested|#w']);
     expect(e!.excerpt).toContain('gepru\u0308ft');
     expect(e!.excerpt.startsWith('…') && e!.excerpt.endsWith('…')).toBe(true);
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
@@ -216,7 +220,7 @@ describe('the words the list shows for a claim word', () => {
 
   it('counter: a word of ten thousand letters stays within the most', () => {
     const word = `${'q'.repeat(5000)}nachhaltig${'q'.repeat(5000)}`;
-    const [e] = claimExcerpts(word, false, ['sustainable|#w']);
+    const [e] = excerpts(word, false, ['sustainable|#w']);
     expect(e!.excerpt).toContain('nachhaltig');
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
   });
@@ -225,7 +229,7 @@ describe('the words the list shows for a claim word', () => {
     const text = `Fasst ${'1'.repeat(300)} ml.`;
     const ids = numbersIn(text).map(tokenKey);
     expect(ids).toHaveLength(1);
-    const [e] = claimExcerpts(text, false, ids);
+    const [e] = excerpts(text, false, ids);
     expect([...e.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e.excerpt.endsWith('ml')).toBe(true);
   });
@@ -293,7 +297,7 @@ describe('a claim word read by its plain letters', () => {
     expect(stemSpanIn('Extra-\u04e7ko', 'eco')).toEqual([6, 9]);
     expect(stemSpanIn('Tasse', 'vegan')).toBeNull();
     const long = `${'x'.repeat(150)}-v\u00e9gan-${'x'.repeat(150)}`;
-    expect(claimExcerpts(long, false, ['vegan|#w'])[0]!.excerpt).toMatch(/^\u2026x+-v\u00e9gan-x+\u2026$/);
+    expect(excerpts(long, false, ['vegan|#w'])[0]!.excerpt).toMatch(/^\u2026x+-v\u00e9gan-x+\u2026$/);
   });
 
   it('reads a word whose letters carry thousands of marks by its letters', () => {
