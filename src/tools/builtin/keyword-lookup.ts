@@ -49,6 +49,8 @@ export interface KeywordLookupDeps {
   readonly attach?: typeof attachToolCredential;
   /** The stop of this one call; `currentCallSignal`. Replaceable in tests only. */
   readonly callSignal?: () => AbortSignal | undefined;
+  /** Time all requests of one list may take together; {@link KEYWORD_LOOKUP_DEADLINE_MS}. Replaceable in tests only. */
+  readonly deadlineMs?: number;
 }
 
 export const REFUSALS: Readonly<Record<KeywordCardRefusal, string>> = {
@@ -79,6 +81,7 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
   const send = deps.fetch ?? fetchPinned;
   const attach = deps.attach ?? attachToolCredential;
   const callSignal = deps.callSignal ?? currentCallSignal;
+  const deadlineMs = deps.deadlineMs ?? KEYWORD_LOOKUP_DEADLINE_MS;
   return {
     definition: {
       name: KEYWORD_LOOKUP_TOOL,
@@ -118,7 +121,8 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       if (!hostAdmitted(pre.posts[0]!.url, policy)) return NOT_ADMITTED;
       // Only the sign-in this search takes counts as access; any other profile on the host would
       // use the card up and send a key the provider refuses.
-      if (!profileFits(agent.toolContext)) return NO_ACCESS;
+      const noAccess = await accessRefusal(pre.posts[0]!.url, agent, attach);
+      if (noAccess !== null) return noAccess;
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
@@ -160,7 +164,7 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       // A stop of this call or the end of the list's time sends nothing more; what came back so
       // far is still returned.
       const call = callSignal();
-      const deadline = AbortSignal.timeout(KEYWORD_LOOKUP_DEADLINE_MS);
+      const deadline = AbortSignal.timeout(deadlineMs);
       const stop = call !== undefined ? AbortSignal.any([deadline, call]) : deadline;
       for (const post of plan.posts) {
         // Asked again before each send: the chat may have become contained during the one before.
@@ -221,6 +225,20 @@ export function refuseIfContained(tool: string, input: unknown, ownStamp: readon
 export function profileFits(toolContext: ToolContext | undefined): boolean {
   const auth = toolContext?.apiStore?.getByHostname(DATAFORSEO_HOST)?.auth;
   return auth?.type === 'basic' && auth.basic_format === 'user_pass_split';
+}
+
+/**
+ * Null when the profile on the fixed host fits ({@link profileFits}); else the refusal. With more
+ * than one profile on the host, the attach's own refusal names them and asks which to keep: it
+ * attaches nothing then, and nothing is sent. Every other misfit is {@link NO_ACCESS}.
+ */
+export async function accessRefusal(url: string, agent: IAgent, attach: typeof attachToolCredential): Promise<string | null> {
+  if (profileFits(agent.toolContext)) return null;
+  if (agent.toolContext?.apiStore?.getHostConflict(DATAFORSEO_HOST) !== undefined) {
+    const cred = await attach(url, {}, agent.toolContext, agent);
+    if (!cred.ok && cred.refusal !== null) return cred.refusal;
+  }
+  return NO_ACCESS;
 }
 
 const NOT_BOUND = 'Error: this keyword list was not sent from this chat because lynox could not check which chats may send it. This is a fault of this instance. The list stays approved.';
