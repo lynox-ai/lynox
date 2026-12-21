@@ -3160,8 +3160,10 @@ export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: str
 const DIRECTION_MARKS: readonly number[] = [0x200e, 0x200f, 0x061c];
 
 /** The hidden characters marked in an original: those marked in its new translation, so one both hold
- *  looks the same in both, and always the direction marks, so the original never reads in another
- *  order than it is written without saying so. */
+ *  looks the same in both, and always the direction marks written as characters, so the original never
+ *  reads in another order than it is written without saying so. No changed translation holds one: the
+ *  engine refuses it. One written as a reference (`&rlm;`) stands readable in the source and turns
+ *  nothing around; it is marked only where the translation's references are. */
 export function bulkOriginalMarks(target: Pick<BulkTarget, 'hiddenAdds'>, field: string): number[] {
 	return [...bulkHiddenAddsOf(target, field), ...DIRECTION_MARKS];
 }
