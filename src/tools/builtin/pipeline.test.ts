@@ -2303,6 +2303,28 @@ describe('the progress events of a run', () => {
       .toEqual(['cost-estimate', 'cost-estimate']);
     mockRunManifest.mockReset();
   });
+
+  it('say how long a step ran that failed', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const agent = makePipelineAgent();
+    agent.toolContext.streamHandler = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    mockRunManifest.mockReset();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      mockRunManifest.mockImplementation(async (_m: unknown, _c: unknown, { hooks }: { hooks: RunHooks }) => {
+        hooks.onRunStart?.();
+        hooks.onStepStart?.('s1', 'agent');
+        vi.advanceTimersByTime(4000);
+        hooks.onError?.('s1', new Error('x'));
+        return makeRunState();
+      });
+      await runWorkflowTool.handler({ name: 'fails', steps: [makeStep('s1', 'do it')] }, agent);
+    } finally {
+      vi.useRealTimers();
+      mockRunManifest.mockReset();
+    }
+    expect(events.filter((e) => e['status'] === 'failed').map((e) => [e['stepId'], e['durationMs']])).toEqual([['s1', 4000]]);
+  });
 });
 
 describe('_summarizeStepOutput', () => {
