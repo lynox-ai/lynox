@@ -116,6 +116,7 @@ describe('a message dictated while a workflow runs', () => {
 		expect(store.getMessages().at(-1)?.role, 'positive control: the bubble is the last message').toBe('user');
 		expect(cards()).toHaveLength(1);
 		store.updatePlaceholder(at, 'the text so far');
+		expect(store.getMessages().at(-1)?.content, 'the bubble shows the text').toBe('the text so far');
 		expect(cards()).toHaveLength(1);
 	});
 });
