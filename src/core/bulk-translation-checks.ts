@@ -34,7 +34,7 @@
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
 import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
-import { BLOCK_ELEMENTS, parseHtmlFragment, withinReadingBounds } from './html-tree.js';
+import { BLOCK_ELEMENTS, parseHtmlFragment, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import { TRANSLATION_BLOCKS } from './bulk-html.js';
 import { namesPrice } from './translation-price.js';
 
@@ -588,9 +588,10 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
   return textNamesPrice(source) || textNamesPrice(target) ? 'price' : null;
 }
 
-/** Whether a title or a meta text names a price, read as written and with its references decoded. */
+/** Whether a title or a meta text names a price, read as written and with every character reference
+ *  decoded as a page does that sets it in unescaped; a `<` in it opens no tag here. */
 export function textNamesPrice(text: string): boolean {
-  return namesPrice(text) || namesPrice(decoded(text));
+  return namesPrice(text) || bodyNamesPrice(text.replaceAll('<', '&lt;'));
 }
 
 /** Where a description's text parts into blocks: the skeleton a translation keeps, and every
@@ -694,13 +695,39 @@ export function translatedBodyRefusal(source: string, target: string): Translati
   return bodyNamesPrice(source) || bodyNamesPrice(target) ? 'price' : null;
 }
 
-/** Whether a description names a price, in its text on any of {@link BODY_READINGS} or in an `alt` or
- *  `title` attribute. For a caller within the reading bounds. */
+/**
+ * Whether a description names a price, in an `alt` or `title` attribute or in its text, a template's
+ * content left out. The text is read three times, for what an element's edge may be to a reader:
+ * nothing at every edge (`C<b>HF</b>`), a blank at every edge (`49 CHF<img>Lieferung`), and nothing
+ * inside a line but a blank at a block, a break or an element without content. One parse, and none
+ * past the reading bounds: such a description is not read here and fails the markup check.
+ */
 export function bodyNamesPrice(value: string): boolean {
-  return BODY_READINGS.some((reading) => {
-    const { blocks, attributes } = bodyTextOf(value, reading);
-    return [...blocks, ...attributes].some(namesPrice);
-  });
+  const tree = readWithinBounds(value);
+  if (tree === null) return false;
+  let glued = '';
+  let spaced = '';
+  let lined = '';
+  const attributes: string[] = [];
+  const visit = (parent: Parameters<typeof defaultTreeAdapter.getChildNodes>[0]): void => {
+    for (const node of defaultTreeAdapter.getChildNodes(parent)) {
+      if (defaultTreeAdapter.isTextNode(node)) {
+        glued += node.value;
+        spaced += node.value;
+        lined += node.value;
+      } else if (defaultTreeAdapter.isElementNode(node) && node.tagName !== 'template') {
+        for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
+        const edge = TEXT_BLOCKS.has(node.tagName) || defaultTreeAdapter.getChildNodes(node).length === 0 ? ' ' : '';
+        spaced += ' ';
+        lined += edge;
+        visit(node);
+        spaced += ' ';
+        lined += edge;
+      }
+    }
+  };
+  visit(tree);
+  return [glued, spaced, lined, ...attributes].some(namesPrice);
 }
 
 /**

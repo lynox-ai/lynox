@@ -1093,7 +1093,7 @@
 	// The note on titles no product holds, the reason every target shares over the table, or each
 	// target left out, asks to plan again itself: the line above the targets does not as well (U-685).
 	// Nor does it where a new plan would meet the same causes again.
-	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || sharedInvalid !== null || bulkRowsAdvise(run, targets, shopify, titledRun) || bulkReplanIdle(run, targets), sharedInvalid !== null) : { text: null, nothing: false });
+	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || sharedInvalid !== null || bulkRowsAdvise(run, targets, shopify, titledRun), sharedInvalid !== null, bulkReplanIdle(run, targets)) : { text: null, nothing: false });
 	// Counted over the loaded targets: a preview the owner approves is loaded whole.
 	const seoEntity = $derived(approving ? bulkSeoEntityCount(targets) : 0);
 	// Same: a preview the owner approves is loaded whole, so every target that shares a value is here.

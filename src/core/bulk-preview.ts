@@ -465,7 +465,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         else if (contextFields.length > 0 && language === null) return halt(BULK_HALT_REASONS.contract);
         else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' }, null, undefined, image.title);
         else if (contextFields.length > 0 && translationSourceRefusal(source!, language!) !== null) ledger.recordRead(runId, seq, { invalid: translationSourceRefusal(source!, language!)! }, null, undefined, image.title);
-        // Asked within that length, so the description is parsed within bounds.
+        // A text that names a price is left out before a model is asked, so nothing is paid for it.
         else if (contextFields.length > 0 && (htmlFieldsOfListForm(list?.source.form ?? null).includes(field) ? bodyNamesPrice(source!) : textNamesPrice(source!))) ledger.recordRead(runId, seq, { invalid: 'translation_price' }, null, undefined, image.title);
         else {
           // The product's title from this same read names the target in the preview (beside its

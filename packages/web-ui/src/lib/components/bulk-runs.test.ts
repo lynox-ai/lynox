@@ -2402,6 +2402,14 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(bulkReplanIdle(two, left('translation_price', null))).toBe(false);
 		expect(bulkReplanIdle({ changes: counts({}).changes }, [])).toBe(false);
 	});
+	it('names neither a new plan nor its cost where one meets the same causes again', () => {
+		const judge = { tier: 'standard', unjudged: 0 };
+		expect(bulkSkippedHead(counts({ invalid: 5 }, 0, judge), true, echo, false, false, true).text).toBe('bulk.nothing.all_skipped_products n=5');
+		expect(bulkSkippedHead(counts({ invalid: 5 }, 0, judge), true, echo, false, false, false).text).toBe('bulk.nothing.all_skipped_products n=5 bulk.nothing.replan bulk.skipped.judged');
+		// Something else is left to write, or was taken out: a new plan is a real choice, so its cost stays.
+		expect(bulkSkippedHead(counts({ update: 1, invalid: 1 }, 0, judge), true, echo, false, false, true).text).toContain('bulk.skipped.judged');
+		expect(bulkSkippedHead(counts({ invalid: 1 }, 1, judge), true, echo, false, false, true).text).toBe('bulk.nothing.products bulk.skipped.judged');
+	});
 	it('says once for all that every text may name a price, in both languages with the count', () => {
 		const all = { total: 2, changes: counts({ invalid: 2 }).changes };
 		const priced = [{ change: 'invalid' as const, error: 'translation_price' }, { change: 'invalid' as const, error: 'translation_price' }];

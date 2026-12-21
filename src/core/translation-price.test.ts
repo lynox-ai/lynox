@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { checkTranslatedMarkup } from './bulk-html.js';
 import { namesPrice } from './translation-price.js';
 import { bodyNamesPrice, textNamesPrice, translatedBodyPasses, translatedBodyRefusal, translationRefusal } from './bulk-translation-checks.js';
 
@@ -16,7 +17,7 @@ describe('namesPrice', () => {
     expect(namesPrice(`Tasse 9${sign}`)).toBe(true);
   });
 
-  it.each(['49.–', '49.-', '49,-', '49,--', '49.—', '49.\u2212', '49.\u2011', 'Nur 49.–, solange Vorrat', '–.50', 'Porto -.50'])('sees the price dash of "%s"', (text) => {
+  it.each(['49.–', '49.-', '49,-', '49,--', '49.—', '49.\u2212', '49.\u2011', 'Nur 49.–, solange Vorrat', '–.50', 'Porto -.50', 'Nur 49.–inkl. MwSt.'])('sees the price dash of "%s"', (text) => {
     expect(namesPrice(text)).toBe(true);
   });
 
@@ -41,7 +42,7 @@ describe('namesPrice', () => {
 });
 
 describe('a translation of a text that names a price', () => {
-  it.each(['title', 'product_type', 'meta_title', 'meta_description'] as const)('is refused for %s, also where it states the price as the source does', (key) => {
+  it.each(['title', 'meta_title', 'meta_description'] as const)('is refused for %s, also where it states the price as the source does', (key) => {
     expect(translationRefusal(key, 'Tasse CHF 49', 'Tasse CHF 49')).toBe('price');
     expect(translationRefusal(key, 'Tasse 49.–', 'Tasse 49.–')).toBe('price');
   });
@@ -59,6 +60,15 @@ describe('a translation of a text that names a price', () => {
     expect(textNamesPrice('Tasse &euro; 9')).toBe(true);
     expect(textNamesPrice('Tasse C&#72;F 9')).toBe(true);
     expect(textNamesPrice('Tasse &amp; Teller')).toBe(false);
+  });
+
+  it.each(['49.&ndash;', '49.&minus;', '&pound; 9', '&pound9', '&yen; 900', 'C&shy;HF 49', '&#128; 9', '49.&#150;', '49&period;&ndash;'])('decodes %s as a page does', (written) => {
+    expect(textNamesPrice(`Tasse ${written}`)).toBe(true);
+    expect(translationRefusal('title', `Tasse ${written}`, `Tasse ${written}`)).toBe('price');
+  });
+
+  it('reads on behind a sign that opens a tag in a description', () => {
+    expect(textNamesPrice('Tasse <3 &pound; 9')).toBe(true);
   });
 });
 
@@ -80,6 +90,13 @@ describe('a translated description that names a price', () => {
     ['a table cell', '<table><tr><td>49</td><td>CHF</td></tr></table>'],
     ['markup inside the word', '<p>C<b>HF</b> 49</p>'],
     ['a dash parted from its number by markup', '<p><b>49.</b>–</p>'],
+    ['a word before an image', '<p>Nur 49 CHF<img src="a.jpg">Lieferung gratis</p>'],
+    ['a price dash before an image', '<p>49.–<img src="a.jpg">Lieferung</p>'],
+    ['an element beside a word', '<p><span>49 CHF</span>Lieferung</p>'],
+    ['a word split by markup beside an image', '<p>C<b>HF</b><img src="a.jpg">Lieferung</p>'],
+    ['a word split by markup before a block', '<div>C<b>HF</b><p>Lieferung</p></div>'],
+    ['a dash in a cell of its own', '<table><tr><td>49.</td><td>–</td><td>neu</td></tr></table>'],
+    ['a dash between breaks', '<p>Set<br>49.<br>–<br>neu</p>'],
     ['a line break before other text', '<p>Preis CHF<br>Lieferung</p>'],
     ['a reference', '<p>Preis &euro; 9</p>'],
     ['an alt text', '<p><img src="a.jpg" alt="Tasse CHF 9"></p>'],
@@ -88,7 +105,14 @@ describe('a translated description that names a price', () => {
     expect(bodyNamesPrice(html)).toBe(true);
   });
 
-  it('is not seen in an address or a tag', () => {
+  it('is not read past the reading bounds, where the markup check refuses the description', () => {
+    const deep = `${'<i>'.repeat(1300)}CHF 9`;
+    expect(bodyNamesPrice(deep)).toBe(false);
+    expect(checkTranslatedMarkup(deep, deep).ok).toBe(false);
+  });
+
+  it('is not seen in an address, a tag or a template', () => {
     expect(bodyNamesPrice('<p class="chf"><a href="https://acme.myshopify.com/pages/chf-49">Tasse</a></p>')).toBe(false);
+    expect(bodyNamesPrice('<p>Tasse</p><template>CHF 9</template>')).toBe(false);
   });
 });

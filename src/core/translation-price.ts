@@ -6,8 +6,8 @@
  * nor a price dash (`Preis 49`) is not seen.
  */
 
-/** The words a currency is written as, lower case. No word that commonly means something else in
- *  German, French or Italian. */
+/** The words a currency is written as, lower case. Some have another sense too (`fr` for a weekday,
+ *  `franc`); names that mostly have one, as a book or a crown in French, are not listed. */
 const CURRENCY_WORDS: ReadonlySet<string> = new Set([
   'chf', 'fr', 'sfr', 'frs', 'franken', 'franc', 'francs', 'franchi',
   'eur', 'euro', 'euros', 'usd', 'dollar', 'dollars', 'dollaro', 'dollari',
@@ -17,8 +17,9 @@ const CURRENCY_WORDS: ReadonlySet<string> = new Set([
 const CURRENCY_SIGN = /\p{Sc}/u;
 
 /** The dash a price is written with in place of its cents or its francs, parted from the number by a
- *  point or a comma: `49.–`, `49,-`, `–.50`. A dash with neither is a range or punctuation. */
-const PRICE_DASH = /\p{Nd}[.,][\p{Pd}\u2212]{1,3}(?![\p{L}\p{Nd}])|(?<![\p{L}\p{Nd}])[\p{Pd}\u2212]{1,3}[.,]\p{Nd}{2}(?!\p{Nd})/u;
+ *  point or a comma: `49.–`, `49,-`, `–.50`, also with a word written onto it (`49.–inkl.`). A dash
+ *  with neither is a range or punctuation. */
+const PRICE_DASH = /\p{Nd}[.,][\p{Pd}\u2212]{1,3}(?!\p{Nd})|(?<![\p{L}\p{Nd}])[\p{Pd}\u2212]{1,3}[.,]\p{Nd}{2}(?!\p{Nd})/u;
 
 /** Characters a page shows as nothing. */
 const UNSHOWN = /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu;

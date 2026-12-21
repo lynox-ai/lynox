@@ -484,20 +484,24 @@ describe('applying a translation run, and taking it back', () => {
 });
 
 describe('a judged translation run', () => {
-  const rule = normalizeJudgeRule(
-    { rule: 'Translate the title into French.', schema: { tr_title: { type: 'string', maxLength: 255 } }, context: TRANSLATION_CONTEXT_FIELDS },
+  const ruleFor = (field: 'tr_title' | 'tr_body_html') => normalizeJudgeRule(
+    { rule: 'Translate the text into French.', schema: { [field]: { type: 'string', maxLength: 255 } }, context: TRANSLATION_CONTEXT_FIELDS },
     { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), translation: true },
   );
 
+  const rule = ruleFor('tr_title');
+
   /** What each model call was sent, as its arguments' JSON. */
   let sent: string[];
-  /** Listed, read, and judged with a model that answers `title` for every target. */
-  async function judgedWith(title: string, opts: { before?: () => void } = {}): Promise<string> {
+  /** Listed, read, and judged with a model that answers `text` for every target. */
+  async function judgedWith(text: string, opts: { before?: () => void; field?: 'tr_title' | 'tr_body_html' } = {}): Promise<string> {
+    const field = opts.field ?? 'tr_title';
+    const judgeRule = ruleFor(field);
     fill();
     opts.before?.();
     sent = [];
-    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(rule), locale: 'fr' };
-    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: rule });
+    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(judgeRule), locale: 'fr' };
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: judgeRule });
     if (!out.ok) throw new Error(out.reason);
     const id = out.status.id;
     expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
@@ -506,7 +510,7 @@ describe('a judged translation run', () => {
     if (!started.ok) throw new Error(started.reason);
     const call = (async (...args: unknown[]) => {
       sent.push(JSON.stringify(args));
-      return { data: { keep: false, after: { tr_title: title } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' };
+      return { data: { keep: false, after: { [field]: text } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' };
     }) as unknown as typeof callForStructuredJson;
     await runBulkJudge(id, {
       ledger,
@@ -557,6 +561,21 @@ describe('a judged translation run', () => {
     const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = 'Olivenseife CHF 9'; } });
     expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_price']]);
     expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
+  it('reads the German description as a page shows it: a price split by its markup is left out before a model is asked', async () => {
+    const id = await judgedWith('<p>Huile</p>', {
+      field: 'tr_body_html',
+      before: () => {
+        // The store's digest of a description is its text's SHA-256, which the read checks.
+        const held = (value: string) => ({ value, digest: createHash('sha256').update(value).digest('hex') });
+        productOf(product(10)).content['body_html'] = held('<p>Öl</p>');
+        productOf(product(20)).content['body_html'] = held('<p>Nur 49.<b>–</b></p>');
+      },
+    });
+    const bodies = decoded(id).filter((r) => r.key.endsWith('/body_html')).map((r) => [r.key, r.change, r.error]);
+    expect(bodies).toEqual([[`${product(10)}#fr/body_html`, 'update', null], [`${product(20)}#fr/body_html`, 'invalid', 'translation_price']]);
+    expect(sent).toHaveLength(1);
   });
 
   it('leaves out a verdict that names a price the text it translates does not, for the same reason', async () => {
