@@ -122,7 +122,7 @@ export function failureAccount(run: FailedRun, notices: WorkerNotices, positionO
  *  writes to read, and the ids the reply needs (`ref`). */
 export function failedRunBody(
   notices: WorkerNotices,
-  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly nextSilent: boolean; readonly chatAsks: boolean } | undefined },
+  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly scheduled: boolean; readonly chatAsks: boolean } | undefined },
 ): string {
   const failure = failureAccount(at.run, notices, at.positionOf);
   return `${notices.workflowIncomplete(at.title, at.status)}\n\n` +

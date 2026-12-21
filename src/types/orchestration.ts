@@ -161,23 +161,19 @@ export const STEP_READ_REFUSED_ERROR = "This step did not read a page: that need
  * A step of a run nobody watches that was refused a page (`isRefusedRead`): it would otherwise
  * complete on a source it never read. Thrown by the runner after the step's cost is stamped, like
  * {@link StepReportedFailureError}, and ahead of it: that reason is model text and can name the host.
- * `alsoReported`: the step's agent reported a failure as well, for the page or for something else.
+ * `alsoReported`: the step's agent reported a failure as well, and the message says so without its reason.
  */
 export class StepReadRefusedError extends Error {
-  constructor(public readonly stepId: string, public readonly alsoReported = false) {
-    super(STEP_READ_REFUSED_ERROR);
+  constructor(public readonly stepId: string, alsoReported = false) {
+    super(alsoReported ? `${STEP_READ_REFUSED_ERROR} The step also reported a failure, which can be about this page or about something else.` : STEP_READ_REFUSED_ERROR);
     this.name = 'StepReadRefusedError';
   }
 }
 
-/** Stands in `stepFailures` for a failure a step reported beside the page it was refused, whose reason
- *  is model text. */
-export const STEP_ALSO_REPORTED_FAILURE = 'The step also reported a failure.';
-
-/** Whether pages its steps were refused are all a run failed on: no step failed for another reason,
- *  nor the run itself (its budget, say). A report is silent only when the refused page is the only
- *  thing that went wrong: anything else, or anything the code cannot tell, is told. A step that also
- *  reported a failure is such a case, since its reason cannot be read here. */
+/** Whether pages its steps were refused are all a run failed on, as far as it can tell: no step failed
+ *  for another reason or reported a failure as well, nor did the run itself fail (its budget, say). It
+ *  chooses the words of the report, never whether there is one: what went wrong inside a step can stand
+ *  in the model's text alone. */
 export function failedOnlyOnRefusedReads(state: Pick<RunState, 'error' | 'stepFailures'>): boolean {
   const failures = state.stepFailures ?? [];
   return failures.length > 0 && failures.every((e) => e === STEP_READ_REFUSED_ERROR)

@@ -191,9 +191,9 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
-  it('the hosts of pages a run was refused go to who may read the plan, without the digest stored with them', async () => {
+  it('the hosts of pages a run was refused go to who may read the plan', async () => {
     const history = (api as unknown as Inner).engine.getRunHistory()!;
-    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'], repeat: 'a'.repeat(64) });
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'] });
     const end = (status: string, lastRunCause: string | null): void => {
       for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
     };
@@ -207,7 +207,6 @@ describe('the trigger list and a plan written in, or whose workflow was written 
       const closed = mandate.get('p-scheduled')!;
       hidden(closed);
       expect(JSON.stringify(closed)).not.toContain('read.example');
-      for (const rows of [owner, mandate]) expect(JSON.stringify([...rows.values()])).not.toContain('a'.repeat(64));
     } finally {
       end('success', null);
     }

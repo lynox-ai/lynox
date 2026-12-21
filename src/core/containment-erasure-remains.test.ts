@@ -515,8 +515,8 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
-  it('(h) the stored cause of a run that was refused a page on the shop is cleared, digest and all; one that names another shop stays', async () => {
-    const cause = (host: string): string => JSON.stringify({ kind: 'read_refused', hosts: ['a.example.com', host], repeat: 'a'.repeat(64) });
+  it('(h) the stored cause of a run that was refused a page on the shop is cleared; one that names another shop stays', async () => {
+    const cause = (host: string): string => JSON.stringify({ kind: 'read_refused', hosts: ['a.example.com', host] });
     const insert = db().prepare("INSERT INTO triggers (id, title, last_run_status, last_run_cause) VALUES (?, 'weekly report', 'failed', ?)");
     insert.run('plan-read-x', cause(X_HOST));
     insert.run('plan-read-y', cause(Y_HOST));

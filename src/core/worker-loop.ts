@@ -60,7 +60,7 @@ import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './ru
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
 import { storedNotRunCause } from './not-run-cause.js';
-import { readRefusedCause, readRefusedRepeats, type ReadRefusedCause } from './read-refused-cause.js';
+import { readRefusedCause, type ReadRefusedReason } from './read-refused-cause.js';
 import { STEP_READ_REFUSED_ERROR } from '../types/orchestration.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
@@ -852,7 +852,7 @@ function consentInquiryOptions(kind: ConsentKind, language: 'de' | 'en', action?
 const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, string>();
 /** The error of a workflow run that threw after a step was refused a page, with that cause: recorded
  *  with it and not tried again, since the retry would meet the same refusal and repeat the rest. */
-const READ_REFUSED_OF_ERROR = new WeakMap<object, ReadRefusedCause>();
+const READ_REFUSED_OF_ERROR = new WeakMap<object, ReadRefusedReason>();
 
 export class WorkerLoop {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -4788,7 +4788,7 @@ export class WorkerLoop {
       const failure = result.fixedError !== undefined ? new FixedTextError(message, result.fixedError) : new Error(message);
       // A send a step refused before the run failed is said before the error, as for a task run.
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
-      const threwAfter = readRefusedCause(task, result, { otherLines: [], workflow: () => null, runFor: '' });
+      const threwAfter = readRefusedCause(result.originRefusals);
       if (threwAfter !== null) READ_REFUSED_OF_ERROR.set(failure, threwAfter);
       throw failure;
     }
@@ -4813,12 +4813,7 @@ export class WorkerLoop {
     const { lines: grantLines } = reportNamed(task.title, (result.originRefusals ?? []).filter((r) => !isRefusedRead(r)));
     // A run that went on without a page it was refused did not do its work, whatever its status: under
     // `on_failure: continue` it completes with the failed step.
-    // Not silent the next time: a workflow that asks questions (each one writes the record of the last
-    // report anew), and a run whose report is held back, so nobody was told of it. `#escalateEnd` gets
-    // this one read: a second one could fail alone and hold back a report recorded as told.
-    const erased = this.#erasedNow(task.id);
-    const mayRepeat = planned.mode !== 'interactive' && erased === false;
-    const readRefused = readRefusedCause(task, result, { otherLines: grantLines, workflow: () => (mayRepeat ? runHistory.workflowStampDigest(planned) : null), runFor: principalTag(runAs) });
+    const readRefused = readRefusedCause(result.originRefusals);
     const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
@@ -4880,13 +4875,9 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
-    // Told once: a schedule refused the same pages at every run, with nothing else to say and its plan
-    // unchanged, is recorded each time and not told each time. A run started by hand is always told.
-    if (readRefused !== null && !isStartedByHand(task.id) && readRefusedRepeats(task, readRefused)) return;
     const endedAs = readRefused !== null ? 'failed' : result.status;
-    // The next run is silent only for a schedule that ends the same way (`readRefusedRepeats`).
     const refused = readRefused === null ? undefined
-      : { only: result.readsRefusedOnly === true, nextSilent: readRefused.repeat !== undefined && Boolean(task.schedule_cron), chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
+      : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron), chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
     this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
@@ -4898,7 +4889,7 @@ export class WorkerLoop {
       ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : {}),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
-    }), erased);
+    }));
     // The escalation goes to the owner's devices only (`escalateToUser`): its report carries the
     // run's errors, free text no one else reads. The person the run is for (its planner, or who
     // started it) hears it here where they may read the plan: under its title, with no errors and
@@ -5287,10 +5278,10 @@ export class WorkerLoop {
    * about it: the report carries the plan's title and words, and the thread would keep them past
    * the erasure. The report is built only once it is sent (`opts`): building it records on the
    * plan that an escalation started (`#recordEscalation`), which one that is not sent must not
-   * overwrite. `erased` is that read where the caller made it in the same turn, with no `await` since.
+   * overwrite.
    */
-  #escalateEnd(key: string, opts: () => Parameters<Engine['escalateToUser']>[0], erased: boolean | 'unreadable' = this.#erasedNow(key)): void {
-    if (erased !== false) return;
+  #escalateEnd(key: string, opts: () => Parameters<Engine['escalateToUser']>[0]): void {
+    if (this.#erasedNow(key) !== false) return;
     if (this.#erasedDuring(key)) return;
     this.engine.escalateToUser(opts());
   }

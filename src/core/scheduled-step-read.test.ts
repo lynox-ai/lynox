@@ -149,8 +149,11 @@ describe('a step of a run nobody watches that is refused a page', () => {
       content: [{ type: 'tool_use' as const, id: 'tu_fail', name: 'fail_step', input: { reason } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 },
     }).mockResolvedValue(say('done'));
     const result = await run({ steps: [{ id: 'a', task: 'Read the source and mail it', tools: ['http_request'] }], seed: 'external-tool' });
-    expect(result).toMatchObject({ status: 'failed', error: STEP_READ_REFUSED_ERROR });
+    const said = `${STEP_READ_REFUSED_ERROR} The step also reported a failure, which can be about this page or about something else.`;
+    expect(result).toMatchObject({ status: 'failed', error: said });
     expect(result.readsRefusedOnly).toBeUndefined();
+    // The diagnosis reads the step's row.
+    expect(history.getPipelineStepResults(result.runId!).map((r) => r.error)).toEqual([said]);
     expect(JSON.stringify(result)).not.toContain(reason);
   });
 
