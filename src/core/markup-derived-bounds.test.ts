@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CANONICAL_MAX_BYTES, canonicalBeforeWithinBounds, canonicalWithinBounds, checkMarkup, checkPlainTextShortcodeLinks } from './bulk-html.js';
+import { CANONICAL_MAX_BYTES, LINK_HOST_MAX, canonicalBeforeWithinBounds, canonicalWithinBounds, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup } from './bulk-html.js';
 import { translatedBodyPasses, translatedBodyRefusal } from './bulk-translation-checks.js';
 import { MARKUP_MAX_BYTES, MARKUP_MAX_TAGS, canonicalHtml, withinReadingBounds } from './html-tree.js';
 
@@ -126,5 +126,66 @@ describe("a text field's before-image, read for the domains it links to", () => 
     const long = 'n'.repeat(100);
     expect(links(tag(long), tag(long))).toEqual({ ok: true });
     expect(links(tag(long), tag(`${long}m`))).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+
+  it('keeps the places of two long names apart that differ in half a character', () => {
+    const tag = (last: string) => `[${'n'.repeat(70)}${last} url="partner.example/a"]`;
+    expect(links(tag('\ufffd'), tag('\ufffd'))).toEqual({ ok: true });
+    expect(links(tag('\ufffd'), tag('\ud800'))).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+
+  it('looks up a parent as long as a domain name can be, and none longer', () => {
+    const parent = (length: number) => `${'a.'.repeat(120)}${'b'.repeat(length - 240)}`;
+    const mail = (host: string) => `<a href="mailto:a@${host}">x</a>`;
+    const under = (length: number) => links(mail(parent(length)), `[b url="mailto:a@x.${parent(length)}"]`);
+    expect(parent(253)).toHaveLength(253);
+    expect(under(253)).toEqual({ ok: true });
+    expect(under(254)).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+});
+
+describe('a link whose host is too long to be read', () => {
+  const text = (after: string, before = '') =>
+    checkPlainTextShortcodeLinks({ before, after, storeHost: HOST, startDomains: ['partner.example'] });
+  /** `partner.example` with soft hyphens, which the parser drops: a host of any written length that names it. */
+  const padded = (length: number) => `partner${'\u00ad'.repeat(length - 'partner.example'.length)}.example`;
+
+  it('is refused with a scheme or two slashes, and read up to the bound', () => {
+    expect(padded(LINK_HOST_MAX)).toHaveLength(LINK_HOST_MAX);
+    for (const start of ['https://', '//', 'http:', 'https://a@', ' //']) {
+      expect(text(`[b url="${start}${padded(LINK_HOST_MAX)}/a"]`), start).toEqual({ ok: true });
+      expect(text(`[b url="${start}${padded(LINK_HOST_MAX + 1)}/a"]`), start).toMatchObject({ ok: false, reason: 'url_scheme' });
+    }
+  });
+
+  it('is refused where the shop would put the scheme in front, never taken for a word', () => {
+    expect(text(`[b url="${padded(LINK_HOST_MAX)}"]`)).toEqual({ ok: true });
+    expect(text(`[b url="${padded(LINK_HOST_MAX + 1)}"]`)).toMatchObject({ ok: false, reason: 'url_scheme' });
+  });
+
+  it('is refused in an HTML link and in a translated one', () => {
+    // Percent escapes of a soft hyphen: as characters, the check for hidden ones would refuse them first.
+    const escaped = (length: number) => {
+      const rest = length - '.partner.example'.length;
+      return `${'%C2%AD'.repeat(Math.floor(rest / 6))}${'a'.repeat(rest % 6)}.partner.example`;
+    };
+    const link = (length: number) => `<p><a href="https://${escaped(length)}/">x</a></p>`;
+    const html = (length: number) => checkMarkup({ before: null, after: link(length), storeHost: HOST, startDomains: ['partner.example'], runsShortcodes: false });
+    expect(html(LINK_HOST_MAX)).toMatchObject({ ok: true });
+    expect(html(LINK_HOST_MAX + 1)).toMatchObject({ ok: false, reason: 'url_scheme' });
+    expect(checkTranslatedMarkup(link(LINK_HOST_MAX), link(LINK_HOST_MAX))).toMatchObject({ ok: true });
+    expect(checkTranslatedMarkup(link(LINK_HOST_MAX + 1), link(LINK_HOST_MAX + 1))).toMatchObject({ ok: false, reason: 'url_scheme' });
+  });
+
+  it('lends no domain from a before-image', () => {
+    const before = (length: number) => `[a url="//${padded(length)}/a"]`;
+    const own = (length: number) => checkPlainTextShortcodeLinks({ before: before(length), after: '[b url="//partner.example/b"]', storeHost: HOST, startDomains: [] });
+    expect(own(LINK_HOST_MAX)).toEqual({ ok: true });
+    expect(own(LINK_HOST_MAX + 1)).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+
+  it('CONTROL: passes a long text and a long block of ASCII in a pair', () => {
+    expect(text(`[box]${'Schöne Grüsse aus Zürich '.repeat(100)}[/box]`)).toEqual({ ok: true });
+    expect(text(`[raw]${'JTNDc2NyaXB0'.repeat(200)}[/raw]`)).toEqual({ ok: true });
   });
 });

@@ -557,7 +557,7 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * when they are previewed or judged, so one previewed under an older rule is written as approved.
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 3;
+export const MARKUP_RULE_VERSION = 4;
 
 /**
  * The serialised form of a value, or `null` where it lies beyond the reading bounds
@@ -898,16 +898,40 @@ const URL_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'poster', 'data', '
 /** A web link and a mail address are told apart: linking to a host is not writing to it. */
 type LinkTarget = { ok: true; kind: 'web' | 'mail'; domain: string } | { ok: false; reason: 'url_scheme' | 'url_control_char'; detail: string };
 
+/** The longest host, as written, the URL parser reads here where it may not be plain ASCII. Mapping
+ *  such a host to Punycode costs up to the square of its length. A domain name has at most 253
+ *  characters; written in another script or percent-encoded it stays below this. */
+export const LINK_HOST_MAX = 1024;
+/** What makes the parser map a host: a character outside ASCII, a percent escape, a Punycode label. */
+const MAPPED_HOST = /[^\u0000-\u007f]|%|xn--/i;
+/** Where the URL parser starts a host in a value resolved against an `https:` base: after two slashes,
+ *  or after another scheme whose URLs have a mapped host, with or without them. */
+const WRITTEN_AUTHORITY = /^(?:https:[/\\]{2}|(?:http|wss?|ftp|file):|[/\\]{2})[/\\]*([^/\\?#]*)/i;
+
+/**
+ * A shop's, a plan's or a model's value as the URL parser reads it against an `https:` base. Every
+ * value read as a link here goes through this. `no_url` where the parser refuses it;
+ * `host_too_long` where it names a host this does not read ({@link LINK_HOST_MAX}): a link to a
+ * host nobody checked, so a caller refuses it and never takes it for a text that names none. A
+ * space ends no host, the parser refuses one that holds it: such a value is a text, however long.
+ */
+function readLinkUrl(value: string, base: string): URL | 'no_url' | 'host_too_long' {
+  const authority = WRITTEN_AUTHORITY.exec(trimC0AndSpace(value.replace(/[\t\n\r]/g, '')))?.[1] ?? '';
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  if (host.length > LINK_HOST_MAX && MAPPED_HOST.test(host)) return / |%20/.test(host) ? 'no_url' : 'host_too_long';
+  try {
+    return new URL(value, base);
+  } catch {
+    return 'no_url';
+  }
+}
+
 /** The domain a link points at: the host of an `http(s)` URL resolved against the store, or the
  *  address domain of a `mailto:` with exactly one address. */
 function linkTarget(value: string, storeHost: string): LinkTarget {
   if (URL_CONTROL.test(value)) return { ok: false, reason: 'url_control_char', detail: value };
-  let url: URL;
-  try {
-    url = new URL(value, `https://${storeHost}/`);
-  } catch {
-    return { ok: false, reason: 'url_scheme', detail: value };
-  }
+  const url = readLinkUrl(value, `https://${storeHost}/`);
+  if (typeof url === 'string') return { ok: false, reason: 'url_scheme', detail: value };
   if (!LINK_SCHEMES.has(url.protocol)) return { ok: false, reason: 'url_scheme', detail: value };
   if (url.protocol !== 'mailto:') return { ok: true, kind: 'web', domain: url.hostname.replace(/\.$/, '') };
   // `?bcc=` or a second recipient would carry addresses the rule does not check; nor does a plain
@@ -956,7 +980,7 @@ const DOMAIN_MAX_LENGTH = 253;
 
 /** Whether the before-image links to the host itself or to a domain above it, as `hostMatches`
  *  reads one. The host's own parents are looked up, not every linked domain read per link. A parent
- *  longer than a domain name can be is not looked up, so a host of many dots costs no more. */
+ *  longer than a domain name can be lends nothing, so a host of many dots costs no more. */
 function linkedHolds(linked: ReadonlySet<string>, kind: 'web' | 'mail', host: string): boolean {
   if (linked.has(`${kind}:${host}`)) return host.length > 0;
   for (let dot = host.indexOf('.', Math.max(0, host.length - DOMAIN_MAX_LENGTH - 1)); dot >= 0; dot = host.indexOf('.', dot + 1)) {
@@ -1041,10 +1065,11 @@ function enclosedTextsOf(value: string, depth: number, out: LinkCandidate[]): vo
  *  prints its text as it stands, or out of an HTML comment, keeps its place. */
 type LinkCandidate = { value: string; place: string };
 
-/** A shortcode's name as the place of its attributes names it: as written, a long one as its hash.
+/** A shortcode's name as the place of its attributes names it: as written, a long one as the hash
+ *  of its code units (as UTF-8, two halves of a character would read alike).
  *  Each attribute's place holds it, so a long name would be written out once per attribute. */
 function placeName(name: string): string {
-  return name.length <= 64 ? name : `sha256 ${createHash('sha256').update(name).digest('hex')}`;
+  return name.length <= 64 ? name : `sha256 ${createHash('sha256').update(name, 'utf16le').digest('hex')}`;
 }
 
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
@@ -1142,12 +1167,11 @@ function escUrl(value: string): { url: string; prefixed: boolean } {
  * which counting would refuse as sizes and versions.
  */
 function readsAsHost(prefixed: string): boolean {
-  let host: string;
-  try {
-    host = new URL(prefixed).hostname.replace(/\.$/, '');
-  } catch {
-    return false;
-  }
+  const url = readLinkUrl(prefixed, 'https://store.invalid/');
+  // Counted as a host, so that the link check refuses it.
+  if (url === 'host_too_long') return true;
+  if (url === 'no_url') return false;
+  const host = url.hostname.replace(/\.$/, '');
   const written = prefixed.slice('http://'.length);
   const hostPart = written.split(/[/?#]/)[0]!.replace(/\.$/, '');
   const ipv4 = /^(\d+)\.\d+\.\d+\.\d+$/.exec(host);
@@ -1684,13 +1708,8 @@ function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | 
       if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
       if (TRANSLATION_URL_ATTRIBUTES.has(name)) {
         if (URL_CONTROL.test(a.value)) return translationRefused('url_scheme', a.value);
-        let url: URL;
-        try {
-          url = new URL(a.value, 'https://store.invalid/');
-        } catch {
-          return translationRefused('url_scheme', a.value);
-        }
-        if (!TRANSLATION_SCHEMES.has(url.protocol)) return translationRefused('url_scheme', a.value);
+        const url = readLinkUrl(a.value, 'https://store.invalid/');
+        if (typeof url === 'string' || !TRANSLATION_SCHEMES.has(url.protocol)) return translationRefused('url_scheme', a.value);
       }
     }
   }

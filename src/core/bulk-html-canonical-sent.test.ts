@@ -875,6 +875,9 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     ['many encoded line breaks in an attribute', (k: number) => `[x a="${'%'.repeat(k)}${'0a'.repeat(k)}"]`, 2_000],
     ['many spaces inside an attribute', (k: number) => `[x a="b${' '.repeat(k)}c"]`, 10_000],
     ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
+    ['a host of many combining marks', (k: number) => `[x a="//a${'\u0301'.repeat(k)}${'\u0323'.repeat(k)}.example"]`, 10_000],
+    ['a host of many combining marks without a scheme', (k: number) => `[x a="a${'\u0301'.repeat(k)}${'\u0323'.repeat(k)}.example"]`, 10_000],
+    ['a mail address of many dots', (k: number) => `<p><a href="mailto:a@${'a.'.repeat(k)}example">x</a></p>`, 20_000],
   ] as const)('reads a value of %s in linear time', (_name, value, k) => {
     expect(ratioOf((v) => { check(v); }, value, k)).toBeLessThan(LINEAR);
   });
