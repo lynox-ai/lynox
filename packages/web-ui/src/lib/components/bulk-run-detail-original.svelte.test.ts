@@ -156,6 +156,39 @@ describe('a translation run\'s values', () => {
 		expect(marksIn('bulk-translation-new')).toEqual([]);
 	});
 
+	it.each([
+		['U+200E', String.fromCodePoint(0x200e)], ['&lrm;', '&lrm;'], ['U+200F', String.fromCodePoint(0x200f)],
+		['&rlm;', '&rlm;'], ['U+061C', String.fromCodePoint(0x061c)], ['&#x61C;', '&#x61C;'],
+	])('marks %s in the same link of the original, the new and the previous translation alike', async (_name, written) => {
+		const link = `<a href="https://shop.example/tee${written}">`;
+		const x = translated(1, 'tr_body_html', { text: `<p>${link}Tee</a></p>`, locale: 'de' }, `<p>${link}Th</a></p>`, `<p>Un ${link}th</a></p>`);
+		waiting(x);
+		await render();
+		const seen = (id: string): [string, boolean][] => marksIn(id).map((m) => [m.title, m.className.includes('warning')]);
+		expect(seen('bulk-original')).toHaveLength(1);
+		// Grey in all three: the link stood in the previous translation already, so nothing new is written.
+		expect(seen('bulk-original')[0]![1]).toBe(false);
+		expect(seen('bulk-translation-new')).toEqual(seen('bulk-original'));
+		expect(seen('bulk-translation-previous')).toEqual(seen('bulk-original'));
+	});
+
+	it('marks a direction mark the new translation adds in colour there, one it only keeps in grey', async () => {
+		const link = `<a href="https://shop.example/tee${String.fromCodePoint(0x200e)}">`;
+		const x = translated(1, 'tr_body_html', { text: `<p>${link}Tee&rlm;</a></p>`, locale: 'de' }, '<p>Th&rlm;</p>', `<p>${link}Th&rlm;</a></p>`);
+		x.hiddenAdds = [{ field: 'tr_body_html', codePoints: [0x200e], html: true }];
+		waiting(x);
+		await render();
+		expect(marksIn('bulk-translation-new').map((m) => m.className.includes('warning'))).toEqual([true, false]);
+		expect(marksIn('bulk-original').map((m) => m.className.includes('warning'))).toEqual([false, false]);
+	});
+
+	it('leaves a reference in a title as the text it is, in every column', async () => {
+		waiting(translated(1, 'tr_title', { text: 'Paket&lrm; Tee', locale: 'de' }, 'Lot&lrm;', 'Lot&lrm; de th'));
+		await render();
+		expect(marksIn('bulk-translated')).toEqual([]);
+		expect(at('bulk-original-value')!.textContent).toBe('Paket&lrm; Tee');
+	});
+
 	it('says before and after itself on a row without an original beside translated ones, on a wide screen too', async () => {
 		const refused = { ...translated(2, 'tr_title', null, 'Ancien', ''), change: 'invalid', error: 'translation_new_number' } as BulkTarget;
 		waiting(translated(1, 'tr_title', { text: 'Olivenöl', locale: 'de' }, null, 'Huile'), refused);

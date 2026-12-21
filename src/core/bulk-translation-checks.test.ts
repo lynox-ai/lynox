@@ -815,12 +815,12 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     expect(translatedBodyRefusal(SOURCE, TARGET.replace('Récolte 2026', 'Récolte 2026, a@evil.com'))).toBe('new_email');
   });
 
-  // The approval page marks a direction mark of the original always, and one of the translation only
-  // where the run adds it: that they never disagree rests on this refusal.
   it.each([
     ['left-to-right mark', 0x200e, '&lrm;'], ['right-to-left mark', 0x200f, '&rlm;'], ['Arabic letter mark', 0x061c, '&#x61C;'],
-  ])('refuses a %s in a translation though its source holds it, as a character and as a reference', (_name, point, reference) => {
+  ])('refuses a %s in a title and in the text of a description though the source holds it', (_name, point, reference) => {
     expect(translationRefusal('title', `Paket${c(point)} Tee`, `Lot${c(point)} de th\u00e9`)).toBe('foreign_character');
+    // A title is no HTML: there the reference is the text it is written as, and stands readable.
+    expect(translationRefusal('title', `Paket${reference} Tee`, `Lot${reference} de th\u00e9`)).toBeNull();
     for (const written of [c(point), reference]) {
       const body = (word: string): string => `<p>${word}${written} Lavendel</p>`;
       expect(translatedBodyRefusal(body('Paket'), body('Colis')), written === reference ? 'reference' : 'character').toBe('foreign_character');

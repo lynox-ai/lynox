@@ -3159,13 +3159,12 @@ export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: str
  *  Arabic letter mark). A text may carry them, so they are not printed as the controls that do more are. */
 const DIRECTION_MARKS: readonly number[] = [0x200e, 0x200f, 0x061c];
 
-/** The hidden characters marked in an original: those marked in its new translation, so one both hold
- *  looks the same in both, and always the direction marks written as characters, so the original never
- *  reads in another order than it is written without saying so. No changed translation holds one: the
- *  engine refuses it. One written as a reference (`&rlm;`) stands readable in the source and turns
- *  nothing around; it is marked only where the translation's references are. */
-export function bulkOriginalMarks(target: Pick<BulkTarget, 'hiddenAdds'>, field: string): number[] {
-	return [...bulkHiddenAddsOf(target, field), ...DIRECTION_MARKS];
+/** The hidden characters marked where a translation stands beside its original, and whether the field
+ *  is HTML, so their references (`&rlm;`) count too. The same in the original, the new and the
+ *  previous translation, so a character two of them hold looks the same in both: those the new one
+ *  adds, and always the direction marks, which turn the text around where they stand. */
+export function bulkTranslationMarks(target: Pick<BulkTarget, 'hiddenAdds'>, field: string): { codePoints: number[]; html: boolean } {
+	return { codePoints: [...bulkHiddenAddsOf(target, field), ...DIRECTION_MARKS], html: field === 'tr_body_html' };
 }
 
 /** The label over an original: its language where the store named one, else that it is the shop's
@@ -3182,7 +3181,7 @@ export function bulkValueText(v: unknown): string {
 
 /** A piece of a value as the preview shows it: text, or the mark behind a character the run adds
  *  and the text would not show ({@link bulkHiddenSegments}). */
-export type BulkValueSegment = { text: string } | { mark: string; label: string };
+export type BulkValueSegment = { text: string } | { mark: string; label: string; codePoints: number[] };
 
 /** The kind of a hidden character a run may add in place, by the key of its name. */
 const HIDDEN_KIND_KEYS: Readonly<Record<number, string>> = {
@@ -3245,7 +3244,7 @@ export function bulkHiddenSegments(text: string, codePoints: readonly number[], 
 		out.push({ text: pending });
 		pending = '';
 		const names = kinds.map((cp) => `${i18n.t(HIDDEN_KIND_KEYS[cp] ?? 'bulk.hidden.kind.other')} (${codePointName(cp)})`);
-		out.push({ mark: i18n.t('bulk.hidden.mark'), label: i18n.tf('bulk.hidden.label', { kind: names.join(', ') }) });
+		out.push({ mark: i18n.t('bulk.hidden.mark'), label: i18n.tf('bulk.hidden.label', { kind: names.join(', ') }), codePoints: kinds });
 	}
 	if (pending !== '' || out.length === 0) out.push({ text: pending });
 	return out;

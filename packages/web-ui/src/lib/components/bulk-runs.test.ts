@@ -2927,7 +2927,7 @@ describe('bulkHiddenSegments', () => {
 	it('marks an emoji behind its whole grapheme, joiners and selector included, once', () => {
 		const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}';
 		const s = bulkHiddenSegments(`Team ${family}!`, [0x200d], i18n);
-		expect(s).toEqual([{ text: `Team ${family}` }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.zwj (U+200D)' }, { text: '!' }]);
+		expect(s).toEqual([{ text: `Team ${family}` }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.zwj (U+200D)', codePoints: [0x200d] }, { text: '!' }]);
 	});
 
 	it('gives no mark to a character the page shows as its code point already', () => {
@@ -2937,7 +2937,7 @@ describe('bulkHiddenSegments', () => {
 
 	it('marks a character reference in an HTML field behind it, and none in a plain one', () => {
 		const s = bulkHiddenSegments('<p>Glas&shy;karaffe</p>', [0x00ad], i18n, true);
-		expect(s).toEqual([{ text: '<p>Glas&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)' }, { text: 'karaffe</p>' }]);
+		expect(s).toEqual([{ text: '<p>Glas&shy;' }, { mark: 'bulk.hidden.mark', label: 'bulk.hidden.label:bulk.hidden.kind.soft_hyphen (U+00AD)', codePoints: [0x00ad] }, { text: 'karaffe</p>' }]);
 		expect(bulkHiddenSegments('Glas&shy;karaffe', [0x00ad], i18n)).toEqual([{ text: 'Glas&shy;karaffe' }]);
 		// Leading zeros in any number, as a browser reads them.
 		// Built, not written out: eleven zeros after `#` read like a colour to the hex guard.
