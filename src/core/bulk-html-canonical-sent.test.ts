@@ -873,6 +873,8 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     ['many spaced carriage returns', (k: number) => `${' \r'.repeat(k)}x`, 3_750],
     ['many encoded line breaks in a pair', (k: number) => `[e]${'%'.repeat(k)}${'0a'.repeat(k)}[/e]`, 2_000],
     ['many encoded line breaks in an attribute', (k: number) => `[x a="${'%'.repeat(k)}${'0a'.repeat(k)}"]`, 2_000],
+    ['many spaces inside an attribute', (k: number) => `[x a="b${' '.repeat(k)}c"]`, 10_000],
+    ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
   ] as const)('reads a value of %s in linear time', (_name, value, k) => {
     expect(ratioOf((v) => { check(v); }, value, k)).toBeLessThan(LINEAR);
   });
@@ -886,7 +888,16 @@ describe('a link inside a shortcode is held to the run\'s domains', () => {
     ['many open paragraphs', (k: number) => '<p '.repeat(k), 5_000],
     ['many paragraphs with an attribute', (k: number) => '<p a'.repeat(k), 3_750],
     ['many carriage returns', (k: number) => `${'\r'.repeat(k)}x`, 6_250],
+    ['many spaces written as references inside a link', (k: number) => `[x a="https://a${'&#32;'.repeat(k)}b"]`, 10_000],
+    ['a long shortcode name with many attributes', (k: number) => `[${'n'.repeat(k)}${' a'.repeat(k)}]`, 5_000],
   ] as const)('reads a before-image of %s in linear time', (_name, before, k) => {
     expect(ratioOf((v) => { check('<p>x</p>', v); }, before, k)).toBeLessThan(LINEAR);
+  });
+
+  it('checks many new links against many linked domains in linear time', () => {
+    const links = (name: string, k: number): string => `[${name} ${Array.from({ length: k }, (_, i) => `//${i.toString(36)}.example`).join(' ')}]`;
+    // Both values from one size: the before-image's domains, and as many links at new places.
+    const read = (v: string): void => { const [before, after] = v.split('|') as [string, string]; check(after, before); };
+    expect(ratioOf(read, (k) => `${links('x', k)}|${links('y', k)}`, 2_000)).toBeLessThan(LINEAR);
   });
 });

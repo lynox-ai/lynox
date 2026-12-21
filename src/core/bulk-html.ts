@@ -18,6 +18,7 @@
  * It never throws on an input: a refusal after the paid model call is a fixed reason (M8).
  */
 
+import { createHash } from 'node:crypto';
 import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
@@ -950,12 +951,25 @@ function hostMatches(host: string, domain: string): boolean {
   return d.length > 0 && (host === d || host.endsWith(`.${d}`));
 }
 
+/** The longest a domain name can be (RFC 1035). */
+const DOMAIN_MAX_LENGTH = 253;
+
+/** Whether the before-image links to the host itself or to a domain above it, as `hostMatches`
+ *  reads one. The host's own parents are looked up, not every linked domain read per link. A parent
+ *  longer than a domain name can be is not looked up, so a host of many dots costs no more. */
+function linkedHolds(linked: ReadonlySet<string>, kind: 'web' | 'mail', host: string): boolean {
+  if (linked.has(`${kind}:${host}`)) return host.length > 0;
+  for (let dot = host.indexOf('.', Math.max(0, host.length - DOMAIN_MAX_LENGTH - 1)); dot >= 0; dot = host.indexOf('.', dot + 1)) {
+    if (dot + 1 < host.length && linked.has(`${kind}:${host.slice(dot + 1)}`)) return true;
+  }
+  return false;
+}
+
 function checkLink(value: string, input: MarkupCheckInput, linked: Set<string>): MarkupCheckResult {
   const target = linkTarget(value, input.storeHost);
   if (!target.ok) return refused(target.reason, target.detail);
-  const same = [...linked].filter((l) => l.startsWith(`${target.kind}:`)).map((l) => l.slice(target.kind.length + 1));
-  const allowed = [input.storeHost, ...input.startDomains, ...same];
-  if (allowed.some((d) => hostMatches(target.domain, d))) return { ok: true };
+  const allowed = [input.storeHost, ...input.startDomains];
+  if (allowed.some((d) => hostMatches(target.domain, d)) || linkedHolds(linked, target.kind, target.domain)) return { ok: true };
   // Not through `refused`: its cut at DETAIL_MAX would shorten a host (up to 253 characters) without
   // a sign, and the owner's page names this domain (1010). It is the host as `new URL` reads it,
   // ASCII and lower case, an internationalised one in Punycode, so the page never shows a lookalike.
@@ -1027,6 +1041,12 @@ function enclosedTextsOf(value: string, depth: number, out: LinkCandidate[]): vo
  *  prints its text as it stands, or out of an HTML comment, keeps its place. */
 type LinkCandidate = { value: string; place: string };
 
+/** A shortcode's name as the place of its attributes names it: as written, a long one as its hash.
+ *  Each attribute's place holds it, so a long name would be written out once per attribute. */
+function placeName(name: string): string {
+  return name.length <= 64 ? name : `sha256 ${createHash('sha256').update(name).digest('hex')}`;
+}
+
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
  *  shortcode tag, the text each pair encloses and the text before each closing tag, and each URL
  *  `autoembed` embeds. */
@@ -1039,7 +1059,7 @@ function linkCandidatesOf(value: string): LinkCandidate[] {
     const spaced = tag.replace(/[\u00a0\u200b]/g, ' ');
     if (spaced.startsWith('[/')) continue;
     const run = nameRunAt(spaced, 0, spaced.length - 1);
-    const name = spaced.slice(1, 1 + run);
+    const name = placeName(spaced.slice(1, 1 + run));
     const rest = spaced.slice(1 + run, -1).replace(/\/\s*$/, '');
     let position = 0;
     for (const m of rest.matchAll(SHORTCODE_ATTRIBUTE)) {
@@ -1140,6 +1160,16 @@ function readsAsHost(prefixed: string): boolean {
   return labels.length >= 2 && last.length >= 2 && /^[a-z]/.test(last);
 }
 
+/** `value` without the C0 controls and spaces at both ends. Read from each end: a pattern anchored
+ *  at the end reads a run of spaces inside the value again from every space of it. */
+function trimC0AndSpace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start++;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+  return value.slice(start, end);
+}
+
 /**
  * A value read as a link the way it reaches a browser.
  *
@@ -1161,7 +1191,7 @@ function printedForms(candidate: LinkCandidate): string[] {
     out.push(escaped.url);
   }
   // The URL parser drops tab and newline and trims C0 and space at both ends.
-  const parsed = value.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+  const parsed = trimC0AndSpace(value.replace(/[\t\n\r]/g, ''));
   const scheme = schemeOf(parsed);
   if (scheme !== null && runsSomething(scheme)) {
     out.push(parsed);

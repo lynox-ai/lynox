@@ -103,7 +103,28 @@ describe("a text field's before-image, read for the domains it links to", () => 
     const held = '[button url="https://partner.example/a"]';
     expect(links(`${DEEP}${held}`, NEW)).toEqual({ ok: true });
     expect(links(`${DEEP}[button url="partner.example/a"]`, '[button url="partner.example/a"]')).toEqual({ ok: true });
+    // A URL on its own line lends its domain too.
+    expect(links(`${DEEP}\nhttps://partner.example/a\n`, NEW)).toEqual({ ok: true });
     // CONTROL: the value it does not hold, with no domain lent, is refused.
     expect(links(DEEP, '[button url="partner.example/a"]')).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+
+  it('counts a subdomain of a domain it links to, and neither its parent nor a host that only ends alike', () => {
+    const before = '[a url="https://shop.partner.example/a"]';
+    const to = (host: string) => links(before, `[b url="https://${host}/b"]`);
+    expect(to('shop.partner.example')).toEqual({ ok: true });
+    expect(to('x.y.shop.partner.example')).toEqual({ ok: true });
+    for (const host of ['partner.example', 'evilshop.partner.example', 'shop.partner.example.evil.example']) {
+      expect(to(host), host).toMatchObject({ ok: false, reason: 'new_link_domain', detail: host });
+    }
+    // A mail address at a domain it only links to on the web is a new one.
+    expect(links(before, '[b url="mailto:a@shop.partner.example"]')).toMatchObject({ ok: false, reason: 'new_link_domain' });
+  });
+
+  it('keeps the places of two long shortcode names apart', () => {
+    const tag = (name: string) => `[${name} url="partner.example/a"]`;
+    const long = 'n'.repeat(100);
+    expect(links(tag(long), tag(long))).toEqual({ ok: true });
+    expect(links(tag(long), tag(`${long}m`))).toMatchObject({ ok: false, reason: 'new_link_domain' });
   });
 });
