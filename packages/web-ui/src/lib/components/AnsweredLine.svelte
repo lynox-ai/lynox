@@ -13,7 +13,7 @@
 
 	let { question, segments, state: decided }: Props = $props();
 
-	const VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 box-decoration-clone font-mono';
+	const VALUE_CLASS = 'rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	const line = $derived(answeredLine(question, segments));
 	const whole = $derived(segments !== undefined && segments.length > 0 ? boxedSegments(segments) : [{ kind: 'frame' as const, text: question }]);
 </script>
@@ -22,12 +22,13 @@
 {#snippet words(segs: readonly BoxedSegment[])}{#each segs as seg, i (i)}{#if seg.kind === 'value'}{@render value(seg)}{:else}{seg.text}{/if}{/each}{/snippet}
 
 <!-- Four rows at most, so the next question below stays in reach; the whole text on a click, in a
-     box that scrolls for the same reason. The values wrap rather than end in an ellipsis: the end of
-     an address says whose it is. The rows' height holds a value's box, so no row shows half of the next. -->
+     box that scrolls for the same reason. The values wrap, as the end of an address says whose it is. The rows' height holds a value's box, so no row shows half of the next. -->
 <details class="group/answered min-w-0 flex-1" data-answered-line>
 	<summary class="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
 		<span class="min-w-0 line-clamp-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-row-text><span aria-hidden="true" class={decided === 'allowed' ? 'text-success' : 'text-text-subtle'}>{decided === 'allowed' ? '\u2713' : '\u2717'}</span> <span class="text-text-muted font-medium" data-answered data-answered-state={decided}>{t(ANSWERED_STATE_KEY[decided])}</span><span class="group-open/answered:hidden">: <span data-answered-about>{@render words(line)}</span></span></span>
 		<svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 shrink-0 self-center text-text-subtle group-open/answered:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
 	</summary>
-	<div class="max-h-[30dvh] overflow-y-auto scrollbar-thin whitespace-pre-wrap pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{@render words(whole)}</div>
+	<!-- A scrolling region takes the keyboard focus, so it can be scrolled without a pointer. -->
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<div role="region" aria-label={t(ANSWERED_STATE_KEY[decided])} tabindex="0" class="relative max-h-[30dvh] overflow-y-auto scrollbar-thin whitespace-pre-wrap pl-4 leading-6 text-text-subtle [overflow-wrap:anywhere]" data-answered-whole>{@render words(whole)}</div>
 </details>

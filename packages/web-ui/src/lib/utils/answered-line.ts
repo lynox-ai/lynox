@@ -1,4 +1,4 @@
-import { promptBarSegments, type BarSegment } from './prompt-bar.js';
+import { promptBarSegments, wholeQuestionAsWords, type BarSegment } from './prompt-bar.js';
 import { boxedSegments, type BoxedSegment } from './value-box.js';
 
 /** The words a question ends on that offer the button, not what was asked: "… — Allow?", and for a
@@ -14,12 +14,13 @@ const LEADING_WARNING = /^\s*\u26A0\uFE0F?\s*/u;
  *
  * Where that line would leave out a value of the question (`namesAll`), it is the whole question
  * read as words instead: "Send email" says nothing of the recipient, and two approvals of one key for
- * two addresses would read the same. So it is without segments, which only an older engine sends.
+ * two addresses would read the same. Without segments, which only an older engine sends, the question
+ * stands as it came: its values cannot be told from its marks.
  */
 export function answeredLine(question: string, segments: readonly BarSegment[] | undefined): BoxedSegment[] {
-	const all: readonly BarSegment[] = segments !== undefined && segments.length > 0 ? segments : [{ kind: 'frame', text: question }];
-	const short = segments === undefined ? [] : upToQuestionMark(firstLineRead(all)).line;
-	const line = short.length > 0 && namesAll(short, all) ? withoutOffer(short) : wholeAsWords(all);
+	const all = segments ?? [];
+	const short = upToQuestionMark(firstLineRead(all)).line;
+	const line = all.length === 0 ? [{ kind: 'frame' as const, text: question }] : short.length > 0 && namesAll(short, all) ? withoutOffer(short) : wholeAsWords(all);
 	return line
 		.map((s, i) => (i === 0 && s.kind === 'frame' ? { ...s, text: s.text.replace(LEADING_WARNING, '') } : s))
 		.filter((s) => s.kind === 'value' || s.text !== '');
@@ -31,12 +32,9 @@ function withoutOffer(line: BoxedSegment[]): BoxedSegment[] {
 	return line;
 }
 
-/** The whole question without the marks of its markdown. A quote or a code block (the text of a
- *  mail, the body of a request) is not in it; "…" stands at the end where that left out a value. */
+/** The whole question without the marks of its markdown; a question that is one value keeps its box. */
 function wholeAsWords(all: readonly BarSegment[]): BoxedSegment[] {
-	const read = all.length === 1 && all[0]?.kind === 'value' ? [] : promptBarSegments(all);
-	if (read.length === 0) return boxedSegments(all);
-	return valueCount(read) < valueCount(all) ? [...read, { kind: 'frame', text: ' \u2026' }] : read;
+	return all.length === 1 && all[0]?.kind === 'value' ? boxedSegments(all) : wholeQuestionAsWords(all);
 }
 
 function valueCount(line: readonly { kind: 'frame' | 'value' }[]): number {

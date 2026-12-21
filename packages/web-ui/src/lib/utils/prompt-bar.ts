@@ -40,6 +40,17 @@ const lexer = new Marked({
 });
 
 export function promptBarSegments(segments: readonly BarSegment[]): BoxedSegment[] {
+	return questionAsWords(segments, blockSlots);
+}
+
+/** The same reading with the blocks in it, for a line that stands without the card: a plan's steps
+ *  or a command are only in one. */
+export function wholeQuestionAsWords(segments: readonly BarSegment[]): BoxedSegment[] {
+	return questionAsWords(segments, (text) => text);
+}
+
+/** `block` reads the text of a quote or a code block. */
+function questionAsWords(segments: readonly BarSegment[], block: (text: string) => string): BoxedSegment[] {
 	// A frame is cleared of the slots. A value is not read with the frame, so it keeps them: its box
 	// shows each as its code point (`boxedSegments`), as on the card.
 	const clean = segments.map((s) => ({ kind: s.kind, text: s.kind === 'value' ? s.text : s.text.replace(SLOTS, '') }));
@@ -47,7 +58,7 @@ export function promptBarSegments(segments: readonly BarSegment[]): BoxedSegment
 	// that draws nothing as its code point.
 	if (clean.length === 1 && clean[0]?.kind === 'value') return oneLine([{ kind: 'frame', text: promptValueShown(clean[0].text, true) }]);
 	const values = clean.filter((s) => s.kind === 'value').map((s) => s.text);
-	const read = plainText(clean.map((s) => (s.kind === 'frame' ? s.text : VALUE_SLOT)).join(''));
+	const read = plainText(block, clean.map((s) => (s.kind === 'frame' ? s.text : VALUE_SLOT)).join(''));
 	const parts = read.split(SLOTS);
 	const slots = read.match(SLOTS) ?? [];
 	const out: BarSegment[] = [];
@@ -58,7 +69,7 @@ export function promptBarSegments(segments: readonly BarSegment[]): BoxedSegment
 			if (value !== undefined && slots[i] === VALUE_SLOT) out.push({ kind: 'value', text: value });
 		});
 	} else {
-		for (const s of clean) out.push(s.kind === 'frame' ? { kind: 'frame', text: plainText(s.text) } : s);
+		for (const s of clean) out.push(s.kind === 'frame' ? { kind: 'frame', text: plainText(block, s.text) } : s);
 	}
 	return oneLine(boxedSegments(joined(out)));
 }
@@ -88,39 +99,39 @@ function oneLine(segments: BoxedSegment[]): BoxedSegment[] {
 
 /** What markdown reads as, as plain text: block ends and line breaks become a space. Raw HTML
  *  shows as its characters, as the card escapes it to text. */
-function plainText(markdown: string): string {
-	return walk(lexer.lexer(markdown));
+function plainText(block: (text: string) => string, markdown: string): string {
+	return walk(block, lexer.lexer(markdown));
 }
 
-function walk(tokens: readonly Token[]): string {
-	return tokens.map(read).join('');
+function walk(block: (text: string) => string, tokens: readonly Token[]): string {
+	return tokens.map((token) => read(block, token)).join('');
 }
 
-function read(token: Token): string {
+function read(block: (text: string) => string, token: Token): string {
 	switch (token.type) {
 		case 'space':
 		case 'hr':
 		case 'br':
 			return ' ';
 		case 'code':
-			return ` ${blockSlots(token.text)} `;
+			return ` ${block(token.text)} `;
 		case 'blockquote':
-			return ` ${blockSlots(walk(token.tokens ?? []))} `;
+			return ` ${block(walk(block, token.tokens ?? []))} `;
 		case 'codespan':
 		case 'html':
 		case 'escape':
 			return token.text;
 		case 'list':
-			return (token as Tokens.List).items.map((item) => `${walk(item.tokens)} `).join('');
+			return (token as Tokens.List).items.map((item) => `${walk(block, item.tokens)} `).join('');
 		case 'table': {
 			const table = token as Tokens.Table;
-			return [table.header, ...table.rows].map((row) => row.map((cell) => `${walk(cell.tokens)} `).join('')).join('');
+			return [table.header, ...table.rows].map((row) => row.map((cell) => `${walk(block, cell.tokens)} `).join('')).join('');
 		}
 		case 'paragraph':
 		case 'heading':
-			return `${walk(token.tokens ?? [])} `;
+			return `${walk(block, token.tokens ?? [])} `;
 		default:
-			return 'tokens' in token && Array.isArray(token.tokens) ? walk(token.tokens) : 'text' in token && typeof token.text === 'string' ? token.text : '';
+			return 'tokens' in token && Array.isArray(token.tokens) ? walk(block, token.tokens) : 'text' in token && typeof token.text === 'string' ? token.text : '';
 	}
 }
 

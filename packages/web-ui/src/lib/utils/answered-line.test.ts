@@ -22,8 +22,8 @@ describe('the line of an answered confirmation', () => {
 	});
 
 	it('is the whole question as words where the first line would leave out what the approval was about', () => {
-		// The recipient of a mail; its text, a quote, is said to be left out.
-		expect(shown(f('**E-Mail senden?**\n\n**An:** '), v('a@example.ch'), f('\n**Betreff:** '), v('Ja?'), f('\n\n> '), v('Guten Tag'))).toBe('E-Mail senden? An: [a@example.ch] Betreff: [Ja?] …');
+		// The recipient of a mail; its text, a quote, stands after it.
+		expect(shown(f('**E-Mail senden?**\n\n**An:** '), v('a@example.ch'), f('\n**Betreff:** '), v('Ja?'), f('\n\n> '), v('Guten Tag'))).toBe('E-Mail senden? An: [a@example.ch] Betreff: [Ja?] [Guten Tag]');
 		expect(shown(f('**Send this email?**\n\n**To:** '), v('a@example.ch'))).toBe('Send this email? To: [a@example.ch]');
 		// The new address of a key.
 		expect(shown(v('API_KEY'), f(' wird nur gesendet an: '), v('https://a.example'), f('.\n\nDiese Verbindung würde den Wert auch senden an: '), v('https://b.example'), f('.\n\nDarf '), v('API_KEY'), f(' auch dorthin gesendet werden?')))
@@ -31,6 +31,11 @@ describe('the line of an answered confirmation', () => {
 		// The guest a calendar change writes to.
 		expect(shown(f('Termin '), v('evt_1'), f(' ändern\n\nGoogle Calendar: Den Empfänger '), v('x@example.ch'), f(' hast nicht du genannt. Trotzdem senden?')))
 			.toBe('Termin [evt_1] ändern Google Calendar: Den Empfänger [x@example.ch] hast nicht du genannt. Trotzdem senden?');
+	});
+
+	it('keeps what stands only in a quote or a code block: the steps of a plan, a command', () => {
+		expect(shown(f('> **'), v('Aufräumen?'), f('**\n>\n> 1. '), v('Listen'), f('\n\nSoll ich loslegen?'))).toBe('[Aufräumen?] [Listen] Soll ich loslegen?');
+		expect(shown(f('⚠ bash: löscht Dateien\n\n```\n'), v('rm -rf a'), f('\n```\n\nAusführen?'))).toBe('bash: löscht Dateien [rm -rf a] Ausführen?');
 	});
 
 	it('takes a value of several lines whole, so two that differ below the first line do not read the same', () => {
@@ -69,7 +74,8 @@ describe('the line of an answered confirmation', () => {
 	});
 
 	it('without segments, or for a question that is one value, is the whole of it', () => {
-		expect(answeredLine('⚠ Command: delete the branch — Allow?\nIt cannot be undone.', undefined)).toEqual([{ kind: 'frame', text: 'Command: delete the branch — Allow? It cannot be undone.' }]);
+		expect(answeredLine('⚠ Command: delete the branch — Allow?\nIt cannot be undone.', undefined)).toEqual([{ kind: 'frame', text: 'Command: delete the branch — Allow?\nIt cannot be undone.' }]);
+		expect(answeredLine('Delete __init__.py?', [])).toEqual([{ kind: 'frame', text: 'Delete __init__.py?' }]);
 		expect(shown(v('Allow? yes'))).toBe('[Allow? yes]');
 	});
 });
