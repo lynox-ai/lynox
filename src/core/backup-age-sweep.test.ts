@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { BackupManager, PROVISIONED_BACKUP_MAX_AGE_DAYS } from './backup.js';
-import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_STALL_MS, sweepBackupAge, type BackupAgeSweepOutcome } from './backup-age-sweep.js';
+import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_STALL_MS, sweepBackupAge, type BackupAgeSweepOutcome, type BackupAgeSweepState } from './backup-age-sweep.js';
 import { acquireSlot } from './export-slot.js';
 import { releaseRestoreLock, takeRestoreLock } from './restore-lock.js';
 
@@ -37,7 +37,20 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const maxAgeDays = 'maxAgeDays' in opts ? opts.maxAgeDays : PROVISIONED_BACKUP_MAX_AGE_DAYS;
     const manager = new Manager(lynoxDir, { backupDir, retentionDays: opts.retentionDays ?? 30, encrypt: false, maxAgeDays }, null);
     const lines: string[] = [];
-    return { manager, backupDir, lynoxDir, lines, sweep: () => sweepBackupAge(manager, lynoxDir, (l) => lines.push(l)) };
+    let state: BackupAgeSweepState = { cleanAt: Date.now(), failed: false, blockedSince: null };
+    return { manager, backupDir, lynoxDir, lines, sweep: async () => {
+      const outcome = await sweepBackupAge(manager, lynoxDir, state.blockedSince === null ? 0 : Date.now() - state.blockedSince, (l) => lines.push(l));
+      state = afterBackupAgeSweep(state, outcome, Date.now());
+      return outcome;
+    } };
+  }
+
+  /** From here on a backup names a wrong checksum, so its own check refuses it. */
+  function failCheck(manager: BackupManager): void {
+    type Entry = { path: string; size_bytes: number; checksum_sha256: string; type: string };
+    const inner = manager as unknown as { fileEntry(dir: string, rel: string, type: string): Entry };
+    const real = inner.fileEntry.bind(manager);
+    vi.spyOn(inner, 'fileEntry').mockImplementation((dir, rel, type) => ({ ...real(dir, rel, type), checksum_sha256: '0'.repeat(64) }));
   }
 
   const forward = (ms: number): void => { vi.setSystemTime(Date.now() + ms); };
@@ -106,10 +119,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const { manager, backupDir, lines, sweep } = setup();
     const first = await made(manager);
     forward(40 * DAY);
-    type Entry = { path: string; size_bytes: number; checksum_sha256: string; type: string };
-    const inner = manager as unknown as { fileEntry(dir: string, rel: string, type: string): Entry };
-    const real = inner.fileEntry.bind(manager);
-    vi.spyOn(inner, 'fileEntry').mockImplementation((dir, rel, type) => ({ ...real(dir, rel, type), checksum_sha256: '0'.repeat(64) }));
+    failCheck(manager);
     expect(await sweep()).toBe('failed');
     expect(lines.join('')).toContain('Verification failed');
     expect(names(backupDir)).toEqual([first]);
@@ -132,11 +142,6 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
 
   it.each([
     ['a restore or a migration import holds the data', (dir: string) => { expect(takeRestoreLock('import', dir)).toBeNull(); return () => releaseRestoreLock('import'); }],
-    ['the erasure of a store connection is open', (dir: string) => {
-      const db = new Database(join(dir, 'engine.db'));
-      db.exec('CREATE TABLE containment_erasures (released_at TEXT); INSERT INTO containment_erasures VALUES (NULL)');
-      return () => { db.exec("UPDATE containment_erasures SET released_at = 'x'"); db.close(); };
-    }],
     ['an erasure runs', (dir: string) => { const s = acquireSlot(dir, 'erasure', 'command'); if (!s.ok) throw new Error('held'); return () => s.slot.release(); }],
   ])('waits while %s: nothing made, nothing removed', async (_what, hold) => {
     const { manager, backupDir, lynoxDir, sweep } = setup();
@@ -149,6 +154,172 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(names(backupDir)).toEqual([old, newer]);
     release();
     expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).toHaveLength(1);
+  });
+
+  /** An engine.db with one open erasure of a store connection; the returned call finishes it. */
+  function openErasure(dir: string): () => void {
+    const db = new Database(join(dir, 'engine.db'));
+    db.exec('CREATE TABLE containment_erasures (released_at TEXT); INSERT INTO containment_erasures VALUES (NULL)');
+    return () => { db.exec("UPDATE containment_erasures SET released_at = 'x'"); db.close(); };
+  }
+
+  it('an open erasure of a store connection holds back the fresh copy: said a day before the bound, at the bound the last one goes, and a fresh one follows the erasure', async () => {
+    const { manager, backupDir, lynoxDir, lines, sweep } = setup();
+    const older = await made(manager);
+    forward(HOUR);
+    const last = await made(manager);
+    const finish = openErasure(lynoxDir);
+    const create = vi.spyOn(manager, 'createBackup');
+    forward(29 * DAY);
+    // A day before: the last one is there, and the word and the log say what holds the fresh one back.
+    expect(await sweep()).toBe('blocked');
+    expect(lines.join('')).toContain("the open deletion of a store connection's data holds it back");
+    expect(names(backupDir)).toEqual([older, last]);
+    for (let h = 0; h < 23; h++) { forward(HOUR); expect(await sweep()).toBe('blocked'); }
+    expect(names(backupDir)).toContain(last);
+    lines.length = 0;
+    forward(2 * HOUR);
+    expect(await sweep()).toBe('blocked');
+    expect(names(backupDir)).toEqual([]);
+    expect(lines.join('')).toMatch(/Removed 1 backup\(s\) at their age limit without a fresh one/);
+    // No backup left is not quiet: it stays blocked until the erasure is over.
+    forward(HOUR);
+    expect(await sweep()).toBe('blocked');
+    expect(create).not.toHaveBeenCalled();
+    finish();
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).toHaveLength(1);
+    forward(HOUR);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).toHaveLength(1);
+  });
+
+  it('a last backup already past the bound goes only after the block was reported for hours', async () => {
+    const { manager, backupDir, lynoxDir, sweep } = setup();
+    const last = await made(manager);
+    const finish = openErasure(lynoxDir);
+    forward(40 * DAY);
+    for (let h = 0; h < 3; h++) {
+      expect(await sweep()).toBe('blocked');
+      expect(names(backupDir)).toEqual([last]);
+      forward(HOUR);
+    }
+    expect(await sweep()).toBe('blocked');
+    expect(names(backupDir)).toEqual([]);
+    finish();
+  });
+
+  it('an engine.db that cannot be read is no open erasure: the last backup stays, however long', async () => {
+    const { manager, backupDir, lynoxDir, lines, sweep } = setup();
+    const last = await made(manager);
+    writeFileSync(join(lynoxDir, 'engine.db'), 'x'.repeat(5000));
+    forward(40 * DAY);
+    for (let h = 0; h < 6; h++) {
+      expect(await sweep()).toBe('failed');
+      forward(HOUR);
+    }
+    expect(names(backupDir)).toEqual([last]);
+    expect(lines.join('')).toContain('engine.db cannot be read');
+  });
+
+  it.each([
+    ['its files changed', (dir: string) => writeFileSync(join(dir, 'memory', 'facts.md'), 'changed')],
+    ['its proof of origin is missing', (dir: string) => {
+      const path = join(dir, 'manifest.json');
+      const { auth: _auth, ...rest } = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+      writeFileSync(path, JSON.stringify(rest));
+    }],
+  ])('a newest backup that is not whole (%s) does not send the last good one away', async (_what, spoil) => {
+    const { backupDir, lynoxDir } = setup();
+    const signed = (): Manager => new Manager(lynoxDir, { backupDir, retentionDays: 7, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, 'k'.repeat(64));
+    const good = await made(signed());
+    forward(HOUR);
+    const bad = await made(signed());
+    spoil(join(backupDir, bad));
+    forward(10 * DAY);
+    // Another process than the one that made them, as after a restart.
+    const manager = signed();
+    expect(manager.pruneBackups()).toBe(0);
+    const create = vi.spyOn(manager, 'createBackup').mockResolvedValueOnce({
+      success: false, path: '', duration_ms: 1, error: 'EIO',
+      manifest: { version: 'unknown', created_at: '', lynox_dir: '', encrypted: false, files: [], checksum: '' },
+    });
+    expect(await sweepBackupAge(manager, lynoxDir, 0, () => undefined)).toBe('failed');
+    expect(names(backupDir)).toContain(good);
+    expect(await sweepBackupAge(manager, lynoxDir, 0, () => undefined)).toBe('ok');
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(names(backupDir)).not.toContain(good);
+    expect(names(backupDir)).toHaveLength(1);
+  });
+
+  it('a newest backup that is whole lets the older ones go without a fresh one', async () => {
+    const { backupDir, lynoxDir } = setup();
+    const signed = (): Manager => new Manager(lynoxDir, { backupDir, retentionDays: 7, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS }, 'k'.repeat(64));
+    await made(signed());
+    forward(HOUR);
+    const newest = await made(signed());
+    forward(10 * DAY);
+    expect(await sweepBackupAge(signed(), lynoxDir, 0, () => undefined)).toBe('ok');
+    expect(names(backupDir)).toEqual([newest]);
+  });
+
+  it.each([
+    ['a name without a valid date', '2026-99-01T00000000Z'],
+    ['a name with a date in the future', '2030-01-01T00000000Z'],
+  ])('an unreadable folder with %s goes by its own age', async (_what, folder) => {
+    const { manager, backupDir, sweep } = setup();
+    await made(manager);
+    const path = join(backupDir, folder);
+    mkdirSync(path);
+    utimesSync(path, new Date(), new Date());
+    forward(28 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).toContain(folder);
+    forward(3 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).not.toContain(folder);
+  });
+
+  it('a removal that stopped half way is still counted, and tried again', async () => {
+    const { manager, backupDir, sweep } = setup();
+    const old = await made(manager);
+    forward(40 * DAY);
+    await made(manager);
+    // What a removal that failed on one entry leaves: no manifest, and a folder changed just now.
+    rmSync(join(backupDir, old, 'manifest.json'));
+    utimesSync(join(backupDir, old), new Date(), new Date());
+    expect(manager.pastBound(new Date())).toBe(1);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).not.toContain(old);
+  });
+
+  it('a workspace that cannot be opened fails the fresh copy with a line, and what is past the bound goes all the same', async () => {
+    const { manager, backupDir, lynoxDir, lines, sweep } = setup();
+    await made(manager);
+    forward(DAY);
+    const newer = await made(manager);
+    writeFileSync(join(lynoxDir, 'workspace'), 'not a folder');
+    forward(40 * DAY);
+    expect(await sweep()).toBe('failed');
+    expect(names(backupDir)).toEqual([newer]);
+    expect(lines.join('')).toMatch(/a fresh one failed: .*workspace/i);
+  });
+
+  it('the copy a restore takes first stays although it failed its check, and goes at the bound like any other', async () => {
+    const { manager, backupDir, sweep } = setup();
+    const from = await made(manager);
+    forward(HOUR);
+    failCheck(manager);
+    const restored = await manager.restoreBackup(join(backupDir, from), { allowUnverified: true });
+    releaseRestoreLock('restore');
+    expect(restored.success).toBe(true);
+    const safety = names(backupDir).filter((n) => n !== from);
+    expect(safety).toHaveLength(1);
+    vi.restoreAllMocks();
+    forward(31 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).not.toContain(safety[0]);
     expect(names(backupDir)).toHaveLength(1);
   });
 
@@ -240,8 +411,10 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(await sweep()).toBe('failed');
     expect(names(backupDir)).toContain(old);
     expect(lines.join('')).toContain('1 backup(s) past their age limit could not be removed');
+    lines.length = 0;
     forward(HOUR);
     expect(await sweep()).toBe('failed');
+    expect(lines.join('')).toContain('could not be removed');
     prune.mockRestore();
     expect(await sweep()).toBe('ok');
   });
@@ -269,7 +442,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const moved = new Manager(lynoxDir, { backupDir: inUse, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [backupDir] }, null);
     forward(31 * DAY);
     expect(names(backupDir)).toEqual([old]);
-    expect(await sweepBackupAge(moved, lynoxDir, () => undefined)).toBe('ok');
+    expect(await sweepBackupAge(moved, lynoxDir, 0, () => undefined)).toBe('ok');
     expect(names(inUse)).toHaveLength(1);
     expect(names(backupDir)).toEqual([]);
   });
@@ -282,7 +455,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
   });
 
   it('the health word: stalled after a failure until a round runs through, and when none has for hours', () => {
-    const start = { cleanAt: 0, failed: false };
+    const start = { cleanAt: 0, failed: false, blockedSince: null };
     expect(backupRetentionState(start, BACKUP_AGE_STALL_MS)).toBe('ok');
     expect(backupRetentionState(start, BACKUP_AGE_STALL_MS + 1)).toBe('stalled');
     const failed = afterBackupAgeSweep(start, 'failed', HOUR);

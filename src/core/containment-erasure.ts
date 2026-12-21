@@ -1246,13 +1246,18 @@ export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedI
  * a file that exists but cannot be read counts as holding one.
  */
 export function erasureOpenInFile(path: string): boolean {
-  if (!existsSync(path)) return false;
+  return erasureMarkInFile(path) !== 'none';
+}
+
+/** The same with the two apart, for a caller that may act on an open mark but not on a file it cannot read. */
+export function erasureMarkInFile(path: string): 'open' | 'none' | 'unreadable' {
+  if (!existsSync(path)) return 'none';
   let db: Database.Database | null = null;
   try {
     db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined;
+    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined ? 'open' : 'none';
   } catch (err) {
-    return !(err instanceof Error && err.message === 'no such table: containment_erasures');
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : 'unreadable';
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }

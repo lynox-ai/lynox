@@ -3027,7 +3027,7 @@ export class Engine {
           // A prune that fails leaves the backups as they were; the hourly check tries again.
         }
         // And hourly from here on: a backup that passes the bound between two starts goes too.
-        this._backupAge = { cleanAt: performance.now(), failed };
+        this._backupAge = { cleanAt: performance.now(), failed, blockedSince: null };
         // run-group-starter: boot code, before any run exists; the check reports no spend.
         this._backupAgeFirst = setTimeout(() => void this._sweepBackupAge(), BACKUP_AGE_FIRST_SWEEP_MS);
         this._backupAgeFirst.unref();
@@ -3037,7 +3037,7 @@ export class Engine {
       }
     } else if (isProvisionedInstance()) {
       // No manager, so nothing keeps the bound: the health word says so instead of being absent.
-      this._backupAge = { cleanAt: performance.now(), failed: true };
+      this._backupAge = { cleanAt: performance.now(), failed: true, blockedSince: null };
     }
 
     // Wire Google Drive backup upload — SELF-HOSTED ONLY.
@@ -4255,7 +4255,9 @@ export class Engine {
 
   private async _sweepBackupAge(): Promise<void> {
     if (this._backupManager === null || this._backupAge === null) return;
-    const outcome = await sweepBackupAge(this._backupManager, getLynoxDir(), (line) => process.stderr.write(line));
+    const { blockedSince } = this._backupAge;
+    const blockedFor = blockedSince === null ? 0 : performance.now() - blockedSince;
+    const outcome = await sweepBackupAge(this._backupManager, getLynoxDir(), blockedFor, (line) => process.stderr.write(line));
     this._backupAge = afterBackupAgeSweep(this._backupAge, outcome, performance.now());
   }
 

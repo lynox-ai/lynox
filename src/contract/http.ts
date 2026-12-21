@@ -437,7 +437,7 @@ export interface HealthBody {
     /**
      * Whether local backups keep the age limit of an instance the hosting provisioned: `ok`;
      * `stalled` when one is past it and still there, when the fresh backup that is due shortly
-     * before the limit failed, or when the hourly check cannot run or has not run through for hours.
+     * before the limit failed or is held back by an open erasure, or when the hourly check cannot run or has not run through for hours.
      * The control plane alerts its operator on `stalled`. One word, no reason: the route answers without auth. Absent from engines older
      * than this field and from an instance the hosting did not provision.
      */
