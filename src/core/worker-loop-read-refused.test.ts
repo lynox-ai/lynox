@@ -14,8 +14,8 @@ import type { PlannedPipeline } from '../types/index.js';
  * double that ends as the real one does (`scheduled-step-read.test.ts` drives that one).
  */
 
-const runner = vi.hoisted(() => ({ result: {} as Record<string, unknown>, planned: {} as Record<string, unknown> }));
-vi.mock('./saved-workflow-runner.js', () => ({ runGuardedSavedWorkflow: async () => runner.result }));
+const runner = vi.hoisted(() => ({ result: {} as Record<string, unknown>, planned: {} as Record<string, unknown>, during: null as (() => void) | null }));
+vi.mock('./saved-workflow-runner.js', () => ({ runGuardedSavedWorkflow: async () => { runner.during?.(); return runner.result; } }));
 vi.mock('../tools/builtin/pipeline.js', async (orig) => ({
   ...(await orig<typeof import('../tools/builtin/pipeline.js')>()),
   getPipeline: () => runner.planned,
@@ -83,6 +83,7 @@ function boot(o: Opts = {}) {
     getEngineDb: () => null, getAuditLog: () => audit, getMandateEnds: () => ends,
   } as unknown as Engine;
   vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  runner.during = null;
   runner.planned = { id: 'wf', name: 'Research', mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', steps: [{ id: 'fetch', task: 'Read the source' }] } satisfies Partial<PlannedPipeline>;
   db.prepare("INSERT INTO workflows (id, name, definition_json) VALUES ('wf', 'Research', '{}')").run();
   if (o.byMandate === true) db.prepare("UPDATE workflows SET created_by = 'mandate:eva@example.com', created_mandate_id = 'M-1' WHERE id = 'wf'").run();
@@ -215,10 +216,18 @@ describe('the same refusal at the next runs', () => {
     for (const runId of ['run-1', 'run-2', 'run-3']) expect(t.chat()).toContain(runId);
     expect(t.row()).toMatchObject({ last_run_status: 'failed', last_run_id: 'run-3' });
   });
-  it('is told when the owner starts it by hand while its schedule is paused, with no word of pausing or of a next run', async () => {
+  it('is told when the owner starts it by hand while its schedule is paused, with no word of pausing or of further messages', async () => {
     const t = boot();
     t.pause();
     await t.byHand(refusedRun());
+    expect(t.owner()).toBe(1);
+    expect(t.chat()).toContain('Which website the page is on');
+    expect(t.chat()).not.toMatch(/pause the schedule|after every such run/);
+  });
+  it('has no word of pausing when the owner paused the schedule while it ran', async () => {
+    const t = boot();
+    runner.during = t.pause;
+    await t.run(refusedRun());
     expect(t.owner()).toBe(1);
     expect(t.chat()).toContain('Which website the page is on');
     expect(t.chat()).not.toMatch(/pause the schedule|after every such run/);
