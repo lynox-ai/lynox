@@ -104,6 +104,10 @@ describe('keyword_expand', () => {
     expect(containedCallRefusal(KEYWORD_EXPAND_TOOL, { card_id: 'x' })).toBeNull();
   });
 
+  it('its description says that further terms go to the card, may be sent in a later round, and are not returned', () => {
+    expect(tool(() => json({})).entry.definition.description).toContain('Further terms the rounds find go to the card for the owner, may be sent in a later round, and are not returned.');
+  });
+
   it('runs the decided rounds on the fixed endpoint, carrying only term, location and language, and gives the model numbers for decided terms only', async () => {
     const card = decidedCard(['kerze', 'lampe'], fan());
     const { entry, fetch } = tool((term) => relatedAnswer(String(term), RELATED[String(term)] ?? []));
@@ -124,6 +128,7 @@ describe('keyword_expand', () => {
     expect(out).toContain('<untrusted_data');
     expect(out).toContain('"term":"kerze","searchVolume":100');
     expect(out).toContain('"stoppedBy":"rounds"');
+    expect(out).toContain('Further terms the rounds found may have been sent in a later round. They are on the card for the owner to look at and are not given here.');
     for (const further of ['teelicht', 'duftkerze', 'stehlampe', 'canary', 'shop.example']) expect(out.toLowerCase()).not.toContain(further);
 
     const after = cards.get(card.id)!;
@@ -444,6 +449,7 @@ describe('keyword_expand holds the chat that gets the numbers for every connecti
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(out).toContain('"unanswered":[{"round":1,"terms":1,"reason":"contained","status":null}]');
     expect(out).toContain('"stoppedBy":"contained"');
+    expect(out).toContain('During the run this chat read data through a store connection, or this engine could not read whether it did, so nothing more was sent. The numbers that had come back are given. Tell the user in one sentence that for a further search they need a new search term list in a new chat, for example with ');
     expect(out).toContain('"term":"kerze","searchVolume":100');
     expect(cards.get(card.id)!.sentRounds).toHaveLength(1);
   });

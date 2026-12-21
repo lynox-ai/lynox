@@ -1213,12 +1213,12 @@ export const CONTAINED_OTHER_SERVICE_REFUSAL =
 /**
  * {@link CONTAINED_OTHER_SERVICE_REFUSAL} with tables, reports and keyword lists open to such a chat
  * (the contained-tools switch): the chat no longer only reads, so the sentence says what it does not
- * do (U-740), and names the one other service it reaches, DataForSEO, with search terms the owner
- * approved on the card in this chat (U-745).
+ * do (U-740), and names the one other service it reaches, DataForSEO, for a search term list the owner
+ * approved on the card in this chat (U-791).
  */
 export const CONTAINED_OTHER_SERVICE_REFUSAL_STORE_TOOLS =
-  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service except DataForSEO with approved search terms. '
-  + 'Tell the user in one sentence that this chat now reaches no other service except DataForSEO, and that only with search terms the owner of this instance approved on the card in this chat, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
+  'Not run: this chat has read data through a store connection, or this engine cannot read whether it has, so it reaches no other service except DataForSEO for an approved search term list. '
+  + 'Tell the user in one sentence that this chat now reaches no other service except DataForSEO, and that only for a search term list the owner of this instance approved on the card in this chat, and that they can open a chat where this works with "Plan in a new chat" (you cannot open it for them).';
 
 /**
  * The answer a contained chat gets at dispatch for a write to a store host: such a chat only
