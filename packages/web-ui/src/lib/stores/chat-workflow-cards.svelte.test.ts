@@ -105,6 +105,21 @@ describe('two workflows with the same step ids in one turn', () => {
 	});
 });
 
+describe('a message dictated while a workflow runs', () => {
+	it('leaves the cards on screen, also once its bubble shows the text', async () => {
+		void store.sendMessage('start');
+		await settle();
+		live.send('pipeline_start', { pipelineId: 'run-a', name: 'Alpha', steps: STEPS });
+		await settle();
+		expect(cards(), 'positive control: a card before the dictation').toHaveLength(1);
+		const at = store.pushPlaceholder('transcribing');
+		expect(store.getMessages().at(-1)?.role, 'positive control: the bubble is the last message').toBe('user');
+		expect(cards()).toHaveLength(1);
+		store.updatePlaceholder(at, 'the text so far');
+		expect(cards()).toHaveLength(1);
+	});
+});
+
 describe('a chat left and opened again while its workflows run', () => {
 	it('has the cards again, with the time the running step has taken', async () => {
 		void store.sendMessage('start both');

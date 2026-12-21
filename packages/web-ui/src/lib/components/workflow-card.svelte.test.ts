@@ -93,6 +93,8 @@ describe('the workflow card', () => {
 		expect([expanded(), lines().length]).toEqual(['true', 1]);
 		toggle();
 		expect([expanded(), lines().length]).toEqual(['false', 0]);
+		show(run([{ id: 'a', task: '', status: 'running', startedAt: Date.now() }]));
+		expect(expanded(), 'another run is not folded with it').toBe('true');
 		const done = { ...run([{ id: 'a', task: '', status: 'completed' as const }]), pipelineId: 'done' };
 		show(done);
 		expect([expanded(), lines().length]).toEqual(['false', 0]);
