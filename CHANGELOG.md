@@ -1,6 +1,25 @@
 # Changelog
 
-## 2.25.0 — 2026-12-23
+## 2.25.1 — 2026-12-22
+
+This release contains everything in 2.25.0. That version was tagged on
+2026-12-21, but no packages were published for it: a new security advisory for
+one of its libraries stopped the release build.
+
+### Changed
+
+- `mammoth`, the library that reads `.docx` files, moves from 1.12.0 to 1.12.3,
+  which fixes GHSA-fp33-4hh4-xjj5: a crafted file can block a program that turns
+  it into HTML. lynox only takes the plain text out of a `.docx`. We found no
+  path in lynox that reaches the defect, by reading the code and by reading one
+  crafted file with the old library version.
+
+### Upgrade notes
+
+- Coming from 2.24.0 or earlier, read the upgrade notes of 2.25.0 below. 2.25.1
+  itself changes no schema and no setting.
+
+## 2.25.0 — 2026-12-21
 
 Each workflow run has its own progress card in the chat. A Shopify translation
 run names its targets by product and language. Keyword lists the owner approved
