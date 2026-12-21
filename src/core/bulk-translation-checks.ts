@@ -589,103 +589,49 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
 const TEXT_BLOCKS: ReadonlySet<string> = new Set([...BLOCK_ELEMENTS, ...TRANSLATION_BLOCKS]);
 
 /**
- * A description's text as its markup parts it: blocks, each of cells, each of lines. A block element
- * parts blocks; a cell's edge (any other of {@link TEXT_BLOCKS}) parts cells; a `br` parts lines. Read
- * once, and joined in the ways below: none of them shows everything the others do.
+ * The ways a description's text is read for what it states. A line break and a cell's edge are read
+ * three ways, because each way hides something another shows: `parted`, a line break parts the words
+ * on its two sides and a cell is a block of its own (a host split at a break cannot hide behind a
+ * dot rule); `spaced`, a line break is a space (a number keeps its unit across it); `joined`, a line
+ * break and a cell's edge part nothing (a host split there reads whole). A block element parts the
+ * text on every reading.
  */
-type BodyBlocks = readonly (readonly (readonly string[])[])[];
+const BODY_READINGS = ['parted', 'spaced', 'joined'] as const;
+type BodyReading = typeof BODY_READINGS[number];
 
-/** The text of a description and the text of its `alt` and `title` attributes: text nodes with their
- *  references decoded, a template's content left out. */
-function bodyTextOf(value: string): { blocks: BodyBlocks; attributes: string[] } {
-  const blocks: string[][][] = [];
+/** The text of a description on `reading`, block by block, and the text of its `alt` and `title`
+ *  attributes: text nodes with their references decoded, a template's content left out, white space
+ *  between blocks not counted. A block with no text is no block. */
+function bodyTextOf(value: string, reading: BodyReading): { blocks: string[]; attributes: string[] } {
+  const blocks: string[] = [];
   const attributes: string[] = [];
-  let cells: string[][] = [['']];
+  const parts = reading === 'joined' ? BLOCK_ELEMENTS : TEXT_BLOCKS;
+  const lineBreak = reading === 'parted' ? '\n' : reading === 'spaced' ? ' ' : '';
+  let current = '';
+  const flush = (): void => {
+    if (current.trim() !== '') blocks.push(current);
+    current = '';
+  };
   const visit = (parent: DefaultTreeAdapterTypes.ParentNode): void => {
     for (const node of defaultTreeAdapter.getChildNodes(parent)) {
-      const lines = cells[cells.length - 1]!;
-      if (defaultTreeAdapter.isTextNode(node)) lines[lines.length - 1] += node.value;
+      if (defaultTreeAdapter.isTextNode(node)) current += node.value;
       else if (defaultTreeAdapter.isElementNode(node)) {
         if (node.tagName === 'template') continue;
         for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
         if (node.tagName === 'br') {
-          lines.push('');
+          current += lineBreak;
           continue;
         }
-        const edge = (): void => {
-          if (BLOCK_ELEMENTS.has(node.tagName)) {
-            blocks.push(cells);
-            cells = [['']];
-          } else if (TEXT_BLOCKS.has(node.tagName)) cells.push(['']);
-        };
-        edge();
+        const block = parts.has(node.tagName);
+        if (block) flush();
         visit(node);
-        edge();
+        if (block) flush();
       }
     }
   };
   visit(parseHtmlFragment(value));
-  blocks.push(cells);
+  flush();
   return { blocks, attributes };
-}
-
-/** The texts of all cells with `lineBreak` for a `br`, white space between them not counted: a cell
- *  with no text is none. */
-function cellTexts(blocks: BodyBlocks, lineBreak: string): string[] {
-  return blocks.flatMap((cells) => cells.map((lines) => lines.join(lineBreak))).filter((t) => t.trim() !== '');
-}
-
-/** The text of each block with nothing at all for a line break and a cell's edge; a block with no text
- *  is none. */
-function unpartedText(blocks: BodyBlocks): string {
-  return blocks.map((cells) => cells.flat().join('')).filter((t) => t.trim() !== '').join('\n');
-}
-
-/** The top-level domains that are also words a line starts with ("Info", "Shop", "Au"). */
-const LINE_START_TLDS = new Set(['info', 'shop', 'store', 'online', 'site', 'top', 'club', 'link', 'click', 'app', 'net', 'ai', 'au', 'li', 'se', 'su']);
-
-/** A word of a sentence: letters, hyphened or after an elided one, or a number, and the comma after it. */
-const SENTENCE_WORD = /^(?:(?:\p{L}{1,5}['\u2019])?\p{L}+(?:-\p{L}+)*|\p{Nd}+(?:[.,'\u2019]\p{Nd}+)*)[,;]?$/u;
-
-/** The signs of a host or an address written as words, in the languages of a source and a target. */
-const SPELLED_SIGNS = new Set(['dot', 'point', 'punto', 'at', 'arobase', 'chiocciola']);
-
-/** Whether a line ends a sentence and the next starts one, so that the two are not one host: the line
- *  ends with a full stop after two {@link SENTENCE_WORD}s or more that no other mark parts and none of
- *  which is of {@link SPELLED_SIGNS}, and the next starts with a capitalised word of {@link LINE_START_TLDS} and goes on after it. Anything else at a
- *  break may be a host it splits. */
-function startsSentence(line: string, next: string): boolean {
-  const opens = /^([A-Z][a-z]+)(?=\s+[\p{L}\p{N}]|\s?[,:;!]\s)/u.exec(next);
-  if (opens === null || !LINE_START_TLDS.has(opens[1]!.toLowerCase()) || !/[^.]\.$/u.test(line)) return false;
-  const words = line.slice(0, -1).trim().split(/\s+/u);
-  let count = 0;
-  for (let k = words.length - 1; k >= 0; k -= 1) {
-    const word = words[k]!;
-    // The end of the sentence before, or what a list or a label stands behind.
-    if (k < words.length - 1 && /[.!?:]$/u.test(word)) break;
-    if (!SENTENCE_WORD.test(word) || SPELLED_SIGNS.has(word.toLowerCase())) return false;
-    count += 1;
-  }
-  return count >= 2;
-}
-
-/** What a link or an address opens with, read without accents. */
-const opensHost = (text: string): boolean => /www|:\/\/|@/iu.test(text.normalize('NFKD').replace(/\p{M}/gu, ''));
-
-/** The text of each block with a line break and a cell's edge parting nothing, so that a host split
- *  there reads whole, but for a break between two sentences ({@link startsSentence}). No break is one
- *  where the text holds, anywhere and also across a break or a block, what a link or an address opens
- *  with ("www. evil."). */
-function joinedTexts(blocks: BodyBlocks): string {
-  const opened = opensHost(blocks.flat(2).join(''));
-  return blocks.map((cells) => {
-    const lines = cells.flat().filter((l) => l !== '');
-    let text = lines[0] ?? '';
-    for (let k = 1; k < lines.length; k += 1) {
-      text += !opened && startsSentence(lines[k - 1]!, lines[k]!) ? ` ${lines[k]!}` : lines[k]!;
-    }
-    return text;
-  }).filter((t) => t.trim() !== '').join('\n');
 }
 
 /**
@@ -697,22 +643,15 @@ function joinedTexts(blocks: BodyBlocks): string {
  * length band against the source's block of the same place, so a dropped paragraph shows. No SEO
  * check and no length bound: it is no SEO text. References are read decoded, as the reader sees them.
  *
- * Links, addresses and numbers are compared on three readings of a line break, because each hides
- * something another shows: it parts the words on its two sides (a host split there cannot hide behind a
- * dot rule), it is a space (a number keeps its unit across it), and it parts nothing, as a cell's edge
- * then does (a host split there reads whole). For links and addresses a break between two sentences
- * parts on the last one too ({@link joinedTexts}).
- *
- * Invariant: source and target are read the same way, and a refusal on any one reading refuses. A
- * reading only adds refusals; none vouches for what another refuses.
+ * Invariant: links, addresses and numbers are compared on every one of {@link BODY_READINGS}, source
+ * and target read the same way, and a refusal on any one reading refuses. A reading only adds
+ * refusals; none vouches for what another refuses.
  */
 export function translatedBodyRefusal(source: string, target: string): TranslationRefusal | null {
-  const from = bodyTextOf(source);
-  const to = bodyTextOf(target);
-  const fromCells = cellTexts(from.blocks, '\n');
-  const toCells = cellTexts(to.blocks, '\n');
-  const fromText = fromCells.join('\n');
-  const toText = toCells.join('\n');
+  const from = bodyTextOf(source, 'parted');
+  const to = bodyTextOf(target, 'parted');
+  const fromText = from.blocks.join('\n');
+  const toText = to.blocks.join('\n');
   if (fromText.trim() === '') return 'empty_source';
   if (toText.trim() === '') return 'empty';
   const spaced = (text: string): string => text.replace(/[\t\n\f\r]/g, ' ');
@@ -720,9 +659,11 @@ export function translatedBodyRefusal(source: string, target: string): Translati
   for (const ch of spaced([toText, ...to.attributes].join(' '))) {
     if (NEVER.test(ch) || !(allowedChar(ch) || own.has(ch))) return 'foreign_character';
   }
-  const parted = [fromText, toText] as const;
-  const gapped = [cellTexts(from.blocks, ' ').join('\n'), cellTexts(to.blocks, ' ').join('\n')] as const;
-  for (const [fromRead, toRead] of [parted, gapped, [joinedTexts(from.blocks), joinedTexts(to.blocks)] as const]) {
+  const readings = BODY_READINGS.map((reading) => [
+    bodyTextOf(source, reading).blocks.join('\n'),
+    bodyTextOf(target, reading).blocks.join('\n'),
+  ] as const);
+  for (const [fromRead, toRead] of readings) {
     const had = markersOf(fromRead);
     for (const [kind, found] of markersOf(toRead)) {
       for (const marker of found) {
@@ -730,13 +671,13 @@ export function translatedBodyRefusal(source: string, target: string): Translati
       }
     }
   }
-  for (const [fromRead, toRead] of [parted, gapped, [unpartedText(from.blocks), unpartedText(to.blocks)] as const]) {
+  for (const [fromRead, toRead] of readings) {
     if (!numbersCarriedIn(fromRead, toRead)) return 'new_number';
   }
-  if (fromCells.length !== toCells.length) return 'length_out_of_band';
-  for (let i = 0; i < fromCells.length; i++) {
-    const m = length(fromCells[i]!.trim());
-    const n = length(toCells[i]!.trim());
+  if (from.blocks.length !== to.blocks.length) return 'length_out_of_band';
+  for (let i = 0; i < from.blocks.length; i++) {
+    const m = length(from.blocks[i]!.trim());
+    const n = length(to.blocks[i]!.trim());
     const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
     const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
     if (n < low || n > high) return 'length_out_of_band';

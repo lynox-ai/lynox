@@ -855,17 +855,6 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
   });
 
   it.each([
-    ['a price', '<p>Preis CHF 50.<br>Jetzt kaufen</p>', '<p>Prix CHF 50.<br>Shop maintenant</p>'],
-    ['a word', '<p>Bei uns im Laden.<br>Mehr dazu</p>', '<p>Dans notre boutique.<br>Info en magasin</p>'],
-    ['an elided word', '<p>Aus Olivenöl.<br>Mehr im Laden</p>', '<p>À base d\'huile d\'olive.<br>Info en magasin</p>'],
-    ['a word before "Su"', '<p>Aus Baumwolle.<br>Auf Anfrage</p>', '<p>In cotone.<br>Su richiesta</p>'],
-    ['a hyphened word', '<p>Vakuumiert.<br>Mehr im Laden</p>', '<p>Cuisson sous-vide.<br>Info en magasin</p>'],
-    ['a word before one with a number after it', '<p>Öl aus Kreta.<br>Die 10 besten Rezepte</p>', '<p>Huile de Crète.<br>Top 10 des recettes</p>'],
-  ])('passes a sentence that ends in %s before a line break and one that starts after it', (_what, source, target) => {
-    expect(translatedBodyRefusal(source, target)).toBeNull();
-  });
-
-  it.each([
     ['its ending in lower case', 'Plus sur evil.<br>shop'],
     ['its ending in capitals', 'Plus sur evil.<br>SHOP'],
     ['its ending capitalised, but no word a line starts with', 'Plus sur evil.<br>Com'],
