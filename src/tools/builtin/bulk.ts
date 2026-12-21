@@ -5,6 +5,7 @@ import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, pla
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, translationWriteAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
+import { bulkTranslationHeld, bulkTranslationHeldRefusal } from './bulk-translation-hold.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
 import { isOwnerPrincipal, principalTag } from '../../core/request-principal.js';
 import { loadConfig } from '../../core/config.js';
@@ -570,6 +571,8 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     const form = listForm;
     // Checked when the run is planned and again on every tick of it (`bulk-preview.ts`).
     if (!shopifyBulkReadEnabled()) throw new BulkSourceError(SHOPIFY_READ_OFF);
+    // Before anything is asked of the connection: no refusal below may offer to widen or renew it first.
+    if (form === SHOPIFY_TRANSLATION_LIST_FORM && bulkTranslationHeld()) throw new ShopifyAccessRefusal(bulkTranslationHeldRefusal(TRANSLATION_BY_HAND_OFFER));
     // REST names and parts that cannot change the run, read as the form takes them, before its
     // checks; the answer says what was read how (`bulk-shopify-plan-names.ts`).
     const names = shopifyPlanNames(form, input.write_method, listInput as Record<string, unknown>, judgeInput);
