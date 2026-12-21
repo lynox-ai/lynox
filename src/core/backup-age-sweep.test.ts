@@ -25,7 +25,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  function setup(opts: { maxAgeDays?: number | undefined; retentionDays?: number } = {}): { manager: Manager; backupDir: string; lynoxDir: string; lines: string[]; sweep: () => Promise<BackupAgeSweepOutcome> } {
+  function setup(opts: { maxAgeDays?: number | undefined; retentionDays?: number } = {}): { word: () => string; manager: Manager; backupDir: string; lynoxDir: string; lines: string[]; sweep: () => Promise<BackupAgeSweepOutcome> } {
     const root = mkdtempSync(join(tmpdir(), 'lynox-backup-age-'));
     dirs.push(root);
     const lynoxDir = join(root, 'lynox');
@@ -37,9 +37,9 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const maxAgeDays = 'maxAgeDays' in opts ? opts.maxAgeDays : PROVISIONED_BACKUP_MAX_AGE_DAYS;
     const manager = new Manager(lynoxDir, { backupDir, retentionDays: opts.retentionDays ?? 30, encrypt: false, maxAgeDays }, null);
     const lines: string[] = [];
-    let state: BackupAgeSweepState = { cleanAt: Date.now(), failed: false, blockedSince: null };
-    return { manager, backupDir, lynoxDir, lines, sweep: async () => {
-      const outcome = await sweepBackupAge(manager, lynoxDir, state.blockedSince === null ? 0 : Date.now() - state.blockedSince, (l) => lines.push(l));
+    let state: BackupAgeSweepState = { cleanAt: Date.now(), failed: false };
+    return { word: () => backupRetentionState(state, Date.now()), manager, backupDir, lynoxDir, lines, sweep: async () => {
+      const outcome = await sweepBackupAge(manager, lynoxDir, (l) => lines.push(l));
       state = afterBackupAgeSweep(state, outcome, Date.now());
       return outcome;
     } };
@@ -61,18 +61,21 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     return basename(r.path);
   }
 
-  it('no backup is older than 30 days and an hour in 70 days without a restart, and the one there can be restored', async () => {
+  it('no backup is ever older than 30 days in 70 days without a restart, and the one there can be restored', async () => {
     const { manager, backupDir, lynoxDir, sweep } = setup();
     const first = await made(manager);
     writeFileSync(join(lynoxDir, 'memory', 'facts.md'), 'as it is now');
+    const oldest = (): number => Math.max(...manager.listBackups().map((b) => Date.now() - new Date(b.created_at).getTime()));
+    let reached = 0;
     for (let h = 0; h < 70 * 24; h++) {
       forward(HOUR);
+      // Asked before the round: that is when a backup is oldest.
+      reached = Math.max(reached, oldest());
       expect(await sweep()).toBe('ok');
-      for (const b of manager.listBackups()) {
-        expect(Date.now() - new Date(b.created_at).getTime()).toBeLessThanOrEqual(30 * DAY + HOUR);
-      }
       expect(names(backupDir).length).toBeGreaterThanOrEqual(1);
     }
+    expect(reached).toBeLessThanOrEqual(30 * DAY);
+    expect(reached).toBeGreaterThan(29 * DAY);
     expect(names(backupDir)).not.toContain(first);
     // Two fresh ones in 70 days, not one an hour.
     expect(names(backupDir).length).toBeLessThanOrEqual(2);
@@ -97,6 +100,23 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(names(backupDir)).toContain(first);
   });
 
+  it('the old one goes two hours before the 30 days are over, not earlier, whatever the retention setting', async () => {
+    for (const retentionDays of [30, 90, 0]) {
+      const { manager, backupDir, sweep } = setup({ retentionDays });
+      const first = await made(manager);
+      forward(30 * DAY - 2 * HOUR);
+      await sweep();
+      expect(names(backupDir), String(retentionDays)).toContain(first);
+      expect(manager.pastBound(new Date())).toBe(0);
+      forward(1000);
+      expect(manager.pastBound(new Date())).toBe(1);
+      await sweep();
+      expect(names(backupDir), String(retentionDays)).toHaveLength(1);
+      expect(names(backupDir), String(retentionDays)).not.toContain(first);
+      vi.useRealTimers();
+    }
+  });
+
   it('when the fresh one fails the newest stays past the bound, the log says so, and the next hour tries again', async () => {
     const { manager, backupDir, lines, sweep } = setup();
     const first = await made(manager);
@@ -107,7 +127,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     forward(40 * DAY);
     expect(await sweep()).toBe('failed');
     expect(names(backupDir)).toEqual([first]);
-    expect(lines.join('')).toContain('fresh one failed: EIO: read error');
+    expect(lines.join('')).toContain('making it failed: EIO: read error');
     fail.mockRestore();
     forward(HOUR);
     expect(await sweep()).toBe('ok');
@@ -164,53 +184,33 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     return () => { db.exec("UPDATE containment_erasures SET released_at = 'x'"); db.close(); };
   }
 
-  it('an open erasure of a store connection holds back the fresh copy: said a day before the bound, at the bound the last one goes, and a fresh one follows the erasure', async () => {
-    const { manager, backupDir, lynoxDir, lines, sweep } = setup();
+  it('an open erasure of a store connection holds back the fresh copy only: older ones go, the newest stays, and the word and the log say so from a day before the bound', async () => {
+    const { manager, backupDir, lynoxDir, lines, sweep, word } = setup();
     const older = await made(manager);
     forward(HOUR);
     const last = await made(manager);
     const finish = openErasure(lynoxDir);
     const create = vi.spyOn(manager, 'createBackup');
-    forward(29 * DAY);
-    // A day before: the last one is there, and the word and the log say what holds the fresh one back.
-    expect(await sweep()).toBe('blocked');
+    forward(28 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(word()).toBe('ok');
+    forward(DAY);
+    expect(await sweep()).toBe('failed');
+    expect(word()).toBe('stalled');
     expect(lines.join('')).toContain("the open deletion of a store connection's data holds it back");
     expect(names(backupDir)).toEqual([older, last]);
-    for (let h = 0; h < 23; h++) { forward(HOUR); expect(await sweep()).toBe('blocked'); }
-    expect(names(backupDir)).toContain(last);
-    lines.length = 0;
-    forward(2 * HOUR);
-    expect(await sweep()).toBe('blocked');
-    expect(names(backupDir)).toEqual([]);
-    expect(lines.join('')).toMatch(/Removed 1 backup\(s\) at their age limit without a fresh one/);
-    // No backup left is not quiet: it stays blocked until the erasure is over.
-    forward(HOUR);
-    expect(await sweep()).toBe('blocked');
+    for (let h = 0; h < 48; h++) { forward(HOUR); expect(await sweep()).toBe('failed'); }
+    expect(names(backupDir)).toEqual([last]);
+    expect(word()).toBe('stalled');
     expect(create).not.toHaveBeenCalled();
     finish();
     expect(await sweep()).toBe('ok');
+    expect(word()).toBe('ok');
     expect(names(backupDir)).toHaveLength(1);
-    forward(HOUR);
-    expect(await sweep()).toBe('ok');
-    expect(names(backupDir)).toHaveLength(1);
+    expect(names(backupDir)).not.toContain(last);
   });
 
-  it('a last backup already past the bound goes only after the block was reported for hours', async () => {
-    const { manager, backupDir, lynoxDir, sweep } = setup();
-    const last = await made(manager);
-    const finish = openErasure(lynoxDir);
-    forward(40 * DAY);
-    for (let h = 0; h < 3; h++) {
-      expect(await sweep()).toBe('blocked');
-      expect(names(backupDir)).toEqual([last]);
-      forward(HOUR);
-    }
-    expect(await sweep()).toBe('blocked');
-    expect(names(backupDir)).toEqual([]);
-    finish();
-  });
-
-  it('an engine.db that cannot be read is no open erasure: the last backup stays, however long', async () => {
+  it('an engine.db that cannot be read holds back the fresh copy too, and the last backup stays, however long', async () => {
     const { manager, backupDir, lynoxDir, lines, sweep } = setup();
     const last = await made(manager);
     writeFileSync(join(lynoxDir, 'engine.db'), 'x'.repeat(5000));
@@ -245,9 +245,9 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
       success: false, path: '', duration_ms: 1, error: 'EIO',
       manifest: { version: 'unknown', created_at: '', lynox_dir: '', encrypted: false, files: [], checksum: '' },
     });
-    expect(await sweepBackupAge(manager, lynoxDir, 0, () => undefined)).toBe('failed');
+    expect(await sweepBackupAge(manager, lynoxDir, () => undefined)).toBe('failed');
     expect(names(backupDir)).toContain(good);
-    expect(await sweepBackupAge(manager, lynoxDir, 0, () => undefined)).toBe('ok');
+    expect(await sweepBackupAge(manager, lynoxDir, () => undefined)).toBe('ok');
     expect(create).toHaveBeenCalledTimes(2);
     expect(names(backupDir)).not.toContain(good);
     expect(names(backupDir)).toHaveLength(1);
@@ -260,7 +260,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     forward(HOUR);
     const newest = await made(signed());
     forward(10 * DAY);
-    expect(await sweepBackupAge(signed(), lynoxDir, 0, () => undefined)).toBe('ok');
+    expect(await sweepBackupAge(signed(), lynoxDir, () => undefined)).toBe('ok');
     expect(names(backupDir)).toEqual([newest]);
   });
 
@@ -303,7 +303,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     forward(40 * DAY);
     expect(await sweep()).toBe('failed');
     expect(names(backupDir)).toEqual([newer]);
-    expect(lines.join('')).toMatch(/a fresh one failed: .*workspace/i);
+    expect(lines.join('')).toMatch(/making it failed: .*workspace/i);
   });
 
   it('the copy a restore takes first stays although it failed its check, and goes at the bound like any other', async () => {
@@ -442,7 +442,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const moved = new Manager(lynoxDir, { backupDir: inUse, retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [backupDir] }, null);
     forward(31 * DAY);
     expect(names(backupDir)).toEqual([old]);
-    expect(await sweepBackupAge(moved, lynoxDir, 0, () => undefined)).toBe('ok');
+    expect(await sweepBackupAge(moved, lynoxDir, () => undefined)).toBe('ok');
     expect(names(inUse)).toHaveLength(1);
     expect(names(backupDir)).toEqual([]);
   });
@@ -455,7 +455,7 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
   });
 
   it('the health word: stalled after a failure until a round runs through, and when none has for hours', () => {
-    const start = { cleanAt: 0, failed: false, blockedSince: null };
+    const start = { cleanAt: 0, failed: false };
     expect(backupRetentionState(start, BACKUP_AGE_STALL_MS)).toBe('ok');
     expect(backupRetentionState(start, BACKUP_AGE_STALL_MS + 1)).toBe('stalled');
     const failed = afterBackupAgeSweep(start, 'failed', HOUR);

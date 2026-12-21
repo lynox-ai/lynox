@@ -142,6 +142,7 @@ export const E6_MAX_ATTEMPTS = 12;
  * question that names the erasure is approved as binding text; while off, a store connection is
  * not removed at all, and the owner is told to ask lynox support.
  */
+// Before it goes on: an open erasure holds back the fresh backup, so the newest local backup can outlive its 30 days (`backup-age-sweep.ts`).
 let containmentErasure = false;
 
 export function containmentErasureEnabled(): boolean {
@@ -1249,7 +1250,7 @@ export function erasureOpenInFile(path: string): boolean {
   return erasureMarkInFile(path) !== 'none';
 }
 
-/** The same with the two apart, for a caller that may act on an open mark but not on a file it cannot read. */
+/** The same with an open mark and an unreadable file told apart, for a caller that names the cause. */
 export function erasureMarkInFile(path: string): 'open' | 'none' | 'unreadable' {
   if (!existsSync(path)) return 'none';
   let db: Database.Database | null = null;

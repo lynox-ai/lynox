@@ -425,9 +425,6 @@ export function sameBackupFolder(a: string, b: string): boolean {
   return where(a) === where(b);
 }
 
-/** In the backup folder while a fresh backup is owed there: see `removePastBound`. */
-const FRESH_OWED = '.fresh-backup-owed';
-
 /** `days` calendar days before `at`. */
 function daysBefore(at: Date, days: number): Date {
   const d = new Date(at);
@@ -449,6 +446,13 @@ function unreadSince(dir: string, name: string): Date {
 
 /** The bound of {@link BackupConfig.maxAgeDays} on an instance the hosting provisioned. */
 export const PROVISIONED_BACKUP_MAX_AGE_DAYS = 30;
+
+/**
+ * How long before {@link BackupConfig.maxAgeDays} is reached a prune removes a backup. The prune
+ * runs once an hour, so without it a backup would outlive the bound by up to an hour; two hours
+ * leave room for one round that waits.
+ */
+export const BACKUP_BOUND_MARGIN_MS = 2 * 60 * 60_000;
 
 // DERIVED, not restated. These three lists and the migration set used to be maintained
 // independently and drifted: on 2026-08-20 the merge ledger was in neither, `artifacts/`
@@ -1092,7 +1096,6 @@ export class BackupManager {
         };
       }
       this._whole.add(timestamp);
-      rmSync(join(this.backupDir, FRESH_OWED), { force: true });
 
       // 10. Upload to Google Drive (best-effort — local backup is the primary)
       //
@@ -1778,12 +1781,11 @@ export class BackupManager {
     }
     const max = this.maxAgeDays;
     const asked = retentionDays ?? this.retentionDays;
-    // Under a bound, a longer retention counts as the bound, and so does a switched-off one.
-    const days = max === undefined ? asked : asked > 0 ? Math.min(asked, max) : max;
-    if (days <= 0) return 0;
+    if (max === undefined && asked <= 0) return 0;
 
-    const cutoff = daysBefore(new Date(), days);
-    const maxCutoff = daysBefore(new Date(), max ?? 0);
+    const now = new Date();
+    const cutoff = this.cutoffAt(now, asked);
+    const maxCutoff = this.boundAt(now);
     // Under a bound the older ones go only beside a newest that is shown to be whole: a copy whose
     // check never ran or failed must not send the last good one away.
     if (max !== undefined && !this.newestCarries(cutoff)) return 0;
@@ -1803,6 +1805,19 @@ export class BackupManager {
       }
     }
     return pruned;
+  }
+
+  /** A backup older than this goes under the bound, {@link BACKUP_BOUND_MARGIN_MS} before it is reached. */
+  private boundAt(at: Date): Date {
+    return new Date(at.getTime() - (this.maxAgeDays ?? 0) * 24 * 60 * 60_000 + BACKUP_BOUND_MARGIN_MS);
+  }
+
+  /** The same for a retention of `days`. Under a bound a longer or switched-off one counts as the bound. */
+  private cutoffAt(at: Date, days: number): Date {
+    if (this.maxAgeDays === undefined) return daysBefore(at, days);
+    const bound = this.boundAt(at);
+    const asked = days > 0 ? daysBefore(at, days) : bound;
+    return asked > bound ? asked : bound;
   }
 
   /**
@@ -1880,8 +1895,7 @@ export class BackupManager {
    * a fresh one, so the prune that follows may remove the old one at the bound. The newest never
    * goes otherwise. A folder without a readable backup but with something a backup left, there or in a
    * former folder, counts as due: that goes only beside a backup that can be read. So does a newest that is not shown to be whole
-   * while an older one waits to go, and a folder {@link removePastBound} emptied. No backup at all
-   * is not due otherwise.
+   * while an older one waits to go. No backup at all is not due.
    *
    * It does not write when the disk has no room for the data twice: a run every hour that fills the
    * disk before it fails would harm the instance. `undisturbed` is asked before the copy
@@ -1895,8 +1909,8 @@ export class BackupManager {
     const newest = backups[backups.length - 1];
     if (newest !== undefined) {
       const young = Date.now() - newest.createdAt.getTime() < Math.max(max - 1, max / 2) * 24 * 60 * 60_000;
-      if (young && this.newestCarries(daysBefore(new Date(), this.retentionDays > 0 ? Math.min(this.retentionDays, max) : max))) return { status: 'not_due' };
-    } else if (!existsSync(join(this.backupDir, FRESH_OWED)) && unread.length === 0 && !this.formerBackupDirs.some((dir) => {
+      if (young && this.newestCarries(this.cutoffAt(new Date(), this.retentionDays))) return { status: 'not_due' };
+    } else if (unread.length === 0 && !this.formerBackupDirs.some((dir) => {
       const former = this.scanFolder(dir, true);
       return former.backups.length > 0 || former.unread.length > 0;
     })) {
@@ -1919,39 +1933,16 @@ export class BackupManager {
    * from before the prune, so a backup that passes the bound in between is not counted.
    */
   pastBound(at: Date): number {
-    return this.pathsPastBound(at).length;
-  }
-
-  /**
-   * Remove every backup that is past the bound at `at`, the newest too, and leave a note that a
-   * fresh one is owed. For the one case in which the bound goes before having a backup: the caller
-   * knows that no fresh one can be made. Returns how many went.
-   */
-  removePastBound(at: Date): number {
-    const paths = this.pathsPastBound(at);
-    if (paths.length === 0) return 0;
-    writeFileSync(join(this.backupDir, FRESH_OWED), '', { mode: 0o600 });
-    let removed = 0;
-    for (const path of paths) {
-      try {
-        rmSync(path, { recursive: true, force: true });
-        removed++;
-      } catch { /* the caller asks pastBound what stayed */ }
-    }
-    return removed;
-  }
-
-  private pathsPastBound(at: Date): string[] {
-    if (this.maxAgeDays === undefined) return [];
-    const cutoff = daysBefore(at, this.maxAgeDays);
-    const past: string[] = [];
-    const collect = (dir: string, namedOnly: boolean): void => {
+    if (this.maxAgeDays === undefined) return 0;
+    const cutoff = this.boundAt(at);
+    let past = 0;
+    const count = (dir: string, namedOnly: boolean): void => {
       const { backups, unread } = this.scanFolder(dir, namedOnly);
-      for (const b of backups) if (b.createdAt < cutoff) past.push(join(dir, b.name));
-      for (const name of unread) if (existsSync(join(dir, name)) && unreadSince(dir, name) < cutoff) past.push(join(dir, name));
+      past += backups.filter((b) => b.createdAt < cutoff).length;
+      past += unread.filter((name) => existsSync(join(dir, name)) && unreadSince(dir, name) < cutoff).length;
     };
-    collect(this.backupDir, false);
-    for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) collect(dir, true);
+    count(this.backupDir, false);
+    for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) count(dir, true);
     return past;
   }
 
