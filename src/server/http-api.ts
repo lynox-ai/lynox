@@ -60,6 +60,7 @@ import { extractDocumentText, DocumentExtractError, MAX_EXTRACTED_CHARS } from '
 import { ambientCrossSiteRefusal, crossSiteWriteRefusal, droppedAllowedOrigins, droppedAllowedOriginWarning, hostRefusal, isOwnOriginByAddress, normalizeAllowedOrigins } from './cross-site-write.js';
 import { ingestDocumentText, pickDocumentScope } from '../core/document-ingest.js';
 import { ensureHttpSecret } from '../core/engine-init.js';
+import { backupFailureDetail } from '../core/backup.js';
 import { fireBeforeRunGate, reportMeteredCost } from '../core/metered-request.js';
 import { openRunGroup, type RunScopeHandle } from '../core/run-group.js';
 import { RUN_IDLE_GRACE_MS } from '../core/run-executor.js';
@@ -16659,7 +16660,10 @@ export class LynoxHTTPApi {
       }
       try {
         const result = await bm.createBackup();
-        jsonResponse(res, 200, result);
+        // A failure comes back as a result, not as a throw. It answers with an error status, so a
+        // caller that reads the status alone (a cron job with `curl -f`) does not take it for a backup.
+        if (!result.success) process.stderr.write(`[lynox:backup] Backup failed${backupFailureDetail(result.error, 'unknown error')}\n`);
+        jsonResponse(res, result.success ? 200 : 500, result);
       } catch (err: unknown) {
         errorResponse(res, 500, err instanceof Error ? err.message : 'Backup failed');
       }

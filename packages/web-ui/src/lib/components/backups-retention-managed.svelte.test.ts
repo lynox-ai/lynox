@@ -43,6 +43,10 @@ afterEach(() => {
 async function render(): Promise<void> {
 	const { default: BackupsView } = await import('./BackupsView.svelte');
 	component = mount(BackupsView, { target });
+	await settle();
+}
+
+async function settle(): Promise<void> {
 	for (let i = 0; i < 10; i++) {
 		await new Promise((r) => setTimeout(r, 0));
 		await tick();
@@ -71,6 +75,26 @@ describe('the retention on a hosted instance', () => {
 		await render();
 		expect(target.textContent).not.toContain(t('backups.retention_managed'));
 		expect(target.textContent).toContain(t('backups.retention_never'));
+	});
+
+	// A self-hosted instance deletes old backups when it first starts on a new version, a hosted one at
+	// every start; the question before a number of days replaces "never" names the one that applies.
+	it.each([
+		['self-hosted', { billing_tier_set: false }, 'jeweils beim ersten Start einer neuen Version', 'schon beim nächsten Start'],
+		['hosted', { managed: 'managed', billing_tier_set: true }, 'schon beim nächsten Start', 'jeweils beim ersten Start einer neuen Version'],
+	])('says when old backups go before it saves a number of days: %s', async (_what, instance, says, not) => {
+		stored = { backup_retention_days: 0, backup_encrypt: false, ...instance };
+		await render();
+		const input = target.querySelector<HTMLInputElement>('#backup-retention')!;
+		input.value = '7';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		await settle();
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === t('settings.save'))!.click();
+		await settle();
+		const asked = target.querySelector('[role="status"]')?.textContent;
+		expect(asked).toContain('die älter als 7 Tage sind');
+		expect(asked).toContain(says);
+		expect(asked).not.toContain(not);
 	});
 
 	it('a set retention on a self-hosted instance is described by nothing', async () => {

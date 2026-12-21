@@ -1794,7 +1794,6 @@ const translations: Record<string, Record<Locale, string>> = {
 
 	// Backups
 	'backups.title': { de: 'Backups', en: 'Backups' },
-	'backups.desc': { de: 'Backups erstellen, wiederherstellen und planen', en: 'Create, restore and schedule backups' },
 	'mobile.title': { de: 'Mobile Zugang', en: 'Mobile Access' },
 	'mobile.desc': { de: 'QR-Code scannen, um lynox auf dem Handy zu nutzen.', en: 'Scan the QR code to use lynox on your phone.' },
 	'mobile.settings_desc': { de: 'QR-Code scannen und als PWA installieren', en: 'Scan QR code and install as PWA' },
@@ -1812,6 +1811,10 @@ const translations: Record<string, Record<Locale, string>> = {
 	'mobile.lan_only_body': { de: 'Der QR-Code zeigt auf localhost \u2014 dein Handy kann das nicht erreichen. Verbinde dein Handy mit demselben WLAN wie diesen Server und ersetze "localhost" in der URL durch die LAN-IP dieses Rechners (z.\u202fB. 192.168.x.x).', en: 'The QR code points at localhost \u2014 your phone cannot reach that. Connect your phone to the same Wi-Fi as this server, then replace "localhost" in the URL with this machine\u2019s LAN IP (e.g. 192.168.x.x).' },
 	'backups.no_backups': { de: 'Keine Backups. Erstelle dein erstes Backup.', en: 'No backups. Create your first backup.' },
 	'backups.create': { de: 'Backup erstellen', en: 'Create backup' },
+	'backups.created': { de: 'Backup erstellt.', en: 'Backup created.' },
+	'backups.create_failed': { de: 'Das Backup ist nicht gelungen. Schau im Log von lynox nach.', en: 'The backup did not succeed. Check the lynox log.' },
+	'backups.create_failed_managed': { de: 'Das Backup ist nicht gelungen. Versuch es noch einmal. Klappt es wieder nicht, schreib an support@lynox.ai.', en: 'The backup did not succeed. Try again. If it fails again, write to support@lynox.ai.' },
+	'backups.create_erasing': { de: 'Gerade werden Daten gelöscht. Erstelle das Backup, wenn das fertig ist.', en: 'Data is being erased right now. Create the backup once that is done.' },
 	'backups.creating': { de: 'Erstelle Backup...', en: 'Creating backup...' },
 	'backups.encrypted': { de: 'Verschlüsselt', en: 'Encrypted' },
 	'backups.files': { de: 'Dateien', en: 'files' },
@@ -1853,7 +1856,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.retention_never_value': { de: 'Nie löschen', en: 'Never delete' },
 	'backups.retention_managed': { de: 'Bei lynox-Hosting werden lokale Backups nach höchstens 30 Tagen gelöscht, auch wenn hier mehr steht. Das neueste Backup bleibt immer.', en: 'On lynox hosting, local backups are deleted after 30 days at most, even if a longer period is set here. The newest backup always stays.' },
 	'backups.retention_never': { de: 'Lokale Backups werden nie gelöscht. Diese Einstellung lässt sich nicht mehr neu wählen, sie bleibt, bis du sie änderst.', en: 'Local backups are never deleted. This setting can no longer be chosen anew; it stays until you change it.' },
-	'backups.retention_confirm': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Lauf. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days, starting with the next run. Older backups are gone after that.' },
+	'backups.retention_confirm': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, jeweils beim ersten Start einer neuen Version. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days each time it first starts on a new version. Older backups are gone after that.' },
+	'backups.retention_confirm_managed': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Start. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days, starting with its next start. Older backups are gone after that.' },
 	'backups.retention_apply': { de: 'Übernehmen', en: 'Apply' },
 
 	// API Store
@@ -2968,7 +2972,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// items like Tool-Toggles + future Voice/Privacy-Data tiles).
 	'settings.section_privacy': { de: 'Privatsphäre', en: 'Privacy' },
 	'settings.workspace.backups': { de: 'Backups', en: 'Backups' },
-	'settings.workspace.backups_desc': { de: 'Backups erstellen, wiederherstellen und planen', en: 'Create, restore and schedule backups' },
+	'settings.workspace.backups_desc': { de: 'Backups erstellen und wiederherstellen', en: 'Create and restore backups' },
 	'settings.workspace.security': { de: 'Sicherheit', en: 'Security' },
 	'settings.workspace.security_desc': { de: 'Vault-Schlüssel und Engine-Zugriffstoken anzeigen', en: 'Reveal vault key and engine access token' },
 	'settings.workspace.limits': { de: 'Limits', en: 'Limits' },
