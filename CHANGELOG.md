@@ -19,8 +19,8 @@ stays switched off.
   searches, and the card sends the values it showed. Without them no list can be
   approved. Sending also needs an API profile on `api.dataforseo.com` with basic
   sign-in, the login and the password stored as two separate secrets. (#3387)
-- With `LYNOX_FEATURE_CONTAINED_TOOLS` on, a chat that has read exactly one
-  store can propose and send search terms for that store. (#3417)
+- With both switches on, a chat that has already read exactly one store can
+  propose and send search terms for that store. (#3417)
 - On managed hosting, lynox can provide a Brave Search key. An operator's key
   and the owner's own key come first. On lynox's key an instance makes at most
   100 Brave searches per UTC day; past that the other search providers answer.
@@ -126,14 +126,15 @@ stays switched off.
   again to use it. A backup that carries such data is not restored there.
   (#3407)
 - New 409 codes for API clients: `turn_stopped` for a message stopped before its
-  run began, which must not be sent again, and `stamped_without_isolation` for
-  an import that carries store data to an instance without shell isolation.
-  (#3401, #3407)
+  run began, which must not be sent again, and `stamped_without_isolation` for a
+  restore or an import that carries store data to an instance without shell
+  isolation. (#3401, #3407)
 - An instance that goes back to 2.24.0 starts on the upgraded files. 2.24.0 does
-  not read the new tables and columns, and a ceiling set to `0` or to text that
-  does not start with a number counts as no ceiling there again.
-- A later 2.24.x patch, if one is released, changes no schema: a migration in it
-  would be skipped on an instance that already ran 2.25.0.
+  not read the new tables and columns, and a ceiling set to `0`, to a negative
+  amount or to text that does not start with a number counts as no ceiling there
+  again.
+- A later 2.24.x patch, if one is released, changes no schema: an `engine.db`
+  migration in it would be skipped on an instance that already ran 2.25.0.
 
 ## 2.24.0 — 2026-12-18
 
