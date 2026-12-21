@@ -21,7 +21,7 @@
 import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
-import { canonicalHtml, htmlEqual, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
+import { MARKUP_MAX_BYTES, canonicalHtml, htmlEqual, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import type { BulkListSourceForm } from './bulk-list.js';
 
 export type HtmlFragment = DefaultTreeAdapterTypes.DocumentFragment;
@@ -558,13 +558,53 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  */
 export const MARKUP_RULE_VERSION = 3;
 
+/**
+ * The serialised form of a value, or `null` where it lies beyond the reading bounds
+ * ({@link withinReadingBounds}): the bounds every later reader of a stored value reads it within
+ * (the grant's markup check, the send). Serialising writes each element the parser closed or
+ * copied with its own end tag and escapes its text, so a value within the bounds can have a form
+ * beyond them; it is refused where it is checked, not stored to halt the run where it is sent.
+ */
+export function canonicalWithinBounds(value: string): string | null {
+  const canonical = canonicalHtml(value);
+  return withinReadingBounds(canonical) ? canonical : null;
+}
+
+/**
+ * The bytes a serialised before-image may have where {@link canonicalBeforeWithinBounds} parses it
+ * again. A value within the reading bounds serialises to at most about 16 times their bytes: text
+ * at most 5 times its bytes (`&` as `&amp;`), attribute text, copies counted in it, at most 7
+ * times (`"` as `&quot;`, with the syntax around each attribute), and the tags at most about 3 MB
+ * (up to 5,000 written ones with names of up to 192 bytes, and up to 50,000 elements the parser
+ * made, with short names). The bound above that is a stop, not a size a value reaches.
+ */
+export const CANONICAL_MAX_BYTES = 32 * MARKUP_MAX_BYTES;
+
+/**
+ * The serialised form of a before-image within the reading bounds, or `null` where parsing it again
+ * would leave them. A before-image is the shop's own value, stored and read later as it is: only
+ * its form is parsed again, here. The tree, the attribute text and the parse work are bounded as
+ * for the value; the tag count and the bytes are not, since they grow by serialising
+ * ({@link CANONICAL_MAX_BYTES}): a shop's text of many paragraphs does not lock its field.
+ */
+export function canonicalBeforeWithinBounds(value: string): string | null {
+  const canonical = canonicalHtml(value);
+  return withinReadingBounds(canonical, { bytes: CANONICAL_MAX_BYTES, tags: Number.POSITIVE_INFINITY }) ? canonical : null;
+}
+
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
   try {
     if (!withinReadingBounds(input.after) || (input.before !== null && !withinReadingBounds(input.before))) {
       return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads.');
     }
-    const canonical = canonicalHtml(input.after);
+    // The serialised forms are parsed again below: the value's within the bounds it is stored and
+    // sent within, the before-image's within those of its tree (`canonicalBeforeWithinBounds`).
+    const canonical = canonicalWithinBounds(input.after);
+    const canonicalBefore = canonicalBeforeWithinBounds(input.before ?? '');
+    if (canonical === null || canonicalBefore === null) {
+      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads once serialised.');
+    }
     if (canonicalHtml(canonical) !== canonical) {
       return refused('not_canonical', 'The value parses to another tree once serialised.');
     }
@@ -589,7 +629,7 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     // Each tree of the after-state against the before-image's tree of the same kind.
     const raw = checkTrees(parseHtmlFragment(before), parseHtmlFragment(input.after), input);
     if (!raw.ok) return raw;
-    const tree = checkTrees(parseHtmlFragment(canonicalHtml(before)), parseHtmlFragment(canonical), input);
+    const tree = checkTrees(parseHtmlFragment(canonicalBefore), parseHtmlFragment(canonical), input);
     if (!tree.ok) return tree;
     // A link inside a shortcode is text to the trees above, but the shop's server turns it into an
     // embed, a button or a frame: held to the same domains as an HTML link. Before
@@ -601,7 +641,7 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     // is never offered to paste by hand.
     if (input.runsShortcodes) {
       // The raw value, and the canonical form the run sends, whose references may spell a bracket.
-      const added = shortcodeAddedBy(input.after, before) ?? shortcodeAddedBy(canonical, canonicalHtml(before));
+      const added = shortcodeAddedBy(input.after, before) ?? shortcodeAddedBy(canonical, canonicalBefore);
       if (added !== null) return refused('shortcode_added', `The value adds a shortcode the shop would run: ${added}`);
     }
     // A shortcode (`[name attr="…"]…[/name]`) is read by the shop's server from the stored string,

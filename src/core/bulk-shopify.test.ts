@@ -990,6 +990,45 @@ describe('reading a listed store\'s before-images', () => {
     expect(rows).toEqual([{ change: 'invalid', error }, { change: 'update', error: null }]);
   });
 
+  it('refuses in the preview a description whose canonical form is past the reading bounds, and the run neither sends it nor halts on its contract', async () => {
+    // A `b` left open before 2,000 paragraphs: within the bounds as written, past their tags once
+    // each copy and paragraph is written with its end tag. Stored so, the grant and the send could
+    // not read it.
+    const value = `<p><b>a${'<p>a'.repeat(2000)}</b></p>`;
+    fill(3);
+    for (const p of s.products.values()) p['descriptionHtml'] = '<p><b>x</b></p>';
+    // CONTROL: the third already holds the description, so only its title changes and it is written.
+    s.products.get(30)!['descriptionHtml'] = value;
+    const id = startedList(source({ descriptionHtml: value, seo_title: 'New title' }));
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.resumePreview(id).ok).toBe(true);
+    expect((await runBulkPreview(id, deps())).status).toBe('done');
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'not_canonical'], ['invalid', 'not_canonical'], ['update', null]]);
+    vi.stubEnv(FLAG, '1');
+    try {
+      expect(ledger.approve(id, { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1 })).toMatchObject({ ok: true });
+      expect(ledger.shopifyApplyOf(id)?.writes.map((w) => w.gid)).toEqual([gid(30)]);
+      s.requests.length = 0;
+      await runBulkEffect(id, 'bulk_apply', {
+        ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
+        writerFor: (run) => bulkWriterFor(run, null, (r) => {
+          const granted = ledger.shopifyApplyOf(r.id);
+          const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+          if (granted === null || stored === null) return null;
+          const c = client(withShopifyApply(stored, HOST, granted));
+          return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
+        }),
+      });
+      // Only the third is written, its description as the store already held it.
+      expect(s.requests.filter((r) => 'descriptionHtml' in r.variables).map((r) => [r.variables['id'], r.variables['descriptionHtml'] === value])).toEqual([[gid(30), true]]);
+      expect(s.requests.filter((r) => 'seoTitle' in r.variables).map((r) => r.variables['id'])).toEqual([gid(30)]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(ledger.getStatus(id)).toMatchObject({ haltReason: null, applied: 1 });
+    expect([10, 20].map((n) => s.products.get(n)!['descriptionHtml'])).toEqual(['<p><b>x</b></p>', '<p><b>x</b></p>']);
+  });
+
   it('halts the run on a closed store', async () => {
     const id = await listed(2);
     s.productAnswer = () => ({ errors: [{ message: 'x', extensions: { code: 'SHOP_INACTIVE' } }] });
