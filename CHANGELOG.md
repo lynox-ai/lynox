@@ -2,19 +2,23 @@
 
 ## 2.25.0 — 2026-12-23
 
-A Shopify translation run names its targets by product and language. Keyword
-lists the owner approved can be sent, behind the same setting as the cards. On
-managed hosting, lynox can bring its own web search key. Store erasure is
-tightened further and stays switched off.
+Each workflow run has its own progress card in the chat. A Shopify translation
+run names its targets by product and language. Keyword lists the owner approved
+can be sent, behind two switches that are off by default. On managed hosting,
+lynox can bring its own web search key. Store erasure is tightened further and
+stays switched off.
 
 ### Added
 
-- Behind `keyword_cards_enabled` (off by default), a keyword list the owner
-  approved can be sent to DataForSEO. The model gets numbers per approved term
-  and no provider text. A card can carry further search rounds with a cost cap
-  the owner decides. (#3371, #3399, #3402, #3415)
+- With `keyword_cards_enabled` and `LYNOX_FEATURE_CONTAINED_TOOLS` both on (both
+  off by default), a keyword list the owner approved can be sent to DataForSEO
+  from the chat it was proposed in. The model gets numbers per approved term and
+  no provider text. The engine can store further search rounds and a cost cap
+  with a list; they cannot be run yet. (#3371, #3399, #3402, #3415)
 - A settings page "Search terms" sets the country and language for keyword
-  searches, and the card sends the values it showed. (#3387)
+  searches, and the card sends the values it showed. Without them no list can be
+  approved. Sending also needs an API profile on `api.dataforseo.com` with basic
+  sign-in, the login and the password stored as two separate secrets. (#3387)
 - With `LYNOX_FEATURE_CONTAINED_TOOLS` on, a chat that has read exactly one
   store can propose and send search terms for that store. (#3417)
 - On managed hosting, lynox can provide a Brave Search key. An operator's key
@@ -43,8 +47,11 @@ tightened further and stays switched off.
 - The bulk preview reads units and marks the way the page shows them, with
   hidden characters, long unit words and fullwidth letters included. It also
   marks a claim that tags or character references split. (#3416, #3427, #3441)
-- A metafield write sets fields before it removes any, and a run with fixed
-  values no longer reads the product texts. (#3398)
+- The undo of a metafield run sets fields before it removes any, so a refused
+  set leaves the product as it was. A run with fixed values no longer reads the
+  product texts. (#3398)
+- A finished undo says on how many targets sending failed and how to take those
+  back. (#3398)
 - The question before a read from an API connection no longer suggests saving
   that connection again. It names one way: write the host in the chat, and lynox
   does not ask about it again in that conversation. (#3444)
@@ -58,6 +65,7 @@ tightened further and stays switched off.
 
 ### Fixed
 
+- The chip for the first fact remembered during an answer shows at once. (#3450)
 - A stopped message is not sent again after a rate limit, a provider error or
   a wait, and a stop reaches only its own chat. (#3393, #3401, #3420)
 - A question card shows a value as the text it is, also when it holds an HTML
@@ -76,8 +84,9 @@ tightened further and stays switched off.
 ### Security
 
 - A spending ceiling set in the environment to a value lynox cannot read as an
-  amount above 0 now holds at $0 instead of counting as no ceiling; see the
-  upgrade notes. (#3397)
+  amount above 0 now holds at $0. Before, it counted as no ceiling, or as the
+  number it starts with (`25 USD` as $25, `1,000` as $1); see the upgrade notes.
+  (#3397)
 - On shops that run shortcodes, links in shortcodes are checked on plain-text
   fields too, and a link the field already held passes only at the place it was
   held. (#3426, #3434)
@@ -112,9 +121,19 @@ tightened further and stays switched off.
 - The markup rule version is raised. A Shopify run previewed or approved before
   the upgrade halts where the current rule refuses a value it still has to send;
   plan it again. What it already wrote stays. (#3434)
-- With shell isolation off and stamped store data on disk, the shell refuses
-  every command until that data is erased or shell isolation is on, and a backup
-  that carries such data is not restored. (#3407)
+- With shell isolation off and data a store chat wrote on disk (tables, reports
+  or keyword cards), the shell refuses every command. Turn shell isolation on
+  again to use it. A backup that carries such data is not restored there.
+  (#3407)
+- New 409 codes for API clients: `turn_stopped` for a message stopped before its
+  run began, which must not be sent again, and `stamped_without_isolation` for
+  an import that carries store data to an instance without shell isolation.
+  (#3401, #3407)
+- An instance that goes back to 2.24.0 starts on the upgraded files. 2.24.0 does
+  not read the new tables and columns, and a ceiling set to `0` or to text that
+  does not start with a number counts as no ceiling there again.
+- A later 2.24.x patch, if one is released, changes no schema: a migration in it
+  would be skipped on an instance that already ran 2.25.0.
 
 ## 2.24.0 — 2026-12-18
 
