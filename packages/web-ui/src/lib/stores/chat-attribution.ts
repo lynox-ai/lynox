@@ -86,7 +86,7 @@ export const SPAWN_CHILD_DONE_EVENT = 'spawn_child_done';
 /** Ordered blocks for interleaved rendering (text ↔ thinking ↔ tools ↔ spawns). */
 export type ContentBlock =
 	| { type: 'text'; text: string }
-	| { type: 'thinking'; text: string; startedAt?: number }
+	| { type: 'thinking'; text: string; startedAt?: number; done?: boolean }
 	| { type: 'tool_call'; index: number }
 	/** A delegation, placed where it happened so the sub-agent panel renders in
 	 *  chronological order instead of being pinned to a tool row. */

@@ -3344,6 +3344,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const lastThinkBlock = msg.blocks[msg.blocks.length - 1];
 			if (lastThinkBlock && lastThinkBlock.type === 'thinking') {
 				lastThinkBlock.text += thinkingText;
+				lastThinkBlock.done = false;
 			} else {
 				// A text segment that precedes thinking just became complete —
 				// emit it so auto-speak can start without waiting for turn_end.
@@ -3356,6 +3357,14 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			streamingToolName = null;
 			streamingToolPhase = null;
 			currentToolStartedAt = null;
+			break;
+		}
+		case 'thinking_done': {
+			// A long tool input follows with no event of its own until it is whole, so the block says
+			// itself that the model has stopped thinking.
+			if (isChildEvent(data['subAgentId'], data['subAgent'])) break;
+			const block = msg.blocks?.at(-1);
+			if (block?.type === 'thinking') block.done = true;
 			break;
 		}
 		case 'heartbeat':

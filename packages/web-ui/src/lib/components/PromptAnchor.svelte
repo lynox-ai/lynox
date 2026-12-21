@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { t } from '../i18n.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
+	import { askedSentence } from '../utils/answered-line.js';
 	import { barPieces, promptBarSegments } from '../utils/prompt-bar.js';
 	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
@@ -21,12 +22,30 @@
 	/** The value box of the card, in the bar's row: past the room its piece has, it ends in its own …
 	 *  inside its border. */
 	const BAR_VALUE_CLASS = 'min-w-0 truncate rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
-	const pieces = $derived(prompt.kind === 'permission' ? barPieces(promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }])) : []);
+	// The engine's yes/no confirmation: the sentence it asks, so its values keep the room the reasons
+	// after it would take; those stand on the card.
+	const asked = $derived(prompt.kind === 'permission' && prompt.consent === 'guard' ? askedSentence(prompt.segments) : undefined);
+	const pieces = $derived(prompt.kind === 'permission' ? barPieces(asked ?? promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }])) : []);
 
 	// "Deny" stands here only for the engine's own yes/no confirmation, by its marker, never by the
 	// words of the options. There is no "Allow": the bar cuts values short and leaves blocks out, and
 	// it shows exactly when the card with the whole text is off screen.
 	const deniable = $derived(onDeny !== undefined && prompt.kind === 'permission' && prompt.consent === 'guard' && prompt.promptId !== undefined);
+
+	// The row leaves out whole words, so it says itself that the question goes on.
+	let row = $state<HTMLElement>();
+	let cut = $state(false);
+	$effect(() => {
+		const el = row;
+		void pieces;
+		if (!el) return;
+		const measure = (): void => { cut = el.scrollHeight > el.clientHeight + 1; };
+		measure();
+		if (typeof ResizeObserver === 'undefined') return;
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	});
 
 	/** The id is read from the button pressed, which holds the question it was drawn for. */
 	function deny(e: MouseEvent & { currentTarget: HTMLButtonElement }): void {
@@ -139,9 +158,9 @@
 	data-prompt-anchor
 	aria-label={t('prompt_anchor.aria_label')}
 >
-	<!-- With two buttons the question has the first row to itself on a phone. -->
-	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0 {deniable ? 'max-md:flex-wrap' : ''}">
-	<div class="flex min-w-0 flex-1 items-center gap-2 {deniable ? 'max-md:basis-full' : ''}">
+	<!-- On a phone the question has the first row to itself, the workflow's name and the buttons the second. -->
+	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0 max-md:flex-wrap">
+	<div class="flex min-w-0 items-center gap-2 max-md:basis-full">
 		<Icon name="chat" size="xs" class="flex-shrink-0" />
 		<!-- A confirmation as one row of words: its frame without markdown marks and without the blocks it
 		     opens, each value of its own lines in its box and as written (`promptBarSegments`). Other
@@ -153,19 +172,23 @@
 		     text where the row has room; past that the box ends in its own … within its border. The tags
 		     run on without white space between them: any would show as a space in the row. -->
 		{#if pieces.length > 0}
-			<span data-prompt-anchor-question class="flex min-w-0 flex-wrap items-baseline overflow-hidden max-h-[calc(1lh+2px)] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}<span class="flex min-w-0 grow max-w-max" style:flex-basis="{piece.lead.length + 7}ch">{#if piece.lead}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.lead}</span>{/if}{@render value(piece.seg)}</span>{:else}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.text}</span>{/if}{/each}</span>
+			<span bind:this={row} data-prompt-anchor-question class="flex min-w-0 flex-wrap items-baseline overflow-hidden max-h-[calc(1lh+2px)] text-xs md:text-sm text-text font-medium">{#each pieces as piece, i (i)}{#if piece.kind === 'value'}<span class="flex min-w-0 grow max-w-max" style:flex-basis="{piece.lead.length + 7}ch">{#if piece.lead}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.lead}</span>{/if}{@render value(piece.seg)}</span>{:else}<span class="shrink-0 whitespace-pre border-y border-transparent">{piece.text}</span>{/if}{/each}</span>
+			<!-- Always in the row, so that showing it never changes what fits. -->
+			<span data-prompt-anchor-cut={cut} class="-ml-2 shrink-0 text-xs md:text-sm text-text font-medium {cut ? '' : 'invisible'}" aria-hidden="true">…</span>
 		{:else}
 			<span data-prompt-anchor-question class="text-xs md:text-sm text-text font-medium truncate min-w-0">{prompt.question}</span>
 		{/if}
 
-		<!-- Who asked. This bar exists BECAUSE the dialog is off-screen, so it is
-		     the surface where the user has the least context — the one place the
-		     provenance must not be dropped for space. Only the workflow name
-		     (the half a non-technical user recognises); the step id and task are
-		     one tap away in the dialog this bar scrolls to. -->
+	</div>
+
+		<!-- Who asked, in the half a non-technical user recognises; the step id and task are one tap away.
+		     The question has the room first. The name wraps out of its one-line box, dot and all, where
+		     fewer than about ten of its characters would fit: "P…" names nothing. -->
 		{#if prompt.origin?.workflowName}
-			<span class="text-text-subtle flex-shrink-0" aria-hidden="true">·</span>
-			<span class="text-[11px] text-text-subtle truncate min-w-0 max-w-[40%] flex-shrink">{prompt.origin.workflowName}</span>
+			<span class="flex h-[1lh] min-w-0 flex-1 basis-0 flex-wrap overflow-hidden text-[11px] text-text-subtle" data-prompt-anchor-workflow>
+				<span class="h-full w-0"></span>
+				<span class="flex max-w-full gap-2" style:min-width="{Math.min(prompt.origin.workflowName.length, 10) + 2}ch"><span class="max-md:hidden" aria-hidden="true">·</span><span class="min-w-0 truncate">{prompt.origin.workflowName}</span></span>
+			</span>
 		{/if}
 
 		{#if showCounter || runForLabel}
@@ -174,7 +197,6 @@
 				{#if showCounter}{counterLabel}{/if}{#if showCounter && runForLabel} · {/if}{#if runForLabel}{runForLabel}{/if}
 			</span>
 		{/if}
-	</div>
 
 		{#if deniable}
 			<!-- A new button for each question: a press begun on one never ends on the next. -->

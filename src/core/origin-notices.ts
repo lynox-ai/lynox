@@ -505,7 +505,7 @@ function readHead(list: PromptText, many: boolean, lang: NoticeLanguage, every: 
   if (every === null) {
     return lang === 'de'
       ? { head: pv`Seite auf ${list} lesen?`, whole: promptFrame(`${many ? 'Sie erhalten' : 'Er erhält'} dabei die ganze Adresse, auch den Pfad und alles nach dem „?“.`), yes: askOnce(lang, 'page') }
-      : { head: pv`Read the page on ${list}?`, whole: promptFrame(`${many ? 'They then get' : 'It then gets'} the whole address, including the path and everything after the "?".`), yes: askOnce(lang, 'page') };
+      : { head: pv`Read the page on ${list}?`, whole: promptFrame(`${many ? 'The hosts then get' : 'The host then gets'} the whole address, including the path and everything after the "?".`), yes: askOnce(lang, 'page') };
   }
   return lang === 'de'
     ? {
@@ -515,7 +515,7 @@ function readHead(list: PromptText, many: boolean, lang: NoticeLanguage, every: 
     }
     : {
       head: pv`Watch the page on ${list}? Once you confirm the watch under Automation → Triggers, lynox checks the page every ${String(every)} minutes on its own, until you pause or delete it there.`,
-      whole: promptFrame(`On every check, ${many ? 'they get' : 'it gets'} the whole address, including the path and everything after the "?".`),
+      whole: promptFrame(`On every check, ${many ? 'the hosts get' : 'the host gets'} the whole address, including the path and everything after the "?".`),
       yes: promptFrame('A yes creates the watch; it does not confirm it.'),
     };
 }

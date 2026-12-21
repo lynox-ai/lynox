@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answeredLine } from './answered-line.js';
+import { answeredLine, askedSentence } from './answered-line.js';
 import type { BarSegment } from './prompt-bar.js';
 
 const f = (text: string): BarSegment => ({ kind: 'frame', text });
@@ -43,6 +43,17 @@ describe('the line of an answered confirmation', () => {
 			.toBe('API connection: saving [Example] needs your acceptance.');
 	});
 
+	it('a secret\'s new address: the line that asks, not how things stood before the answer', () => {
+		const de = [v('API_KEY'), f(' wird nur gesendet an: '), v('https://a.example/x?y'), f('.\n\nDiese Verbindung würde den Wert auch senden an: '), v('https://b.example'), f('.\n\nDarf '), v('API_KEY'), f(' auch dorthin gesendet werden?')];
+		expect(shown(...de)).toBe('Darf [API_KEY] auch dorthin gesendet werden');
+		const en = [v('API_KEY'), f(' is stored in your vault and is not yet limited to any address.\n\nThis connection would send it to: '), v('https://b.example'), f('.\n\nAllow '), v('API_KEY'), f(' to be sent there? From then on it goes only to the addresses you have allowed.')];
+		expect(shown(...en)).toBe('Allow [API_KEY] to be sent there');
+	});
+
+	it('a line that is one value is not cut at the question mark it holds', () => {
+		expect(shown(v('Allow? yes'))).toBe('[Allow? yes]');
+	});
+
 	it('a plan: its quoted text is left out, as in the bar, so its own question stands', () => {
 		expect(shown(f('> **'), v('Aufräumen?'), f('**\n>\n> 1. '), v('Listen'), f('\n\nSoll ich loslegen?'))).toBe('Soll ich loslegen');
 		expect(shown(f('> **'), v('Tidy up?'), f('**\n>\n> 1. '), v('Lists'), f('\n\nShall I proceed?'))).toBe('Shall I proceed');
@@ -60,5 +71,30 @@ describe('the line of an answered confirmation', () => {
 
 	it('without segments reads the question as lynox\'s text', () => {
 		expect(answeredLine('⚠ Command: delete the branch — Allow?\nIt cannot be undone.', undefined)).toEqual([{ kind: 'frame', text: 'Command: delete the branch' }]);
+	});
+});
+
+describe('the sentence an open confirmation asks, in the bar', () => {
+	const asked = (...segments: BarSegment[]): string | undefined =>
+		askedSentence(segments)?.map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('');
+
+	it('ends with the question mark lynox wrote and keeps the warning mark', () => {
+		expect(asked(f('Seite auf „'), v('docs.example.ch'), f('“ lesen? Im Gespräch steht Inhalt.'))).toBe('Seite auf [docs.example.ch] lesen?');
+		expect(asked(f('⚠ HTTP request: '), v('POST'), f(' to '), v('api.example.ch'), f(' — Allow outbound data? Once.'))).toBe('⚠ HTTP request: [POST] to [api.example.ch] — Allow outbound data?');
+	});
+
+	it('is not moved by a question mark and a space inside a value', () => {
+		expect(asked(f('Datei „'), v('Ja? Wirklich? x'), f('“ in Drive hochladen? Danach.'))).toBe('Datei [Ja? Wirklich? x] in Drive hochladen?');
+	});
+
+	it('keeps every host it names', () => {
+		expect(asked(f('Seite auf „'), v('a.example'), f('“ und „'), v('b.example'), f('“ lesen? Mehr.'))).toBe('Seite auf [a.example] und [b.example] lesen?');
+	});
+
+	it('is not guessed: no question mark in the first line, no segments, one value, a value over several lines', () => {
+		expect(asked(f('⚠ API-Verbindung: Zum Speichern von „'), v('X?'), f('“ braucht es deine Zustimmung.\n\nAnnehmen und speichern?'))).toBeUndefined();
+		expect(askedSentence(undefined)).toBeUndefined();
+		expect(asked(v('Really? Yes'))).toBeUndefined();
+		expect(asked(f('Befehl „'), v('a\nb'), f('“ ausführen?'))).toBeUndefined();
 	});
 });

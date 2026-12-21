@@ -629,7 +629,7 @@
 
 		for (const block of blocks) {
 			if (block.type === 'thinking') {
-				if (block.text) result.push({ type: 'thinking', text: block.text, startedAt: block.startedAt, live: block === blocks.at(-1) });
+				if (block.text) result.push({ type: 'thinking', text: block.text, startedAt: block.startedAt, live: block === blocks.at(-1) && block.done !== true });
 			} else if (block.type === 'text' && block.text) {
 				result.push({ type: 'text', text: block.text });
 			} else if (block.type === 'notice') {

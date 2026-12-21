@@ -227,6 +227,46 @@ describe('the engine\'s own confirmation', () => {
 		expect(line?.querySelector('[data-answered-whole]')?.textContent).toBe('Seite auf „docs.example.ch“ lesen? Ein Ja gilt nur für dieses eine Lesen.');
 	});
 
+	it('the bar shows the sentence a yes/no confirmation asks, another question whole', async () => {
+		i18n.setLocale('de');
+		const segments = [{ kind: 'frame', text: 'Seite auf „' }, { kind: 'value', text: 'docs.example.ch' }, { kind: 'frame', text: '“ lesen? Ein Ja gilt nur für dieses eine Lesen.' }];
+		const question = segments.map((g) => g.text).join('');
+		const bar = (): string | undefined => target.querySelector('[data-prompt-anchor-question]')?.textContent ?? undefined;
+		await renderPrompt(['allow', 'deny'], 'guard', undefined, { question, segments });
+		expect(bar()).toBe('Seite auf „docs.example.ch“ lesen?');
+		run.send('prompt', { question, segments, options: ['send', 'cancel'], promptId: 'p2', agent: 'lynox', consent: 'send' });
+		await settle();
+		svelte.flushSync();
+		expect(bar()).toBe(question);
+	});
+
+	it('the thinking line counts only while the model thinks, also when a long tool input follows', async () => {
+		i18n.setLocale('de');
+		await renderPrompt(['allow', 'deny'], 'guard');
+		run.send('thinking', { thinking: 'Zuerst die Preise.', agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		const live = (): (string | null)[] => [...target.querySelectorAll('[data-thinking]')].map((el) => el.getAttribute('data-thinking'));
+		expect(live()).toEqual(['live']);
+		expect(target.querySelector('[data-thinking-time]')?.textContent).toBe('0s');
+		run.send('thinking_done', { agent: 'child', subAgent: 'child', subAgentId: 'c1' });
+		await settle();
+		svelte.flushSync();
+		expect(live(), 'a sub-agent\'s end is not this one\'s').toEqual(['live']);
+		run.send('thinking_done', { agent: 'lynox' });
+		await settle();
+		svelte.flushSync();
+		expect(live()).toEqual(['done']);
+		expect(target.querySelector('[data-thinking-time]')).toBeNull();
+	});
+
+	it('a workflow step\'s question carries the step\'s task, folded', async () => {
+		await renderPrompt(['allow', 'deny'], 'guard', undefined, { workflow_name: 'Preise', step_id: 'lesen', step_task: 'Lies die Preisseite.' });
+		const task = target.querySelector<HTMLDetailsElement>('[data-step-task]');
+		expect(task?.open).toBe(false);
+		expect(task?.querySelector('summary')?.textContent).toBe('Lies die Preisseite.');
+	});
+
 	// jsdom lays nothing out: every box is 0 high at the top, so the question counts as off screen
 	// and the bar stands (the positive control in each test).
 	const barButtons = (): string[] => [...target.querySelectorAll('[data-prompt-anchor] button')].map((b) => (b.textContent ?? '').trim());
