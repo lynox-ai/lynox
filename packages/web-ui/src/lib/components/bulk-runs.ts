@@ -1271,9 +1271,10 @@ export interface BulkTarget {
 	 *  Absent where there is none, on a refused target and from an older engine. */
 	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
 	/** On a translation run's target: per field, the text it translates, whole, `null` where none is
-	 *  kept, and the locale of its language where the store named one. Absent on every other target
-	 *  and from an older engine. */
-	originals?: { field: string; text: string | null; locale?: string | undefined }[] | undefined;
+	 *  kept, and the locale of its language where the store named one. `codePoints`: the hidden
+	 *  characters it holds, marked as those of the translation are; `html`: its character references
+	 *  too. Absent on every other target and from an older engine. */
+	originals?: BulkOriginal[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -3147,9 +3148,11 @@ export function bulkSkippedHead(
 	return { text: null, nothing: false };
 }
 
+export interface BulkOriginal { field: string; text: string | null; locale?: string | undefined; codePoints?: number[] | undefined; html?: true | undefined }
+
 /** The text a field of a translation target translates, or null for a field that is no translation:
  *  the page then shows before and after as for any other run. */
-export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: string): { text: string | null; locale?: string | undefined } | null {
+export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: string): BulkOriginal | null {
 	return target.originals?.find((o) => o.field === field) ?? null;
 }
 

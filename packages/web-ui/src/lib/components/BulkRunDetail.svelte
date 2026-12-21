@@ -23,7 +23,7 @@
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
 		BULK_STEPS, bulkOriginalLabel, bulkOriginalOf, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
-		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
+		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
@@ -1078,8 +1078,9 @@
 	/** Where the page reports the verdicts it shows: a judged run's preview, and the run once approved,
 	 *  whose verdicts no longer change — the probe and the resume past the first run's size read them. */
 	const seenReports = $derived(run !== null && ownerActs && run.kind === 'apply' && (run.phase === 'previewed' || run.phase === 'approved' || run.phase === 'writing'));
-	/** Whether the rows show translations beside their originals: each value then has its own label, and
-	 *  the column's „before → after“ would name none of them. */
+	/** Whether a row shows a translation beside its original: its values have labels of their own, so the
+	 *  column's head names nothing for the eye. A row of the same run without an original (one refused)
+	 *  then says „before → after“ itself, on a wide screen too. */
 	const translated = $derived(targets.some((x) => x.originals !== undefined));
 	// An undo the owner approves lists its targets as a write does (U-466): each product and the value
 	// it gets back. The entries it deletes are listed apart, in the box under the approval, so its table
@@ -1368,11 +1369,11 @@
 <!-- A translated text beside the text it translates (U-797): the original and the new translation are
      what the owner compares, so they stand next to each other, the previous one below; on a narrow
      screen one under the other. Nothing is cut or folded. -->
-{#snippet translatedValue(r: BulkRunDetailData, target: BulkTarget, f: { field: string; before: unknown; after: unknown }, original: { text: string | null; locale?: string | undefined })}
+{#snippet translatedValue(r: BulkRunDetailData, target: BulkTarget, f: { field: string; before: unknown; after: unknown }, original: BulkOriginal)}
 	<div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 mt-0.5" data-testid="bulk-translated">
 		<div class="min-w-0" data-testid="bulk-original">
 			<div class="text-xs text-text-subtle" data-testid="bulk-original-label">{bulkOriginalLabel(original, i18n, getLocale())}</div>
-			{#if original.text === null}<span class="text-text-subtle" data-testid="bulk-original-missing">{t('bulk.original.missing')}</span>{:else if bulkValueText(original.text) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else}<span class="text-text" data-testid="bulk-original-value"><bdi>{bulkValueText(original.text)}</bdi></span>{/if}
+			{#if original.text === null}<span class="text-text-subtle" data-testid="bulk-original-missing">{t('bulk.original.missing')}</span>{:else if bulkValueText(original.text) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else}<span class="text-text" data-testid="bulk-original-value"><bdi>{#if (original.codePoints?.length ?? 0) > 0}{@render markedValue(bulkRawText(original.text), original.codePoints!, original.html === true)}{:else}{bulkValueText(original.text)}{/if}</bdi></span>{/if}
 		</div>
 		<div class="min-w-0" data-testid="bulk-translation-new">
 			<div class="text-xs text-text-subtle">{t('bulk.original.new')}</div>
@@ -1742,7 +1743,7 @@
 										</td>
 										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
-											{#if (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="sm:hidden text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
+											{#if (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
 												{#each target.diff.fields as f (f.field)}
 													<!-- A long value without spaces (HTML, a URL) breaks inside the cell instead of running past it. -->

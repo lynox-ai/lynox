@@ -109,10 +109,42 @@ describe('a translation run\'s values', () => {
 		expect(at('bulk-original-value')!.querySelector('bdi')).not.toBeNull();
 	});
 
-	it('marks a hidden character of the original as in the translation', async () => {
+	it('prints a character of the original that would turn the text around as its code point', async () => {
 		waiting(translated(1, 'tr_title', { text: `Oliven${String.fromCharCode(0x202e)}öl`, locale: 'de' }, null, 'Huile'));
 		await render();
+		expect(at('bulk-original-value')!.textContent).toContain('U+202E');
 		expect(at('bulk-original-value')!.textContent).not.toContain(String.fromCharCode(0x202e));
+	});
+
+	it('marks a hidden character the original holds as the translation marks the same one', async () => {
+		const sun = `${String.fromCodePoint(0x2600)}${String.fromCodePoint(0xfe0f)}`;
+		const x = translated(1, 'tr_title', { text: `Sommer ${sun}`, locale: 'de' }, null, `Été ${sun}`);
+		x.originals![0]!.codePoints = [0xfe0f];
+		x.hiddenAdds = [{ field: 'tr_title', codePoints: [0xfe0f] }];
+		waiting(x);
+		await render();
+		const marks = (id: string): (string | null)[] => [...at(id)!.querySelectorAll('[data-testid="bulk-hidden-mark"]')].map((m) => m.getAttribute('aria-label'));
+		expect(marks('bulk-original')).toHaveLength(1);
+		expect(marks('bulk-original')).toEqual(marks('bulk-translation-new'));
+	});
+
+	it('marks a character reference of an HTML original, and only there', async () => {
+		const x = translated(1, 'tr_body_html', { text: '<p>Oliven&shy;öl</p>', locale: 'de' }, null, '<p>Huile</p>');
+		x.originals![0] = { ...x.originals![0]!, codePoints: [0xad], html: true };
+		waiting(x);
+		await render();
+		expect(at('bulk-original')!.querySelectorAll('[data-testid="bulk-hidden-mark"]')).toHaveLength(1);
+		expect(at('bulk-translation-new')!.querySelector('[data-testid="bulk-hidden-mark"]')).toBeNull();
+	});
+
+	it('says before and after itself on a row without an original beside translated ones, on a wide screen too', async () => {
+		const refused = { ...translated(2, 'tr_title', null, 'Ancien', ''), change: 'invalid', error: 'translation_new_number' } as BulkTarget;
+		waiting(translated(1, 'tr_title', { text: 'Olivenöl', locale: 'de' }, null, 'Huile'), refused);
+		await render();
+		const labels = [...target.querySelectorAll('[data-testid="bulk-values-label"]')];
+		expect(labels.map((l) => l.textContent)).toEqual(['Vorher → Nachher']);
+		expect(labels[0]!.closest('[data-testid="bulk-target-row"]')!.getAttribute('data-seq')).toBe('2');
+		expect(labels[0]!.classList.contains('sm:hidden')).toBe(false);
 	});
 
 	it('names the shop\'s main language where none is known, and says where no original is kept', async () => {
@@ -129,5 +161,7 @@ describe('a translation run\'s values', () => {
 		expect(at('bulk-translated')).toBeNull();
 		expect(text('bulk-values-cell')).toMatch(/Ancien → Huile/);
 		expect(text('bulk-values-head')).toBe('Vorher → Nachher');
+		// The head stands over the column on a wide screen: the row's own label is the narrow one's.
+		expect(at('bulk-values-label')!.classList.contains('sm:hidden')).toBe(true);
 	});
 });
