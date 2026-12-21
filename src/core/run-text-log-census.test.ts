@@ -139,7 +139,8 @@ const JUDGED: Record<string, { marker: string; count: number; forms: string[]; w
     { marker: 'No diff preview:', count: 1, forms: ['.path'], why: 'the same preview\'s line for a file too large to read, under the same condition' },
   ],
   'core/api-store.ts': [
-    { marker: '${file}', count: 12, forms: Array.of('file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file'), why: 'a file name in the API profile directory: the profile id a connection was saved under, or a file the operator put there' },
+    { marker: '${file}', count: 11, forms: Array.of('file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file', 'file'), why: 'a file name in the API profile directory: the profile id a connection was saved under, or a file the operator put there' },
+    { marker: 'Skipping ${JSON.stringify(file)} on import: the connection with its id was removed', count: 1, forms: ['file'], why: 'the same file name, escaped' },
   ],
   'core/backup.ts': [
     { marker: 'Pre-update backup created', count: 1, forms: ['.path'], why: 'the directory the backup wrote, named by lynox from the time' },

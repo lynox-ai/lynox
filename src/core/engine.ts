@@ -584,9 +584,9 @@ export class Engine {
     driveUploadOptedIn: (c: { backup_gdrive?: boolean | undefined }) => boolean;
   } | null = null;
   private _apiStore: import('./api-store.js').ApiStore | null = null;
-  /** The state of the import of the API profile files for this start (`mapFlatImportState`), or null when there is none. */
-  private _flatImportState: import('./connection-store.js').FlatImportState | null = null;
-  /** Set once every stored API profile is loaded; until then {@link resolveGuard} cannot tell which vault names hold a connection's token. */
+  /** What this start goes by for the import of the API profile files (`mapFlatImportState`), or null when there is nothing to import. */
+  private _flatImportState: import('./api-store.js').FlatImportStart | null = null;
+  /** Set once every stored API profile is loaded, never on a boot without engine.db; until then {@link resolveGuard} cannot tell which vault names hold a connection's token. */
   private _profilesKnown = false;
   private _artifactStore: import('./artifact-store.js').ArtifactStore | null = null;
   private _crm: import('./crm.js').CRM | null = null;
@@ -2186,8 +2186,11 @@ export class Engine {
         }
       }
       // The stored profiles are loaded: the guard set with the secret store answers by them, and by
-      // the entries it could not read (`resolveGuardAllows`).
-      this._profilesKnown = true;
+      // the entries it could not read (`resolveGuardAllows`). Not without engine.db: the stored
+      // profiles are in it, so which vault names hold a connection's token is not known on this boot,
+      // and only the environment's names and the platform's slots (the LLM keys among them) go out.
+      this._profilesKnown = this.engineDb !== null;
+      if (!this._profilesKnown) process.stderr.write("[lynox:api-store] API profiles could not be loaded without engine.db; until the next start only the environment's and the platform's own secrets are handed out\n");
       // The LLM client was built before this, when the guard handed out only the environment's and
       // the platform's names: a Vertex project id kept in the vault is read now.
       if (this.secretStore?.holds('GCP_PROJECT_ID') === true) this._recreateClient();

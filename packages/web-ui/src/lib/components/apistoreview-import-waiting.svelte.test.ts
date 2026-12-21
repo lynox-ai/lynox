@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
+import { _resetManagedStatus } from '../stores/integrations/managed.svelte.js';
+import { getLocale, setLocale } from '../i18n.svelte.js';
 
 // `svelte` resolves to its server entry under node, where `mount` throws. The component is compiled
 // for the client, so it is mounted with the client entry, loaded by path.
@@ -95,5 +97,117 @@ describe('the API page shows the files the import waits on', () => {
 		component = undefined;
 		serve({ profiles: [] });
 		expect(await render()).toBeNull();
+	});
+});
+
+describe('the API page says that the engine could not check for files to take over', () => {
+	const FACT = {
+		de: 'lynox konnte beim Start nicht prüfen, ob im Ordner der API-Verbindungen noch Dateien zu übernehmen sind. Bis zu einem Start, bei dem das gelingt, funktionieren Verbindungen mit Zugangsdaten nicht und fehlen in dieser Liste, und neue lassen sich nicht speichern. lynox hat nichts gelöscht.',
+		en: 'At its start, lynox could not check whether the API connections folder still holds files to take over. Until a start at which it can, connections with credentials do not work and are missing from this list, and new ones cannot be saved. lynox deleted nothing.',
+	};
+	const WAY_OUT = {
+		self: {
+			de: 'Starte lynox neu, aber erst, wenn keine Wiederherstellung mehr läuft. Bleibt der Hinweis, prüf, ob lynox den Ordner lesen darf. Den Grund nennt das Log, das lynox beim Start schreibt.',
+			en: 'Restart lynox, but only once no restore is running. If this notice stays, check that lynox is allowed to read the folder. The log lynox writes at its start names the cause.',
+		},
+		managed: {
+			de: 'Läuft gerade eine Wiederherstellung, warte, bis sie fertig ist, und lade dann die Seite neu. Steht der Hinweis noch da oder läuft keine, schreib an support@lynox.ai.',
+			en: 'If a restore is running, wait until it is done, then reload the page. If this notice is still here, or no restore is running, write to support@lynox.ai.',
+		},
+		failed: {
+			de: 'Lade die Seite neu, dann steht hier, was du tun kannst.',
+			en: 'Reload the page to see what you can do.',
+		},
+	};
+	const before = getLocale();
+	beforeEach(() => { _resetManagedStatus(); });
+	afterEach(() => { setLocale(before); _resetManagedStatus(); });
+
+	/** `config` answers `/config`, which says both who reads and which way out the instance has. */
+	function serveState(body: unknown, config: Record<string, unknown>): void {
+		vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+			new Response(JSON.stringify(String(url).split('?')[0]!.endsWith('/config') ? config : body), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+	}
+	const paragraphs = async (): Promise<string[] | null> => {
+		await render();
+		const box = target.querySelector<HTMLElement>('[data-testid="api-import-undetermined"]');
+		return box === null ? null : [...box.querySelectorAll('p')].map((p) => p.textContent ?? '');
+	};
+	const HOLDS = { profiles: [], importWaiting: [], importUndetermined: true };
+
+	for (const lang of ['de', 'en'] as const) {
+		it(`self-hosted (${lang}): the fact, then the restart and where the cause is`, async () => {
+			setLocale(lang);
+			serveState(HOLDS, { viewer: 'owner', billing_tier_set: false });
+			expect(await paragraphs()).toEqual([FACT[lang], WAY_OUT.self[lang]]);
+		});
+		it(`managed (${lang}): the fact, then the support address`, async () => {
+			setLocale(lang);
+			serveState(HOLDS, { viewer: 'owner', billing_tier_set: true });
+			expect(await paragraphs()).toEqual([FACT[lang], WAY_OUT.managed[lang]]);
+		});
+		it(`the way out could not be read (${lang}): the fact, then to reload`, async () => {
+			setLocale(lang);
+			// A config without the switch is an answer that gives no way out (`loadManagedStatus`).
+			serveState(HOLDS, { viewer: 'owner' });
+			expect(await paragraphs()).toEqual([FACT[lang], WAY_OUT.failed[lang]]);
+		});
+		it(`the way out not known yet (${lang}): the fact alone`, async () => {
+			setLocale(lang);
+			// The viewer's read of the config is answered, the read of the way out never is.
+			const { loadSettingsViewer } = await import('../stores/settings-viewer.svelte.js');
+			serveState(HOLDS, { viewer: 'owner' });
+			await loadSettingsViewer();
+			vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).split('?')[0]!.endsWith('/config')
+				? new Promise<Response>(() => {})
+				: new Response(JSON.stringify(HOLDS), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+			expect(await paragraphs()).toEqual([FACT[lang]]);
+		});
+	}
+
+	const NONE_YET = 'Noch keine API-Verbindung eingerichtet.';
+	const NOTICES: Array<[string, Record<string, unknown>]> = [
+		['not checked', { importWaiting: [], importUndetermined: true }],
+		['the import waits', { importWaiting: [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }] }],
+		['not taken over', { importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }] }],
+	];
+	it.each(NOTICES)('an empty list says nothing of its own beside the notice for the owner (%s)', async (_what, state) => {
+		serveState({ profiles: [], ...state }, { viewer: 'owner', billing_tier_set: false });
+		await render();
+		expect(target.querySelector('[role="status"][data-testid^="api-import-"]'), 'fixture: a notice').not.toBeNull();
+		expect(target.textContent).not.toContain(NONE_YET);
+	});
+
+	it.each(NOTICES.flatMap(([what, state]) => [
+		[what, 'a mandate', state, { viewer: 'mandate', billing_tier_set: false }],
+		[what, 'a session the engine does not name', state, { billing_tier_set: false }],
+	] as Array<[string, string, Record<string, unknown>, Record<string, unknown>]>))('an empty list still says that none is set up, where no notice is shown (%s, %s)', async (_what, _who, state, config) => {
+		serveState({ profiles: [], ...state }, config);
+		await render();
+		expect(target.querySelector('[role="status"][data-testid^="api-import-"]')).toBeNull();
+		expect(target.textContent).toContain(NONE_YET);
+	});
+
+	it('an empty list without a notice says to the owner that none is set up', async () => {
+		serveState({ profiles: [], importWaiting: [] }, { viewer: 'owner', billing_tier_set: false });
+		await render();
+		expect(target.textContent).toContain(NONE_YET);
+	});
+
+	it('stands above the other notices of the page', async () => {
+		serveState({ ...HOLDS, importWaiting: [{ file: 'old.json', reason: 'not_imported', deleteId: null }, { file: 'shop.json', reason: 'malformed', deleteId: 'shop' }] }, { viewer: 'owner', billing_tier_set: false });
+		await render();
+		expect([...target.querySelectorAll('[role="status"][data-testid]')].map((e) => e.getAttribute('data-testid')))
+			.toEqual(['api-import-undetermined', 'api-import-waiting', 'api-import-lost']);
+	});
+
+	it('is absent for a mandate, and when the engine does not say the state holds', async () => {
+		serveState(HOLDS, { viewer: 'mandate', billing_tier_set: false });
+		expect(await paragraphs()).toBeNull();
+		unmount(component!);
+		component = undefined;
+		resetSettingsViewer();
+		serveState({ profiles: [], importWaiting: [] }, { viewer: 'owner', billing_tier_set: false });
+		expect(await paragraphs()).toBeNull();
 	});
 });

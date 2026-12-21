@@ -1805,19 +1805,27 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
     db.prepare("INSERT INTO vault_name_bindings (name, endpoints, origin, bound_at) VALUES ('CRM_KEY', '[\"https://crm.example.com\"]', 'migration', '2026-10-18T00:00:00.000Z')").run();
     db.prepare("INSERT INTO vault_name_binding_migration (migrated_at) VALUES ('2026-10-18T00:00:00.000Z')").run();
 
+    db.prepare("INSERT INTO api_removed_ids (id, removed_at) VALUES ('acme-shop', '2026-10-18T00:00:00.000Z')").run();
+    db.prepare("INSERT INTO api_flat_import (id, state, left_count, left_code, changed_at) VALUES (1, 'open', 3, 'acme-shop', '2026-10-18T00:00:00.000Z')").run();
+
     e.deleteAllData();
 
     // Every user table is empty — no PII left in any of them. schema_version,
     // verb_backfill_marker and vault_name_binding_migration are migration bookkeeping
-    // (not user data) and are kept.
+    // (not user data) and are kept. api_flat_import is written anew, asserted below.
     const userTables = (db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('schema_version', 'verb_backfill_marker', 'vault_name_binding_migration') AND name NOT LIKE 'sqlite_%'")
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('schema_version', 'verb_backfill_marker', 'vault_name_binding_migration', 'api_flat_import') AND name NOT LIKE 'sqlite_%'")
       .all() as { name: string }[]).map(r => r.name);
     expect(userTables.length).toBeGreaterThan(15);
     for (const t of userTables) {
       const { c } = db.prepare(`SELECT COUNT(*) c FROM ${t}`).get() as { c: number };
       expect(c, `table ${t} should be empty after wipe`).toBe(0);
     }
+    expect(userTables).toContain('api_removed_ids');
+    // The import of the API profile files is recorded done, with nothing of the row from before: a
+    // file that could not be removed is not imported again.
+    expect(db.prepare('SELECT id, state, left_count, left_code FROM api_flat_import').all()).toEqual([{ id: 1, state: 'done', left_count: 0, left_code: null }]);
+    expect((db.prepare('SELECT changed_at FROM api_flat_import').get() as { changed_at: string }).changed_at).not.toBe('2026-10-18T00:00:00.000Z');
     // The backfill marker SURVIVES the wipe (GDPR erasure must NOT be undone by the
     // boot backfill re-populating from the still-present legacy history.db).
     expect((db.prepare('SELECT COUNT(*) c FROM verb_backfill_marker').get() as { c: number }).c).toBe(1);
@@ -1950,6 +1958,16 @@ describe('EngineDb (Foundation Rework v2 — S0 baseline)', () => {
     // The cascade survived the rebuild.
     db.prepare("DELETE FROM bulk_runs WHERE id = 'br'").run();
     expect((db.prepare('SELECT COUNT(*) c FROM bulk_targets').get() as { c: number }).c).toBe(0);
+    e.close();
+  });
+
+  it('deleteAllData keeps every row when the import state cannot be written: the wipe and the state are one transaction', () => {
+    const e = createEngineDb();
+    const db = e.getDb();
+    db.prepare("INSERT INTO subjects (id, kind, name) VALUES ('s1','person','Alice')").run();
+    db.exec("CREATE TEMP TRIGGER fail_state BEFORE INSERT ON main.api_flat_import BEGIN SELECT RAISE(ABORT, 'write failed'); END;");
+    expect(() => { e.deleteAllData(); }).toThrow(/write failed/);
+    expect((db.prepare('SELECT COUNT(*) c FROM subjects').get() as { c: number }).c).toBe(1);
     e.close();
   });
 

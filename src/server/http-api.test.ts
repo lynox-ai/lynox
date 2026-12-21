@@ -8043,6 +8043,7 @@ describe('LynoxHTTPApi', () => {
     // The API page shows the files the import of the earlier profiles waits on; the route hands
     // them over beside the profiles.
     it('GET of the api profiles lists the files the import waits on, then those it will not take in', async () => {
+      repayRateWindow();
       const waits = [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }];
       const lost = [{ file: 'old.json', reason: 'not_imported', deleteId: null }];
       mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits, importNotImported: () => lost });
@@ -8050,6 +8051,46 @@ describe('LynoxHTTPApi', () => {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: unknown[]; importWaiting: unknown };
         expect(list).toEqual({ profiles: [], importWaiting: [...waits, ...lost] });
       } finally {
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    // A file name can name the shop or the customer of a connection the reader is not shown.
+    it('GET of the api profiles gives a mandate and the control plane\'s bearer no name of such a file', async () => {
+      repayRateWindow();
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      mockGetApiStore.mockReturnValue({
+        getAll: () => [],
+        importWaitsOn: () => [{ file: 'acme-shop.json', reason: 'malformed', deleteId: 'acme-shop' }],
+        importNotImported: () => [{ file: 'acme-old.json', reason: 'not_imported', deleteId: null }],
+      });
+      try {
+        for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
+          api.setPrincipalResolverForTesting(() => reader);
+          const res = await jsonFetch('/api/api-profiles');
+          expect(res.status).toBe(200);
+          expect(await res.json()).toEqual({ profiles: [], importWaiting: [] });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    it('GET of the api profiles tells the owner, and nobody else, of an import that waits without a file it can name', async () => {
+      repayRateWindow();
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => [{ file: null, reason: 'undetermined', deleteId: null }], importNotImported: () => [] });
+      try {
+        expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [], importUndetermined: true });
+        for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
+          api.setPrincipalResolverForTesting(() => reader);
+          expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [] });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
         mockGetApiStore.mockReturnValue(null);
       }
     });
@@ -8959,6 +9000,51 @@ describe('LynoxHTTPApi', () => {
         mockGetApiStore.mockReturnValue(null);
         mockSecretResolve.mockReset();
         mockSecretResolve.mockReturnValue(null);
+      }
+    });
+
+    // The settings page has a sentence of its own only for the directory the start could not look
+    // into; a single file that cannot be read keeps the refusal without a code.
+    it.each([
+      ['a profile directory the start could not look into', 'unknown', 'import_undetermined', 'could not check the API connections folder'],
+      ['a single file that cannot be read', 'open', undefined, 'First delete "old" with api_setup delete'],
+    ] as const)('refuses the delete of a connection whose token is stored beside %s, with a code only for the directory, and keeps it', async (_what, state, code, said) => {
+      repayRateWindow();
+      const { ApiStore } = await import('../core/api-store.js');
+      const { EngineDb } = await import('../core/engine-db.js');
+      const { ConnectionStore } = await import('../core/connection-store.js');
+      const { tokenFingerprint } = await import('../core/oauth-refresh-failure.js');
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-delete-held-'));
+      const db = new EngineDb(join(dir, 'engine.db'));
+      try {
+        const conn = new ConnectionStore(db);
+        const profile = {
+          id: 'crm-api', name: 'CRM', base_url: 'https://api.crm.example/v1', description: 'CRM', auth: { type: 'none' as const },
+          oauth_grant: { written: [{ name: 'CRM_API_ACCESS_TOKEN', fp: tokenFingerprint('at-1') }] },
+        };
+        // A link to nothing: the file is there and cannot be read.
+        symlinkSync(join(dir, 'gone.json'), join(dir, 'old.json'));
+        const store = new ApiStore();
+        store.importFromDirectoryIfNeeded(dir, conn, state);
+        // Held back, since it names a vault name the entry may hold; it is stored all the same.
+        store.register(profile as never);
+        expect(store.storedProfile('crm-api'), 'fixture: stored').toBeDefined();
+        mockSecretResolve.mockImplementation((n: string) => (n === 'CRM_API_ACCESS_TOKEN' ? 'at-1' : null));
+        mockGetApiStore.mockReturnValue(store);
+        mockSecretDelete.mockClear();
+        const res = await jsonFetch('/api/api-profiles/crm-api', { method: 'DELETE' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { error: string; code?: string };
+        expect(body.code).toBe(code);
+        expect(body.error).toContain(said);
+        expect(store.storedProfile('crm-api')).toBeDefined();
+        expect(mockSecretDelete).not.toHaveBeenCalled();
+      } finally {
+        mockGetApiStore.mockReturnValue(null);
+        mockSecretResolve.mockReset();
+        mockSecretResolve.mockReturnValue(null);
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 

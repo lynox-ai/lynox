@@ -754,6 +754,33 @@ describe('what the store has not stored yet', () => {
   });
 });
 
+describe('a start that could not look for profile files', () => {
+  it('the step writes nothing and the run stays pending there; a start that could look clears every place', async () => {
+    let waits = 1;
+    const id = await begin(erasureWith(undefined, undefined, () => storeWithImport(() => waits, () => [])));
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 1 });
+    waits = 0;
+    const places = placesSnapshot();
+    /** The store of a new start, as the boot wires it. */
+    const started = (state: 'unknown' | null): ApiStore => {
+      const next = new ApiStore();
+      const cs = new ConnectionStore(engine);
+      next.importFromDirectoryIfNeeded(join(dir, 'apis'), cs, state);
+      next.loadFromConnections(cs);
+      next.setConnectionStore(cs);
+      return next;
+    };
+    const blind = started('unknown');
+    await erasureWith(undefined, undefined, () => blind).resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 2, released_at: null });
+    expect(placesSnapshot()).toEqual(places);
+    const seeing = started(null);
+    await erasureWith(undefined, undefined, () => seeing).resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
+    expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
+  });
+});
+
 describe('a step that cannot run keeps the mark until a later attempt gets through', () => {
   it('a write that fails last: the run stops at the step with the mark set and none of its earlier writes kept; a retry completes and clears every place', async () => {
     // The deliveries are the step's last place: the abort comes after every other place was written.

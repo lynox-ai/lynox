@@ -39,7 +39,7 @@ import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '..
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
-import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
+import { accessTokenKey, isFileWait, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
@@ -16700,7 +16700,7 @@ export class LynoxHTTPApi {
       // As the reader may see them (`profileForReader`): without the grant's credential
       // fingerprints, which are the engine's bookkeeping, and without the provider account of a
       // connection somebody else made. `importWaiting`: the files the import of the earlier
-      // profiles waits on, for the owner to repair or delete. `reader_may_connect`: whether this
+      // profiles waits on, for the owner to repair or delete; empty for anyone else. `reader_may_connect`: whether this
       // reader's connect start goes through (`mayStartConnect`), so the page offers the link only there.
       // `store_access_ends`: a store whose access runs out within the hint's window, has run out, or
       // whose refresh ended, until it is connected again (`storeAccessEnd`): the host the engine
@@ -16744,8 +16744,12 @@ export class LynoxHTTPApi {
             ...(end === null ? {} : { store_access_ends: { host: end.host, ended: end.ended, ...(end.until === null ? {} : { at: new Date(end.until).toISOString() }) } }),
           };
         }),
-        // The files the import waits on, then those it will not take in (`not_imported`).
-        importWaiting: [...store.importWaitsOn(), ...store.importNotImported()],
+        // The files the import waits on, then those it will not take in (`not_imported`). The
+        // owner's alone: a file name can name a shop or a customer of a connection that is not in
+        // the list above, and only the owner can repair or delete the file.
+        // Whether this start could not check for such files at all, for the owner's page to say so.
+        ...(reader.kind === 'owner' && store.importWaitsOn().some((w) => !isFileWait(w)) ? { importUndetermined: true } : {}),
+        importWaiting: reader.kind === 'owner' ? [...store.importWaitsOn().filter(isFileWait), ...store.importNotImported()] : [],
       });
     }, READS);
 
@@ -16907,8 +16911,9 @@ export class LynoxHTTPApi {
       // back by the boot.
       const existing = store.storedProfile(params['id']!);
       // A delete that would have to leave a token behind removes nothing (see `deleteRefusal`).
-      const blocked = existing ? store.deleteRefusal(existing, engine.getSecretStore(), 'owner') : null;
-      if (blocked !== null) { errorResponse(res, 409, blocked); return; }
+      const blocked = existing ? store.deleteBlock(existing, engine.getSecretStore(), 'owner') : null;
+      // The code only for the directory the start could not look into: the page has a sentence for it.
+      if (blocked !== null) { errorResponse(res, 409, blocked.reason, blocked.directory ? 'import_undetermined' : undefined); return; }
       try {
         // The settings route erases nothing: it writes a closing record (PRD source-connection R8-2).
         const removed = store.remove(params['id']!, apisDir, { record: 'closing' });

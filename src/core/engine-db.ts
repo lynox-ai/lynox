@@ -2298,6 +2298,11 @@ export class EngineDb {
    * irrelevant and a future RESTRICT/CASCADE edge can't fail mid-wipe. Table names
    * come from sqlite_master (schema identifiers, never user input) — the
    * interpolation is injection-safe.
+   *
+   * The import of the API profile files is left recorded `done` (`api_flat_import`), in the same
+   * transaction: the caller removes those files afterwards, and one that cannot be removed would
+   * otherwise be imported at the next start and bring an erased connection back. The row is written
+   * anew with that state and the time only, nothing of what was erased.
    */
   deleteAllData(): void {
     const tables = this.db
@@ -2312,6 +2317,7 @@ export class EngineDb {
         // as defense-in-depth so a future dynamic table can't break the statement.
         this.db.prepare(`DELETE FROM "${name}"`).run();
       }
+      this.db.prepare("INSERT INTO api_flat_import (id, state, changed_at) VALUES (1, 'done', ?)").run(new Date().toISOString());
     })();
   }
 

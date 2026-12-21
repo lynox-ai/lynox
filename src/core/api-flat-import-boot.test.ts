@@ -9,7 +9,8 @@ import type { LynoxConfig } from '../types/index.js';
  * - the import's state is mapped directly after engine.db opened, so a start stopped before the
  *   API store came up leaves the next start nothing to take for new;
  * - a boot without engine.db reads none of those files: what they hold is no longer what the owner
- *   kept, and a profile removed since would come back.
+ *   kept, and a profile removed since would come back. Nobody knows then which vault names hold a
+ *   connection's token, so none that is not the platform's own goes out.
  */
 const engineDbOpen = vi.hoisted(() => ({ fail: false }));
 
@@ -112,5 +113,32 @@ describe('the boot and the API profile files from before the move to engine.db',
     const briefing = (engine as unknown as { briefing?: string }).briefing ?? '';
     expect(briefing).not.toContain('Leftover Zebra CRM');
     expect(briefing).not.toContain('leftover.example');
+  });
+
+  it('a boot without engine.db hands out the LLM key from the vault and no other name stored there, a connection\'s token among them; a boot with it hands out the owner\'s own', async () => {
+    dataDir();
+    setEnv('ANTHROPIC_API_KEY', undefined);
+    const first = new Engine({} as LynoxConfig);
+    engines.push(first);
+    await quietly(() => first.init());
+    const names = { CRM_REFRESH_TOKEN: 'refresh-value-1', OWNER_OWN_KEY: 'own-value-1', ANTHROPIC_API_KEY: 'sk-ant-test-value-1' };
+    for (const [name, value] of Object.entries(names)) first.getSecretStore()!.set(name, value);
+    expect(first.getSecretStore()!.canPersist(), 'fixture: stored in the vault, not in memory').toBe(true);
+    expect(first.getSecretStore()!.resolve('OWNER_OWN_KEY')).toBe('own-value-1');
+    await quietly(() => first.shutdown());
+    engines.splice(engines.indexOf(first), 1);
+    // The first start may have mirrored the key into the environment, which would let it out as the environment's.
+    setEnv('ANTHROPIC_API_KEY', undefined);
+
+    engineDbOpen.fail = true;
+    const engine = new Engine({} as LynoxConfig);
+    engines.push(engine);
+    await quietly(() => engine.init());
+    expect(engine.getEngineDb()).toBeNull();
+    const secrets = engine.getSecretStore()!;
+    expect(secrets.listNames()).toEqual(expect.arrayContaining(Object.keys(names)));
+    expect(secrets.resolve('CRM_REFRESH_TOKEN')).toBeNull();
+    expect(secrets.resolve('OWNER_OWN_KEY')).toBeNull();
+    expect(secrets.resolve('ANTHROPIC_API_KEY')).toBe('sk-ant-test-value-1');
   });
 });
