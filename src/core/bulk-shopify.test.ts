@@ -1013,9 +1013,9 @@ describe('reading a listed store\'s before-images', () => {
         ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
         writerFor: (run) => bulkWriterFor(run, null, (r) => {
           const granted = ledger.shopifyApplyOf(r.id);
-          const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+          const stored = ledger.approvedRunContract(r.id);
           if (granted === null || stored === null) return null;
-          const c = client(withShopifyApply(stored, HOST, granted));
+          const c = client(withShopifyApply(stored, HOST, granted, r.id));
           return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
         }),
       });
