@@ -204,7 +204,7 @@ export function migrateVaultNameBindings(
   // This start could not look for profile files at all, so which profiles there are is not known. It
   // runs once, and a run now would settle every name over an incomplete set: put off, not recorded.
   if (apiStore.importWaitsOn().some((w) => w.reason === 'undetermined')) {
-    log('[lynox:vault-bindings] put off to the next start: the API profile directory was not read at this one');
+    log('[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import');
     return;
   }
   const profiles = apiStore.knownProfiles();

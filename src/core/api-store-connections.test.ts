@@ -305,7 +305,6 @@ describe('ApiStore ⇄ connections projection (Foundation Rework v2 — S4b)', (
     const failing = {
       getByKind: () => [],
       removedApiIds: () => new Set<string>(),
-      broughtFlatFiles: () => new Set<string>(),
       importFlatRows: () => { throw new Error('database is locked'); },
     } as unknown as ConnectionStore;
     const w = new ApiStore();

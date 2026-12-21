@@ -6,9 +6,8 @@ import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
-import { ApiStore, type ApiProfile } from '../core/api-store.js';
-import { ConnectionStore } from '../core/connection-store.js';
-import { EngineDb } from '../core/engine-db.js';
+import type { ApiStore, ApiProfile } from '../core/api-store.js';
+import type { EngineDb } from '../core/engine-db.js';
 import type { SecretStore } from '../core/secret-store.js';
 import { MigrationExporter } from '../core/migration-export.js';
 import { MigrationImporter } from '../core/migration-import.js';
@@ -118,9 +117,6 @@ async function erase(): Promise<{ status: number; failed: string[] }> {
 function migrate(...profiles: ApiProfile[]): void {
   const src = tmp();
   for (const p of profiles) putFile(src, p);
-  migrateFrom(src);
-}
-function migrateFrom(src: string): void {
   const importer = new MigrationImporter({ lynoxDir: dir, vaultKey: process.env['LYNOX_VAULT_KEY']! });
   const sh = importer.startHandshake('e'.repeat(64));
   const kp = generateEphemeralKeypair();
@@ -168,67 +164,6 @@ const uncheckable = (): void => {
   putFile(dir, profile('waiting'));
   writeFileSync(join(dir, RESTORE_LOCK_FILE), 'not a lock');
 };
-
-describe('a migration import that brings profile files and no engine.db', () => {
-  it('after a full erasure, the files it brings are imported at the next start', async () => {
-    await start();
-    expect(engineOf().getApiStore()!.save(profile('own')).ok).toBe(true);
-    expect(await erase()).toEqual({ status: 200, failed: [] });
-    await stop();
-    migrate(profile('brought'));
-    await start();
-    expect((await page()).ids).toEqual(['brought']);
-  }, 120_000);
-});
-
-describe('a connection removed before a migration import brings its profile file', () => {
-  it('is there after the next start', async () => {
-    await start();
-    expect(engineOf().getApiStore()!.save(profile('back')).ok).toBe(true);
-    expect(engineOf().getApiStore()!.remove('back', join(dir, 'apis'), { record: 'closing' })).toBe(true);
-    await stop();
-    migrate(profile('back'));
-    await start();
-    expect((await page()).ids).toEqual(['back']);
-  }, 120_000);
-});
-
-describe('the profile files left in apis/ beside those a migration import brings', () => {
-  it('a file of an erased connection the erasure could not remove is not imported with them, and the one under the same name is replaced', async () => {
-    await start();
-    expect(engineOf().getApiStore()!.save(profile('own')).ok).toBe(true);
-    expect(await erase()).toEqual({ status: 200, failed: [] });
-    await stop();
-    putFile(dir, profile('erased'));
-    putFile(dir, profile('same', { name: 'erased one' }));
-    migrate(profile('same', { name: 'brought one' }));
-    await start();
-    expect((await page()).ids).toEqual(['same']);
-    expect(engineOf().getApiStore()!.get('same')?.name).toBe('brought one');
-  }, 120_000);
-});
-
-describe('a migration import that brings an engine.db with its profile files', () => {
-  it('leaves the state of that engine.db standing: a file its own import passed over is not imported', async () => {
-    await start();
-    await stop();
-    const src = tmp();
-    const source = new EngineDb(join(src, 'engine.db'), SOURCE_KEY);
-    try {
-      const connections = new ConnectionStore(source);
-      const store = new ApiStore();
-      store.setConnectionStore(connections);
-      expect(store.save(profile('kept')).ok).toBe(true);
-      connections.setFlatImportState('done', new Date());
-    } finally {
-      source.close();
-    }
-    putFile(src, profile('removed-there'));
-    migrateFrom(src);
-    await start();
-    expect((await page()).ids).toEqual(['kept']);
-  }, 120_000);
-});
 
 describe('a Vertex project id kept in the vault', () => {
   const PROJECT = 'project-123';
@@ -330,7 +265,9 @@ describe('the API connections by the state of engine.db and what happened to the
 
   it.each<[EngineDbIs, Then, Seen]>([
     ['there', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [] }],
-    ['there', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a', 'm'], out: NAMES, notice: [], log: [IMPORTED(1)] }],
+    // The file it brings stays in apis/ unread. A bundle without an engine.db is only written by an
+    // instance that has none.
+    ['there', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [] }],
     ['there', 'a full erasure', ERASED],
     ['missing', 'a start', { ran: '', recorded: 'done', connections: ['a'], out: NAMES, notice: [], log: [IMPORTED(1)] }],
     ['missing', 'a migration import', { ran: 'imported', recorded: 'done', connections: ['a', 'm'], out: NAMES, notice: [], log: [IMPORTED(2)] }],
@@ -358,5 +295,6 @@ describe('the API connections by the state of engine.db and what happened to the
       await stop();
     }
     expect(await see(ran)).toEqual(expected);
+    if (ran === 'imported') expect(readdirSync(join(dir, 'apis')), 'the file the import brought').toContain('m.json');
   }, 120_000);
 });

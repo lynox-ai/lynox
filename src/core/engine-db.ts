@@ -2184,8 +2184,6 @@ const MIGRATIONS: string[] = [
   // from the owner's removal records of API connections whose row is gone: only those records
   // come from a removal of the row; a provider's record does not, and a connection set up again
   // under the same id is live, not removed. `left_count`/`left_code` stay at their defaults here.
-  // `api_flat_import_files` names the profile files a migration import brought without an engine.db
-  // of its own: the next start imports those, whatever state is recorded, and no other file.
   `INSERT OR IGNORE INTO schema_version (version) VALUES (108);
    CREATE TABLE IF NOT EXISTS api_flat_import (
      id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -2195,7 +2193,6 @@ const MIGRATIONS: string[] = [
      changed_at TEXT NOT NULL
    );
    CREATE TABLE IF NOT EXISTS api_removed_ids (id TEXT PRIMARY KEY, removed_at TEXT NOT NULL);
-   CREATE TABLE IF NOT EXISTS api_flat_import_files (file TEXT PRIMARY KEY);
    INSERT OR IGNORE INTO api_removed_ids (id, removed_at)
      SELECT connection_id, MIN(created_at) FROM connection_records
      WHERE connection_kind = 'api' AND cause = 'owner_delete' AND kind IN ('erasure', 'closing')
@@ -2304,8 +2301,7 @@ export class EngineDb {
    *
    * The import of the API profile files is left recorded `done` (`api_flat_import`), in the same
    * transaction: the caller removes those files afterwards, and one that cannot be removed would
-   * otherwise be imported at the next start and bring an erased connection back. Files a later migration
-   * import brings are imported all the same (`api_flat_import_files`), and only those. The row is written
+   * otherwise be imported at the next start and bring an erased connection back. The row is written
    * anew with that state and the time only, nothing of what was erased.
    */
   deleteAllData(): void {

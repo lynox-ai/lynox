@@ -654,7 +654,7 @@ describe('a start that cannot tell where the import stands', () => {
     seams.readdir = (path) => { if (path === dir) throw eacces(path); };
     migrateVaultNameBindings(bindings, start(dir), (line) => { log.push(line); });
     expect(bindings.migrated()).toBe(false);
-    expect(log).toEqual([expect.stringContaining('put off to the next start')]);
+    expect(log).toEqual(['[lynox:vault-bindings] put off to the next start: lynox could not check at this one whether the API profile directory (apis/) still holds files to import']);
 
     seams.readdir = null;
     migrateVaultNameBindings(bindings, start(dir), () => {});
@@ -921,94 +921,6 @@ describe('after a full data erasure', () => {
     put(dir, open('waiting'));
     start(dir);
     expect(rowIds()).toEqual(['restored', 'waiting']);
-  });
-});
-
-describe('the profile files a migration import brought', () => {
-  /** An instance whose import is recorded `state`, with `left.json` in apis/ from before. */
-  const instance = (state: FlatImportState): string => {
-    const dir = apisDir();
-    put(dir, open('left'));
-    openDb();
-    cs.setFlatImportState(state, new Date());
-    return dir;
-  };
-
-  it.each(['done', 'lost'] as const)('recorded %s: only they are imported, the state stays, and the start after reads none of them again', (state) => {
-    const dir = instance(state);
-    put(dir, open('brought'));
-    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
-    const read: string[] = [];
-    seams.readFile = (path) => { if (path.startsWith(dir)) read.push(path.slice(dir.length + 1)); };
-    const store = start(dir);
-    expect(rowIds()).toEqual(['brought']);
-    expect(recorded()).toBe(state);
-    expect(store.importNotImported().map((w) => w.file)).toEqual(state === 'lost' ? ['left.json'] : []);
-    start(dir);
-    expect(read).toEqual(['brought.json']);
-  });
-
-  it('recorded lost: one that is named after no id is not listed as not imported on the start that imports it', () => {
-    const dir = instance('lost');
-    put(dir, open('brought'), 'other-name.json');
-    cs.recordBroughtFlatFiles([{ file: 'other-name.json', id: 'brought' }]);
-    const store = start(dir);
-    expect(rowIds()).toEqual(['brought']);
-    expect(store.importNotImported().map((w) => w.file)).toEqual(['left.json']);
-  });
-
-  it('recorded open: they are imported with the files that were waiting, and the import is done', () => {
-    const dir = instance('open');
-    put(dir, open('brought'));
-    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
-    start(dir);
-    expect(rowIds()).toEqual(['brought', 'left']);
-    expect(recorded()).toBe('done');
-    expect(cs.broughtFlatFiles().size).toBe(0);
-  });
-
-  it('one that does not parse keeps them waiting and is listed; once repaired they are imported', () => {
-    const dir = instance('done');
-    put(dir, open('good'));
-    writeFileSync(join(dir, 'bad.json'), '{');
-    cs.recordBroughtFlatFiles([{ file: 'good.json', id: 'good' }, { file: 'bad.json', id: null }]);
-    expect(start(dir).importWaitsOn()).toEqual([{ file: 'bad.json', reason: 'malformed', deleteId: 'bad' }]);
-    expect(rowIds()).toEqual([]);
-    put(dir, open('bad'));
-    start(dir);
-    expect(rowIds()).toEqual(['bad', 'good']);
-  });
-
-  it('a connection removed before comes back with its file; one removed after the import does not', () => {
-    const dir = instance('done');
-    const seed = new ApiStore();
-    seed.setConnectionStore(cs);
-    expect(seed.save(open('again'), dir).ok).toBe(true);
-    expect(seed.remove('again', dir, { record: 'closing' })).toBe(true);
-    put(dir, open('again'));
-    cs.recordBroughtFlatFiles([{ file: 'again.json', id: 'again' }]);
-    const store = start(dir);
-    expect(rowIds()).toEqual(['again']);
-    expect(store.remove('again', dir, { record: 'closing' })).toBe(true);
-    put(dir, open('again'));
-    start(dir);
-    expect(rowIds()).toEqual([]);
-  });
-
-  it('a full erasure before the next start drops them too', () => {
-    const dir = instance('done');
-    put(dir, open('brought'));
-    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
-    engine.deleteAllData();
-    start(dir);
-    expect(rowIds()).toEqual([]);
-  });
-
-  it('while apis/ cannot be listed the import waits on them as an open one does', () => {
-    const dir = instance('done');
-    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
-    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
-    expect(start(dir).importWaitsOn()).toEqual([{ file: null, reason: 'undetermined', deleteId: null }]);
   });
 });
 

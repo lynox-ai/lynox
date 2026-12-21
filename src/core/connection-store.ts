@@ -194,36 +194,13 @@ export class ConnectionStore {
   }
 
   /**
-   * The rows of the flat-file import, stored and the import recorded as over in the same
-   * transaction: either both land or neither does, so a failed write leaves the import open. Over
-   * is `done` for an import that was `open`; one that only took the files a migration import
-   * brought ({@link broughtFlatFiles}) leaves the recorded state as it is. Those are taken either way.
+   * The rows of the flat-file import, stored and the import recorded `done` in the same
+   * transaction: either both land or neither does, so a failed write leaves the import open.
    */
-  importFlatRows(rows: readonly ConnectionRow[], wasOpen: boolean, now: Date): void {
+  importFlatRows(rows: readonly ConnectionRow[], now: Date): void {
     this.db.transaction(() => {
       this.upsertMany(rows);
-      if (wasOpen) this.setFlatImportState('done', now);
-      this.db.prepare('DELETE FROM api_flat_import_files').run();
-    })();
-  }
-
-  /** The profile files a migration import brought that no start has imported yet, by name. */
-  broughtFlatFiles(): Set<string> {
-    const rows = this.db.prepare('SELECT file FROM api_flat_import_files').all() as Array<{ file: string }>;
-    return new Set(rows.map((r) => r.file));
-  }
-
-  /**
-   * Record the profile files a migration import brought, for the next start to import. An id one of
-   * them holds is no longer kept as removed: whoever imports a connection again wants it back. The
-   * recorded state of the import is not touched, so what else lies in the directory stays as it was.
-   */
-  recordBroughtFlatFiles(files: ReadonlyArray<{ file: string; id: string | null }>): void {
-    this.db.transaction(() => {
-      for (const { file, id } of files) {
-        this.db.prepare('INSERT OR IGNORE INTO api_flat_import_files (file) VALUES (?)').run(file);
-        if (id !== null) this.db.prepare('DELETE FROM api_removed_ids WHERE id = ?').run(id);
-      }
+      this.setFlatImportState('done', now);
     })();
   }
 

@@ -2843,21 +2843,6 @@ export class ApiStore {
     return [...ids].sort();
   }
 
-  /**
-   * Record in the engine.db at `engineDbPath` which profile files a migration import wrote into
-   * apis/, for the next start to import ({@link ConnectionStore.recordBroughtFlatFiles}). Without
-   * that file there is nothing to record: the next start maps the import anew.
-   */
-  static recordBroughtProfileFiles(engineDbPath: string, vaultKey: string, files: ReadonlyArray<{ file: string; id: string | null }>): void {
-    if (!existsSync(engineDbPath)) return;
-    const engine = new EngineDb(engineDbPath, vaultKey, { onCorruption: 'throw' });
-    try {
-      new ConnectionStore(engine).recordBroughtFlatFiles(files);
-    } finally {
-      engine.close();
-    }
-  }
-
   static regateMigratedApiConnections(engineDbPath: string, vaultKey: string): number {
     // Edited, not booted: a database that fails its check is not swapped for an empty one.
     const engine = new EngineDb(engineDbPath, vaultKey, { onCorruption: 'throw' });
@@ -2901,17 +2886,14 @@ export class ApiStore {
    * In `lost` the `*.json` files are listed for the owner as not imported
    * ({@link importNotImported}); nothing reads them, and no save is refused because of them.
    *
-   * The files a migration import brought ({@link ConnectionStore.broughtFlatFiles}) are imported in
-   * every recorded state, by the same rules; in `done` and `lost` no other file is read, and the
-   * state stays.
-   *
    * While the state is `unknown`, or it is `open` and the directory cannot be listed, the files are
    * not told: the import waits as on a file it cannot read, every vault name is held, and no file
    * is listed ({@link _holdUndetermined}).
    *
    * In `empty_unchecked` nothing waits and nothing is held, but no new profile is saved. A migration
-   * import puts engine.db in place before the profile files: a row saved in between is in the database
-   * the files then lie beside, and the next start takes files beside an API row as imported.
+   * import puts engine.db in place before the profile files, or brings files without an engine.db:
+   * a row saved in between is in the database the files then lie beside, and the next start takes
+   * files beside an API row as imported.
    *
    * The write is ATOMIC: the rows and the `done` state go in one transaction, so a transient DB
    * failure rolls both back and the import retries cleanly next boot rather than silently
@@ -2935,20 +2917,20 @@ export class ApiStore {
       this.newProfilesHeld = true;
       return 0;
     }
-    const brought = store.broughtFlatFiles();
     if (state === 'lost') {
       // Names only: what the files hold is not read, and none of them is imported.
       const lost = jsonNamesIn(dir, false, (code) => {
         process.stderr.write(`[lynox:api-store] The API profile files that were not imported are not listed on this start: the API profile directory (apis/) could not be listed (${code})\n`);
       });
-      for (const file of lost ?? []) if (!brought.has(file)) this.notImported.push({ file, reason: 'not_imported', deleteId: null });
+      for (const file of lost ?? []) this.notImported.push({ file, reason: 'not_imported', deleteId: null });
+      return 0;
     }
-    if (state !== 'open' && brought.size === 0) return 0;
+    if (state !== 'open') return 0;
     // Sorted for the same reason as the load above, but it matters once rather
     // than every boot: this import runs a single time, and whichever of a
     // colliding pair it admits is the one that keeps the slot from then on.
     let unlisted = '';
-    const files = jsonNamesIn(dir, true, (code) => { unlisted = code; })?.filter((f) => state === 'open' || brought.has(f)) ?? null;
+    const files = jsonNamesIn(dir, true, (code) => { unlisted = code; });
     if (files === null) {
       // Not listed, nothing read: the import stays open and runs at the next start. What the files
       // name is not known until then.
@@ -3057,7 +3039,7 @@ export class ApiStore {
     }
     try {
       // Atomic — the rows and `done`, all or nothing. With no file left to import, `done` alone.
-      store.importFlatRows(rows, state === 'open', new Date());
+      store.importFlatRows(rows, new Date());
     } catch (err: unknown) {
       // Transient failure: nothing committed, the import stays open → retry next boot. The files
       // read wait as when it waits on a file.
