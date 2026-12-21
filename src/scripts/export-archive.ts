@@ -28,6 +28,10 @@
  * entries. It reads the key as the container entrypoint does: the environment, else the data
  * directory's `.env` (mode 0600/0400, not a link) — a `docker exec` does not inherit what the
  * entrypoint exported into the engine process alone.
+ *
+ * WITH THE SHELL SIDECAR the archive leaves the workspace out and its manifest and README say so.
+ * The command has the socket variable there but not the engine's workspace handle, see
+ * `archiveIsolation`.
  */
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -39,6 +43,7 @@ import { deriveHistoryEncKey } from '../core/run-history.js';
 import { redactConfigForResponse } from '../core/secret-fields.js';
 import { SecretStore } from '../core/secret-store.js';
 import { SecretVault, VaultKeyMismatchError } from '../core/secret-vault.js';
+import { processInputs, shellIsolation, SIDECAR_ROOT_FD, type ShellIsolation } from '../core/shell-isolation.js';
 import type { LynoxUserConfig } from '../types/index.js';
 import { EXPORT_STAGING_DIR, ExportSpaceError } from '../core/workspace-export.js';
 
@@ -90,6 +95,21 @@ export const isNoSpace = (err: unknown): boolean => {
   const code = (err as { code?: unknown } | null)?.code;
   return err instanceof ExportSpaceError || code === 'ENOSPC' || code === 'SQLITE_FULL';
 };
+
+/**
+ * The shell mode this command stages its archive in. A command started beside the engine (`docker
+ * exec`) has the container's shell socket variable but not fd 3, the workspace handle only the
+ * engine process holds, and the engine's start check refuses that pair. Here it means sidecar mode:
+ * the archive leaves the workspace out in that mode and reads nothing through the handle. Every
+ * other combination goes through the start check (`shellIsolation`), an empty socket variable and a
+ * handle without a socket included. For this command alone: a caller that runs a shell or opens the
+ * workspace needs the handle and keeps the check.
+ */
+function archiveIsolation(): Pick<ShellIsolation, 'kind'> {
+  const { socket, isDirFd } = processInputs();
+  if (socket !== undefined && socket.trim() !== '' && !isDirFd(SIDECAR_ROOT_FD)) return { kind: 'sidecar' };
+  return shellIsolation();
+}
 
 /** `--finish`: remove job `job`'s staged archive `dir` (only that job's, in this data dir's staging) and release its slot. */
 export function finish(dataDir: string, job: string, dir: string): void {
@@ -160,6 +180,7 @@ export async function main(): Promise<void> {
       guard: secrets.exportGuard(),
       config: userConfig === null ? null : redactConfigForResponse(userConfig),
       secretNames: secrets.listNames(),
+      isolation: archiveIsolation(),
     });
     vault?.close();
     preparedDir = prepared.dir;
