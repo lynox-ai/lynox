@@ -1,5 +1,121 @@
 # Changelog
 
+## 2.25.0 — 2026-12-23
+
+A Shopify translation run names its targets by product and language. Keyword
+lists the owner approved can be sent, behind the same setting as the cards. On
+managed hosting, lynox can bring its own web search key. Store erasure is
+tightened further and stays switched off.
+
+### Added
+
+- Behind `keyword_cards_enabled` (off by default), a keyword list the owner
+  approved can be sent to DataForSEO. The model gets numbers per approved term
+  and no provider text. A card can carry further search rounds with a cost cap
+  the owner decides. (#3371, #3399, #3402, #3415)
+- A settings page "Search terms" sets the country and language for keyword
+  searches, and the card sends the values it showed. (#3387)
+- With `LYNOX_FEATURE_CONTAINED_TOOLS` on, a chat that has read exactly one
+  store can propose and send search terms for that store. (#3417)
+- On managed hosting, lynox can provide a Brave Search key. An operator's key
+  and the owner's own key come first. On lynox's key an instance makes at most
+  100 Brave searches per UTC day; past that the other search providers answer.
+  (#3419)
+
+### Changed
+
+- Each workflow run has its own progress card in the chat, even when two run at
+  the same time. If you leave the chat while a workflow is running and open it
+  again, its card is back. The head of the card shows the workflow's name and
+  how far it is, such as "step 1 of 2". While a question waits for your answer,
+  cards fold so the question stays in view, unless you opened one yourself.
+  (#3450)
+- A translation run names each target by its product and language instead of an
+  internal id. (#3431)
+- A translation plan is refused when it is planned if its store connection
+  cannot write translations; the refusal says what to do. (#3408)
+- Bulk translation of product descriptions is not available yet, on any
+  instance. Bulk translation of titles, SEO titles and SEO descriptions is not
+  available yet where the included budget pays for the model calls; with your
+  own key, and self-hosted, it stays available. (#3447, #3448)
+- With bulk runs off, a chat asked to change products asks before its first
+  read of the store. (#3386)
+- The bulk preview reads units and marks the way the page shows them, with
+  hidden characters, long unit words and fullwidth letters included. It also
+  marks a claim that tags or character references split. (#3416, #3427, #3441)
+- A metafield write sets fields before it removes any, and a run with fixed
+  values no longer reads the product texts. (#3398)
+- The question before a read from an API connection no longer suggests saving
+  that connection again. It names one way: write the host in the chat, and lynox
+  does not ask about it again in that conversation. (#3444)
+- When a shell command is refused a host, the model says what writing that host
+  in the chat would allow. (#3425)
+- On a hosted instance backups older than 30 days are removed at every start and
+  after every scheduled backup, leftover backup folders included; the newest
+  backup always stays. Self-hosted instances keep their setting. (#3400)
+- A workflow run that the managed budget hold stops before it starts is shown
+  as not run, no longer as failed. (#3422)
+
+### Fixed
+
+- A stopped message is not sent again after a rate limit, a provider error or
+  a wait, and a stop reaches only its own chat. (#3393, #3401, #3420)
+- A question card shows a value as the text it is, also when it holds an HTML
+  entity. (#3409)
+- A search term built from two catalog parts is sent in the order it was typed,
+  and long titles no longer slow the check down. (#3394)
+- A value holding a reference such as `&toString;` no longer keeps a bulk
+  preview from being shown. (#3437)
+- The export command (`node dist/scripts/export-archive.js`) also works when it
+  is started beside an engine that runs its shell in a sidecar; it used to stop
+  without an archive. The archive leaves the workspace files out there and says
+  so. (#3451)
+- A bulk value whose stored form is too large to check is refused in the
+  preview. Before, it passed there and halted the run at the send. (#3442)
+
+### Security
+
+- A spending ceiling set in the environment to a value lynox cannot read as an
+  amount above 0 now holds at $0 instead of counting as no ceiling; see the
+  upgrade notes. (#3397)
+- On shops that run shortcodes, links in shortcodes are checked on plain-text
+  fields too, and a link the field already held passes only at the place it was
+  held. (#3426, #3434)
+- A request body that declares another encoding or character set is treated as
+  one whose fields cannot be read. (#3438)
+- Without shell isolation, the shell, the file tools, a restore and a migration
+  import keep away from data a store chat stamped. (#3407)
+- The table limit no longer tells a run without a chat about tables it cannot
+  list, and the request log no longer holds table names. (#3403, #3439)
+- Store erasure stays switched off in this release. It now records the plans
+  and workflows it deletes in tables of their own, keeps them from starting,
+  keeps their results and notices back, and removes the shop's host from kept
+  plans and the audit log. (#3406, #3413, #3418, #3421, #3433)
+
+### Upgrade notes
+
+- On first start `engine.db` moves from schema **104** to **107**. There is no
+  down path. Version 105 adds three columns to `keyword_cards`; 106 adds
+  `erased_plans` and `erased_plans_unknown` and copies the plans each store
+  erasure recorded; 107 adds `erased_workflows`. `history.db` stays at 82.
+  (#3399, #3413, #3418)
+  The backup taken at the first start already has the new schema; take one
+  before the upgrade to keep a way back.
+- On a hosted instance the first start deletes backups older than 30 days, also
+  where a longer retention or no deletion is set. This cannot be undone. The
+  newest backup stays. (#3400)
+- Check `LYNOX_MAX_SESSION_COST_USD`, `LYNOX_MAX_DAILY_COST_USD` and
+  `LYNOX_MAX_MONTHLY_COST_USD` before the upgrade. A value such as `0`, a
+  negative amount, `Infinity`, or an amount with a unit or a thousands separator
+  (`25 USD`, `1,000`) now holds as $0: a daily or monthly ceiling of $0 refuses
+  every run. Unset the variable for no ceiling from the environment. (#3397)
+- The markup rule version is raised. A Shopify run previewed or approved before
+  the upgrade halts where the current rule refuses a value it still has to send;
+  plan it again. What it already wrote stays. (#3434)
+- With shell isolation off and stamped store data on disk, the shell refuses
+  every command until that data is erased or shell isolation is on, and a backup
+  that carries such data is not restored. (#3407)
+
 ## 2.24.0 — 2026-12-18
 
 This release lets a chat that read a store connection do more of its own work
