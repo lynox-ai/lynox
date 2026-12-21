@@ -169,10 +169,13 @@ describe('a link whose host is too long to be read', () => {
       const rest = length - '.partner.example'.length;
       return `${'%C2%AD'.repeat(Math.floor(rest / 6))}${'a'.repeat(rest % 6)}.partner.example`;
     };
-    const link = (length: number) => `<p><a href="https://${escaped(length)}/">x</a></p>`;
-    const html = (length: number) => checkMarkup({ before: null, after: link(length), storeHost: HOST, startDomains: ['partner.example'], runsShortcodes: false });
+    const link = (length: number, space = '') => `<p><a href="${space}https://${escaped(length)}/">x</a></p>`;
+    const html = (length: number, space = '') => checkMarkup({ before: null, after: link(length, space), storeHost: HOST, startDomains: ['partner.example'], runsShortcodes: false });
     expect(html(LINK_HOST_MAX)).toMatchObject({ ok: true });
     expect(html(LINK_HOST_MAX + 1)).toMatchObject({ ok: false, reason: 'url_scheme' });
+    expect(html(LINK_HOST_MAX, ' ')).toMatchObject({ ok: true });
+    // A browser drops the space in front, so the bound reads the host behind it.
+    expect(html(LINK_HOST_MAX + 1, ' ')).toMatchObject({ ok: false, reason: 'url_scheme' });
     expect(checkTranslatedMarkup(link(LINK_HOST_MAX), link(LINK_HOST_MAX))).toMatchObject({ ok: true });
     expect(checkTranslatedMarkup(link(LINK_HOST_MAX + 1), link(LINK_HOST_MAX + 1))).toMatchObject({ ok: false, reason: 'url_scheme' });
   });
