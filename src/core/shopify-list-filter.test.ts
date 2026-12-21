@@ -501,6 +501,8 @@ describe('where the stored Shopify list form is read', () => {
     'tools/builtin/bulk.ts | return form === SHOPIFY_LIST_FORM || form === SHOPIFY_MEDIA_',
     // A judge on the planner's form: the product form and the metafield form take one.
     'tools/builtin/bulk.ts | if (judgeInput !== undefined && form !== \'shopify\' && form !',
+    // The translation form where it names the description: held back on every instance.
+    'tools/builtin/bulk.ts | if (form === SHOPIFY_TRANSLATION_LIST_FORM && namesTranslate',
     // The planner's form on a store whose connection may not run it: the image form where it may
     // not write files, either form where the connection cannot write at all, and the refusal says
     // which; the image form is named after a refused product plan only where it may run.
