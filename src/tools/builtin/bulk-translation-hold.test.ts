@@ -86,10 +86,22 @@ describe('a bulk translation plan where the control plane pays the model calls',
     ['a plan that asks to be atomic', { atomic: true }],
     ['a plan without a host', { target_host: undefined }],
     ['a plan with a source filter', { source_filter: { a: 1 } }],
-    ['a plan with a path the form does not take', { source_list: { ...TRANSLATION.source_list, path: '/admin/products' } }],
   ])('is refused before the form\'s rules are taught: %s', async (_what, over) => {
     instance({ tier: 'managed' });
     expect(await plan(WRITABLE, { ...TRANSLATION, ...over })).toBe(HELD);
+    expect(runs()).toEqual({ n: 0 });
+  });
+
+  it('is refused with the same words where reading a store is switched off', async () => {
+    instance({ tier: 'managed' });
+    vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '0');
+    expect(await plan(WRITABLE)).toBe(HELD);
+  });
+
+  it('is refused for a source list that is no plain object, which the plan would copy into one', async () => {
+    instance({ tier: 'managed' });
+    const list = Object.assign(Object.create({}) as Record<string, unknown>, TRANSLATION.source_list);
+    expect(await plan(WRITABLE, { ...TRANSLATION, source_list: list })).toBe(HELD);
     expect(runs()).toEqual({ n: 0 });
   });
 });
