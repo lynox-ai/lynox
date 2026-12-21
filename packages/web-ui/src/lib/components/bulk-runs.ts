@@ -3109,8 +3109,8 @@ export function bulkSkippedHead(
 	/** The reason every target shares stands once over the table ({@link bulkSharedInvalid}): the
 	 *  sentence then does not send the owner to each target for it. */
 	sharedReason = false,
-	/** A new plan meets the same causes again ({@link bulkReplanIdle}): the line neither advises one
-	 *  nor says what one costs. */
+	/** A new plan meets the same causes again ({@link bulkReplanIdle}): where every
+	 *  target is left out, the line neither advises one nor says what one costs. */
 	idle = false,
 ): { text: string | null; nothing: boolean } {
 	const n = run.changes.invalid;

@@ -695,39 +695,49 @@ export function translatedBodyRefusal(source: string, target: string): Translati
   return bodyNamesPrice(source) || bodyNamesPrice(target) ? 'price' : null;
 }
 
+/** Where {@link bodyNamesPrice} reads an element's edge as a blank, one reading per entry; nothing
+ *  elsewhere. The first two are the readings of {@link BODY_READINGS}, so a price is seen wherever
+ *  they show one; the others add the cases beside them. */
+const PRICE_EDGES: readonly ((tag: string, empty: boolean) => boolean)[] = [
+  // A line and a cell each their own: `C<span></span>HF<br>Lieferung`.
+  (tag) => tag === 'br' || TEXT_BLOCKS.has(tag),
+  // A row and a broken line in one: `49.</td><td>–`, `49.<br>–`.
+  (tag) => BLOCK_ELEMENTS.has(tag),
+  // What shows something without text parts too: `C<b>HF</b><img>Lieferung`.
+  (tag, empty) => empty || TEXT_BLOCKS.has(tag),
+  // Every element parts: `<span>49 CHF</span>Lieferung`.
+  () => true,
+  // None does.
+  () => false,
+];
+
 /**
  * Whether a description names a price, in an `alt` or `title` attribute or in its text, a template's
- * content left out. The text is read three times, for what an element's edge may be to a reader:
- * nothing at every edge (`C<b>HF</b>`), a blank at every edge (`49 CHF<img>Lieferung`), and nothing
- * inside a line but a blank at a block, a break or an element without content. One parse, and none
- * past the reading bounds: such a description is not read here and fails the markup check.
+ * content left out: seen on any one reading of {@link PRICE_EDGES}. One parse, and none past the
+ * reading bounds: such a description is not read here and fails the markup check.
  */
 export function bodyNamesPrice(value: string): boolean {
   const tree = readWithinBounds(value);
   if (tree === null) return false;
-  let glued = '';
-  let spaced = '';
-  let lined = '';
-  const attributes: string[] = [];
+  const read = PRICE_EDGES.map(() => '');
+  const add = (part: (edge: (typeof PRICE_EDGES)[number]) => string): void => {
+    PRICE_EDGES.forEach((edge, i) => { read[i] += part(edge); });
+  };
   const visit = (parent: Parameters<typeof defaultTreeAdapter.getChildNodes>[0]): void => {
     for (const node of defaultTreeAdapter.getChildNodes(parent)) {
-      if (defaultTreeAdapter.isTextNode(node)) {
-        glued += node.value;
-        spaced += node.value;
-        lined += node.value;
-      } else if (defaultTreeAdapter.isElementNode(node) && node.tagName !== 'template') {
-        for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') attributes.push(a.value);
-        const edge = TEXT_BLOCKS.has(node.tagName) || defaultTreeAdapter.getChildNodes(node).length === 0 ? ' ' : '';
-        spaced += ' ';
-        lined += edge;
+      if (defaultTreeAdapter.isTextNode(node)) add(() => node.value);
+      else if (defaultTreeAdapter.isElementNode(node) && node.tagName !== 'template') {
+        for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') read.push(a.value);
+        const empty = defaultTreeAdapter.getChildNodes(node).length === 0;
+        const edges = (edge: (typeof PRICE_EDGES)[number]): string => (edge(node.tagName, empty) ? ' ' : '');
+        add(edges);
         visit(node);
-        spaced += ' ';
-        lined += edge;
+        add(edges);
       }
     }
   };
   visit(tree);
-  return [glued, spaced, lined, ...attributes].some(namesPrice);
+  return read.some(namesPrice);
 }
 
 /**
