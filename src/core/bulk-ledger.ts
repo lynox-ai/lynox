@@ -3273,40 +3273,53 @@ export class BulkLedger {
 
   // ── The run's contract as the worker is handed it ──────────────────────────
 
-  /** The approval checksum of each run this ledger recomputed and found equal, so a run's many
-   *  clients do not decrypt its targets again; a new approval writes a new checksum and is checked. */
-  private readonly verifiedApprovals = new Map<string, string>();
+  /** The runs this ledger already found approved, each as the approval checksum and the stored
+   *  contract it checked: a run's many clients do not decrypt its targets again, and a new
+   *  approval or a changed contract misses the entry and is checked afresh. */
+  private readonly verifiedApprovals = new Map<string, { readonly checksum: string; readonly contractJson: string }>();
 
   /**
    * The contract a run's reads are granted on: the one stored on its row, with every verb that
    * writes taken out, branded as the engine's reads of this run (`contract-proof.ts`). A preview,
    * a judge's reads and a list page read through it, before any approval and after it; nothing
    * that writes is granted on it. Read from the row here, never handed in: a contract a caller
-   * built carries no brand. Null for a run without a readable contract.
+   * built carries no brand. Null for a run without a readable contract, and for one that does not
+   * say it was reviewed: every run's contract is written so (`mintBulkContract`, `listReadContract`).
    */
   runReadContract(runId: string): CapabilityContract | null {
     const stored = parseStoredContract(this.runRow(runId)?.contract_json ?? null);
-    if (stored === null) return null;
+    if (stored === null || stored.origin !== 'reviewed') return null;
     return issueEngineReadBrand({ ...stored, httpMethods: stored.httpMethods.filter((m) => isReadMethod(m.toUpperCase())) }, runId);
   }
 
   /**
    * The contract a run writes under: the one stored on its row, branded as accepted by the person
    * who approved this run. Only while the run is approved or writing (an apply's later passes and
-   * every resume run in `writing`), and only when the approval checksum recomputed over the row
-   * as it is now equals the one the approval recorded: a run whose plan, targets or contract changed
-   * after the approval gets none. Null otherwise. The checksum binds only with a vault key, as the
+   * every resume run in `writing`), and only for a contract that says it was reviewed. The row and
+   * the checksum recomputed over it are read in one transaction, and the contract branded is the
+   * one parsed from that same read: it must equal the checksum the approval recorded, so a run
+   * whose plan, targets or contract changed between the approval and that check gets none. A run
+   * found approved is remembered with its checksum and contract; while both stay the same the
+   * targets are not decrypted again, and the apply recomputes the checksum over them itself before
+   * it writes (`bulk-apply.ts`). Null otherwise. The checksum binds only with a vault key, as the
    * approval itself does ({@link BulkRunStatus.checksumBinding}).
    */
   approvedRunContract(runId: string): CapabilityContract | null {
-    const run = this.runRow(runId);
-    if (!run || (run.phase !== 'approved' && run.phase !== 'writing') || run.approval_checksum === null) return null;
-    if (this.verifiedApprovals.get(runId) !== run.approval_checksum) {
-      if (this.computeChecksum(runId) !== run.approval_checksum) return null;
-      this.verifiedApprovals.set(runId, run.approval_checksum);
-    }
-    const stored = parseStoredContract(run.contract_json);
-    return stored === null ? null : issueApprovedRunBrand(stored, runId);
+    const read = this.engineDb.getDb().transaction((): { contractJson: string; checksumHeld: boolean } | null => {
+      const run = this.runRow(runId);
+      if (!run || (run.phase !== 'approved' && run.phase !== 'writing') || run.approval_checksum === null || run.contract_json === null) return null;
+      const seen = this.verifiedApprovals.get(runId);
+      if (seen !== undefined && seen.checksum === run.approval_checksum && seen.contractJson === run.contract_json) {
+        return { contractJson: run.contract_json, checksumHeld: true };
+      }
+      const held = this.computeChecksum(runId) === run.approval_checksum;
+      if (held) this.verifiedApprovals.set(runId, { checksum: run.approval_checksum, contractJson: run.contract_json });
+      return { contractJson: run.contract_json, checksumHeld: held };
+    })();
+    if (read === null || !read.checksumHeld) return null;
+    const stored = parseStoredContract(read.contractJson);
+    if (stored === null || stored.origin !== 'reviewed') return null;
+    return issueApprovedRunBrand(stored, runId);
   }
 
   // ── Approval ────────────────────────────────────────────────────────────────

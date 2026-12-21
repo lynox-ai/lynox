@@ -1096,6 +1096,8 @@ function definitionReadBodies(fields: readonly string[]): (string | null)[] {
 export function withShopifyRead(contract: CapabilityContract, host: string, read: ShopifyReadPhase): CapabilityContract {
   // A bulk run's reads: on its contract as the ledger hands it out, for its reads or after its
   // approval. A catalog page is never read on a contract from outside: `withShopifyCatalogRead`.
+  // Not bound to one run, unlike an apply: whichever run the brand names, what it grants is only the
+  // engine's own read documents, on the one store host of the contract that carries the brand.
   const fits = (brand: ContractBrand | undefined): boolean => read.phase !== 'catalog' && (brand?.kind === 'bulk' || brand?.kind === 'engine_read');
   const bodies = shopifyReadBodies(read);
   if (bodies.some((b) => b === null)) {

@@ -36,15 +36,22 @@ const BRANDS = new WeakMap<CapabilityContract, ContractBrand>();
  * A deep frozen copy of a contract: every array and object in it is copied and frozen, its own
  * symbol keys (the grant ID, the after-content mark) included. Nested values are copied rather
  * than frozen in place, because a stored workflow's contract shares its lists with the pipeline
- * cache, which must stay the caller's own.
+ * cache, which must stay the caller's own. Each key is defined as an own property, so a key named
+ * `__proto__` (which `JSON.parse` yields) stays a key rather than setting the prototype; anything
+ * that is not an array or a plain object throws, since a contract is JSON-shaped and a class
+ * instance would come out as an empty object that means something else.
  */
 function frozenCopy<T>(value: T): T {
   if (Array.isArray(value)) return Object.freeze(value.map((v: unknown) => frozenCopy(v))) as T;
   if (value === null || typeof value !== 'object') return value;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error('a contract holds only lists, plain objects and plain values');
   const out: Record<PropertyKey, unknown> = {};
   for (const key of Reflect.ownKeys(value)) {
     if (!Object.prototype.propertyIsEnumerable.call(value, key)) continue;
-    out[key] = frozenCopy((value as Record<PropertyKey, unknown>)[key]);
+    Object.defineProperty(out, key, {
+      value: frozenCopy((value as Record<PropertyKey, unknown>)[key]), enumerable: true, writable: false, configurable: false,
+    });
   }
   return Object.freeze(out) as T;
 }
@@ -77,16 +84,21 @@ export function issueCatalogReadBrand(contract: CapabilityContract): CapabilityC
 
 /**
  * Carries the brand of `from` onto `to`, a grant's copy the guard just made of it (a list query,
- * a Shopify read or apply). Only a copy whose lists are frozen takes it: a copy of a branded
- * contract shares the source's frozen lists, so one that does not was not made from it. A source
- * without a brand gives none, so a grant minted on it is refused wherever a brand is asked for.
+ * a Shopify read or apply). Only a frozen copy that holds exactly the source's keys, each with the
+ * very same value, takes it: the guard's copies are `Object.freeze({ ...contract })`, which share
+ * the source's frozen lists, so a copy with another list, another field or a key of its own was
+ * not made from it. A source without a brand gives none, so a grant minted on it is refused
+ * wherever a brand is asked for.
  */
 export function inheritBrand(from: CapabilityContract, to: CapabilityContract): void {
   const brand = BRANDS.get(from);
-  if (brand === undefined) return;
-  for (const key of Reflect.ownKeys(to)) {
-    const v: unknown = (to as unknown as Record<PropertyKey, unknown>)[key];
-    if (v !== null && typeof v === 'object' && !Object.isFrozen(v)) return;
+  if (brand === undefined || !Object.isFrozen(to)) return;
+  const fromKeys = Reflect.ownKeys(from);
+  const toKeys = Reflect.ownKeys(to);
+  if (fromKeys.length !== toKeys.length) return;
+  for (const key of fromKeys) {
+    if (!Object.prototype.hasOwnProperty.call(to, key)) return;
+    if ((to as unknown as Record<PropertyKey, unknown>)[key] !== (from as unknown as Record<PropertyKey, unknown>)[key]) return;
   }
   BRANDS.set(to, brand);
 }
