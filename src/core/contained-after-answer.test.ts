@@ -749,6 +749,21 @@ describe('keyword_expand: the chat is contained before the card is used or durin
     expect(cards.get(cardId)!.sentRounds).toHaveLength(1);
   });
 
+  it('with the contained-tools switch on runs both rounds in a chat already contained for the card\'s store', async () => {
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '1');
+    try {
+      const { agent, cards, cardId, sends } = expandSetup(null);
+      containChat();
+      const r = await dispatch(agent, KEYWORD_EXPAND_TOOL, { card_id: cardId });
+      expect(r.is_error, String(r.content)).not.toBe(true);
+      expect(sends()).toBe(2);
+      expect(String(r.content)).toContain('"stoppedBy":"rounds"');
+      expect(cards.get(cardId)!.state).toBe('consumed');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('runs both rounds when the chat stays open (control)', async () => {
     const { agent, cards, cardId, sends } = expandSetup(null);
     const r = await dispatch(agent, KEYWORD_EXPAND_TOOL, { card_id: cardId });

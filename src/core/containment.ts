@@ -1070,15 +1070,18 @@ export const CONTAINED_STORE_TOOLS: ReadonlySet<string> = Object.freeze(new Set<
 /**
  * Keyword lists, which a contained chat may use only with the same `contained-tools` switch on:
  * proposing a list from the store's catalog (`keyword_card_propose`) and sending a list the owner
- * approved to DataForSEO (`keyword_lookup`). Not on {@link CONTAINED_TOOLS}: the card, not this
- * list, holds such a chat to its rules. A card is stamped with the connections of the chat that
- * proposed it and erased with them (`keyword-cards.ts`); it is sent only from that chat, once,
- * while the owner watches, in the form the owner approved; and the chat that gets the numbers back
- * is contained for every connection of the card before they are shown (`keyword-lookup.ts`).
+ * approved to DataForSEO, once (`keyword_lookup`) or with the further search rounds approved with it
+ * (`keyword_expand`). Not on {@link CONTAINED_TOOLS}: the card, not this list, holds such a chat to
+ * its rules. A card is stamped with the connections of the chat that proposed it and erased with
+ * them (`keyword-cards.ts`), and so are the terms its rounds find, which stay on it; it is sent only
+ * from that chat, once, while the owner watches, in the form the owner approved; and the chat that
+ * gets the numbers back is contained for every connection of the card before the card is used
+ * (`bindChatToCard` in `keyword-lookup.ts`).
  */
 export const CONTAINED_KEYWORD_TOOLS: ReadonlySet<string> = Object.freeze(new Set<string>([
   'keyword_card_propose',
   'keyword_lookup',
+  'keyword_expand',
 ]));
 
 /**

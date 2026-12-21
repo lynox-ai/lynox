@@ -138,8 +138,8 @@ const CORE_FEATURE_DEFAULTS: Record<FeatureFlag, boolean> = {
   // Tables, reports and keyword lists in a chat that read a store (`CONTAINED_STORE_TOOLS` and
   // `CONTAINED_KEYWORD_TOOLS` in `core/containment.ts`): with it on such a chat may call the
   // data_store_* and artifact_* tools, propose a keyword list from the store's catalog and send a
-  // list the owner approved to DataForSEO; what it writes or proposes is stamped and erased with
-  // the store connection. Default OFF everywhere:
+  // list the owner approved to DataForSEO, with the further search rounds approved with it; what it
+  // writes or proposes is stamped and erased with the store connection. Default OFF everywhere:
   // off, such a chat is refused them as before. To be turned on for a customer's instance only
   // once every way a store connection ends erases what it left.
   'contained-tools': false,

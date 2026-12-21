@@ -134,11 +134,11 @@ export function createKeywordLookupTool(deps: KeywordLookupDeps): ToolEntry<Keyw
       const ownStamp = open && card.stamp !== 'unreadable' ? card.stamp : [];
       // The chat may have become contained while the key was attached: refused before the card is
       // used, so it stays approved.
-      refuseIfContained(input, ownStamp);
+      refuseIfContained(KEYWORD_LOOKUP_TOOL, input, ownStamp);
       if (open) {
         // The numbers come back about the store's catalog forms: the chat that gets them is held for
         // every connection of the card before the card is used, as a chat that reads stamped data is.
-        const unbound = bindChatToCard(agent, threadId, card.stamp);
+        const unbound = bindChatToCard(KEYWORD_LOOKUP_TOOL, agent, threadId, card.stamp);
         if (unbound !== null) return unbound;
       }
 
@@ -202,16 +202,16 @@ export function containedBeyond(ownStamp: readonly ContainedConnection[] = []): 
 }
 
 /**
- * Refuse the call when its chat became contained while it waited, before the list is used, with the
- * refusal the dispatch gives a contained chat for this tool (`containedCallRefusal`). The call is
+ * Refuse a call of `tool` when its chat became contained while it waited, before the list is used, with
+ * the refusal the dispatch gives a contained chat for that tool (`containedCallRefusal`). The call is
  * marked, so the agent answers it with that refusal alone (`noteHeldByContainment`). With the
- * contained-tools switch on the dispatch lets this tool through in a contained chat, so a
+ * contained-tools switch on the dispatch lets the tool through in a contained chat, so a
  * containment beyond the card's own connections is refused here with {@link BEYOND_CARD}: the numbers
  * would land in a chat that holds another store's data.
  */
-function refuseIfContained(input: KeywordLookupInput, ownStamp: readonly ContainedConnection[] = []): void {
+export function refuseIfContained(tool: string, input: unknown, ownStamp: readonly ContainedConnection[]): void {
   if (!containedBeyond(ownStamp)) return;
-  const refusal = containedCallRefusal(KEYWORD_LOOKUP_TOOL, input) ?? BEYOND_CARD;
+  const refusal = containedCallRefusal(tool, input) ?? BEYOND_CARD;
   noteHeldByContainment(refusal, { asked: false });
   throw new ToolSoftFailure(refusal.text, refusal.text);
 }
@@ -244,7 +244,7 @@ const ERASING = 'Error: the store connection of this keyword list is being remov
  * kept nowhere apart from the chat; they are a result in its own run content, like any other result
  * the contained chat gets, and the erasure of the connection finds them through the containment.
  */
-function bindChatToCard(agent: IAgent, threadId: string, stamp: Stamp | 'unreadable'): string | null {
+export function bindChatToCard(tool: string, agent: IAgent, threadId: string, stamp: Stamp | 'unreadable'): string | null {
   if (stamp === 'unreadable') return NOT_BOUND;
   const containment = agent.toolContext?.containment ?? null;
   if (containment === null) return NOT_BOUND;
@@ -254,7 +254,7 @@ function bindChatToCard(agent: IAgent, threadId: string, stamp: Stamp | 'unreada
     containThreadFromStamp({ containment, threadStore: agent.toolContext?.threadStore ?? null }, threadId, stamp);
   } catch (err: unknown) {
     // The operator gets the class of the failure, no id; the chat is told only that it was not sent.
-    process.stderr.write(`⚠ keyword_lookup: containing the chat for its card failed (${err instanceof Error ? err.name : typeof err}) — refused\n`);
+    process.stderr.write(`⚠ ${tool}: containing the chat for its card failed (${err instanceof Error ? err.name : typeof err}) — refused\n`);
     return NOT_BOUND;
   }
   return containment.holdsStamp(threadId, stamp) ? null : NOT_BOUND;

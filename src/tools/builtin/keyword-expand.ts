@@ -6,7 +6,8 @@
  * It is held to everything `keyword_lookup` is held to: the model names a card and nothing more;
  * every request is built by the engine from the card, to the fixed host, with the key of the API
  * profile on that host; a redirect is refused; the card is used once, by compare-and-set, only while
- * the owner watches from the card's own chat. Each round is recorded on the card before it is sent,
+ * the owner watches from the card's own chat; and before it is used, that chat is held for every
+ * store connection the card is stamped with. Each round is recorded on the card before it is sent,
  * so the owner sees every term that went out, and a round the rest of the cap does not hold is not
  * sent at all.
  *
@@ -19,15 +20,15 @@ import { CATALOG_TERMS_MAX } from '../../core/shop-catalog-terms.js';
 import { fanoutRoundCents, fanoutSpentCents, type KeywordCard, type KeywordCardParams, type KeywordCardStore, type KeywordFanout } from '../../core/keyword-cards.js';
 import { expandFoundIn, KEYWORD_EXPAND_ROUND_READ_MAX, pickExpandRound } from '../../core/keyword-expand.js';
 import { parseKeywordLookupResponse, planKeywordLookup, type KeywordNumbers } from '../../core/keyword-lookup.js';
-import { currentCallSignal, noteHeldByContainment } from '../../core/call-connection.js';
-import { containedCallRefusal } from '../../core/containment.js';
-import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
+import { currentCallSignal } from '../../core/call-connection.js';
+import { containedStoreToolsOpen } from '../../core/containment.js';
 import { fetchPinned } from '../../core/network-guard.js';
 import { hostPolicyOf } from '../../core/tool-context.js';
 import type { IAgent, ToolEntry } from '../../types/index.js';
 import { attachToolCredential } from './http.js';
 import {
-  containedBeyond, hostAdmitted, KEYWORD_LOOKUP_DEADLINE_MS, NO_ACCESS, NOT_ADMITTED, profileFits, REFUSALS, sendOne,
+  bindChatToCard, containedBeyond, hostAdmitted, KEYWORD_LOOKUP_DEADLINE_MS, NO_ACCESS, NOT_ADMITTED, profileFits,
+  REFUSALS, refuseIfContained, sendOne,
 } from './keyword-lookup.js';
 
 export const KEYWORD_EXPAND_TOOL = 'keyword_expand';
@@ -108,7 +109,17 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
       const headers: Record<string, string> = {};
       const cred = await attach(pre.posts[0]!.url, headers, agent.toolContext, agent);
       if (!cred.ok) return cred.refusal ?? NO_ACCESS;
-      refuseIfContained(input);
+      // The same steps as `keyword_lookup`, in the same order: only with the contained-tools switch on
+      // does this tool run in a chat that read a store. On, an absent owner is refused before the chat
+      // is bound; the card's own connections do not count as the chat becoming contained; and the chat
+      // that gets the numbers is held for all of them before the card is used.
+      const open = containedStoreToolsOpen();
+      if (open && agent.ownerWatching !== true) return REFUSALS.owner_absent;
+      refuseIfContained(KEYWORD_EXPAND_TOOL, input, open && card.stamp !== 'unreadable' ? card.stamp : []);
+      if (open) {
+        const unbound = bindChatToCard(KEYWORD_EXPAND_TOOL, agent, threadId, card.stamp);
+        if (unbound !== null) return unbound;
+      }
 
       const used = cards.consume(card.id, card.checksum, runId, agent.ownerWatching === true);
       if (!used.ok) return REFUSALS[used.refusal];
@@ -117,6 +128,9 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
       const params = roundParams(used.card.params!, fanout);
       const decided = used.card.decided!;
       const decidedSet = new Set(decided);
+      // On, the chat is held for the card's connections by design, so those do not end the run; any
+      // other one does, before the next round and before the next request of a round.
+      const heldByThisCall = open && used.card.stamp !== 'unreadable' ? used.card.stamp : [];
 
       const rows = new Map<string, KeywordNumbers>();
       const unanswered: Array<{ round: number; terms: number; reason: Unanswered; status: number | null }> = [];
@@ -131,7 +145,7 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
 
       rounds: for (let round = 1; round <= fanout.rounds; round += 1) {
         if (stop.aborted) { stoppedBy = 'time'; break; }
-        if (containedBeyond()) { stoppedBy = 'contained'; break; }
+        if (containedBeyond(heldByThisCall)) { stoppedBy = 'contained'; break; }
         const forms = pickExpandRound({ rule: fanout.rule, perRound: fanout.perRound, decided, candidates: current.candidates, sent, volume });
         if (forms.length === 0) { stoppedBy = 'no_terms'; break; }
         // The cap is asked before the round is recorded or sent: a round the rest does not hold
@@ -154,7 +168,7 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
         let read = 0;
         let halt: Stop | null = null;
         for (const post of plan.posts) {
-          if (halt === null && containedBeyond()) halt = 'contained';
+          if (halt === null && containedBeyond(heldByThisCall)) halt = 'contained';
           if (halt === null && stop.aborted) halt = 'time';
           if (halt !== null) { unanswered.push({ round, terms: post.forms.length, reason: halt === 'time' ? 'time' : halt === 'redirect' ? 'redirect' : 'contained', status: null }); continue; }
           const outcome = await sendOne(post.url, JSON.stringify(post.body), headers, agent, policy, send, stop);
@@ -212,13 +226,4 @@ export function createKeywordExpandTool(deps: KeywordExpandDeps): ToolEntry<Keyw
 /** Where a round goes: the fan-out's endpoint, with the location and language the owner decided. */
 function roundParams(params: KeywordCardParams, fanout: KeywordFanout): KeywordCardParams {
   return { endpoint: fanout.endpoint, locationCode: params.locationCode, languageCode: params.languageCode };
-}
-
-/** Refuse the call when its chat became contained while it waited, before the list is used (as `keyword_lookup` does). */
-function refuseIfContained(input: KeywordExpandInput): void {
-  if (!containedBeyond()) return;
-  const refusal = containedCallRefusal(KEYWORD_EXPAND_TOOL, input);
-  if (refusal === null) return;
-  noteHeldByContainment(refusal, { asked: false });
-  throw new ToolSoftFailure(refusal.text, refusal.text);
 }
