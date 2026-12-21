@@ -51,25 +51,26 @@ const PARSE5_WITHOUT_PARSER = new Set(['serialize', 'defaultTreeAdapter', 'html'
 export function unguardedParserUse(tree: Array<[string, string]>): string[] {
   const found: string[] = [];
   for (const [path, text] of tree) {
-    if (path === PARSER_HOME) {
-      const doors = text.match(/\.write\(/g)?.length ?? 0;
-      const guarded = text.match(/\.tokenizer\.write\(value\.replace\(HALF_CHARACTERS, '\\uFFFD'\), true\)/g)?.length ?? 0;
-      if (doors !== 1 || guarded !== 1) found.push(`${path}: ${doors} way(s) into the parser, ${guarded} guarded`);
-      const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-      if (/\b(?:parseFragment|parse)\b[^;]*from\s+['"]parse5/.test(code)) found.push(`${path}: a parse entry of parse5 beside the guarded door`);
-      // The class itself: imported once, named as a type, or asked for a fragment parser that holds no text yet.
-      const beside = code.replace(/^import \{[^}]*\} from 'parse5';$/gm, '').match(/\bParser\b(?!<|\.getFragmentParser\()/g)?.length ?? 0;
-      if (beside > 0) found.push(`${path}: ${beside} other use(s) of the parser class`);
-      if (/\btokenizer\s*(?:\?\.)?\[|\.\s*(?:insertHtmlAtCurrentPos)\b/.test(code)) found.push(`${path}: the tokenizer reached by another name`);
-      continue;
-    }
     // Shipped code only: a script reads no store's text, and the acceptance itself names the package.
     if (!/^(?:src|packages)\//.test(path)) continue;
+    const home = path === PARSER_HOME;
     for (const m of text.matchAll(/['"]parse5(?:\/[^'"]*)?['"]/g)) {
       const names = /(?:import|export)\s+(?:type\s+)?\{([^{}]*)\}\s*from\s*$/.exec(text.slice(0, m.index));
-      const taken = names?.[1]?.split(',').map((n) => n.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim()).filter((n) => n !== '');
-      if (m[0].includes('/') || taken === undefined || taken.some((n) => !PARSE5_WITHOUT_PARSER.has(n))) found.push(`${path}: ${taken?.join(', ') ?? 'the whole module'} of parse5`);
+      const taken = names?.[1]?.split(',').map((n) => n.trim().replace(/^type\s+/, '')).filter((n) => n !== '');
+      // The home alone takes the class, and under its own name: the uses below are found by it.
+      const allowed = (n: string): boolean => (home && n === 'Parser') || PARSE5_WITHOUT_PARSER.has(n.split(/\s+as\s+/)[0]!.trim());
+      if (m[0].includes('/') || taken === undefined || !taken.every(allowed)) found.push(`${path}: ${taken?.join(', ') ?? 'the whole module'} of parse5`);
     }
+    if (!home) continue;
+    const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    // One write, whatever it is called on or through, and that one guarded.
+    const doors = code.match(/\bwrite\b/g)?.length ?? 0;
+    const guarded = code.match(/\.tokenizer\.write\(value\.replace\(HALF_CHARACTERS, '\\uFFFD'\), true\)/g)?.length ?? 0;
+    if (doors !== 1 || guarded !== 1) found.push(`${path}: ${doors} way(s) into the parser, ${guarded} guarded`);
+    // The class itself: named as a type, or asked for a fragment parser that holds no text yet.
+    const beside = code.replace(/^import \{[^}]*\} from 'parse5';$/gm, '').match(/\bParser\b(?!<|\.getFragmentParser\()/g)?.length ?? 0;
+    if (beside > 0) found.push(`${path}: ${beside} other use(s) of the parser class`);
+    if (/\btokenizer\s*(?:\?\.)?\[|\binsertHtmlAtCurrentPos\b/.test(code)) found.push(`${path}: the tokenizer reached by another name`);
   }
   return found;
 }
@@ -95,8 +96,9 @@ const lock = (path: string): LockDoc => parseYaml(readFileSync(join(ROOT, path),
 const PREMISES: Record<string, () => string[]> = {
   // Advisory scope: only apps that enable the experimental remote functions and use form, query or command.
   'GHSA-3r8g-jcqq-3p5j': () => remoteFunctionUse(tree()),
-  // Advisory scope: a parse of a string that is not well-formed UTF-16. Refused before it, in the one
-  // module that parses; and no other shipped package brings the parser along.
+  // Advisory scope: a parse of a string that is not well-formed UTF-16. The one module that parses
+  // refuses such a value or hands it over as well-formed text; and no other shipped package brings the
+  // parser along.
   'GHSA-wp8c-jm64-5g84': () => [
     ...unguardedParserUse(tree()),
     ...illFormedRead(htmlTree.withinReadingBounds),
@@ -132,17 +134,20 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     const other = (text: string): string[] => unguardedParserUse([['src/core/a.ts', text]]);
     expect(unguardedParserUse([[PARSER_HOME, home]])).toEqual([]);
     expect(unguardedParserUse([[PARSER_HOME, home.replace("value.replace(HALF_CHARACTERS, '\\uFFFD')", 'value')]])).toHaveLength(1);
-    expect(unguardedParserUse([[PARSER_HOME, `${home}\nparser.tokenizer.write(value, true);`]])).toHaveLength(1);
-    expect(unguardedParserUse([[PARSER_HOME, `import { parseFragment } from 'parse5';\n${home}`]])).toHaveLength(1);
-    for (const line of ['Parser.parse(value, {});', "parser.tokenizer['write'](value, true);", 'export { Parser };', 'const P = Parser;', 'parser.tokenizer.insertHtmlAtCurrentPos(value);']) {
-      expect(unguardedParserUse([[PARSER_HOME, `${home}\n${line}`]]), line).toHaveLength(1);
-    }
+    for (const line of [
+      'parser.tokenizer.write(value, true);', "parser.tokenizer['write'](value, true);", 'own.write.call(tokenizer, value, true);',
+      'const { write } = parser.tokenizer;', 'parser.tokenizer.insertHtmlAtCurrentPos(value);', 'parser.tokenizer[step](value);',
+      'Parser.parse(value, {});', 'export { Parser };', 'const P = Parser;',
+      "import { parseFragment } from 'parse5';", "import { Parser as P } from 'parse5';", "import * as p5 from 'parse5';",
+      "const p5 = await import('parse5');", "import { Tokenizer } from 'parse5/dist/tokenizer/index.js';",
+    ]) expect(unguardedParserUse([[PARSER_HOME, `${home}\n${line}`]]), line).not.toEqual([]);
     expect(other("import { parseFragment } from 'parse5';")).toHaveLength(1);
     expect(other("import { serialize, Parser as P } from 'parse5';")).toHaveLength(1);
     expect(other("import * as p5 from 'parse5';")).toHaveLength(1);
     expect(other("const p5 = await import('parse5');")).toHaveLength(1);
     expect(other("export { parse } from 'parse5';")).toHaveLength(1);
     expect(other("import { Parser } from 'parse5/dist/parser/index.js';")).toHaveLength(1);
+    expect(other("import { Parser } from 'parse5';")).toHaveLength(1);
     expect(other("import { serialize, html as p5, type DefaultTreeAdapterTypes } from 'parse5';")).toEqual([]);
     expect(illFormedRead(() => true).length).toBeGreaterThan(0);
   });

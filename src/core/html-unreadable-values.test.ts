@@ -77,6 +77,7 @@ describe('a value that cannot be read as HTML', () => {
     '<table><td><svg><select><desc><table></table><td><template><td></td></tr><tbody>',
   ])('compares by its bytes where only a later parse gives up: %s', (value) => {
     expect(withinReadingBounds(value)).toBe(true);
+    expect(() => { droppedTagsOf(value); parseHtmlFragment(`${value}<form></form>`); }).toThrow();
     expect(() => sameHtmlField(value, FINE)).not.toThrow();
     expect(sameHtmlField(value, value)).toBe(true);
     expect(sameHtmlField(value, FINE)).toBe(false);
