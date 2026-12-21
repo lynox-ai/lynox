@@ -1,7 +1,7 @@
 /**
  * Each accepted OSV finding (ACCEPTED in scripts/osv-report-gate.mjs) rests on a claim about this
- * repo: that the vulnerable path is not reachable. This file checks that claim against the tree for
- * every entry, so the acceptance cannot outlive its reason. An entry without a check here fails.
+ * repo: that the vulnerable path is not reachable, or that every input it needs is refused before
+ * it. This file checks that claim against the tree for every entry, so the acceptance cannot outlive its reason. An entry without a check here fails.
  */
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { ACCEPTED } from '../scripts/osv-report-gate.mjs';
 import { parse as parseYaml } from 'yaml';
 import { runtimeReach, type LockDoc } from './helpers/osv-runtime-reach.js';
+import * as htmlTree from '../src/core/html-tree.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.svelte-kit', 'coverage']);
@@ -40,6 +41,40 @@ export function remoteFunctionUse(tree: Array<[string, string]>): string[] {
   return found;
 }
 
+/** The one module that may hold a `parse5` parser, and what any other may import from it: the
+ *  serialiser, the tree accessors and the constants, none of which reads a string as HTML. */
+const PARSER_HOME = 'src/core/html-tree.ts';
+const PARSE5_WITHOUT_PARSER = new Set(['serialize', 'defaultTreeAdapter', 'html', 'DefaultTreeAdapterTypes']);
+
+/** Each place outside {@link PARSER_HOME} that takes more than that from `parse5`, in any form of
+ *  import, and each way in the home has past its one guarded door. */
+export function unguardedParserUse(tree: Array<[string, string]>): string[] {
+  const found: string[] = [];
+  for (const [path, text] of tree) {
+    if (path === PARSER_HOME) {
+      const doors = text.match(/\.write\(/g)?.length ?? 0;
+      const guarded = text.match(/\.tokenizer\.write\(value\.replace\(HALF_CHARACTERS, '\\uFFFD'\), true\)/g)?.length ?? 0;
+      if (doors !== 1 || guarded !== 1) found.push(`${path}: ${doors} way(s) into the parser, ${guarded} guarded`);
+      if (/\b(?:parseFragment|parse)\b[^;]*from\s+['"]parse5/.test(text)) found.push(`${path}: a parse entry of parse5 beside the guarded door`);
+      continue;
+    }
+    // Shipped code only: a script reads no store's text, and the acceptance itself names the package.
+    if (!/^(?:src|packages)\//.test(path)) continue;
+    for (const m of text.matchAll(/['"]parse5(?:\/[^'"]*)?['"]/g)) {
+      const names = /(?:import|export)\s+(?:type\s+)?\{([^{}]*)\}\s*from\s*$/.exec(text.slice(0, m.index));
+      const taken = names?.[1]?.split(',').map((n) => n.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0]!.trim()).filter((n) => n !== '');
+      if (m[0].includes('/') || taken === undefined || taken.some((n) => !PARSE5_WITHOUT_PARSER.has(n))) found.push(`${path}: ${taken?.join(', ') ?? 'the whole module'} of parse5`);
+    }
+  }
+  return found;
+}
+
+/** What the guard lets through of text that is not well-formed: nothing, while it is there. */
+export function illFormedRead(read: (value: string) => boolean): string[] {
+  return ['\uDC00', '\uD83D', '\uDC00\uDC00', '\uD83D\uD83D'].flatMap((half) => [half, `<p>${half}</p>`, `<p title="${half}">x</p>`, `<p${half}>`, `<!--${half}-->`])
+    .filter((value) => read(value)).map((value) => `read: ${JSON.stringify(value)}`);
+}
+
 function tree(): Array<[string, string]> {
   // Tests are left out: they hold the planted forms below as strings, and a test is not served.
   return files(ROOT)
@@ -55,6 +90,13 @@ const lock = (path: string): LockDoc => parseYaml(readFileSync(join(ROOT, path),
 const PREMISES: Record<string, () => string[]> = {
   // Advisory scope: only apps that enable the experimental remote functions and use form, query or command.
   'GHSA-3r8g-jcqq-3p5j': () => remoteFunctionUse(tree()),
+  // Advisory scope: a parse of a string that is not well-formed UTF-16. Refused before it, in the one
+  // module that parses; and no other shipped package brings the parser along.
+  'GHSA-wp8c-jm64-5g84': () => [
+    ...unguardedParserUse(tree()),
+    ...illFormedRead(htmlTree.withinReadingBounds),
+    ...runtimeReach(lock('pnpm-lock.yaml'), 'parse5', SHIPPED).filter((p) => p !== '. > parse5'),
+  ],
 };
 
 describe('the premise of each accepted OSV finding holds in this tree', () => {
@@ -78,6 +120,23 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     expect(remoteFunctionUse([['packages/web-ui/src/lib/d.ts', "import '$app/server';"]])).toHaveLength(1);
     expect(remoteFunctionUse([['packages/web-ui/svelte.config.js', 'export default { kit: { experimental: { remoteFunctions: true } } };']])).toHaveLength(1);
     expect(remoteFunctionUse([['packages/web-ui/src/lib/c.ts', "import { browser } from '$app/environment';"]])).toEqual([]);
+  });
+
+  it('the check finds each way around the parser guard (positive controls)', () => {
+    const home = tree().find(([p]) => p === PARSER_HOME)![1];
+    const other = (text: string): string[] => unguardedParserUse([['src/core/a.ts', text]]);
+    expect(unguardedParserUse([[PARSER_HOME, home]])).toEqual([]);
+    expect(unguardedParserUse([[PARSER_HOME, home.replace("value.replace(HALF_CHARACTERS, '\\uFFFD')", 'value')]])).toHaveLength(1);
+    expect(unguardedParserUse([[PARSER_HOME, `${home}\nparser.tokenizer.write(value, true);`]])).toHaveLength(1);
+    expect(unguardedParserUse([[PARSER_HOME, `import { parseFragment } from 'parse5';\n${home}`]])).toHaveLength(1);
+    expect(other("import { parseFragment } from 'parse5';")).toHaveLength(1);
+    expect(other("import { serialize, Parser as P } from 'parse5';")).toHaveLength(1);
+    expect(other("import * as p5 from 'parse5';")).toHaveLength(1);
+    expect(other("const p5 = await import('parse5');")).toHaveLength(1);
+    expect(other("export { parse } from 'parse5';")).toHaveLength(1);
+    expect(other("import { Parser } from 'parse5/dist/parser/index.js';")).toHaveLength(1);
+    expect(other("import { serialize, html as p5, type DefaultTreeAdapterTypes } from 'parse5';")).toEqual([]);
+    expect(illFormedRead(() => true).length).toBeGreaterThan(0);
   });
 
   it('the runtime walk finds a package the shipped code does depend on, and a planted path (positive controls)', () => {

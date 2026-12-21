@@ -1,0 +1,85 @@
+import { describe, it, expect } from 'vitest';
+import { checkMarkup, checkTranslatedMarkup, endsClosed, droppedTagsOf, markupAddedByHost, markupChangesOf, sameHtmlField, canonicalWithinBounds } from './bulk-html.js';
+import {
+  canonicalHtml, htmlEqual, htmlLayoutForm, normalizeHtml, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds,
+} from './html-tree.js';
+import { rawHtmlField } from './bulk-apply.js';
+import { hiddenAddsOf } from './bulk-hidden-adds.js';
+import { isBlankHtml } from './bulk-list.js';
+import { judgeContext } from './bulk-judge.js';
+import { translatedBodyPasses } from './bulk-translation-checks.js';
+
+// A value that is no text, or that the parser gives up on, ends like one past the reading bounds:
+// refused or left unread, never an error out of the check that read it.
+
+const LOW = '\uDC00';
+const HIGH = '\uD83D';
+const HALF: [string, string][] = [
+  ['one low half', `<p>a${LOW}b</p>`],
+  ['one high half', `<p>a${HIGH}b</p>`],
+  ['two low halves in text', `<p>${LOW}${LOW}</p>`],
+  ['two low halves in an attribute', `<p title="${LOW}${LOW}">x</p>`],
+  ['two low halves in a tag name', `<p${LOW}${LOW}>x</p>`],
+  ['two low halves in a comment', `<p>x</p><!--${LOW}${LOW}-->`],
+  ['two low halves only the serialised form puts together', `<p>${LOW}</b>${LOW}</p>`],
+];
+const GIVEN_UP: [string, string] = ['a value the parser gives up on', '<table><td><svg><select><desc><table></table><td>x'];
+const UNREADABLE: [string, string][] = [...HALF, GIVEN_UP];
+const FINE = '<p>x</p>';
+/** Whole characters of two code units each, one of them joined from several. */
+const EMOJI = '<p title="\u{1F600}">\u{1F468}\u200D\u{1F469}\u200D\u{1F467} \u{1F600}\u{1F600}</p>';
+
+const HOST = 'shop.example.com';
+const check = (after: string, before: string | null = FINE) => checkMarkup({ before, after, storeHost: HOST, startDomains: [], runsShortcodes: false });
+const back = (sent: string, got: string) => markupAddedByHost({ sent, back: got, storeHost: HOST, startDomains: [] });
+
+describe('a value that cannot be read as HTML', () => {
+  it.each(UNREADABLE)('is not read: %s', (_name, value) => {
+    expect(readWithinBounds(value)).toBeNull();
+    expect(withinReadingBounds(value)).toBe(false);
+  });
+
+  it.each(UNREADABLE)('is refused by the markup checks, as the value and as what it is held against: %s', (_name, value) => {
+    expect(check(value)).toMatchObject({ ok: false, reason: 'not_canonical' });
+    expect(check(FINE, value)).toMatchObject({ ok: false, reason: 'not_canonical' });
+    expect(checkTranslatedMarkup(FINE, value)).toMatchObject({ ok: false, reason: 'not_canonical' });
+    expect(checkTranslatedMarkup(value, FINE)).toMatchObject({ ok: false, reason: 'not_canonical' });
+    expect(translatedBodyPasses(FINE, value)).toBe(false);
+    expect(translatedBodyPasses(value, FINE)).toBe(false);
+  });
+
+  it.each(UNREADABLE)('is unread or not canonical to every other reader, and compares by its bytes: %s', (_name, value) => {
+    expect(markupChangesOf('body', FINE, value)).toMatchObject({ unread: true, addsOutsideAllowlist: true });
+    expect(hiddenAddsOf(FINE, value, true)).toBeNull();
+    expect(isBlankHtml(value)).toBe(false);
+    expect(rawHtmlField({ after: { absent: false, value: { body: value } }, expected: { absent: false, value: { body: FINE } } }, ['body'])).toBe('body');
+    expect(judgeContext({ note: value }, ['note'], { scanSecret: () => null, maskVault: (t) => t })).toEqual({ secretField: 0 });
+    expect(sameHtmlField(value, value)).toBe(true);
+    expect(sameHtmlField(value, FINE)).toBe(false);
+    expect(sameHtmlField(FINE, value)).toBe(false);
+  });
+
+  it.each(UNREADABLE)('counts as added markup when a store answers it to another value, and as nothing added when it is what was sent: %s', (_name, value) => {
+    expect(back(FINE, value).ok).toBe(false);
+    expect(back(value, value)).toEqual({ ok: true });
+  });
+
+  it.each(HALF)('never reaches the parser as half a character, whichever function parses it: %s', (_name, value) => {
+    for (const parse of [parseHtmlFragment, parseHtmlFragmentWithLocations, canonicalHtml, normalizeHtml, htmlLayoutForm, droppedTagsOf, endsClosed, canonicalWithinBounds]) {
+      expect(() => parse(value)).not.toThrow();
+    }
+    expect(canonicalHtml(value)).toBe(canonicalHtml(value.replace(/\p{Surrogate}/gu, '\uFFFD')));
+    expect(htmlEqual(value, FINE)).toBe(false);
+  });
+});
+
+describe('text of characters outside the basic plane', () => {
+  it('is read, kept byte for byte and passes the checks', () => {
+    expect(withinReadingBounds(EMOJI)).toBe(true);
+    expect(canonicalHtml(EMOJI)).toBe(EMOJI);
+    expect(check(EMOJI, EMOJI)).toEqual({ ok: true });
+    expect(sameHtmlField(EMOJI, EMOJI)).toBe(true);
+    expect(markupChangesOf('body', FINE, '<p>\u{1F600}</p>')).not.toHaveProperty('unread', true);
+    expect(check('<p>\u{1F600}\u{1F600}</p>')).toEqual({ ok: true });
+  });
+});
