@@ -413,6 +413,12 @@ describe('applying a translation run, and taking it back', () => {
     ]);
   });
 
+  it('keeps the original beside a written translation, and shows none on its undo, which compares two translations', async () => {
+    const id = await written();
+    expect(ledger.getPreview(id).map((t) => t.originals?.[0]?.text)).toEqual(['Huile d’olive', 'Olivenseife']);
+    expect(ledger.getPreview(plannedUndo(id)).map((t) => 'originals' in t)).toEqual([false, false]);
+  });
+
   it('puts back a translation the text it translates does not vouch for: an undo restores what the store held, unchecked', async () => {
     // The French title before the run states a year the German text does not: a run would never write it.
     const undo = plannedUndo(await written(() => { s.products.get(10)!.translations['fr']!['title'] = { value: 'Ancien titre 2019', outdated: true }; }));
