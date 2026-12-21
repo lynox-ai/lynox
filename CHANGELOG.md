@@ -3,16 +3,15 @@
 ## 2.25.1 — 2026-12-22
 
 This release contains everything in 2.25.0. That version was tagged on
-2026-12-21, but no packages were published for it: a new security advisory for
-one of its libraries stopped the release build.
+2026-12-21, but neither a container image nor an npm package was published for
+it: a security advisory for one of its libraries, reviewed by GitHub that
+evening, stopped the release build.
 
-### Changed
+### Security
 
 - `mammoth`, the library that reads `.docx` files, moves from 1.12.0 to 1.12.3,
-  which fixes GHSA-fp33-4hh4-xjj5: a crafted file can block a program that turns
-  it into HTML. lynox only takes the plain text out of a `.docx`. We found no
-  path in lynox that reaches the defect, by reading the code and by reading one
-  crafted file with the old library version.
+  which fixes several problems with crafted files, GHSA-fp33-4hh4-xjj5 among
+  them. We recommend updating.
 
 ### Upgrade notes
 
