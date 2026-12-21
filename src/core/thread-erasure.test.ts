@@ -670,12 +670,12 @@ describe('the registry', () => {
 
   /**
    * The sinks a built engine registers, by name, without starting it: an erasure runs these and no
-   * others. Built with the contained-tools switch unset, so a sink registered only while it is on
+   * others. Built with the contained-tools switch off, so a sink registered only while it is on
    * is missing here: what a chat wrote while it was on must still go after it is turned off.
    */
   const engineSinks = (): Set<string> => {
     vi.stubEnv('LYNOX_DATA_DIR', dir);
-    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', undefined);
+    vi.stubEnv('LYNOX_FEATURE_CONTAINED_TOOLS', '0');
     reloadConfig();
     try {
       return new Set(new Engine({} as LynoxConfig).getContainedSinks().names());
