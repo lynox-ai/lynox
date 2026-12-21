@@ -309,7 +309,18 @@ describe('keyword_lookup', () => {
     expect(cards.get(card.id)!.state).toBe('decided');
   });
 
-  it('says no access when the profiles sharing the host carry no credential, and asks the attach only on a conflict', async () => {
+  it('says no access when two profiles without a credential share the host, sends nothing and keeps the card', async () => {
+    const card = decidedCard(['lampe']);
+    const fetch = vi.fn(async () => svAnswer([]));
+    // The engine's own attach: it gives no refusal for a conflict without a credential at stake.
+    const entry = createKeywordLookupTool({ cards: () => cards, fetch: fetch as never, callSignal: () => undefined });
+    const owner = { ...agent({ toolContext: withTwoProfiles([{ type: 'none' }, { type: 'none' }]) }), secretStore: {} } as unknown as IAgent;
+    expect(await entry.handler({ card_id: card.id }, owner)).toMatch(/^Error: no DataForSEO access is set up/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(cards.get(card.id)!.state).toBe('decided');
+  });
+
+  it('says no access when the attach gives no refusal on a conflict, and asks the attach only on a conflict', async () => {
     const card = decidedCard(['lampe']);
     const { entry, fetch, attach } = tool(async () => svAnswer([]), false);
     expect(await entry.handler({ card_id: card.id }, agent({ toolContext: withTwoProfiles([{ type: 'none' }, { type: 'none' }]) }))).toMatch(/^Error: no DataForSEO access is set up/);

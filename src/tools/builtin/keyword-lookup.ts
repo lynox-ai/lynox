@@ -229,8 +229,9 @@ export function profileFits(toolContext: ToolContext | undefined): boolean {
 
 /**
  * Null when the profile on the fixed host fits ({@link profileFits}); else the refusal. With more
- * than one profile on the host, the attach's own refusal names them and asks which to keep: it
- * attaches nothing then, and nothing is sent. Every other misfit is {@link NO_ACCESS}.
+ * than one profile on the host, at least one of them with a credential, and a vault, the attach's
+ * own refusal names them and asks which to keep: it attaches nothing then, and nothing is sent.
+ * Every other misfit, a conflict of profiles without a credential included, is {@link NO_ACCESS}.
  */
 export async function accessRefusal(url: string, agent: IAgent, attach: typeof attachToolCredential): Promise<string | null> {
   if (profileFits(agent.toolContext)) return null;
