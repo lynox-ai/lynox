@@ -4814,8 +4814,10 @@ export class WorkerLoop {
     // A run that went on without a page it was refused did not do its work, whatever its status: under
     // `on_failure: continue` it completes with the failed step.
     // Not silent the next time: a workflow that asks questions (each one writes the record of the last
-    // report anew), and a run whose report `#escalateEnd` holds back, so nobody was told of it.
-    const mayRepeat = planned.mode !== 'interactive' && this.#erasedNow(task.id) === false;
+    // report anew), and a run whose report is held back, so nobody was told of it. `#escalateEnd` gets
+    // this one read: a second one could fail alone and hold back a report recorded as told.
+    const erased = this.#erasedNow(task.id);
+    const mayRepeat = planned.mode !== 'interactive' && erased === false;
     const readRefused = readRefusedCause(task, result, { otherLines: grantLines, workflow: () => (mayRepeat ? runHistory.workflowStampDigest(planned) : null), runFor: principalTag(runAs) });
     const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
@@ -4896,7 +4898,7 @@ export class WorkerLoop {
       ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : {}),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
-    }));
+    }), erased);
     // The escalation goes to the owner's devices only (`escalateToUser`): its report carries the
     // run's errors, free text no one else reads. The person the run is for (its planner, or who
     // started it) hears it here where they may read the plan: under its title, with no errors and
@@ -5285,10 +5287,10 @@ export class WorkerLoop {
    * about it: the report carries the plan's title and words, and the thread would keep them past
    * the erasure. The report is built only once it is sent (`opts`): building it records on the
    * plan that an escalation started (`#recordEscalation`), which one that is not sent must not
-   * overwrite.
+   * overwrite. `erased` is that read where the caller made it in the same turn, with no `await` since.
    */
-  #escalateEnd(key: string, opts: () => Parameters<Engine['escalateToUser']>[0]): void {
-    if (this.#erasedNow(key) !== false) return;
+  #escalateEnd(key: string, opts: () => Parameters<Engine['escalateToUser']>[0], erased: boolean | 'unreadable' = this.#erasedNow(key)): void {
+    if (erased !== false) return;
     if (this.#erasedDuring(key)) return;
     this.engine.escalateToUser(opts());
   }

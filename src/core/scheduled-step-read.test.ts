@@ -143,6 +143,17 @@ describe('a step of a run nobody watches that is refused a page', () => {
     expect(history.getPipelineStepResults(result.runId!).filter((r) => r.status === 'failed')).toHaveLength(beside === 'fail' ? 2 : 1);
   });
 
+  it('does not count as all the run failed on when the same step also reported a failure, in no word of its reason', async () => {
+    const reason = 'The mail server rejected the login';
+    mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValueOnce({
+      content: [{ type: 'tool_use' as const, id: 'tu_fail', name: 'fail_step', input: { reason } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 },
+    }).mockResolvedValue(say('done'));
+    const result = await run({ steps: [{ id: 'a', task: 'Read the source and mail it', tools: ['http_request'] }], seed: 'external-tool' });
+    expect(result).toMatchObject({ status: 'failed', error: STEP_READ_REFUSED_ERROR });
+    expect(result.readsRefusedOnly).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain(reason);
+  });
+
   it('CONTROL: a page that answers with an error is no refusal: the step completes as before', async () => {
     mockProcess.mockResolvedValueOnce(get(PAGE)).mockResolvedValueOnce(say('The page is gone.')).mockResolvedValue(say('ok'));
     const result = await run({ answer: 'HTTP 404 Not Found' });
@@ -195,7 +206,8 @@ describe('which step a refused page fails', () => {
     expect(r.errors).toEqual({ outer: STEP_READ_REFUSED_ERROR });
   });
 
-  it('a nested run that failed on something else too is told as that failure', async () => {
+  // The outer step then fails as any nested run does, with the nested run's first error in its own.
+  it('a nested run that failed on something else too does not count as refused pages alone', async () => {
     mockProcess.mockImplementation(async () => {
       const turn = mockProcess.mock.calls.length;
       if (turn === 1) return get(NEW_HOST);
@@ -203,7 +215,7 @@ describe('which step a refused page fails', () => {
       return say('done');
     });
     const r = await manifestRun([{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'x', task: 'Read', tools: ['http_request'] }, { id: 'y', task: 'Write', tools: ['http_request'] }] }]);
-    expect(r.errors['outer']).toMatch(/^Nested pipeline "outer" failed/);
+    expect(r.errors['outer']).toBe(`Nested pipeline "outer" failed: ${STEP_READ_REFUSED_ERROR}`);
     expect(failedOnlyOnRefusedReads(r.state)).toBe(false);
   });
 

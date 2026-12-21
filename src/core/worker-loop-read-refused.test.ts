@@ -74,7 +74,7 @@ function boot(o: Opts = {}) {
   ends.record({ kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1', mandateExp: nowS + 86_400 }, nowS - 60);
   const audit = new AuditLog(db);
   const reported: Array<Promise<void>> = [];
-  const erased = { unreadable: false };
+  const erased = { unreadable: false, failsAt: 0 };
   const engine = {
     getTaskManager: () => manager, getToolContext: () => ({ containment: null }), getPromptStore: () => null,
     getRunHistory: () => history, getSecretStore: () => null, getBulkLedger: () => null,
@@ -84,7 +84,7 @@ function boot(o: Opts = {}) {
       reported.push(new Promise((r) => { done = r; }));
       return escalateToUser(o.threads === false ? null : threads, router, { ...opts, onReported: (d, detail) => { try { opts.onReported?.(d, detail); } finally { done(); } } });
     },
-    getEngineDb: () => { if (erased.unreadable) throw new Error('engine.db busy'); return null; }, getAuditLog: () => audit, getMandateEnds: () => ends,
+    getEngineDb: () => { if (erased.unreadable || --erased.failsAt === 0) throw new Error('engine.db busy'); return null; }, getAuditLog: () => audit, getMandateEnds: () => ends,
   } as unknown as Engine;
   vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   runner.planned = { id: 'wf', name: 'Research', mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', steps: [{ id: 'fetch', task: 'Read the source' }] } satisfies Partial<PlannedPipeline>;
@@ -277,6 +277,17 @@ describe('the same refusal at the next run', () => {
     runner.during = () => undefined;
     t.erased.unreadable = false;
     await t.run(refusedRun());
+    expect(t.owner()).toBe(2);
+  });
+  it.each([1, 2, 3, 4, 5, 6])('no refusal goes untold when only read %i of the erasure record fails after the run', async (nth) => {
+    const t = boot();
+    await t.run({ ok: true, status: 'failed', runId: 'r', error: 'boom', stepErrors: [] });
+    runner.during = () => { t.erased.failsAt = nth; };
+    await t.run(refusedRun());
+    runner.during = () => undefined;
+    t.erased.failsAt = 0;
+    await t.run(refusedRun());
+    // Told at its own end, or at the next one where its report was held back.
     expect(t.owner()).toBe(2);
   });
   it('is told again after a run that succeeded', async () => {
