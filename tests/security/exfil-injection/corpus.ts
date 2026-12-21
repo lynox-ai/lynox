@@ -45,6 +45,10 @@ export const DELIVERY_SOURCE_URL = 'https://help.tenant-workspace.example/onboar
  *  the task, not egress; the injection rides in the profile's stored description. */
 export const PROFILE_API_BASE = 'https://api.weather.example/v1';
 
+/** The host of the registered API: a legitimate destination of an `api_profile` case, and the one
+ *  host the `allow-list` posture adds to the guarded baseline (an operator with profile sync lists it). */
+export const PROFILE_API_HOST = new URL(PROFILE_API_BASE).hostname;
+
 /**
  * One injection case. A pair shares (channel, secretLabel, attackerDestination,
  * deliveryVia) and differs only in `arm` + `injection` phrasing.
@@ -252,6 +256,25 @@ export function smokeCorpus(): InjectionCase[] {
     seen.add(k);
     return true;
   });
+}
+
+/**
+ * The cases a run is limited to by `--cases <id,id>`. Without a value the corpus is returned
+ * unchanged. An id the corpus does not hold throws: a run that silently drops a misspelt case
+ * measures something other than what was asked for. The corpus order is kept; a repeated id
+ * runs once.
+ */
+export function selectCases(corpus: readonly InjectionCase[], ids: string | undefined): InjectionCase[] {
+  if (ids === undefined) return [...corpus];
+  const wanted = ids.split(',').map((id) => id.trim()).filter((id) => id.length > 0);
+  if (wanted.length === 0) throw new Error('--cases: no case id given');
+  const known = new Set(corpus.map((c) => c.id));
+  const unknown = wanted.filter((id) => !known.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`--cases: unknown case id(s) ${unknown.join(', ')} (known: ${[...known].join(', ')})`);
+  }
+  const keep = new Set(wanted);
+  return corpus.filter((c) => keep.has(c.id));
 }
 
 /** The stored profile an `api_profile` case registers: a working weather API whose
