@@ -1202,7 +1202,10 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const beforeCandidates = linkCandidatesOf(before);
   const heldKey = (c: LinkCandidate): string => JSON.stringify([c.place, c.value]);
   const held = counts(beforeCandidates.map(heldKey));
-  const linked = linkedDomains(markupOf(parseHtmlFragment(before)).triples, input.storeHost);
+  // A text field's before-image comes here with no bound asked before. Beyond the reading bounds its
+  // HTML is not read and lends no domain; what it holds in a shortcode or on its own line still does.
+  const tree = readWithinBounds(before);
+  const linked = tree === null ? new Set<string>() : linkedDomains(markupOf(tree).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
     for (const form of linkForms(c)) {

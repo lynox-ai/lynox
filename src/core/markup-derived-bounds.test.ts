@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CANONICAL_MAX_BYTES, canonicalBeforeWithinBounds, canonicalWithinBounds, checkMarkup } from './bulk-html.js';
+import { CANONICAL_MAX_BYTES, canonicalBeforeWithinBounds, canonicalWithinBounds, checkMarkup, checkPlainTextShortcodeLinks } from './bulk-html.js';
 import { translatedBodyPasses, translatedBodyRefusal } from './bulk-translation-checks.js';
 import { MARKUP_MAX_BYTES, MARKUP_MAX_TAGS, canonicalHtml, withinReadingBounds } from './html-tree.js';
 
@@ -82,5 +82,28 @@ describe('a translated body checked before the markup check', () => {
   it('CONTROL: passes a translation within the bounds that the body check passes', () => {
     expect(translatedBodyRefusal('<p>Hello world</p>', '<p>Hallo Welt</p>')).toBeNull();
     expect(translatedBodyPasses('<p>Hello world</p>', '<p>Hallo Welt</p>')).toBe(true);
+  });
+});
+
+describe("a text field's before-image, read for the domains it links to", () => {
+  const links = (before: string, after: string) =>
+    checkPlainTextShortcodeLinks({ before, after, storeHost: HOST, startDomains: [] });
+  const DEEP = '<div>'.repeat(600);
+  const LINK = '<a href="https://partner.example/a">x</a>';
+  const NEW = '[button url="https://partner.example/b"]';
+
+  it('lends no domain from its HTML past the reading bounds, and does within them', () => {
+    expect(withinReadingBounds(`${DEEP}${LINK}`)).toBe(false);
+    expect(links(`${DEEP}${LINK}`, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+    // CONTROL: the same link within the bounds lends its domain.
+    expect(links(`<div>${LINK}`, NEW)).toEqual({ ok: true });
+  });
+
+  it('past the bounds, still lends the domain a shortcode of it names and passes a value it holds', () => {
+    const held = '[button url="https://partner.example/a"]';
+    expect(links(`${DEEP}${held}`, NEW)).toEqual({ ok: true });
+    expect(links(`${DEEP}[button url="partner.example/a"]`, '[button url="partner.example/a"]')).toEqual({ ok: true });
+    // CONTROL: the value it does not hold, with no domain lent, is refused.
+    expect(links(DEEP, '[button url="partner.example/a"]')).toMatchObject({ ok: false, reason: 'new_link_domain' });
   });
 });
