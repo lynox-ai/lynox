@@ -557,7 +557,7 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * when they are previewed or judged, so one previewed under an older rule is written as approved.
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 4;
+export const MARKUP_RULE_VERSION = 5;
 
 /**
  * The serialised form of a value, or `null` where it lies beyond the reading bounds
