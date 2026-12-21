@@ -64,7 +64,8 @@ describe('bulkPreviousValues: the marks of all previous translations together', 
 		expect(BULK_PREVIOUS_MARKS_MAX).toBe(MAX);
 		for (const [n, marks, cut] of [[MAX, MAX, false], [MAX + 1, MAX, true]] as const) {
 			// Behind the last mark: a control that is printed as its code point with or without marks.
-			const text = `${'a&lrm; '.repeat(n)}Ende${String.fromCodePoint(0x202e)} ${String.fromCodePoint(0x1f600)}`;
+			// Before them: an emoji, two UTF-16 units but one code point.
+			const text = `${String.fromCodePoint(0x1f600)}${'a&lrm; '.repeat(n)}Ende${String.fromCodePoint(0x202e)} ${String.fromCodePoint(0x1f600)}`;
 			expect(read([target(1, text)])).toEqual([{ marks, cut, text: bulkValueText(text) }]);
 		}
 	});
@@ -78,7 +79,7 @@ describe('bulkPreviousValues: the marks of all previous translations together', 
 	it('stops reading a text for marks where none may be drawn any more', () => {
 		looked = 0;
 		read([target(1, '&lrm;'.repeat(MAX)), target(2, '&lrm;'.repeat(5000))].slice(0, 2));
-		// Read twice here, once per target asked for. Read to its end, the second text alone takes 25'000 looks each time.
+		// Read twice here, once per target asked for. Read to its end, the second text alone takes 29'999 looks each time.
 		expect(looked).toBeLessThan(2 * 2 * (MAX * 5 + 100));
 	});
 });

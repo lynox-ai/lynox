@@ -1,11 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { setLocale } from '../i18n.svelte.js';
+import { setLocale, t, tf } from '../i18n.svelte.js';
 import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
 
 // A translation run shows, per field, the text it translates beside the new translation, whole, with the
 // previous one below (U-797): the owner approves a translation only against its original.
+
+// Every text read for hidden characters: how often a previous translation is cut is counted by it.
+const read: string[] = [];
+vi.mock('../hidden-chars.js', async (original) => {
+	const real = await original<typeof import('../hidden-chars.js')>();
+	return { ...real, hiddenCharIndexes: (...a: Parameters<typeof real.hiddenCharIndexes>) => { read.push(a[0]); return real.hiddenCharIndexes(...a); } };
+});
 
 const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
 type SvelteClient = {
@@ -41,6 +48,7 @@ let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let run: BulkRunDetailData;
 let targets: BulkTarget[];
+let seen: number[];
 
 beforeEach(() => {
 	setLocale('de');
@@ -48,10 +56,24 @@ beforeEach(() => {
 	document.body.appendChild(target);
 	run = makeRun();
 	targets = [];
-	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+	seen = [];
+	read.length = 0;
+	vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
 		const u = String(url);
 		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+		const toggle = /\/targets\/(\d+)\/(deselect|reselect)$/.exec(u);
+		if (toggle) {
+			const out = toggle[2] === 'deselect';
+			targets = targets.map((x) => (x.seq === Number(toggle[1]) ? { ...x, deselected: out } : x));
+			run = { ...run, checksum: `${run.checksum!}+`, deselected: run.deselected + (out ? 1 : -1) };
+			return reply({ checksum: run.checksum });
+		}
+		if (u.endsWith('/seen')) {
+			const { seqs } = JSON.parse(String(init!.body)) as { seqs: number[] };
+			seen.push(...seqs);
+			return reply({ marked: seqs.length, seen: seen.length, judged: targets.length, confirmed: false, confirmable: true, capped: true, sample: { ...run.judgeSample, seen: 1 } });
+		}
 		const page = /\/targets\?offset=(\d+)&limit=(\d+)(?:&changed=1)?$/.exec(u);
 		if (page) {
 			return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
@@ -68,14 +90,17 @@ afterEach(() => {
 	setLocale('de');
 });
 
-async function render(): Promise<void> {
-	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
-	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+async function settle(): Promise<void> {
 	for (let i = 0; i < 10; i++) {
 		await new Promise((r) => setTimeout(r, 0));
 		await tick();
 		flushSync();
 	}
+}
+async function render(): Promise<void> {
+	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+	await settle();
 }
 const at = (id: string): HTMLElement | null => target.querySelector(`[data-testid="${id}"]`);
 const text = (id: string): string => (at(id)?.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -205,6 +230,63 @@ describe('a translation run\'s values', () => {
 		const said = [...target.querySelectorAll('[data-testid="bulk-marks-cut"]')];
 		expect(said.map((e) => e.textContent)).toEqual(['Hier sind nicht alle unsichtbaren Zeichen markiert, weil es auf dieser Seite zu viele sind. Der Text selbst ist vollständig.']);
 		expect(at('bulk-translation-previous')!.contains(said[0]!)).toBe(true);
+	});
+
+	it('cuts the previous translations once per load: not when a target is taken out, put back or reported as seen', async () => {
+		let report: ((entries: { target: Element; isIntersecting: boolean }[]) => void) | null = null;
+		const observed: Element[] = [];
+		vi.stubGlobal('IntersectionObserver', class {
+			constructor(cb: (entries: { target: Element; isIntersecting: boolean }[]) => void) { report = cb; }
+			observe(el: Element): void { observed.push(el); }
+			unobserve(): void {}
+			disconnect(): void {}
+		});
+		const olds = ['a&lrm; '.repeat(600), 'b&lrm; '.repeat(600), 'c&lrm; '];
+		waiting(...olds.map((old, i) => translated(i + 1, 'tr_body_html', { text: '<p>Tee</p>', locale: 'de' }, old, '<p>Th</p>')));
+		run = { ...run, judge: { tier: 'balanced', unjudged: 0, judged: 3 } as BulkRunDetailData['judge'],
+			judgeSeen: { seen: 0, judged: 3, firstRunMax: 50, capped: true, confirmable: true }, judgeSample: { seqs: [3, 1], seen: 0, total: 2 } };
+		await render();
+		const cuts = (): number => read.filter((x) => olds.includes(x)).length;
+		// Per target in the order of the plan, wherever its row stands: the sample stands first on the page.
+		const rows = (): [string | null, number, boolean][] => [...target.querySelectorAll('[data-testid="bulk-target-row"]')].map((r) => [r.getAttribute('data-seq'),
+			r.querySelectorAll('[data-testid="bulk-translation-previous"] [data-testid="bulk-hidden-mark"]').length, r.querySelector('[data-testid="bulk-marks-cut"]') !== null]);
+		const shown = rows();
+		expect(Object.fromEntries(shown.map(([seq, marks, cut]) => [seq, [marks, cut]]))).toEqual({ 1: [600, false], 2: [400, true], 3: [0, true] });
+		expect(shown.map(([seq]) => seq)).not.toEqual(['1', '2', '3']);
+		expect(cuts()).toBe(3);
+
+		const press = async (key: string): Promise<void> => {
+			[...target.querySelectorAll<HTMLButtonElement>('[data-seq="1"] button')].find((b) => b.textContent?.trim() === t(key))!.click();
+			await settle();
+		};
+		await press('bulk.deselect.off');
+		expect([run.deselected, cuts(), rows()]).toEqual([1, 3, shown]);
+		await press('bulk.deselect.on');
+		expect([run.deselected, cuts(), rows()]).toEqual([0, 3, shown]);
+		report!(observed.filter((e) => e.closest('[data-seq="3"]') !== null).map((e) => ({ target: e, isIntersecting: true })));
+		await new Promise((r) => setTimeout(r, 450));
+		await settle();
+		expect([seen, cuts(), rows()]).toEqual([[3], 3, shown]);
+
+		// A load that brings another text cuts again.
+		unmount(component!);
+		olds[0] = 'd&lrm; ';
+		targets = targets.map((x) => (x.seq === 1 ? translated(1, 'tr_body_html', { text: '<p>Tee</p>', locale: 'de' }, olds[0]!, '<p>Th</p>') : x));
+		await render();
+		expect(Object.fromEntries(rows().map(([seq, marks, cut]) => [seq, [marks, cut]]))).toEqual({ 1: [1, false], 2: [600, false], 3: [1, false] });
+	});
+
+	it('cuts the targets loaded later too, the budget handed on in the order of the plan', async () => {
+		const list = Array.from({ length: 8 }, (_, i) => translated(i + 1, 'tr_body_html', { text: '<p>Tee</p>', locale: 'de' }, i === 0 ? 'a&lrm; '.repeat(999) : i > 5 ? 'b&lrm; ' : 'Th', '<p>Th</p>'));
+		targets = list;
+		run = makeRun({ phase: 'done', undone: 0, undoneBy: null, applied: 0, total: 8, changes: { update: 8, create: 0, delete: 0, unchanged: 0, invalid: 0 } });
+		await render();
+		const rows = (): number[] => [...target.querySelectorAll('[data-testid="bulk-translation-previous"]')].map((r) => r.querySelectorAll('[data-testid="bulk-hidden-mark"]').length);
+		expect(rows()).toEqual([999, 0, 0, 0, 0, 0]);
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === tf('bulk.preview.show_all', { n: '8' }))!.click();
+		await settle();
+		expect(rows()).toEqual([999, 0, 0, 0, 0, 0, 1, 0]);
+		expect(target.querySelectorAll('[data-testid="bulk-marks-cut"]')).toHaveLength(1);
 	});
 
 	it('leaves a reference in a title as the text it is, in every column', async () => {

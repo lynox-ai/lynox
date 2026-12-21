@@ -41,6 +41,9 @@
 
 	let run = $state<BulkRunDetailData | null>(null);
 	let targets = $state<BulkTarget[]>([]);
+	// The targets as the last load brought them, set only there: taking one out, putting one back and
+	// a seen report change `targets` or its order, never this.
+	let loadedTargets = $state.raw<readonly BulkTarget[]>([]);
 	let creates = $state<BulkTarget[]>([]);
 	let loading = $state(true);
 	let error = $state('');
@@ -449,6 +452,7 @@
 			if (r.body.id !== run?.id) { startDomains = []; startDomainsValid = true; actionError = ''; sampleRefusalText = ''; showUnchanged = false; hopeless = null; }
 			run = r.body;
 			targets = shown;
+			loadedTargets = shown;
 			changedOnly = firstChanged;
 			creates = deleted;
 			// A follow ask runs only while the engine works, when the page offers the owner no input.
@@ -482,6 +486,7 @@
 			const more = await loadFrom(id, whole ? 0 : targets.length, run.total);
 			if (left()) return false;
 			targets = whole ? more : [...targets, ...more];
+			loadedTargets = whole ? more : [...loadedTargets, ...more];
 			changedOnly = false;
 			return true;
 		} catch (e) {
@@ -1197,7 +1202,9 @@
 	// The verdicts the approval waits for first (marked ones first among them), then the rest.
 	// Read in this order (U-638): the sample, then the targets marked for claims without a source, then the rest.
 	const orderedTargets = $derived(bulkSampleOrder(approving ? bulkUnsourcedOrder(bulkOutlierOrder(shownTargets, outliers)) : bulkOutlierOrder(shownTargets, outliers), sample));
-	const previousValues = $derived(bulkPreviousValues(orderedTargets, view));
+	// Cut once per load, over every target in the order of the plan: read from what the owner's acts
+	// change, each click and each seen report would read every text anew, and marks would move between rows.
+	const previousValues = $derived(bulkPreviousValues(loadedTargets, view));
 	const outlierReasons = $derived(bulkOutlierReasonMap(outliers));
 	// While a sample is due the line over the list names it; otherwise the line on the marks alone.
 	const sampleLead = $derived(run !== null ? bulkSampleLeadText(sample, outliers, run.phase, view) : null);
