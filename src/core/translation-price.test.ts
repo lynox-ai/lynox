@@ -67,7 +67,7 @@ describe('a translation of a text that names a price', () => {
     expect(translationRefusal('title', `Tasse ${written}`, `Tasse ${written}`)).toBe('price');
   });
 
-  it.each(['<3', '<b', '<!--'])('reads on behind "%s", which may open a tag in a description', (sign) => {
+  it.each(['<3', '<b', '<!--'])('reads on behind "%s", whatever it opens in a description', (sign) => {
     expect(textNamesPrice(`Tasse ${sign} &pound; 9`)).toBe(true);
   });
 });
