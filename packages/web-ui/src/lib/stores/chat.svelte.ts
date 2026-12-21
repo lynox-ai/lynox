@@ -24,7 +24,7 @@ import { parseFollowUps, followUpsFromToolInput, followUpsFromToolCalls, stripFo
 import { carryPlannedBulkRuns, plannedBulkRunId } from './planned-bulk-run.js';
 import { markCall, trimToMark, type CallMark } from './stream-attempt.js';
 import { turnEndSettlesTools, lostPromptRecheckVerdict, shouldArmRecheck } from './prompt-liveness.js';
-import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
+import { projectKnowledgeWrite, performRetire, performReview, reviewRequestBody, parseReviewFailure, carryKnowledgeWrites, addKnowledgeChips, allKnowledgeWrites, queueEntriesToChips, anchorKnowledgeChips, type KnowledgeWriteChip } from './knowledge-chip.js';
 import { setContext, clearContext } from './context-panel.svelte.js';
 import { loadThreads, getRunStatus } from './threads.svelte.js';
 import { addToast } from './toast.svelte.js';
@@ -101,7 +101,8 @@ export interface ChatMessage {
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
-	pipeline?: PipelineInfo;
+	/** The workflow runs this turn started, in that order: one entry per run, not per workflow. */
+	pipelines?: PipelineInfo[];
 	/** Sub-agent delegations in this turn, keyed by the engine's `spawnId`.
 	 *  A map, not a single object: the agent loop runs several `spawn_agent`
 	 *  calls concurrently, and the old single field let the second batch
@@ -200,13 +201,15 @@ export interface PipelineStepInfo {
 	task: string;
 	inputFrom?: string[];
 	status: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
-	elapsed?: number;
+	/** When the running step started, on this browser's clock. */
+	startedAt?: number;
 	durationMs?: number;
-	/** One-line summary of the step's result, shown on the live checklist. */
+	/** One-line summary of the step's result, the tooltip of its line. */
 	summary?: string;
 }
 
 export interface PipelineInfo {
+	/** Names the run, not the workflow. */
 	pipelineId: string;
 	name: string;
 	steps: PipelineStepInfo[];
@@ -3684,7 +3687,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 		}
 		case 'pipeline_start': {
 			const steps = (data['steps'] as Array<{ id: string; task: string; inputFrom?: string[] }>) ?? [];
-			msg.pipeline = {
+			const run: PipelineInfo = {
 				pipelineId: String(data['pipelineId'] ?? ''),
 				name: String(data['name'] ?? ''),
 				steps: steps.map(s => ({
@@ -3694,35 +3697,35 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 					status: 'pending' as const,
 				})),
 			};
-			runStartedAt = Date.now();
-			runPromptCount = 0;
+			// Read back after it is set: the assignment itself gives the plain array, whose changes nobody sees.
+			if (!msg.pipelines) msg.pipelines = [];
+			const runs = msg.pipelines;
+			const at = runs.findIndex(p => p.pipelineId === run.pipelineId);
+			if (at >= 0) runs[at] = run; else runs.push(run);
+			// `elapsed` is set where the run did not start just now: a re-attach opens with it.
+			const elapsed = data['elapsed'];
+			runStartedAt = Date.now() - (typeof elapsed === 'number' ? elapsed * 1000 : 0);
+			if (typeof elapsed !== 'number') runPromptCount = 0;
 			break;
 		}
 		case 'pipeline_progress': {
-			const stepId = String(data['stepId'] ?? '');
+			// Only a run whose start is known has a card, and the event names it: without a run (the
+			// cost estimate before one) there is nothing to show.
+			const step = msg.pipelines?.find(p => p.pipelineId === data['pipelineId'])?.steps.find(s => s.id === data['stepId']);
+			if (!step) break;
 			const rawStatus = String(data['status'] ?? '');
-			// Engine sends 'started', UI uses 'running'
-			const status = (rawStatus === 'started' ? 'running' : rawStatus) as PipelineStepInfo['status'];
-			const elapsed = data['elapsed'] as number | undefined;
-			const durationMs = data['durationMs'] as number | undefined;
+			const elapsed = data['elapsed'];
+			if (rawStatus === 'started') {
+				// Engine sends 'started', UI uses 'running'. Repeated as a heartbeat, with the time so far.
+				if (typeof elapsed === 'number') step.startedAt = Date.now() - elapsed * 1000;
+				else if (step.status !== 'running') step.startedAt = Date.now();
+				step.status = 'running';
+			} else {
+				step.status = rawStatus as PipelineStepInfo['status'];
+			}
+			if (typeof data['durationMs'] === 'number') step.durationMs = data['durationMs'];
 			// Per-step result summary (orchestrated onStepComplete hook).
-			const summary = typeof data['summary'] === 'string' ? data['summary'] : undefined;
-
-			// Auto-create pipeline if pipeline_start was missed
-			if (!msg.pipeline) {
-				msg.pipeline = { pipelineId: '', name: '', steps: [] };
-			}
-
-			let step = msg.pipeline.steps.find(s => s.id === stepId);
-			if (!step) {
-				// Step not yet known — add it dynamically
-				step = { id: stepId, task: stepId, status: 'pending' };
-				msg.pipeline.steps.push(step);
-			}
-			step.status = status;
-			if (elapsed !== null && elapsed !== undefined) step.elapsed = elapsed;
-			if (durationMs !== null && durationMs !== undefined) step.durationMs = durationMs;
-			if (summary) step.summary = summary;
+			if (typeof data['summary'] === 'string' && data['summary']) step.summary = data['summary'];
 			break;
 		}
 		case 'warning': {
@@ -3918,7 +3921,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			// (duplicates in the existing-list are harmless — the check is a `.some`).
 			const chip = projectKnowledgeWrite(
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])], data);
-			if (chip) (msg.knowledgeWrites ??= []).push(chip);
+			if (chip) addKnowledgeChips(msg, [chip]);
 			break;
 		}
 		case 'allowed_target': {
@@ -5929,7 +5932,7 @@ export async function resumeThread(threadId: string): Promise<void> {
 							// transcript ending on a user turn (interrupted run) must
 							// anchor on the last ASSISTANT message, not messages[-1].
 							const anchor = anchorKnowledgeChips(messages);
-							if (chips.length > 0 && anchor) (anchor.knowledgeWrites ??= []).push(...chips);
+							if (chips.length > 0 && anchor) addKnowledgeChips(anchor, chips);
 						}
 					}
 				} catch {

@@ -123,7 +123,7 @@
 	import { promptExpiry } from '../utils/time.js';
 	import { toolCallLabel as resolveToolCallLabel, HIDDEN_TOOLS } from '../utils/tool-call-label.js';
 	import { shouldRenderArtifactCard, parseArtifactIdFromResult, artifactFenceHeader } from '../utils/artifact-inline.js';
-	import { isPipelineRunning, prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
+	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { renderPromptMarkdown, renderPromptSegments } from '../utils/prompt-markdown.js';
 	import { contentBottomOf, contentLeftBelow, linesLeftBelow, splitPromptHead } from '../utils/prompt-head.js';
 	import ChatBulkRuns from './ChatBulkRuns.svelte';
@@ -132,6 +132,7 @@
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
 	import ChangesetReview from './ChangesetReview.svelte';
 	import PipelineProgress from './PipelineProgress.svelte';
+	import { waitingStep, workflowRunsOnScreen } from '../utils/workflow-progress.js';
 	import PromptAnchor from './PromptAnchor.svelte';
 	import { setPromptAttention, clearPromptAttention } from '../utils/prompt-attention.js';
 	import StreamingActivityBar from './StreamingActivityBar.svelte';
@@ -1938,22 +1939,11 @@
 		}
 	}
 
-	// Active pipeline from the latest message (for sticky progress bar)
-	const activePipeline = $derived(
-		(() => {
-			for (let i = messages.length - 1; i >= 0; i--) {
-				if (messages[i]?.pipeline) return messages[i]!.pipeline!;
-			}
-			return null;
-		})(),
-	);
-	// Guarded against malformed persisted shapes (pre-1.18 thread localStorage) —
-	// see isPipelineRunning. A non-array `steps` would otherwise crash this
-	// $derived and the whole render when an old workflow thread is opened.
-	const pipelineRunning = $derived(isPipelineRunning(activePipeline));
+	// The workflow runs of the turn in progress, one card each (sticky above the composer).
+	const workflowRuns = $derived(isStreaming ? workflowRunsOnScreen(messages) : []);
 
 	const pendingPromptHead = $derived(getPendingPrompt());
-	const waitingOnUser = $derived(pendingPromptHead !== null);
+	const workflowWaiting = $derived(waitingStep(workflowRuns, pendingPromptHead?.origin));
 	const runStartedAt = $derived(getRunStartedAt());
 	const runPromptCount = $derived(getRunPromptCount());
 
@@ -3624,11 +3614,17 @@
 	     its buttons stay in view. The other blocks keep their content height and scroll with the
 	     stack as before. -->
 	<div data-chat-stack class="flex min-h-0 max-h-[60%] shrink flex-col overflow-y-auto scrollbar-thin">
-	<!-- Pipeline progress: sticky above input during active execution only -->
-	{#if activePipeline && isStreaming && pipelineRunning}
+	<!-- Workflow progress: sticky above input while the turn runs, one card per run -->
+	{#if workflowRuns.length > 0}
 		<div class="border-t border-border bg-bg-subtle px-4 py-2">
-			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto">
-				<PipelineProgress pipeline={activePipeline} waitingOnUser={waitingOnUser} />
+			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1.5">
+				{#each workflowRuns as run (run.pipelineId)}
+					<PipelineProgress
+						pipeline={run}
+						questionOpen={pendingPromptHead !== null}
+						waitingStepId={workflowWaiting?.pipelineId === run.pipelineId ? workflowWaiting.stepId : undefined}
+					/>
+				{/each}
 			</div>
 		</div>
 	{/if}

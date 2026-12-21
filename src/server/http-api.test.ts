@@ -6542,6 +6542,33 @@ describe('LynoxHTTPApi', () => {
         mgr.remove('stream-run');
       }
     });
+
+    it('opens with the state of the run\'s workflows, without an id, also when their events are older than `since`', async () => {
+      // This test's requests are given back: the file's one frozen window has none to spare.
+      const rateCounts = (api as unknown as { rateCounts: Map<string, { count: number }> }).rateCounts;
+      const windowBefore = new Map([...rateCounts].map(([k, v]) => [k, v.count]));
+      const { RunBufferManager } = await import('../core/run-buffer.js');
+      const mgr = new RunBufferManager();
+      const engineRef = (api as unknown as { engine: { getRunBufferManager: () => unknown } }).engine;
+      const orig = engineRef.getRunBufferManager;
+      engineRef.getRunBufferManager = (): unknown => mgr;
+      const buf = mgr.create('workflow-run');
+      buf.append({ type: 'pipeline_start', pipelineId: 'p1', name: 'Alpha', steps: [{ id: 'one', task: 'one' }], agent: 'pipeline' });
+      buf.append({ type: 'pipeline_progress', pipelineId: 'p1', stepId: 'one', status: 'started', agent: 'pipeline' });
+      buf.append({ type: 'text', text: 'later', agent: 'main' }); // seq 3
+      setTimeout(() => mgr.remove('workflow-run'), 50);
+      try {
+        const sse = await (await fetch(`${baseUrl}/api/runs/workflow-run/stream?since=2`, { headers: authHeaders() })).text();
+        const blocks = sse.split('\n\n').filter((b) => b.includes('event: '));
+        expect(blocks.map((b) => b.split('\n').filter((l) => !l.startsWith('data: ')).join(' '))).toEqual([
+          'event: pipeline_start', 'event: pipeline_progress', 'id: 3 event: text', 'event: done',
+        ]);
+      } finally {
+        engineRef.getRunBufferManager = orig;
+        mgr.remove('workflow-run');
+        for (const [k, e] of rateCounts) e.count = windowBefore.get(k) ?? 0;
+      }
+    });
   });
 
   // PRD customer-granted-operator-access §3.13 B8: what a mandate is running ends with its grant.

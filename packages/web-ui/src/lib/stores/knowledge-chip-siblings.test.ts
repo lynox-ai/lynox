@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	addKnowledgeChips,
 	allKnowledgeWrites,
 	carryKnowledgeWrites,
 	performReview,
@@ -57,7 +58,7 @@ describe('two pending chips from ONE turn (dogfood 2026-08-19)', () => {
 				[...allKnowledgeWrites(messages), ...(msg.knowledgeWrites ?? [])],
 				sse(id),
 			);
-			if (chip) (msg.knowledgeWrites ??= []).push(chip);
+			if (chip) addKnowledgeChips(msg, [chip]);
 		}
 		expect(msg.knowledgeWrites?.map((w) => w.id)).toEqual([A, B]);
 	});
@@ -95,7 +96,7 @@ describe('two pending chips from ONE turn (dogfood 2026-08-19)', () => {
 		const entries = [A, B].map((id) => ({ id, subjectHint: 'lynox GmbH', kind: 'fact', text: `fact ${id}`, cause: 'conversation' }));
 		const chips = queueEntriesToChips(allKnowledgeWrites(messages), entries);
 		const anchor = anchorKnowledgeChips(messages);
-		if (chips.length > 0 && anchor) (anchor.knowledgeWrites ??= []).push(...chips);
+		if (chips.length > 0 && anchor) addKnowledgeChips(anchor, chips);
 		expect(messages[1]!.knowledgeWrites?.map((w) => w.id)).toEqual([A, B]);
 	});
 
@@ -106,7 +107,7 @@ describe('two pending chips from ONE turn (dogfood 2026-08-19)', () => {
 		const entries = [{ id: A, subjectHint: 'lynox GmbH', kind: 'fact', text: `fact ${A}`, cause: 'conversation' }];
 		const chips = queueEntriesToChips(allKnowledgeWrites(messages), entries);
 		const anchor = anchorKnowledgeChips(messages);
-		if (chips.length > 0 && anchor) (anchor.knowledgeWrites ??= []).push(...chips);
+		if (chips.length > 0 && anchor) addKnowledgeChips(anchor, chips);
 		expect(messages[1]!.knowledgeWrites?.map((w) => w.id)).toEqual([A]);
 	});
 });
