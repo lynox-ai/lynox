@@ -148,35 +148,35 @@ describe('translationRefusal: unit words', () => {
   // Each word, written out, with how the source writes its unit: a word dropped from the list is
   // read as a unit of its own or as none, and no longer matches the source's.
   const UNITS: ReadonlyArray<readonly [string, string]> = [
-    ['l', 'l'], ['lt', 'l'], ['liter', 'l'], ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
-    ['ml', 'ml'], ['milliliter', 'ml'], ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'],
-    ['cl', 'cl'], ['zentiliter', 'cl'], ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'],
-    ['dl', 'dl'], ['deziliter', 'dl'], ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'],
-    ['g', 'g'], ['gr', 'g'], ['gramm', 'g'], ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'],
-    ['kg', 'kg'], ['kilo', 'kg'], ['kilos', 'kg'], ['kilogramm', 'kg'], ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'],
-    ['mg', 'mg'], ['milligramm', 'mg'], ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'],
-    ['µg', 'µg'], ['mcg', 'µg'], ['mikrogramm', 'µg'], ['microgramme', 'µg'], ['microgrammes', 'µg'], ['microgrammo', 'µg'], ['microgrammi', 'µg'],
-    ['m', 'm'], ['meter', 'm'], ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'],
-    ['cm', 'cm'], ['zentimeter', 'cm'], ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'],
-    ['mm', 'mm'], ['millimeter', 'mm'], ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'],
-    ['km', 'km'], ['kilometer', 'km'], ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'],
+    ['l', 'l'], ['lt', 'l'], ['liter', 'l'], ['litern', 'l'], ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
+    ['ml', 'ml'], ['milliliter', 'ml'], ['millilitern', 'ml'], ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'],
+    ['cl', 'cl'], ['zentiliter', 'cl'], ['zentilitern', 'cl'], ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'],
+    ['dl', 'dl'], ['deziliter', 'dl'], ['dezilitern', 'dl'], ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'],
+    ['g', 'g'], ['gr', 'g'], ['gramm', 'g'], ['grammen', 'g'], ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'],
+    ['kg', 'kg'], ['kilo', 'kg'], ['kilos', 'kg'], ['kilogramm', 'kg'], ['kilogrammen', 'kg'], ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'],
+    ['mg', 'mg'], ['milligramm', 'mg'], ['milligrammen', 'mg'], ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'],
+    ['µg', 'µg'], ['mcg', 'µg'], ['mikrogramm', 'µg'], ['mikrogramme', 'µg'], ['mikrogrammen', 'µg'], ['microgramme', 'µg'], ['microgrammes', 'µg'], ['microgrammo', 'µg'], ['microgrammi', 'µg'],
+    ['m', 'm'], ['meter', 'm'], ['metern', 'm'], ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'],
+    ['cm', 'cm'], ['zentimeter', 'cm'], ['zentimetern', 'cm'], ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'],
+    ['mm', 'mm'], ['millimeter', 'mm'], ['millimetern', 'mm'], ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'],
+    ['km', 'km'], ['kilometer', 'km'], ['kilometern', 'km'], ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'],
     ['m2', 'm²'], ['qm', 'm²'], ['mq', 'm²'], ['m3', 'm³'], ['cm2', 'cm²'], ['cm3', 'cm³'], ['mm2', 'mm²'], ['mm3', 'mm³'], ['km2', 'km²'],
-    ['stk', 'Stück'], ['stück', 'Stück'], ['pcs', 'Stück'], ['pce', 'Stück'], ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'], ['pz', 'Stück'],
+    ['stk', 'Stück'], ['stück', 'Stück'], ['stücke', 'Stück'], ['stücken', 'Stück'], ['pcs', 'Stück'], ['pce', 'Stück'], ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'], ['pz', 'Stück'],
     ['zoll', 'Zoll'], ['pouce', 'Zoll'], ['pouces', 'Zoll'], ['pollice', 'Zoll'], ['pollici', 'Zoll'], ['"', 'Zoll'],
     ['oz', 'oz'], ['unze', 'oz'], ['unzen', 'oz'], ['once', 'oz'], ['onces', 'oz'], ['oncia', 'oz'],
     ['ie', 'IE'], ['ui', 'IE'], ['iu', 'IE'],
     ['°c', '°C'], ['%', '%'], ['mah', 'mAh'], ['kwh', 'kWh'], ['kw', 'kW'],
     ['w', 'W'], ['watt', 'W'], ['watts', 'W'], ['v', 'V'], ['volt', 'V'], ['volts', 'V'],
-    ['amp', 'A'], ['amps', 'A'], ['ampere', 'A'], ['ampère', 'A'], ['ampères', 'A'],
-    ['kcal', 'kcal'], ['kalorie', 'kcal'], ['kalorien', 'kcal'], ['calorie', 'kcal'], ['calories', 'kcal'],
+    ['amp', 'A'], ['amps', 'A'], ['ampere', 'A'], ['amperes', 'A'], ['ampère', 'A'], ['ampères', 'A'],
+    ['kcal', 'kcal'], ['kalorie', 'kcal'], ['kalorien', 'kcal'], ['calorie', 'kcal'], ['caloria', 'kcal'], ['calories', 'kcal'],
     ['j', 'J'], ['joule', 'J'], ['joules', 'J'], ['kj', 'kJ'], ['kilojoule', 'kJ'], ['kilojoules', 'kJ'],
-    ['lm', 'lm'], ['lumen', 'lm'], ['mmol', 'mmol'],
-    ['°', '°'], ['grad', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
+    ['lm', 'lm'], ['lumen', 'lm'], ['lumens', 'lm'], ['mmol', 'mmol'],
+    ['°', '°'], ['grad', '°'], ['graden', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
     ['t', 't'], ['tonne', 't'], ['tonnen', 't'], ['tonnes', 't'], ['tonnellata', 't'], ['tonnellate', 't'],
     ['in', 'Zoll'], ['inch', 'Zoll'], ['inches', 'Zoll'],
     ['unité', 'IE'], ['unités', 'IE'], ['unità', 'IE'],
-    ['µl', 'µl'], ['mikroliter', 'µl'], ['microlitre', 'µl'], ['microlitres', 'µl'], ['microlitro', 'µl'], ['microlitri', 'µl'],
-    ['prozent', '%'], ['percent', '%'], ['percento', '%'], ['pourcent', '%'],
+    ['µl', 'µl'], ['mikroliter', 'µl'], ['mikrolitern', 'µl'], ['microlitre', 'µl'], ['microlitres', 'µl'], ['microlitro', 'µl'], ['microlitri', 'µl'],
+    ['prozent', '%'], ['prozente', '%'], ['prozenten', '%'], ['percent', '%'], ['percento', '%'], ['pourcent', '%'],
     ['chilo', 'kg'], ['chili', 'kg'], ['hg', 'hg'], ['etto', 'hg'], ['etti', 'hg'],
     ['lb', 'lb'], ['lbs', 'lb'], ['livre', 'lb'], ['livres', 'lb'], ['libbra', 'lb'], ['libbre', 'lb'],
     ['tausend', 'Tausend'], ['mille', 'Tausend'], ['mila', 'Tausend'],
@@ -187,6 +187,7 @@ describe('translationRefusal: unit words', () => {
 
   // A text with a currency is left out after every other check: `price` says the number passed.
   const CURRENCY: ReadonlySet<string> = new Set(['CHF', '€', '$', '£']);
+  const CURRENCY_FORMS: ReadonlySet<string> = new Set(['chf', '€', '$', '£']);
 
   it.each(UNITS)('reads "5 %s" as 5 %s', (word, unit) => {
     expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${word}`)).toBe(CURRENCY.has(unit) ? 'price' : null);
@@ -195,6 +196,62 @@ describe('translationRefusal: unit words', () => {
   it('holds exactly the words written out above, the micro sign read as the Greek mu NFKC makes it', () => {
     const listed = UNITS.map(([w]) => (w === 'µg' ? 'μg' : w === 'µl' ? 'μl' : w));
     expect(Object.keys(UNIT_WORDS).sort()).toEqual([...listed].sort());
+  });
+
+  // Each unit word by language, in the forms it takes after a number: German singular, plural and
+  // dative plural, the others singular and plural. A German dative ends in `n` unless its plural is
+  // foreign (`Kilos`, `Joules`, `Lumens`) or the measure has one form only (`5 Volt`, `3 Zoll`).
+  const DE: ReadonlyArray<readonly [string, string, string]> = [
+    ...['Liter', 'Milliliter', 'Zentiliter', 'Deziliter', 'Mikroliter', 'Meter', 'Zentimeter', 'Millimeter', 'Kilometer']
+      .map((w): [string, string, string] => [w, w, `${w}n`]),
+    ...['Gramm', 'Kilogramm', 'Milligramm', 'Mikrogramm', 'Stück', 'Prozent'].map((w): [string, string, string] => [w, `${w}e`, `${w}en`]),
+    ...['Unze', 'Tonne', 'Kalorie', 'Milliarde'].map((w): [string, string, string] => [w, `${w}n`, `${w}n`]),
+    // `Grade` after a number are levels, no temperature: `60 Grad`, `bei 60 Graden`.
+    ['Grad', 'Grad', 'Graden'], ['Million', 'Millionen', 'Millionen'],
+    ['Kilo', 'Kilos', 'Kilos'], ['Joule', 'Joules', 'Joules'], ['Kilojoule', 'Kilojoules', 'Kilojoules'], ['Lumen', 'Lumens', 'Lumens'],
+    ...['Zoll', 'Watt', 'Volt', 'Ampere', 'Tausend', 'Euro'].map((w): [string, string, string] => [w, w, w]),
+  ];
+  const OTHER: ReadonlyArray<readonly [string, string]> = [
+    // French
+    ...['litre', 'millilitre', 'centilitre', 'décilitre', 'microlitre', 'mètre', 'centimètre', 'millimètre', 'kilomètre',
+      'gramme', 'kilogramme', 'milligramme', 'microgramme', 'kilo', 'pièce', 'pouce', 'once', 'watt', 'volt', 'ampère', 'calorie',
+      'joule', 'kilojoule', 'lumen', 'degré', 'tonne', 'unité', 'livre', 'million', 'milliard', 'euro'].map((w): [string, string] => [w, `${w}s`]),
+    ['pourcent', 'pourcent'],
+    // Italian
+    ...['litro', 'millilitro', 'centilitro', 'decilitro', 'microlitro', 'metro', 'centimetro', 'millimetro', 'chilometro',
+      'grammo', 'chilogrammo', 'milligrammo', 'microgrammo', 'chilo', 'etto', 'pezzo', 'grado', 'miliardo']
+      .map((w): [string, string] => [w, `${w.slice(0, -1)}i`]),
+    ['pollice', 'pollici'], ['milione', 'milioni'], ['oncia', 'once'], ['caloria', 'calorie'],
+    ['tonnellata', 'tonnellate'], ['libbra', 'libbre'], ['mille', 'mila'], ['unità', 'unità'], ['percento', 'percento'],
+    // English
+    ['inch', 'inches'], ['ampere', 'amperes'], ['percent', 'percent'],
+  ];
+
+  it('holds each unit word in every form of its language, all read as one unit', () => {
+    for (const forms of [...DE, ...OTHER]) {
+      const units = forms.map((w) => UNIT_WORDS[w.toLowerCase()]);
+      expect(units[0], forms[0]).toBeDefined();
+      expect(new Set(units).size, forms.join(' ')).toBe(1);
+    }
+  });
+
+  it('holds no written-out unit word that is missing from the forms above', () => {
+    const known = new Set([...DE, ...OTHER].flat().map((w) => w.toLowerCase()));
+    const written = Object.keys(UNIT_WORDS).filter((w) => /^\p{L}{4,}$/u.test(w));
+    // Symbols and abbreviations of four letters have no forms.
+    expect(written.filter((w) => !known.has(w) && w !== 'kcal' && w !== 'mmol' && w !== 'amps')).toEqual([]);
+  });
+
+  it.each([...DE])('matches "%s", "%s" and "%s" with the symbol, never with another value', (one, many, dative) => {
+    const unit = UNIT_WORDS[one.toLowerCase()]!;
+    // The micro sign as a page writes it, not the Greek mu the table holds.
+    const symbol = Object.keys(UNIT_WORDS).find((w) => UNIT_WORDS[w] === unit)!.replace('μ', 'µ');
+    const price = CURRENCY_FORMS.has(unit);
+    for (const w of [one, many, dative]) {
+      expect(translationRefusal('title', `Mit 500 ${w} dabei`, `Avec 500 ${symbol} inclus`), w).toBe(price ? 'price' : null);
+      expect(translationRefusal('title', `Mit 50 ${w} dabei`, `Avec 500 ${symbol} inclus`), w).toBe('new_number');
+      expect(translationRefusal('title', `Mit 500 ${w} dabei`, 'Avec 500 xy inclus'), w).toBe('new_number');
+    }
   });
 
   it('reads a unit word in any case and refuses it under another value or unit', () => {

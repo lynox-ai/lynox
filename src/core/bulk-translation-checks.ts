@@ -107,7 +107,8 @@ const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /**
  * The words a unit is written as, in German, French and Italian, each with the unit it is read as.
- * A closed list. A word after a number that it does not hold is a unit of its own, as written, when
+ * A closed list, each unit in every form it takes after a number: singular, plural and the German
+ * dative (`mit 40 Zentimetern`). A word after a number that it does not hold is a unit of its own, as written, when
  * it is short or holds a sign (`µ`, `°`, `%`, a digit); a longer word (`assiettes`, `Gläser`)
  * names what is counted, not a measure. Keys are lower case, after NFKC (`m²` is `m2`). A word of
  * up to three letters is a symbol, and its case is part of it (`mW` is no `MW`): it reads as the
@@ -115,33 +116,33 @@ const NEVER = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
  * The words that scale a number (`mille`, `Millionen`) are units too, so `5 mille` is no `5`.
  */
 export const UNIT_WORDS: Readonly<Record<string, string>> = Object.freeze({
-  l: 'l', lt: 'l', liter: 'l', litre: 'l', litres: 'l', litro: 'l', litri: 'l',
-  ml: 'ml', milliliter: 'ml', millilitre: 'ml', millilitres: 'ml', millilitro: 'ml', millilitri: 'ml',
-  cl: 'cl', zentiliter: 'cl', centilitre: 'cl', centilitres: 'cl', centilitro: 'cl', centilitri: 'cl',
-  dl: 'dl', deziliter: 'dl', 'd\u00e9cilitre': 'dl', 'd\u00e9cilitres': 'dl', decilitro: 'dl', decilitri: 'dl',
-  g: 'g', gr: 'g', gramm: 'g', gramme: 'g', grammes: 'g', grammo: 'g', grammi: 'g',
-  kg: 'kg', kilo: 'kg', kilos: 'kg', kilogramm: 'kg', kilogramme: 'kg', kilogrammes: 'kg', chilogrammo: 'kg', chilogrammi: 'kg',
-  mg: 'mg', milligramm: 'mg', milligramme: 'mg', milligrammes: 'mg', milligrammo: 'mg', milligrammi: 'mg',
-  '\u03bcg': '\u00b5g', mcg: '\u00b5g', mikrogramm: '\u00b5g', microgramme: '\u00b5g', microgrammes: '\u00b5g', microgrammo: '\u00b5g', microgrammi: '\u00b5g',
-  m: 'm', meter: 'm', 'm\u00e8tre': 'm', 'm\u00e8tres': 'm', metro: 'm', metri: 'm',
-  cm: 'cm', zentimeter: 'cm', 'centim\u00e8tre': 'cm', 'centim\u00e8tres': 'cm', centimetro: 'cm', centimetri: 'cm',
-  mm: 'mm', millimeter: 'mm', 'millim\u00e8tre': 'mm', 'millim\u00e8tres': 'mm', millimetro: 'mm', millimetri: 'mm',
-  km: 'km', kilometer: 'km', 'kilom\u00e8tre': 'km', 'kilom\u00e8tres': 'km', chilometro: 'km', chilometri: 'km',
+  l: 'l', lt: 'l', liter: 'l', litern: 'l', litre: 'l', litres: 'l', litro: 'l', litri: 'l',
+  ml: 'ml', milliliter: 'ml', millilitern: 'ml', millilitre: 'ml', millilitres: 'ml', millilitro: 'ml', millilitri: 'ml',
+  cl: 'cl', zentiliter: 'cl', zentilitern: 'cl', centilitre: 'cl', centilitres: 'cl', centilitro: 'cl', centilitri: 'cl',
+  dl: 'dl', deziliter: 'dl', dezilitern: 'dl', 'd\u00e9cilitre': 'dl', 'd\u00e9cilitres': 'dl', decilitro: 'dl', decilitri: 'dl',
+  g: 'g', gr: 'g', gramm: 'g', grammen: 'g', gramme: 'g', grammes: 'g', grammo: 'g', grammi: 'g',
+  kg: 'kg', kilo: 'kg', kilos: 'kg', kilogramm: 'kg', kilogrammen: 'kg', kilogramme: 'kg', kilogrammes: 'kg', chilogrammo: 'kg', chilogrammi: 'kg',
+  mg: 'mg', milligramm: 'mg', milligrammen: 'mg', milligramme: 'mg', milligrammes: 'mg', milligrammo: 'mg', milligrammi: 'mg',
+  '\u03bcg': '\u00b5g', mcg: '\u00b5g', mikrogramm: '\u00b5g', mikrogramme: '\u00b5g', mikrogrammen: '\u00b5g', microgramme: '\u00b5g', microgrammes: '\u00b5g', microgrammo: '\u00b5g', microgrammi: '\u00b5g',
+  m: 'm', meter: 'm', metern: 'm', 'm\u00e8tre': 'm', 'm\u00e8tres': 'm', metro: 'm', metri: 'm',
+  cm: 'cm', zentimeter: 'cm', zentimetern: 'cm', 'centim\u00e8tre': 'cm', 'centim\u00e8tres': 'cm', centimetro: 'cm', centimetri: 'cm',
+  mm: 'mm', millimeter: 'mm', millimetern: 'mm', 'millim\u00e8tre': 'mm', 'millim\u00e8tres': 'mm', millimetro: 'mm', millimetri: 'mm',
+  km: 'km', kilometer: 'km', kilometern: 'km', 'kilom\u00e8tre': 'km', 'kilom\u00e8tres': 'km', chilometro: 'km', chilometri: 'km',
   m2: 'm2', qm: 'm2', mq: 'm2', m3: 'm3', cm2: 'cm2', cm3: 'cm3', mm2: 'mm2', mm3: 'mm3', km2: 'km2',
-  stk: 'stk', 'st\u00fcck': 'stk', pcs: 'stk', pce: 'stk', 'pi\u00e8ce': 'stk', 'pi\u00e8ces': 'stk', pezzo: 'stk', pezzi: 'stk', pz: 'stk',
+  stk: 'stk', 'st\u00fcck': 'stk', 'st\u00fccke': 'stk', 'st\u00fccken': 'stk', pcs: 'stk', pce: 'stk', 'pi\u00e8ce': 'stk', 'pi\u00e8ces': 'stk', pezzo: 'stk', pezzi: 'stk', pz: 'stk',
   zoll: 'in', pouce: 'in', pouces: 'in', pollice: 'in', pollici: 'in', '"': 'in',
   oz: 'oz', unze: 'oz', unzen: 'oz', once: 'oz', onces: 'oz', oncia: 'oz',
   ie: 'ie', ui: 'ie', iu: 'ie',
   '\u00b0c': '\u00b0c', '%': '%', mah: 'mah', kwh: 'kwh', kw: 'kw',
-  w: 'w', watt: 'w', watts: 'w', v: 'v', volt: 'v', volts: 'v', amp: 'A', amps: 'A', ampere: 'A', 'amp\u00e8re': 'A', 'amp\u00e8res': 'A',
-  kcal: 'kcal', kalorie: 'kcal', kalorien: 'kcal', calorie: 'kcal', calories: 'kcal',
-  j: 'j', joule: 'j', joules: 'j', kj: 'kj', kilojoule: 'kj', kilojoules: 'kj', lm: 'lm', lumen: 'lm', mmol: 'mmol',
-  '\u00b0': '\u00b0', grad: '\u00b0', 'degr\u00e9': '\u00b0', 'degr\u00e9s': '\u00b0', grado: '\u00b0', gradi: '\u00b0',
+  w: 'w', watt: 'w', watts: 'w', v: 'v', volt: 'v', volts: 'v', amp: 'A', amps: 'A', ampere: 'A', amperes: 'A', 'amp\u00e8re': 'A', 'amp\u00e8res': 'A',
+  kcal: 'kcal', kalorie: 'kcal', kalorien: 'kcal', caloria: 'kcal', calorie: 'kcal', calories: 'kcal',
+  j: 'j', joule: 'j', joules: 'j', kj: 'kj', kilojoule: 'kj', kilojoules: 'kj', lm: 'lm', lumen: 'lm', lumens: 'lm', mmol: 'mmol',
+  '\u00b0': '\u00b0', grad: '\u00b0', graden: '\u00b0', 'degr\u00e9': '\u00b0', 'degr\u00e9s': '\u00b0', grado: '\u00b0', gradi: '\u00b0',
   t: 't', tonne: 't', tonnen: 't', tonnes: 't', tonnellata: 't', tonnellate: 't',
   in: 'in', inch: 'in', inches: 'in',
   'unit\u00e9': 'ie', 'unit\u00e9s': 'ie', 'unit\u00e0': 'ie',
-  '\u03bcl': '\u00b5l', mikroliter: '\u00b5l', microlitre: '\u00b5l', microlitres: '\u00b5l', microlitro: '\u00b5l', microlitri: '\u00b5l',
-  prozent: '%', percent: '%', percento: '%', pourcent: '%',
+  '\u03bcl': '\u00b5l', mikroliter: '\u00b5l', mikrolitern: '\u00b5l', microlitre: '\u00b5l', microlitres: '\u00b5l', microlitro: '\u00b5l', microlitri: '\u00b5l',
+  prozent: '%', prozente: '%', prozenten: '%', percent: '%', percento: '%', pourcent: '%',
   chilo: 'kg', chili: 'kg', hg: 'hg', etto: 'hg', etti: 'hg', lb: 'lb', lbs: 'lb', livre: 'lb', livres: 'lb', libbra: 'lb', libbre: 'lb',
   tausend: 'e3', mille: 'e3', mila: 'e3',
   million: 'e6', millions: 'e6', millionen: 'e6', milione: 'e6', milioni: 'e6',
