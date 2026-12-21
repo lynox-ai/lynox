@@ -52,6 +52,7 @@ import { EngineDb } from './engine-db.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import { resolveGuardAllows } from './profile-secret-view.js';
 import { SecretStore } from './secret-store.js';
+import { scopeSecretStore } from './secret-scope.js';
 import { VaultNameBindings, migrateVaultNameBindings } from './vault-name-bindings.js';
 import { RESTORE_LOCK_FILE, _resetRestoreLockForTests, takeRestoreLock } from './restore-lock.js';
 import { apiSetupTool } from '../tools/builtin/api-setup.js';
@@ -412,7 +413,7 @@ describe('the state is mapped once, from what the data directory holds', () => {
   });
 });
 
-describe('a set-aside engine.db beside a database that is in use says nothing about it', () => {
+describe('a set-aside engine.db beside a database that holds rows again', () => {
   const setAside = (): void => writeFileSync(join(lynoxDir, 'engine.db.corrupt-1700000000000'), 'the copy the boot set aside');
   const saved = (id: string, dir: string): ApiStore => {
     const store = new ApiStore();
@@ -421,7 +422,7 @@ describe('a set-aside engine.db beside a database that is in use says nothing ab
     return store;
   };
 
-  it('with API rows and no marker the import is done, and no file is listed as not imported', () => {
+  it('with an API row and no marker the import is lost: the file without a row is listed as not imported, the one with a row is not', () => {
     const dir = apisDir();
     put(dir, open('a'));
     put(dir, open('b'));
@@ -429,8 +430,8 @@ describe('a set-aside engine.db beside a database that is in use says nothing ab
     openDb();
     saved('a', dir);
     const store = start(dir);
-    expect(recorded()).toBe('done');
-    expect(store.importNotImported()).toEqual([]);
+    expect(recorded()).toBe('lost');
+    expect(store.importNotImported().map((w) => w.file)).toEqual(['b.json']);
     expect(rowIds()).toEqual(['a']);
   });
 
@@ -449,14 +450,16 @@ describe('a set-aside engine.db beside a database that is in use says nothing ab
     expect(recorded()).toBe('done');
   });
 
-  it('with only a removal record the marker of an import that ran maps done', () => {
+  it('with only a removal record and the marker of an import that ran, the import is lost, and the file of the removed connection is not listed', () => {
     const dir = apisDir();
     put(dir, open('a'));
     mark(dir, SENTINEL);
     setAside();
     openDb();
     expect(saved('a', dir).remove('a', dir, { record: 'closing' })).toBe(true);
-    expect(mapState(dir)).toBe('done');
+    const store = start(dir);
+    expect(recorded()).toBe('lost');
+    expect(store.importNotImported()).toEqual([]);
   });
 
   it('without an API row or a removal record the import is lost', () => {
@@ -669,7 +672,7 @@ describe('a start that cannot tell where the import stands', () => {
     const store = start(dir);
     const saved = store.save(open('plain'), dir);
     const refusal = saved.ok ? '' : saved.reason;
-    expect(refusal).toBe('Profile "plain" was not saved. At its start lynox could not check the API connections folder, so a profile with this id may already be stored there. Another id does not change that. lynox checks the folder again at its next start. The API connections page tells the owner of this instance what to do.');
+    expect(refusal).toBe('Profile "plain" was not saved. At its start lynox could not check whether the API connections folder still holds files to take over, so a profile with this id may already be stored there. Another id does not change that. lynox checks again at its next start. The API connections page tells the owner of this instance what to do.');
 
     seams.readdir = null;
     start(dir);
@@ -687,12 +690,12 @@ describe('a start that cannot tell where the import stands', () => {
     const store = start(dir);
     expect(store.save({ ...open('plain'), description: 'changed' }, dir).ok).toBe(true);
     expect(store.get('keyed')).toBeUndefined();
-    expect(store.saveRefusal(bearer('keyed', 'K_KEY'))).toMatch(/uses the vault name K_KEY.*Nothing was saved\. lynox checks the folder again at its next start\. The API connections page tells the owner of this instance what to do\.$/);
+    expect(store.saveRefusal(bearer('keyed', 'K_KEY'))).toMatch(/uses the vault name K_KEY.*Nothing was saved\. lynox checks again at its next start\. The API connections page tells the owner of this instance what to do\.$/);
     const written = (...names: string[]): ApiProfile => ({ ...open('plain'), oauth_grant: { written: names.map((name) => ({ name, fp: tokenFingerprint('token-1') })) } }) as ApiProfile;
     const secrets = { resolve: () => 'token-1' } as never;
     for (const asker of ['owner', 'other'] as const) {
-      expect(store.deleteRefusal(written('X_ACCESS_TOKEN'), secrets, asker)).toBe('API profile "plain" was not deleted. Its sign-in stored X_ACCESS_TOKEN, and deleting "plain" would remove it too. At its start lynox could not check the API connections folder, so another connection stored there may use it. Nothing was changed. lynox checks the folder again at its next start, and "plain" can be deleted once that works. The API connections page tells the owner of this instance what to do.');
-      expect(store.deleteRefusal(written('X_ACCESS_TOKEN', 'X_REFRESH_TOKEN'), secrets, asker)).toBe('API profile "plain" was not deleted. Its sign-in stored X_ACCESS_TOKEN, X_REFRESH_TOKEN, and deleting "plain" would remove them too. At its start lynox could not check the API connections folder, so another connection stored there may use them. Nothing was changed. lynox checks the folder again at its next start, and "plain" can be deleted once that works. The API connections page tells the owner of this instance what to do.');
+      expect(store.deleteRefusal(written('X_ACCESS_TOKEN'), secrets, asker)).toBe('API profile "plain" was not deleted. Its sign-in stored X_ACCESS_TOKEN, and deleting "plain" would remove it too. At its start lynox could not check whether the API connections folder still holds files to take over, so another connection stored there may use it. Nothing was changed. lynox checks again at its next start, and "plain" can be deleted once that works. The API connections page tells the owner of this instance what to do.');
+      expect(store.deleteRefusal(written('X_ACCESS_TOKEN', 'X_REFRESH_TOKEN'), secrets, asker)).toBe('API profile "plain" was not deleted. Its sign-in stored X_ACCESS_TOKEN, X_REFRESH_TOKEN, and deleting "plain" would remove them too. At its start lynox could not check whether the API connections folder still holds files to take over, so another connection stored there may use them. Nothing was changed. lynox checks again at its next start, and "plain" can be deleted once that works. The API connections page tells the owner of this instance what to do.');
     }
   });
 
@@ -711,16 +714,122 @@ describe('a start that cannot tell where the import stands', () => {
     expect(store.deleteRefusal(written('token-value-0'), secrets, 'owner')).toBeNull();
   });
 
-  it('api_setup list shows no file the import waits on', async () => {
+  const list = (store: ApiStore): Promise<string> =>
+    apiSetupTool.handler({ action: 'list' } as never, { principal: OWNER, toolContext: { apiStore: store } } as never) as Promise<string>;
+  const HELD_BACK = 'Any API connection with credentials is held back and not listed here: at its start lynox could not check whether the API connections folder still holds files to take over. Do not tell the user that no connection is set up, and do not create one now, because it cannot be saved. Nothing was deleted. lynox checks again at its next start. The API connections page tells the owner of this instance what to do.';
+
+  it('api_setup list says that connections are held back instead of that none is set up; a start that can look says none is', async () => {
+    const dir = apisDir();
+    openDb();
+    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
+    expect(await list(start(dir))).toBe(HELD_BACK);
+    seams.readdir = null;
+    expect(await list(start(dir))).toBe('No API profiles registered. Use action "bootstrap" with an OpenAPI URL, or "create" with a profile object.');
+  });
+
+  it('api_setup list says it above the connections it does list; a start that can look lists them without it', async () => {
+    const dir = apisDir();
+    openDb();
+    const seed = new ApiStore();
+    seed.setConnectionStore(cs);
+    expect(seed.save(open('plain'), dir).ok).toBe(true);
+    expect(seed.save(bearer('keyed', 'K_KEY'), dir).ok).toBe(true);
+    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
+    const held = await list(start(dir));
+    seams.readdir = null;
+    const all = await list(start(dir));
+    expect(held.startsWith(`${HELD_BACK}\nRegistered APIs (1):\n`), held).toBe(true);
+    expect(held).toContain('- plain: plain');
+    expect(held).not.toContain('keyed');
+    expect(all.startsWith('Registered APIs (2):\n'), all).toBe(true);
+    expect(all).not.toContain('held back');
+  });
+
+  /** A vault holding `values`, and the engine's guard over `store`. */
+  const guarded = (store: ApiStore, values: Record<string, string>): SecretStore => {
+    const secrets = new SecretStore(undefined, { getAll: () => new Map(Object.entries(values).map(([n, value]) => [n, { value, scope: 'any', ttlMs: 0 }])), delete: () => true } as unknown as import('./secret-vault.js').SecretVault);
+    secrets.setResolveGuard((name) => resolveGuardAllows({ profilesKnown: true, apiStore: store, ends: null, fromEnvironment: () => false }, name));
+    return secrets;
+  };
+  const wrote = (id: string, name: string, value: string, mandate?: string): ApiProfile => ({
+    ...open(id), ...(mandate === undefined ? {} : { created_by: 'mandate:m1' }),
+    oauth_grant: { written: [{ name, fp: tokenFingerprint(value) }], ...(mandate === undefined ? {} : { connected_by: 'mandate:m1', connected_mandate_id: mandate }) },
+  }) as ApiProfile;
+
+  it('a view of the vault without fingerprints, or whose fingerprint throws, takes a withheld token as there: the delete is refused and a purge names it; one that can compare does not', () => {
     const dir = apisDir();
     openDb();
     seams.readdir = (path) => { if (path === dir) throw eacces(path); };
     const store = start(dir);
-    const listed = await (apiSetupTool.handler({ action: 'list' } as never, { principal: OWNER, toolContext: { apiStore: store } } as never) as Promise<string>);
-    expect(listed).toBe('No API profiles registered. Use action "bootstrap" with an OpenAPI URL, or "create" with a profile object.');
+    const vault = guarded(store, { X_ACCESS_TOKEN: 'replaced-since' });
+    const views = {
+      scoped: scopeSecretStore(vault, ['X_ACCESS_TOKEN']),
+      'out of scope': scopeSecretStore(vault, []),
+      throwing: { ...scopeSecretStore(vault, ['X_ACCESS_TOKEN']), fingerprint: () => { throw new Error('locked'); } },
+    };
+    for (const [name, view] of Object.entries(views)) {
+      expect(store.deleteRefusal(wrote('x', 'X_ACCESS_TOKEN', 'token-value-1'), view, 'owner'), name).toContain('Its sign-in stored X_ACCESS_TOKEN');
+      const purge = purgeRecordedTokens(store, wrote('x', 'X_ACCESS_TOKEN', 'token-value-1'), view);
+      expect(name === 'out of scope' ? purge.notVisible : purge.heldByUnreadable, name).toEqual(['X_ACCESS_TOKEN']);
+      expect(purge.removed, name).toEqual([]);
+    }
+    expect(store.deleteRefusal(wrote('x', 'X_ACCESS_TOKEN', 'token-value-1'), vault, 'owner')).toBeNull();
+    // A sub-agent's view of a vault that withholds nothing answers as before.
+    seams.readdir = null;
+    const looked = start(dir);
+    expect(looked.deleteRefusal(wrote('x', 'X_ACCESS_TOKEN', 'token-value-1'), scopeSecretStore(guarded(looked, {}), ['X_ACCESS_TOKEN']), 'owner')).toBeNull();
   });
 
-  it('a recorded lost stays lost on a start that cannot look: nothing is held, and its files are listed once apis/ can be read', () => {
+  it('a purge from a view that cannot compare leaves a withheld value under a name a mandate\'s sign-in wrote, and names it', () => {
+    const dir = apisDir();
+    openDb();
+    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
+    const store = start(dir);
+    const vault = guarded(store, { X_ACCESS_TOKEN: 'the-owners-own-value' });
+    const purge = purgeRecordedTokens(store, wrote('x', 'X_ACCESS_TOKEN', 'token-value-1', 'm1'), scopeSecretStore(vault, ['X_ACCESS_TOKEN']));
+    expect(purge).toMatchObject({ removed: [], notVisible: ['X_ACCESS_TOKEN'] });
+    expect(vault.listNames()).toEqual(['X_ACCESS_TOKEN']);
+  });
+
+  it('a purge names a key the profile configures whose value is withheld, and not one without a value', () => {
+    const dir = apisDir();
+    openDb();
+    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
+    const store = start(dir);
+    const vault = guarded(store, { K_KEY: 'key-value-1' });
+    expect(purgeRecordedTokens(store, bearer('keyed', 'K_KEY'), vault).kept).toEqual(['K_KEY']);
+    expect(purgeRecordedTokens(store, bearer('other', 'NOT_STORED'), vault).kept).toEqual([]);
+  });
+
+  it('a save that would empty token slots is refused, and the slots keep their values; the next start that can look empties them', async () => {
+    const dir = apisDir();
+    openDb();
+    const seed = new ApiStore();
+    seed.setConnectionStore(cs);
+    const oauth = { ...open('x'), auth: { type: 'oauth2', oauth: { grant_type: 'refresh_token', token_url: 'https://x.example/token', client_id_key: 'X_ID', client_secret_key: 'X_SECRET' } } } as unknown as ApiProfile;
+    expect(seed.save(oauth, dir).ok).toBe(true);
+    const values = { X_ACCESS_TOKEN: 'token-1', X_REFRESH_TOKEN: 'token-2' };
+    const save = (store: ApiStore, vault: SecretStore): Promise<string> => apiSetupTool.handler({ action: 'update', profile: {
+      ...open('x'), endpoints: [{ method: 'GET', path: '/a', description: 'a' }], guidelines: ['g'], avoid: ['v'],
+    } } as never, {
+      principal: OWNER, sessionCounters: { httpRequests: 0 }, secretStore: vault, promptUser: () => Promise.resolve('allow'),
+      getAvailableTools: () => [{ definition: { name: 'api_setup' } }],
+      toolContext: { apiStore: store, secretReleases: null, mandateEnds: null, userConfig: {}, tools: [], allowedWildcards: [], hourlyRateLimit: Infinity, dailyRateLimit: Infinity },
+    } as never) as Promise<string>;
+
+    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
+    const blind = start(dir);
+    const kept = guarded(blind, values);
+    expect(await save(blind, kept)).toBe('Error: profile "x" uses the vault name X_ACCESS_TOKEN, which a stored API profile that could not be read (lynox could not check at this start whether the API profile directory (apis/) still holds files to import) may hold; whose it is cannot be told. Nothing was saved. lynox checks again at its next start. The API connections page tells the owner of this instance what to do. No token slot was emptied: X_ACCESS_TOKEN, X_REFRESH_TOKEN are left as they were.');
+    expect(kept.listNames().sort()).toEqual(['X_ACCESS_TOKEN', 'X_REFRESH_TOKEN']);
+    seams.readdir = null;
+    const looked = start(dir);
+    const emptied = guarded(looked, values);
+    expect(await save(looked, emptied)).toContain('Updated API profile');
+    expect(emptied.listNames()).toEqual([]);
+  });
+
+  it('a recorded lost stays lost on a start that cannot look: nothing is held, its files are listed once apis/ can be read, and the log says why they are not', () => {
     const dir = apisDir();
     put(dir, open('a'));
     openDb();
@@ -732,7 +841,10 @@ describe('a start that cannot tell where the import stands', () => {
     expect(locked.importNotImported().map((w) => w.file)).toEqual(['a.json']);
     rmSync(join(lynoxDir, RESTORE_LOCK_FILE));
     seams.readdir = (path) => { if (path === dir) throw eacces(path); };
-    expect(mapState(dir)).toBe('lost');
+    const written = vi.mocked(process.stderr.write).mock.calls;
+    written.length = 0;
+    expect(start(dir).importNotImported()).toEqual([]);
+    expect(written.map(([s]) => String(s))).toEqual(['[lynox:api-store] The API profile files that were not imported are not listed on this start: the API profile directory (apis/) could not be listed (EACCES)\n']);
     seams.readdir = null;
     expect(recorded()).toBe('lost');
   });
@@ -809,6 +921,94 @@ describe('after a full data erasure', () => {
     put(dir, open('waiting'));
     start(dir);
     expect(rowIds()).toEqual(['restored', 'waiting']);
+  });
+});
+
+describe('the profile files a migration import brought', () => {
+  /** An instance whose import is recorded `state`, with `left.json` in apis/ from before. */
+  const instance = (state: FlatImportState): string => {
+    const dir = apisDir();
+    put(dir, open('left'));
+    openDb();
+    cs.setFlatImportState(state, new Date());
+    return dir;
+  };
+
+  it.each(['done', 'lost'] as const)('recorded %s: only they are imported, the state stays, and the start after reads none of them again', (state) => {
+    const dir = instance(state);
+    put(dir, open('brought'));
+    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
+    const read: string[] = [];
+    seams.readFile = (path) => { if (path.startsWith(dir)) read.push(path.slice(dir.length + 1)); };
+    const store = start(dir);
+    expect(rowIds()).toEqual(['brought']);
+    expect(recorded()).toBe(state);
+    expect(store.importNotImported().map((w) => w.file)).toEqual(state === 'lost' ? ['left.json'] : []);
+    start(dir);
+    expect(read).toEqual(['brought.json']);
+  });
+
+  it('recorded lost: one that is named after no id is not listed as not imported on the start that imports it', () => {
+    const dir = instance('lost');
+    put(dir, open('brought'), 'other-name.json');
+    cs.recordBroughtFlatFiles([{ file: 'other-name.json', id: 'brought' }]);
+    const store = start(dir);
+    expect(rowIds()).toEqual(['brought']);
+    expect(store.importNotImported().map((w) => w.file)).toEqual(['left.json']);
+  });
+
+  it('recorded open: they are imported with the files that were waiting, and the import is done', () => {
+    const dir = instance('open');
+    put(dir, open('brought'));
+    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
+    start(dir);
+    expect(rowIds()).toEqual(['brought', 'left']);
+    expect(recorded()).toBe('done');
+    expect(cs.broughtFlatFiles().size).toBe(0);
+  });
+
+  it('one that does not parse keeps them waiting and is listed; once repaired they are imported', () => {
+    const dir = instance('done');
+    put(dir, open('good'));
+    writeFileSync(join(dir, 'bad.json'), '{');
+    cs.recordBroughtFlatFiles([{ file: 'good.json', id: 'good' }, { file: 'bad.json', id: null }]);
+    expect(start(dir).importWaitsOn()).toEqual([{ file: 'bad.json', reason: 'malformed', deleteId: 'bad' }]);
+    expect(rowIds()).toEqual([]);
+    put(dir, open('bad'));
+    start(dir);
+    expect(rowIds()).toEqual(['bad', 'good']);
+  });
+
+  it('a connection removed before comes back with its file; one removed after the import does not', () => {
+    const dir = instance('done');
+    const seed = new ApiStore();
+    seed.setConnectionStore(cs);
+    expect(seed.save(open('again'), dir).ok).toBe(true);
+    expect(seed.remove('again', dir, { record: 'closing' })).toBe(true);
+    put(dir, open('again'));
+    cs.recordBroughtFlatFiles([{ file: 'again.json', id: 'again' }]);
+    const store = start(dir);
+    expect(rowIds()).toEqual(['again']);
+    expect(store.remove('again', dir, { record: 'closing' })).toBe(true);
+    put(dir, open('again'));
+    start(dir);
+    expect(rowIds()).toEqual([]);
+  });
+
+  it('a full erasure before the next start drops them too', () => {
+    const dir = instance('done');
+    put(dir, open('brought'));
+    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
+    engine.deleteAllData();
+    start(dir);
+    expect(rowIds()).toEqual([]);
+  });
+
+  it('while apis/ cannot be listed the import waits on them as an open one does', () => {
+    const dir = instance('done');
+    cs.recordBroughtFlatFiles([{ file: 'brought.json', id: 'brought' }]);
+    seams.readdir = (path) => { if (path === dir) throw eacces(path); };
+    expect(start(dir).importWaitsOn()).toEqual([{ file: null, reason: 'undetermined', deleteId: null }]);
   });
 });
 

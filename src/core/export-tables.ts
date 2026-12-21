@@ -105,6 +105,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },
       connection_records: { about: 'records read from connected services' },
       api_flat_import: { about: OPERATING },
+      api_flat_import_files: { about: 'names of the API profile files a migration brought that have not been imported yet' },
       api_removed_ids: { about: 'ids of API connections you removed, kept so that a profile file left from before the move to engine.db is recognised' },
       conflicts: { about: 'facts that contradicted each other, and how they were settled' },
       supersedes: { about: 'which fact replaced an older one' },

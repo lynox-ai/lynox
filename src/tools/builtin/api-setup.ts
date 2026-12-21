@@ -26,7 +26,7 @@ import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStop
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -2461,9 +2461,13 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
         engineText(importWaitNotice(waits.length)),
         renderFence('api_import_waiting', waits.map(importWaitLine).join('\n'), { preamble: IMPORT_WAIT_PREAMBLE }),
       ];
+      // This start could not tell whether files wait at all: what is held back then is in no list
+      // above or below, so an empty or short list must not read as nothing set up.
+      const undetermined = (apiStore?.importWaitsOn() ?? []).some((w) => !isFileWait(w)) ? [engineText(IMPORT_UNDETERMINED_NOTICE)] : [];
       if (!apiStore || apiStore.size === 0) {
         return compose([
-          engineText('No API profiles registered. Use action "bootstrap" with an OpenAPI URL, or "create" with a profile object.'),
+          ...undetermined,
+          ...(undetermined.length > 0 ? [] : [engineText('No API profiles registered. Use action "bootstrap" with an OpenAPI URL, or "create" with a profile object.')]),
           ...waiting,
         ], '\n');
       }
@@ -2479,6 +2483,7 @@ const apiSetupEntry: ToolEntry<ApiSetupInput> = {
       // Every name and address here is stored profile text, so it goes inside the same
       // declared fence `view` uses; only the count is the engine's.
       return compose([
+        ...undetermined,
         engineText(`Registered APIs (${String(profiles.length)}):`),
         renderFence('api_profiles_stored', lines.join('\n'), { preamble: STORED_PROFILE_PREAMBLE }),
         ...waiting,
@@ -3180,7 +3185,7 @@ ${draftJson}
           return `Error: connection "${savedId}" was not saved: while the user was being asked, another save allowed one of its secrets to be sent to its addresses, so their answer did not cover everything this new connection may do. Nothing was saved. Save it again; the user is then asked with the whole list.`;
         }
         if (cleared.length > 0) {
-          const refusal = apiStore.saveRefusal(profile);
+          const refusal = apiStore.saveRefusal(profile) ?? apiStore.emptySlotsRefusal(profile, cleared);
           if (refusal !== null) return `Error: ${refusal} No token slot was emptied: ${cleared.join(', ')} ${cleared.length === 1 ? 'is' : 'are'} left as ${cleared.length === 1 ? 'it was' : 'they were'}.`;
           const { left, emptied } = w.run('clear', () => emptyTokenSlots(agent.secretStore, cleared), ifEmptiedAny);
           if (left.length > 0) {

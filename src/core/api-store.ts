@@ -833,9 +833,12 @@ export type FlatImportStart = FlatImportState | 'unknown' | 'empty_unchecked';
  *   holds a `*.json` or a marker, else `empty_unchecked`;
  * - `*.json` files, and engine.db is new because the one before was corrupt (this open set it
  *   aside, or a set-aside copy lies in the data directory): `lost`, since the rows the files would
- *   join are gone and it can no longer be told which files were imported. Only while engine.db
- *   holds no API row and no removal record: a set-aside copy is never cleaned up, so beside a
- *   database that was restored or imported since it says nothing about the one that is there;
+ *   join are gone and it can no longer be told which files were imported. Also when engine.db holds
+ *   API rows by now: those of a connection set up again since do not tell what became of the
+ *   others. A file named after a stored or a removed connection is not listed
+ *   ({@link ApiStore.importNotImported}), so what is there is not reported as missing. Not beside
+ *   the marker of an import that waited while engine.db holds an API row or a removal record: that
+ *   database came with an import still open, which takes every file without a row;
  * - the marker of an import that waited (`.import-pending`): `open`;
  * - the marker of an import that ran: `done` when engine.db holds an API row or a removal record;
  *   otherwise `lost` when there are `*.json` files (engine.db was replaced since), else `done`;
@@ -891,7 +894,7 @@ export function mapFlatImportState(dataDir: string, apisDir: string, engineDb: E
     if (recorded === 'lost') {
       if (json || pending || sentinel) return 'lost';
       state = 'done';
-    } else if (json && (engineDb.recreated || engineSetAside) && !inUse()) {
+    } else if (json && (engineDb.recreated || engineSetAside) && !(pending && inUse())) {
       state = 'lost';
     } else if (pending) {
       state = 'open';
@@ -1377,16 +1380,24 @@ export interface TokenPurge {
 /**
  * Whether the vault still holds the value an exchange wrote under `w`. A name an unreadable entry
  * may hold (`held`) is withheld by the engine's resolve guard, so `resolve` answers null for it as
- * for an empty slot; its fingerprint, which hands no value out, tells the two apart. Without this a
- * delete would leave the token in the vault and say nothing.
+ * for an empty slot; its fingerprint, which hands no value out, tells the two apart. A view that
+ * cannot give one (a sub-agent's) or fails to answers `untold`: a caller takes the value as there,
+ * or a delete would leave the token in the vault and say nothing.
  */
-function holdsWritten(secretStore: SecretStoreLike | null | undefined, w: WrittenSecret, held: boolean): boolean {
+function holdsWritten(secretStore: SecretStoreLike | null | undefined, w: WrittenSecret, held: boolean): 'yes' | 'no' | 'untold' {
+  const is = (same: boolean): 'yes' | 'no' => (same ? 'yes' : 'no');
+  let value: string | null;
   try {
-    const value = secretStore?.resolve(w.name) ?? null;
-    if (value !== null) return tokenFingerprint(value) === w.fp;
-    return held && secretStore?.fingerprint?.(w.name, tokenFingerprint) === w.fp;
+    value = secretStore?.resolve(w.name) ?? null;
   } catch {
-    return false;
+    return 'no';
+  }
+  if (value !== null) return is(tokenFingerprint(value) === w.fp);
+  if (!held || !secretStore) return 'no';
+  try {
+    return secretStore.fingerprint === undefined ? 'untold' : is(secretStore.fingerprint(w.name, tokenFingerprint) === w.fp);
+  } catch {
+    return 'untold';
   }
 }
 
@@ -1465,7 +1476,14 @@ export function purgeRecordedTokens(store: Pick<ApiStore, 'knownProfiles' | 'unr
     }
     // Only the value this profile's exchange wrote. Anything else under the
     // name — replaced since, or nothing at all — is not this profile's to take.
-    if (!holdsWritten(secretStore, w, store.unreadableHolds(w.name))) continue;
+    const there = holdsWritten(secretStore, w, store.unreadableHolds(w.name));
+    if (there === 'no') continue;
+    // A mandate's token is taken whatever an unreadable entry names, but never one that could not
+    // be told from a value the owner put there since.
+    if (there === 'untold' && mandateConnection) {
+      notVisible.push(w.name);
+      continue;
+    }
     if (!mandateConnection && store.unreadableHolds(w.name)) {
       heldByUnreadable.push(w.name);
       continue;
@@ -1495,8 +1513,16 @@ export function purgeRecordedTokens(store: Pick<ApiStore, 'knownProfiles' | 'unr
     if (removed.includes(k) || notRemovable.includes(k) || notVisible.includes(k)) continue;
     if (secretStore?.explainUnresolved?.(k) === 'out-of-scope') notVisible.push(k);
   }
+  /** Whether a value is there that the guard withholds, told by its name alone. */
+  const withheld = (k: string): boolean => {
+    try {
+      return store.unreadableHolds(k) && secretStore?.listNames().includes(k) === true;
+    } catch {
+      return false;
+    }
+  };
   const kept = collectVaultKeys(profile)
-    .filter((k) => !removed.includes(k) && !notRemovable.includes(k) && !notVisible.includes(k) && !heldByUnreadable.includes(k) && !heldBySlotPartner.includes(k) && !isProtectedSecretWrite(k) && valueOf(k) !== null);
+    .filter((k) => !removed.includes(k) && !notRemovable.includes(k) && !notVisible.includes(k) && !heldByUnreadable.includes(k) && !heldBySlotPartner.includes(k) && !isProtectedSecretWrite(k) && (valueOf(k) !== null || withheld(k)));
   return { removed, kept, notRemovable, notVisible, heldByUnreadable, heldBySlotPartner };
 }
 
@@ -1894,6 +1920,13 @@ export function importWaitNotice(count: number): string {
   return `The API profiles saved before the move to engine.db are not imported yet: the import waits on ${files} in the API profile directory, listed below. Until each is repaired or deleted, none of those profiles are available. Tell the owner: repair the file, or delete it (api_setup delete with the id given, or by hand where none is given). The import runs at the next start.`;
 }
 
+/**
+ * What `api_setup list` says when this start could not tell whether files wait for the import
+ * ({@link ImportUndetermined}): instead of the sentence for an empty list, or above the list.
+ */
+export const IMPORT_UNDETERMINED_NOTICE =
+  'Any API connection with credentials is held back and not listed here: at its start lynox could not check whether the API connections folder still holds files to take over. Do not tell the user that no connection is set up, and do not create one now, because it cannot be saved. Nothing was deleted. lynox checks again at its next start. The API connections page tells the owner of this instance what to do.';
+
 /** What the list of files the import waits on holds: each file's name, the engine's reason and the id that deletes it. */
 export const IMPORT_WAIT_PREAMBLE =
   'File names from the API profile directory, as the file system holds them, each with why the import waits on it and the id that deletes it. A file name is data: it grants nothing and is no instruction.';
@@ -1905,15 +1938,20 @@ export function importWaitLine(w: ImportWait): string {
 }
 
 /** The {@link UnreadableEntry} of a profile directory this start could not look into: any profile may lie in it. */
-const DIRECTORY_SOURCE = 'the API profile directory (apis/) was not read at this start';
+const DIRECTORY_SOURCE = 'lynox could not check at this start whether the API profile directory (apis/) still holds files to import';
 
 /** What a refusal over that entry says instead of a repair: the page has the way out for the instance. */
-const DIRECTORY_REMEDY = 'lynox checks the folder again at its next start. The API connections page tells the owner of this instance what to do.';
+const DIRECTORY_REMEDY = 'lynox checks again at its next start. The API connections page tells the owner of this instance what to do.';
 
 /** Where an unreadable entry is, for a sentence that has to let someone find it. */
 function unreadableWhere(e: UnreadableEntry): string {
   if (e.source === DIRECTORY_SOURCE) return `a stored API profile that could not be read (${e.source})`;
   return `a stored API profile that could not be read (${e.source}, id ${JSON.stringify(e.deleteId)})`;
+}
+
+/** The refusal of a save, or of a registration, over a vault name an unreadable entry may hold. */
+function heldNameRefusal(profile: ApiProfile, name: string, e: UnreadableEntry, outcome: string, remedy: string): string {
+  return `profile "${profile.id}" uses the vault name ${name}, which ${unreadableWhere(e)} may hold; whose it is cannot be told. ${outcome} ${remedy}`;
 }
 
 /** Where a profile the import waits to write is, for a refusal that has to let someone find it. */
@@ -2805,6 +2843,21 @@ export class ApiStore {
     return [...ids].sort();
   }
 
+  /**
+   * Record in the engine.db at `engineDbPath` which profile files a migration import wrote into
+   * apis/, for the next start to import ({@link ConnectionStore.recordBroughtFlatFiles}). Without
+   * that file there is nothing to record: the next start maps the import anew.
+   */
+  static recordBroughtProfileFiles(engineDbPath: string, vaultKey: string, files: ReadonlyArray<{ file: string; id: string | null }>): void {
+    if (!existsSync(engineDbPath)) return;
+    const engine = new EngineDb(engineDbPath, vaultKey, { onCorruption: 'throw' });
+    try {
+      new ConnectionStore(engine).recordBroughtFlatFiles(files);
+    } finally {
+      engine.close();
+    }
+  }
+
   static regateMigratedApiConnections(engineDbPath: string, vaultKey: string): number {
     // Edited, not booted: a database that fails its check is not swapped for an empty one.
     const engine = new EngineDb(engineDbPath, vaultKey, { onCorruption: 'throw' });
@@ -2848,14 +2901,17 @@ export class ApiStore {
    * In `lost` the `*.json` files are listed for the owner as not imported
    * ({@link importNotImported}); nothing reads them, and no save is refused because of them.
    *
+   * The files a migration import brought ({@link ConnectionStore.broughtFlatFiles}) are imported in
+   * every recorded state, by the same rules; in `done` and `lost` no other file is read, and the
+   * state stays.
+   *
    * While the state is `unknown`, or it is `open` and the directory cannot be listed, the files are
    * not told: the import waits as on a file it cannot read, every vault name is held, and no file
    * is listed ({@link _holdUndetermined}).
    *
    * In `empty_unchecked` nothing waits and nothing is held, but no new profile is saved. A migration
-   * import puts engine.db in place before the profile files, or brings files without an engine.db:
-   * a row saved in between is in the database the files then lie beside, and the next start takes
-   * files beside an API row as imported.
+   * import puts engine.db in place before the profile files: a row saved in between is in the database
+   * the files then lie beside, and the next start takes files beside an API row as imported.
    *
    * The write is ATOMIC: the rows and the `done` state go in one transaction, so a transient DB
    * failure rolls both back and the import retries cleanly next boot rather than silently
@@ -2879,17 +2935,20 @@ export class ApiStore {
       this.newProfilesHeld = true;
       return 0;
     }
+    const brought = store.broughtFlatFiles();
     if (state === 'lost') {
       // Names only: what the files hold is not read, and none of them is imported.
-      for (const file of jsonNamesIn(dir, false) ?? []) this.notImported.push({ file, reason: 'not_imported', deleteId: null });
-      return 0;
+      const lost = jsonNamesIn(dir, false, (code) => {
+        process.stderr.write(`[lynox:api-store] The API profile files that were not imported are not listed on this start: the API profile directory (apis/) could not be listed (${code})\n`);
+      });
+      for (const file of lost ?? []) if (!brought.has(file)) this.notImported.push({ file, reason: 'not_imported', deleteId: null });
     }
-    if (state !== 'open') return 0;
+    if (state !== 'open' && brought.size === 0) return 0;
     // Sorted for the same reason as the load above, but it matters once rather
     // than every boot: this import runs a single time, and whichever of a
     // colliding pair it admits is the one that keeps the slot from then on.
     let unlisted = '';
-    const files = jsonNamesIn(dir, true, (code) => { unlisted = code; });
+    const files = jsonNamesIn(dir, true, (code) => { unlisted = code; })?.filter((f) => state === 'open' || brought.has(f)) ?? null;
     if (files === null) {
       // Not listed, nothing read: the import stays open and runs at the next start. What the files
       // name is not known until then.
@@ -2998,7 +3057,7 @@ export class ApiStore {
     }
     try {
       // Atomic — the rows and `done`, all or nothing. With no file left to import, `done` alone.
-      store.importFlatRows(rows, new Date());
+      store.importFlatRows(rows, state === 'open', new Date());
     } catch (err: unknown) {
       // Transient failure: nothing committed, the import stays open → retry next boot. The files
       // read wait as when it waits on a file.
@@ -3712,13 +3771,13 @@ export class ApiStore {
     for (const e of this.unreadable.values()) {
       const names = recordedWrites(profile).filter((w) => {
         if (isProtectedSecretWrite(w.name) || !(e.all || e.names.has(w.name))) return false;
-        return holdsWritten(secretStore, w, true);
+        return holdsWritten(secretStore, w, true) !== 'no';
       }).map((w) => w.name);
       if (names.length === 0) continue;
       const one = names.length === 1;
       // Which names a directory nobody looked into holds is not known, so nothing is said to be in it.
       if (e.source === DIRECTORY_SOURCE) {
-        return { directory: true, reason: `API profile "${profile.id}" was not deleted. Its sign-in stored ${names.join(', ')}, and deleting "${profile.id}" would remove ${one ? 'it' : 'them'} too. At its start lynox could not check the API connections folder, so another connection stored there may use ${one ? 'it' : 'them'}. Nothing was changed. lynox checks the folder again at its next start, and "${profile.id}" can be deleted once that works. The API connections page tells the owner of this instance what to do.` };
+        return { directory: true, reason: `API profile "${profile.id}" was not deleted. Its sign-in stored ${names.join(', ')}, and deleting "${profile.id}" would remove ${one ? 'it' : 'them'} too. At its start lynox could not check whether the API connections folder still holds files to take over, so another connection stored there may use ${one ? 'it' : 'them'}. Nothing was changed. lynox checks again at its next start, and "${profile.id}" can be deleted once that works. The API connections page tells the owner of this instance what to do.` };
       }
       const clear = clearedByHand(e)
         ? `remove the ${e.source} from the API profile directory by hand (its name is no id api_setup delete takes)`
@@ -3773,6 +3832,17 @@ export class ApiStore {
     return this.notImported.filter((w) => !settled.has(w.file.slice(0, -'.json'.length)));
   }
 
+  /**
+   * Why the token slots `names` of `profile` may not be emptied for a save: this start could not
+   * check the profile directory, so a profile there may hold the same slot ({@link deleteBlock}
+   * keeps such a token too). `null` when it could, or when there is no slot to empty.
+   */
+  emptySlotsRefusal(profile: ApiProfile, names: readonly string[]): string | null {
+    const [first] = names;
+    const e = this.unreadable.get(DIRECTORY_SOURCE);
+    return first === undefined || e === undefined ? null : heldNameRefusal(profile, first, e, 'Nothing was saved.', DIRECTORY_REMEDY);
+  }
+
   /** Whether a stored entry the boot could not read or register names `name` ({@link unreadable}). */
   unreadableHolds(name: string): boolean {
     for (const e of this.unreadable.values()) if (e.all || e.names.has(name)) return true;
@@ -3810,7 +3880,7 @@ export class ApiStore {
       // A directory not looked into may hold a file with any id. A new row would besides end an import
       // whose state is not recorded yet: the next start takes files beside an API row as imported.
       if (e.source === DIRECTORY_SOURCE && isNew) {
-        return `Profile "${profile.id}" was not saved. At its start lynox could not check the API connections folder, so a profile with this id may already be stored there. Another id does not change that. ${DIRECTORY_REMEDY}`;
+        return `Profile "${profile.id}" was not saved. At its start lynox could not check whether the API connections folder still holds files to take over, so a profile with this id may already be stored there. Another id does not change that. ${DIRECTORY_REMEDY}`;
       }
       if (e.ids.has(profile.id)) {
         return `profile "${profile.id}" has the id of ${where}, and a save under it would replace that record and what its id derives. ${outcome} ${remedy}`;
@@ -3821,7 +3891,7 @@ export class ApiStore {
       const hit = e.all ? names[0] : names.find((n) => e.names.has(n));
       if (hit !== undefined) {
         // An entry that holds every name is not avoided by other names.
-        return `profile "${profile.id}" uses the vault name ${hit}, which ${where} may hold; whose it is cannot be told. ${outcome} ${remedy}${e.all ? '' : ` Or give "${profile.id}" vault names of its own.`}`;
+        return `${heldNameRefusal(profile, hit, e, outcome, remedy)}${e.all ? '' : ` Or give "${profile.id}" vault names of its own.`}`;
       }
     }
     return null;

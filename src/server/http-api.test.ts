@@ -9006,7 +9006,7 @@ describe('LynoxHTTPApi', () => {
     // The settings page has a sentence of its own only for the directory the start could not look
     // into; a single file that cannot be read keeps the refusal without a code.
     it.each([
-      ['a profile directory the start could not look into', 'unknown', 'import_undetermined', 'could not check the API connections folder'],
+      ['a profile directory the start could not look into', 'unknown', 'import_undetermined', 'could not check whether the API connections folder'],
       ['a single file that cannot be read', 'open', undefined, 'First delete "old" with api_setup delete'],
     ] as const)('refuses the delete of a connection whose token is stored beside %s, with a code only for the directory, and keeps it', async (_what, state, code, said) => {
       repayRateWindow();

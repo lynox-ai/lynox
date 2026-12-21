@@ -2188,7 +2188,8 @@ export class Engine {
       // The stored profiles are loaded: the guard set with the secret store answers by them, and by
       // the entries it could not read (`resolveGuardAllows`). Not without engine.db: the stored
       // profiles are in it, so which vault names hold a connection's token is not known on this boot,
-      // and only the environment's names and the platform's slots (the LLM keys among them) go out.
+      // and only the environment's names, the platform's slots (the LLM keys among them) and the
+      // Vertex project id go out.
       this._profilesKnown = this.engineDb !== null;
       if (!this._profilesKnown) process.stderr.write("[lynox:api-store] API profiles could not be loaded without engine.db; until the next start only the environment's and the platform's own secrets are handed out\n");
       // The LLM client was built before this, when the guard handed out only the environment's and

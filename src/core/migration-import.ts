@@ -305,6 +305,16 @@ function regateFlatProfiles(apisDir: string, mode: 'check' | 'strip', replaced: 
   }
 }
 
+/** The id a profile file holds, or null when it does not parse or holds none. */
+function profileIdIn(content: Buffer): string | null {
+  try {
+    const id = (JSON.parse(content.toString('utf-8')) as { id?: unknown } | null)?.id;
+    return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 /** State of an in-progress migration session. */
 interface MigrationSession {
   /** Random, handed to the source in the handshake; an abort must name it. */
@@ -981,9 +991,11 @@ export class MigrationImporter {
     // they carry no ordering constraint against the databases. Grouped and reassembled by
     // directory in `prepareRest`.
     const portableSkipped: string[] = [];
+    /** The profile files the import reads (`*.json` directly in apis/) that this restore wrote. */
+    const profileFiles: Array<{ file: string; id: string | null }> = [];
     for (const { meta, dir, entries } of rest.portable) {
       onProgress?.({ phase: 'restoring', currentChunk: meta.seq, totalChunks: manifest.totalChunks, currentName: dir });
-      verification.portableDirFilesImported += this.restorePortableDir(dir, entries, portableSkipped);
+      verification.portableDirFilesImported += this.restorePortableDir(dir, entries, portableSkipped, profileFiles);
     }
     if (portableSkipped.length > 0) verification.portableDirSkipped = portableSkipped;
 
@@ -1024,6 +1036,14 @@ export class MigrationImporter {
         }
       }
       verification.reconnectStores = reconnect;
+    }
+
+    // 5c. Profile files that came without an engine.db are named in the destination's: its import
+    // may be recorded as over (it ran, or everything was erased), and the next start would pass them
+    // over without a word. Only the files written here, so a file left in apis/ from before, one of
+    // an erased connection included, stays unread. A bundle with an engine.db brings its own state.
+    if (profileFiles.length > 0 && !verification.databasesRestored.includes('engine.db')) {
+      ApiStore.recordBroughtProfileFiles(join(this.lynoxDir, 'engine.db'), this.vaultKey, profileFiles);
     }
 
     // 6. Re-gate (MANAGED destination only): a migrated api connection's
@@ -1654,7 +1674,7 @@ export class MigrationImporter {
    * machine, `writeFileSync` follows symlinks, `resolve()` is purely lexical, and
    * `mkdirSync(recursive)` no-ops on an existing link.
    */
-  private restorePortableDir(dir: string, entries: Array<[string, unknown]>, skipped: string[]): number {
+  private restorePortableDir(dir: string, entries: Array<[string, unknown]>, skipped: string[], profileFiles: Array<{ file: string; id: string | null }>): number {
     if (dir === 'workspace') return this.restoreWorkspace(entries, skipped);
 
     const root = join(this.lynoxDir, dir);
@@ -1701,13 +1721,15 @@ export class MigrationImporter {
       // so writing onto one would put bundle content into its target.
       let content: Buffer = Buffer.from(b64, 'base64');
       // The files the import reads: `*.json` directly in apis/.
-      if (regate && dirname(filePath) === root && rel.endsWith('.json')) content = withoutEndpointAck(content);
+      const isProfileFile = dir === 'apis' && dirname(filePath) === root && rel.endsWith('.json');
+      if (regate && isProfileFile) content = withoutEndpointAck(content);
 
       try { unlinkSync(filePath); } catch { /* not there — the normal case */ }
       try {
         writeFileSync(filePath, content, { mode: FILE_MODE_PRIVATE, flag: 'wx' });
       } catch { continue; } // raced, or the parent vanished
       written++;
+      if (isProfileFile) profileFiles.push({ file: rel, id: profileIdIn(content) });
     }
     return written;
   }
