@@ -10,6 +10,7 @@ import { SHOPIFY_TRANSLATION_SCOPES, shopifyConsentBlock, shopifyTargetBeforeIma
 import { OAUTH_PRESETS, SHOPIFY_CONSENT_VERSION, SHOPIFY_TRANSLATION_CONSENT_VERSIONS } from './oauth-presets.js';
 import { isMeasuredShopifyWrite } from './bulk-write-forms.js';
 import { isOfferedListSource, isShopifyListForm, parseListSource, SHOPIFY_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, shopifyWriteFormOfList, type BulkListSource } from './bulk-list.js';
+import { TRANSLATION_CONTEXT_FIELDS, contextFieldsOfListForm, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import { seoFieldsOfListForm } from './seo-text.js';
 import { htmlFieldsOfListForm } from './bulk-html.js';
 import { externalWriter, graphqlWriteAnswer, type ExternalClient, type ExternalRead } from './bulk-external.js';
@@ -391,6 +392,18 @@ describe('the translation list', () => {
     // A judged plan sets no text of its own: one text the owner confirmed would be every product's translation.
     expect(() => parseListSource(HOST, { ...input, after: { tr_title: 'Huile' } }, 'PATCH', () => null, { judged: true })).toThrow(/as the judge's template/);
     expect(() => parseListSource('example.com', input, 'PATCH', () => null, { judged: true })).toThrow(/target_host must be <store>\.myshopify\.com/);
+  });
+
+  it('takes the description as a judge\'s template, its length bounded as HTML', () => {
+    // Read again from the ledger when a run is started, so it holds whatever a planner may name.
+    const rule = normalizeJudgeRule(
+      { rule: 'Translate faithfully.', schema: { tr_body_html: { type: 'string', maxLength: 20000 } }, context: TRANSLATION_CONTEXT_FIELDS },
+      { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), htmlFields: htmlFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), translation: true },
+    );
+    expect(rule.schema.properties['tr_body_html']).toEqual(expect.objectContaining({ type: 'string', maxLength: 20000 }));
+    const parsed = parseListSource(HOST, { form: SHOPIFY_TRANSLATION_LIST_FORM, locale: 'it', after: judgeTemplate(rule) }, 'PATCH', () => null, { judged: true });
+    expect(parsed.after).toEqual({ tr_body_html: null });
+    expect(isOfferedListSource(parsed)).toBe(true);
   });
 
   it('has its title and SEO texts checked as SEO texts, and its description as HTML', () => {

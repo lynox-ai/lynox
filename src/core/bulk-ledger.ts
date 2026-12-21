@@ -26,14 +26,14 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
+import { claimExcerpts, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { MARKUP_RULE_VERSION, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
 import { SHOPIFY_TRANSLATION_BODY_KEY, isShopifyTranslationDigest, isShopifyTranslationValue, shopifyTranslationField } from './shopify-translation-shape.js';
-import { isTranslationKey, translatedBodyRefusal, translationRefusal } from './bulk-translation-checks.js';
+import { isTranslationKey, translatedBodyPasses, translationRefusal } from './bulk-translation-checks.js';
 import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } from './bulk-shopify.js';
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
@@ -1787,7 +1787,7 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
     const at = new Set(kept.map(([a, b]) => `${String(a)}:${String(b)}`));
     // Only the claims the field named: a word the engine left out (no read kept) stays out here too.
     const named = new Set(f.claims);
-    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))]
+    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields), readsAsText('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))]
       .filter((k) => named.has(k)).sort();
     return claims.length === 0 ? [] : [{ ...rest, spans, ...words, claims }];
   });
@@ -1824,7 +1824,7 @@ export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown
   };
   for (const f of found) {
     const value = f.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[f.field] : undefined;
-    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims)) add(e.id, e.excerpt);
+    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims, readsAsText(f.field, value, htmlFields))) add(e.id, e.excerpt);
   }
   for (const id of claimIdsOf(found)) add(id, id);
   return out;
@@ -3930,11 +3930,16 @@ export class BulkLedger {
           // as for a product: the ledger may have marked that value since the undo was planned.
           if (html.includes(field) && !this.restoresUnmarkedSourceBefore(run, r.source_seq, key, field, after, value)) continue;
         } else {
-          if (!this.translationPassesSource(target.key, before.sources?.[field], value)) continue;
+          const source = before.sources?.[field];
+          if (html.includes(field) && typeof source === 'string' && (!withinReadingBounds(source) || !withinReadingBounds(value))) {
+            // Beyond the reading bounds: what the markup check below refuses, and counted as its refusal.
+            if (r.to_send === 1) ruleRefused = true;
+            continue;
+          }
+          if (!this.translationPassesSource(target.key, source, value)) continue;
           if (html.includes(field)) {
             // The markup check once more, against the source the read stored, on the bytes that are
             // sent: the serialisation it checked, unchanged.
-            const source = before.sources?.[field];
             const checked = typeof source === 'string' ? checkTranslatedMarkup(source, value) : null;
             if (checked === null || !checked.ok || checked.serialized !== value) {
               if (r.to_send === 1) ruleRefused = true;
@@ -3980,7 +3985,8 @@ export class BulkLedger {
    */
   private translationPassesSource(key: string, source: string | null | undefined, value: string): boolean {
     if (typeof source !== 'string') return false;
-    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyRefusal(source, value) === null;
+    // Asked before the markup check below: only within the reading bounds (`translatedBodyPasses`).
+    if (key === SHOPIFY_TRANSLATION_BODY_KEY) return translatedBodyPasses(source, value);
     return isTranslationKey(key) && translationRefusal(key, source, value) === null;
   }
 
@@ -4098,7 +4104,8 @@ export class BulkLedger {
    * verdict's raw bytes. The fragment parser drops what it cannot place (a `<body onload>`), so raw
    * bytes could carry to the page what the check never saw. Done where the after-state is stored,
    * so what is checked, stored, compared and sent is one value. A value whose canonical form is
-   * not stable is left as it is: the check refuses it (`not_canonical`), and so does the send.
+   * not stable, or would leave the bounds parsed again (`canonicalWithinBounds`), is left as it is:
+   * the check refuses it (`not_canonical`), and so does the send.
    * A field equal to its before-image is the store's own value and stays byte for byte: the check
    * skips it, and rewriting it would turn an unchanged field into a write.
    * Comments and text keep their characters (a block comment, a shortcode); text is re-escaped.
@@ -4122,8 +4129,8 @@ export class BulkLedger {
       }
       // A value beyond the reading bounds is left as it is: the markup check refuses it.
       if (!withinReadingBounds(after[f] as string)) continue;
-      const canonical = canonicalHtml(after[f] as string);
-      if (canonicalHtml(canonical) === canonical) out[f] = canonical;
+      const canonical = canonicalWithinBounds(after[f] as string);
+      if (canonical !== null && canonicalHtml(canonical) === canonical) out[f] = canonical;
     }
     return out;
   }
