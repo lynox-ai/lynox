@@ -3350,7 +3350,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				if (lastThinkBlock && lastThinkBlock.type === 'text') {
 					emitCompletedTextBlock(lastThinkBlock.text, `msg-${idx}-block-${msg.blocks.length - 1}`);
 				}
-				msg.blocks.push({ type: 'thinking', text: thinkingText });
+				msg.blocks.push({ type: 'thinking', text: thinkingText, startedAt: Date.now() });
 			}
 			streamingActivity = 'thinking';
 			streamingToolName = null;
@@ -4913,6 +4913,8 @@ export interface PendingPromptHead {
 	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
+	/** Which of the engine's own confirmations it is, by its marker. */
+	consent?: ConsentKind;
 	/** The workflow step that raised it. The anchor is the surface shown when
 	 *  the dialog is scrolled out of view — i.e. exactly when the user has the
 	 *  least context for what they are being asked. */

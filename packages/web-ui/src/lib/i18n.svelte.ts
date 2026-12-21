@@ -2353,6 +2353,7 @@ const translations: Record<string, Record<Locale, string>> = {
 
 	// Pipeline status v2 — prompt anchor (sticky bar above the chat input)
 	'prompt_anchor.answer': { de: 'Antworten', en: 'Answer' },
+	'prompt_anchor.view': { de: 'Ansehen', en: 'View' },
 	'prompt_anchor.question_n': { de: 'Frage {n}', en: 'Question {n}' },
 	'prompt_anchor.run_for': { de: 'Run läuft seit {duration}', en: 'Running for {duration}' },
 	'prompt_anchor.duration_seconds': { de: '{n}s', en: '{n}s' },

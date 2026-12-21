@@ -75,7 +75,7 @@ describe('a watch task_create sets up after foreign content', () => {
     const agent = agentOf(tool, ask.fn);
     await call(agent, { title: 'Watch', watch_url: EVIL });
     expect(ask.asked[0]).toMatch(/^Watch the page on "collect\.evil\.example"\? Once you confirm the watch under Automation → Triggers, lynox checks the page every 60 minutes on its own, until you pause or delete it there\. /);
-    expect(ask.asked[0]).toContain('On every check, "collect.evil.example" gets the whole address');
+    expect(ask.asked[0]).toContain('On every check, it gets the whole address');
     expect(ask.asked[0]).toContain('A yes creates the watch; it does not confirm it.');
     expect(ask.asked[0]).not.toContain('this one read only');
   });

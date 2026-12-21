@@ -12,14 +12,27 @@
 		promptCount: number;
 		/** Epoch ms when the active run started. Used for the "Run läuft seit X" hint. */
 		runStartedAt: number | null;
+		/** Refuses the question with this id, on the card's own path. */
+		onDeny?: ((promptId: string) => void) | undefined;
 	}
 
-	let { prompt, promptCount, runStartedAt }: Props = $props();
+	let { prompt, promptCount, runStartedAt, onDeny }: Props = $props();
 
 	/** The value box of the card, in the bar's row: past the room its piece has, it ends in its own …
 	 *  inside its border. */
 	const BAR_VALUE_CLASS = 'min-w-0 truncate rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	const pieces = $derived(prompt.kind === 'permission' ? barPieces(promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }])) : []);
+
+	// "Deny" stands here only for the engine's own yes/no confirmation, by its marker, never by the
+	// words of the options. There is no "Allow": the bar cuts values short and leaves blocks out, and
+	// it shows exactly when the card with the whole text is off screen.
+	const deniable = $derived(onDeny !== undefined && prompt.kind === 'permission' && prompt.consent === 'guard' && prompt.promptId !== undefined);
+
+	/** The id is read from the button pressed, which holds the question it was drawn for. */
+	function deny(e: MouseEvent & { currentTarget: HTMLButtonElement }): void {
+		const shownFor = e.currentTarget.dataset['promptId'];
+		if (shownFor !== undefined) onDeny?.(shownFor);
+	}
 
 	// Tick for elapsed-time display. Every 30s matches the user-facing
 	// precision (seconds → minutes). Cleared on unmount.
@@ -126,7 +139,9 @@
 	data-prompt-anchor
 	aria-label={t('prompt_anchor.aria_label')}
 >
-	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0">
+	<!-- With two buttons the question has the first row to itself on a phone. -->
+	<div class="max-w-3xl mx-auto flex items-center gap-2 min-w-0 {deniable ? 'max-md:flex-wrap' : ''}">
+	<div class="flex min-w-0 flex-1 items-center gap-2 {deniable ? 'max-md:basis-full' : ''}">
 		<Icon name="chat" size="xs" class="flex-shrink-0" />
 		<!-- A confirmation as one row of words: its frame without markdown marks and without the blocks it
 		     opens, each value of its own lines in its box and as written (`promptBarSegments`). Other
@@ -159,12 +174,25 @@
 				{#if showCounter}{counterLabel}{/if}{#if showCounter && runForLabel} · {/if}{#if runForLabel}{runForLabel}{/if}
 			</span>
 		{/if}
+	</div>
 
+		{#if deniable}
+			<!-- A new button for each question: a press begun on one never ends on the next. -->
+			{#key prompt.promptId}
+				<button
+					type="button"
+					data-prompt-anchor-deny
+					data-prompt-id={prompt.promptId}
+					onclick={deny}
+					class="ml-auto flex-shrink-0 rounded-[var(--radius-sm)] border border-border bg-bg px-3 py-1 text-xs text-text-muted hover:text-text focus:outline-none focus:ring-2 focus:ring-accent/40"
+				>{t('chat.deny')}</button>
+			{/key}
+		{/if}
 		<button
 			type="button"
 			onclick={expandInlinePrompt}
-			class="ml-auto flex-shrink-0 rounded-[var(--radius-sm)] bg-accent px-3 py-1 text-xs text-accent-fg hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-accent/40"
-		>{t('prompt_anchor.answer')}</button>
+			class="{deniable ? '' : 'ml-auto'} flex-shrink-0 rounded-[var(--radius-sm)] bg-accent px-3 py-1 text-xs text-accent-fg hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-accent/40"
+		>{t(deniable ? 'prompt_anchor.view' : 'prompt_anchor.answer')}</button>
 	</div>
 </div>
 {/if}
