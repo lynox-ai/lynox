@@ -11,8 +11,8 @@
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
 //
-// Words and units are also read by their plain letters (an accent dropped, a Cyrillic or Greek letter
-// taken for the Latin one it looks like). Such a claim only adds marks: a read that states it the same
+// Words and units are also read by their plain letters (an accent the list does not have dropped, a
+// Cyrillic or Greek letter taken for the Latin one it looks like). Such a claim only adds marks: a read that states it the same
 // way carries it, and it never carries one the new text states outright.
 
 import { createHash } from 'node:crypto';
@@ -117,8 +117,8 @@ function unitsFolded(text: string): { folded: string; from: number[]; to: number
   return { folded, from, to };
 }
 
-/** `text` with each letter as its plain one where that is one Latin letter ({@link plainLetters}) and
- *  no accents, each kept unit with its raw place; every other character as it stands. */
+/** `text` with each letter as its plain Latin ones where it has them ({@link plainLetters}) and no
+ *  accents, each kept unit with its raw place; every other character as it stands. */
 function unitsPlain(text: string): { folded: string; from: number[]; to: number[] } {
   let folded = '';
   const from: number[] = [];
@@ -375,18 +375,22 @@ export const CLAIM_EXCERPT_MAX = 120;
  * place: markup read as the page shows it, blanks folded to one, at most {@link CLAIM_EXCERPT_MAX}
  * characters: a long claim word keeps the form that names its stem whole, a number its start and end.
  * Digits a reader may take for others (`５００`, `٥٠٠`) carry the number the claim was read as.
- * An id the text does not hold is left out.
+ * A place that states the claim outright comes before one that states it only by its plain letters: that
+ * one may be carried while the other is new. An id the text does not hold is left out.
  */
 export function claimExcerpts(text: string, html: boolean, ids: readonly string[], alsoText = false): { id: string; excerpt: string }[] {
   const want = new Set(ids);
   const out: { id: string; excerpt: string }[] = [];
   // Each claim in the first reading that holds it ({@link readingsOf}), in the words that reading shows.
-  for (const reading of readingsOf(text, html, alsoText)) {
+  const readings = readingsOf(text, html, alsoText).map((reading) => {
     const shown = reading === 'text' ? text : shownOf(text, reading).shown;
     const read = readable(shown);
-    for (const t of claimsIn(read.read)) {
+    return { shown, read, claims: claimsIn(read.read) };
+  });
+  for (const [plain, { shown, read, claims }] of [false, true].flatMap((p) => readings.map((r) => [p, r] as const))) {
+    for (const t of claims) {
       const id = tokenKey(t);
-      if (!want.has(id)) continue;
+      if ((t.plain === true) !== plain || !want.has(id)) continue;
       want.delete(id);
       const raw = shown.slice(...read.place(t.start, t.end));
       let excerpt = t.unit === CLAIM_UNIT ? wordExcerpt(raw, t.value) : bounded(raw.replace(/[\t\n\v\f\r\p{Zs}]+/gu, ' ').replace(/^ | $/g, ''));
@@ -606,7 +610,7 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
       // line they read as the first reading does, so they carry nothing more than the page shows.
       if (reading === 'text' && !readsAsText(f, v, htmlFields)) continue;
       const measure = namesMeasure(f) && !namesPicture(f);
-      for (const t of placesIn(v, reading)) more.add(measure && t.unit === '' && !t.plain ? `${tokenKey(t)}${MEASURE_UNIT}` : sourceKey(t));
+      for (const t of placesIn(v, reading)) more.add(measure && t.unit === '' ? `${tokenKey(t)}${MEASURE_UNIT}` : sourceKey(t));
     }
     return { known: more, values: valuesOf(more) };
   };
@@ -636,9 +640,10 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
         return !seen.has(k) && (seen.add(k), true);
       });
     }).sort((a, b) => a.start - b.start || a.end - b.end);
-    // A measure read by its plain letters stands for the bare number the same place reads as.
-    const measured = new Set(all.filter((t) => t.plain && t.unit !== CLAIM_UNIT).map((t) => t.start));
-    const found = all.filter((t) => t.unit !== '' || !measured.has(t.start));
+    // A measure read by its plain letters stands for the same number read bare at its place.
+    const at = (t: TokenAt): string => `${t.value}@${String(t.start)}`;
+    const measured = new Set(all.filter((t) => t.plain && t.unit !== CLAIM_UNIT).map(at));
+    const found = all.filter((t) => t.unit !== '' || !measured.has(at(t)));
     if (found.length === 0) return [];
     const claims = [...new Set(found.map(tokenKey))];
     // A word that names two stems stands twice at one place: one place, marked once.

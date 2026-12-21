@@ -600,6 +600,8 @@ describe('a claim read by its plain letters', () => {
     expect(claims('Kanne', 'Bis 40 \u00b0\u0421')).toEqual(['40|\u00b0c']);
     // An accent inside the unit: the text as it stands reads "500 m", and that mark stays.
     expect(claims('Kanne', 'Kanne 500 m\u0301l')).toEqual(['500|m', '500|ml']);
+    // Another number read at the same place keeps its mark.
+    expect(claims('Kanne', '<p>5<b>00</b> \u041cl</p>', [], ['d'])).toEqual(['00|ml', '500|ml', '5|']);
     // Two places, the bare number at the other one still marked.
     expect(claims('Kanne', '500 \u041cl, 500 Mal')).toEqual(['500|', '500|ml']);
   });
@@ -638,6 +640,14 @@ describe('a claim read by its plain letters', () => {
 
   it('counts words only where the run kept what it read', () => {
     expect(claims('Sac', 'Sac v\u00e9gan', null)).toEqual([]);
+  });
+
+  it('is listed after a place that states the claim outright, which may be the new one', () => {
+    expect(claims('H\u00f6lzerne Optik', 'H\u00f6lzerne Optik, aus Holz')).toEqual(['wood|#w']);
+    expect(claimExcerpts('H\u00f6lzerne Optik, aus Holz', false, ['wood|#w'])).toEqual([{ id: 'wood|#w', excerpt: 'Holz' }]);
+    expect(claimExcerpts('500 \u041cl, 500 ml', false, ['500|ml'])).toEqual([{ id: '500|ml', excerpt: '500 ml' }]);
+    // Also where the outright place shows only in a later reading.
+    expect(claimExcerpts('<p>v\u00e9gan, v<b>egan</b></p>', true, ['vegan|#w'])).toEqual([{ id: 'vegan|#w', excerpt: 'vegan' }]);
   });
 
   it('names in the list the letters that only look Latin, and leaves an accent as it is', () => {

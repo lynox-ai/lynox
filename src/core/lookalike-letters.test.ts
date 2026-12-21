@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { LOOKALIKE_LETTERS, LOOKALIKE_SHA256 } from './lookalike-letters.js';
 
@@ -9,6 +10,9 @@ describe('the letters that look like a plain Latin one', () => {
     const lines = PAIRS.map(([c, to]): [number, string] => [c.codePointAt(0)!, to]).sort((a, b) => a[0] - b[0])
       .map(([cp, to]) => `${cp.toString(16).toUpperCase().padStart(4, '0')} ${to}`);
     expect(createHash('sha256').update(lines.join('\n')).digest('hex')).toBe(LOOKALIKE_SHA256);
+    const header = readFileSync(new URL('./lookalike-letters.ts', import.meta.url), 'utf8').split('*/')[0]!;
+    expect(header).toContain(`by code point): ${LOOKALIKE_SHA256}`);
+    expect(header).toContain('Unicode, Inc.');
   });
 
   it('hold the Cyrillic and Greek letters every reader takes for Latin ones', () => {

@@ -238,7 +238,7 @@ describe('a claim word read by its plain letters', () => {
     expect(plainClaimIdsOf('r\u00e9gional')).toEqual(['regional']);
     expect(plainClaimIdsOf('europ\u00e9en')).toEqual(['europe']);
     // A stem that has accents of its own, written without them.
-    expect(plainClaimIdsOf('t\u00fav-gepr\u00fbft')).toEqual(['tested']);
+    expect(plainClaimIdsOf('gepr\u00fbft')).toEqual(['tested']);
   });
 
   it('names the claim a look-alike letter hides, in either case', () => {
@@ -258,27 +258,46 @@ describe('a claim word read by its plain letters', () => {
     expect(claimIdsOf('\u00d6ko')).toEqual(['eco']);
   });
 
-  it('leaves the words that name a claim only once their accents are gone', () => {
-    for (const w of ['\u00e9corce', '\u00e9cole', '\u00e9coles', '\u00e9colier', '\u00e9couteurs', '\u00e9coulement', '\u00e9corn\u00e9', '\u00c9cosse', '\u00e9cossais', '\u00e9cope', '\u00e9copier', '\u00e9coin\u00e7on', 'Okoum\u00e9', 'T\u00favalu', 'Geh\u00f6lzschere', '\u00e9conomie', '\u00d6konom', 'Kle\u00efnen']) {
-      expect(plainClaimIdsOf(w), w).toEqual([]);
-    }
-    // Beside each, the claim it must not take along.
-    for (const w of ['\u00e9colabel', '\u00e9cotaxe', '\u00e9coresponsable', '\u00e9co-con\u00e7u', '\u00e9cosyst\u00e8me', '\u00e9coproduit']) expect(plainClaimIdsOf(w), w).toEqual(['eco']);
-    expect(plainClaimIdsOf('t\u00fav')).toEqual(['tested']);
+  it('leaves the words that name a claim only once their accents are gone, alone or beside a hyphen', () => {
+    const none = [
+      '\u00e9cole', '\u00e9coles', '\u00e9colier', '\u00e9coli\u00e8re', '\u00e9colage', '\u00e9coute', '\u00e9couteurs', '\u00e9couter', '\u00e9coulement', '\u00e9court\u00e9', '\u00e9couvillon',
+      '\u00e9corce', '\u00e9corces', '\u00e9corch\u00e9', '\u00e9corn\u00e9', '\u00c9cosse', '\u00e9cossais', '\u00e9cossaise', '\u00e9cope', '\u00e9coin\u00e7on', '\u00e9coeurant', '\u00e9c\u0153urant', '\u00e9cot', '\u00e9conduire', '\u00e9conomie',
+      'auto-\u00e9cole', 'Haute-\u00c9cosse', '\u00e9coute-b\u00e9b\u00e9', 'Geh\u00f6lz', 'Ziergeh\u00f6lze', 'Geh\u00f6lzschere', '\u00d6konom', 'Kle\u00efnen',
+    ];
+    for (const w of none) expect(plainClaimIdsOf(w), w).toEqual([]);
+    const eco = [
+      '\u00e9co-lessive', '\u00e9co-innovant', '\u00e9co-linge', '\u00e9co-lingettes', '\u00e9co-peinture', '\u00e9co-piles', '\u00e9co-LED', '\u00e9co-con\u00e7u', '\u00e9co-\u00e9cole',
+      '\u00e9colessive', '\u00e9cologique', '\u00e9colo', '\u00e9coresponsable', '\u00e9cocon\u00e7u', '\u00e9colabel', '\u00e9cotaxe', '\u00e9cosyst\u00e8me', '\u00e9coproduit',
+    ];
+    for (const w of eco) expect(plainClaimIdsOf(w), w).toEqual(['eco']);
     expect(plainClaimIdsOf('H\u00f6lzern')).toEqual(['wood']);
     // As written, the accents alone never ruled a word out: these stay as they were.
     expect(claimIdsOf('ecole')).toEqual(['eco']);
   });
 
-  it('keeps every ordinary accented word free of a claim', () => {
+  it('reads a form of three letters only with its accent, its look-alike letters included', () => {
+    // "around" in Russian, "surroundings" in Czech, a wood, a country.
+    for (const w of ['\u043e\u043a\u043e\u043b\u043e', 'okol\u00ed', 'Okoum\u00e9', 'T\u00favalu', 't\u00fav']) expect(plainClaimIdsOf(w), w).toEqual([]);
+    for (const w of ['\u00f6\u043ao', '\u04e7ko', '\u041e\u0308ko', '\u04e7ko-Tasche']) expect(plainClaimIdsOf(w), w).toEqual(['eco']);
+    expect(claimIdsOf('\u00d6ko-Tasche')).toEqual(['eco']);
+    expect(plainClaimIdsOf('\u0442\u00fcv')).toEqual(['tested']);
+  });
+
+  it('finds no claim in a line of accented words that name none', () => {
     const text = 'Gr\u00f6\u00dfe K\u00fcche fl\u00fcssig S\u00e4ge gro\u00dfz\u00fcgig \u2013 th\u00e9i\u00e8re \u00e0 caf\u00e9, bo\u00eete cr\u00e8me br\u00fbl\u00e9e \u2013 perch\u00e9 citt\u00e0 pi\u00f9 qualit\u00e0 \u2013 \u03b2-Carotin, \u03b1-Tocopherol, 5 \u00b5m, 3 \u03a9';
     expect(claimWordsIn(text)).toEqual([]);
   });
 
-  it('places the form in a long word by its plain letters', () => {
-    const w = `Extra-v\u00e9gan${'x'.repeat(4)}`;
-    expect(stemSpanIn(w, 'vegan')).toEqual([6, 11]);
+  it('places the form in a word by its plain letters, so a word cut for the list keeps it', () => {
+    expect(stemSpanIn('Extra-v\u00e9gan', 'vegan')).toEqual([6, 11]);
+    expect(stemSpanIn('Extra-\u04e7ko', 'eco')).toEqual([6, 9]);
     expect(stemSpanIn('Tasse', 'vegan')).toBeNull();
+    const long = `${'x'.repeat(150)}-v\u00e9gan-${'x'.repeat(150)}`;
+    expect(claimExcerpts(long, false, ['vegan|#w'])[0]!.excerpt).toMatch(/^\u2026x+-v\u00e9gan-x+\u2026$/);
+  });
+
+  it('reads a word whose letters carry thousands of marks by its letters', () => {
+    expect(plainClaimIdsOf(`ve${'\u0301\u0323'.repeat(2000)}gan`)).toEqual(['vegan']);
   });
 
   it('reads letters plainly, and tells which only look Latin', () => {
