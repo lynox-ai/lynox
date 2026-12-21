@@ -426,25 +426,6 @@ describe('applying a translation run, and taking it back', () => {
     expect(shown()).toEqual([false, true]);
   });
 
-  it('names the hidden characters an original holds, for the page to mark', async () => {
-    fill();
-    const sun = `${String.fromCodePoint(0x2600)}${String.fromCodePoint(0xfe0f)}`;
-    s.products.get(10)!.content['title'] = { value: `Sommer ${sun}`, digest: digest('a') };
-    const { id } = await previewed({ tr_title: 'Titre' });
-    const of = (key: string): unknown => ledger.getPreview(id).find((t) => t.key.includes(key))!.originals;
-    expect(of('/10')).toEqual([{ field: 'tr_title', text: `Sommer ${sun}`, locale: 'de', codePoints: [0xfe0f] }]);
-    expect(of('/20')).toEqual([{ field: 'tr_title', text: 'Olivenseife', locale: 'de' }]);
-  });
-
-  it('names a character reference of an HTML original as the character, and says the field is HTML', async () => {
-    fill();
-    const html = '<p>Oliven&shy;seife aus Marseille</p>';
-    s.products.get(10)!.content['body_html'] = { value: html, digest: createHash('sha256').update(html).digest('hex') };
-    const { id } = await previewed({ tr_body_html: '<p>Savon de Marseille</p>' });
-    const original = ledger.getPreview(id).find((t) => t.key.includes('/10'))!.originals;
-    expect(original).toEqual([{ field: 'tr_body_html', text: html, locale: 'de', codePoints: [0xad], html: true }]);
-  });
-
   it('keeps the original beside a written translation, and shows none on its undo, which compares two translations', async () => {
     const id = await written();
     expect(ledger.getPreview(id).map((t) => t.originals?.[0]?.text)).toEqual(['Huile d’olive', 'Olivenseife']);

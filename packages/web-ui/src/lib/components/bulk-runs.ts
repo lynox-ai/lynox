@@ -1271,9 +1271,8 @@ export interface BulkTarget {
 	 *  Absent where there is none, on a refused target and from an older engine. */
 	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
 	/** On a translation run's target: per field, the text it translates, whole, `null` where none is
-	 *  kept, and the locale of its language where the store named one. `codePoints`: the hidden
-	 *  characters it holds, marked as those of the translation are; `html`: its character references
-	 *  too. Absent on every other target and from an older engine. */
+	 *  kept, and the locale of its language where the store named one. Absent on every other target
+	 *  and from an older engine. */
 	originals?: BulkOriginal[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
@@ -3148,12 +3147,23 @@ export function bulkSkippedHead(
 	return { text: null, nothing: false };
 }
 
-export interface BulkOriginal { field: string; text: string | null; locale?: string | undefined; codePoints?: number[] | undefined; html?: true | undefined }
+export interface BulkOriginal { field: string; text: string | null; locale?: string | undefined }
 
 /** The text a field of a translation target translates, or null for a field that is no translation:
  *  the page then shows before and after as for any other run. */
 export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: string): BulkOriginal | null {
 	return target.originals?.find((o) => o.field === field) ?? null;
+}
+
+/** The marks that turn the order a text is read in without being seen (left-to-right, right-to-left,
+ *  Arabic letter mark). A text may carry them, so they are not printed as the controls that do more are. */
+const DIRECTION_MARKS: readonly number[] = [0x200e, 0x200f, 0x061c];
+
+/** The hidden characters marked in an original: those marked in its new translation, so one both hold
+ *  looks the same in both, and always the direction marks, so the original never reads in another
+ *  order than it is written without saying so. */
+export function bulkOriginalMarks(target: Pick<BulkTarget, 'hiddenAdds'>, field: string): number[] {
+	return [...bulkHiddenAddsOf(target, field), ...DIRECTION_MARKS];
 }
 
 /** The label over an original: its language where the store named one, else that it is the shop's

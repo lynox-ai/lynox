@@ -116,25 +116,44 @@ describe('a translation run\'s values', () => {
 		expect(at('bulk-original-value')!.textContent).not.toContain(String.fromCharCode(0x202e));
 	});
 
-	it('marks a hidden character the original holds as the translation marks the same one', async () => {
-		const sun = `${String.fromCodePoint(0x2600)}${String.fromCodePoint(0xfe0f)}`;
-		const x = translated(1, 'tr_title', { text: `Sommer ${sun}`, locale: 'de' }, null, `Été ${sun}`);
-		x.originals![0]!.codePoints = [0xfe0f];
+	const SUN = `${String.fromCodePoint(0x2600)}${String.fromCodePoint(0xfe0f)}`;
+	const marksIn = (id: string): HTMLElement[] => [...at(id)!.querySelectorAll<HTMLElement>('[data-testid="bulk-hidden-mark"]')];
+
+	it('marks a hidden character of the original where the translation marks the same one, in grey', async () => {
+		const x = translated(1, 'tr_title', { text: `Sommer ${SUN}`, locale: 'de' }, null, `Été ${SUN}`);
 		x.hiddenAdds = [{ field: 'tr_title', codePoints: [0xfe0f] }];
 		waiting(x);
 		await render();
-		const marks = (id: string): (string | null)[] => [...at(id)!.querySelectorAll('[data-testid="bulk-hidden-mark"]')].map((m) => m.getAttribute('aria-label'));
-		expect(marks('bulk-original')).toHaveLength(1);
-		expect(marks('bulk-original')).toEqual(marks('bulk-translation-new'));
+		expect(marksIn('bulk-original')).toHaveLength(1);
+		expect(marksIn('bulk-original').map((m) => m.title)).toEqual(marksIn('bulk-translation-new').map((m) => m.title));
+		expect(marksIn('bulk-original')[0]!.className).not.toContain('warning');
+		expect(marksIn('bulk-translation-new')[0]!.className).toContain('warning');
 	});
 
-	it('marks a character reference of an HTML original, and only there', async () => {
-		const x = translated(1, 'tr_body_html', { text: '<p>Oliven&shy;öl</p>', locale: 'de' }, null, '<p>Huile</p>');
-		x.originals![0] = { ...x.originals![0]!, codePoints: [0xad], html: true };
+	it('marks neither where the previous translation held it already: it does not look dropped', async () => {
+		waiting(translated(1, 'tr_title', { text: `Sommer ${SUN}`, locale: 'de' }, `Été ${SUN}`, `Bel été ${SUN}`));
+		await render();
+		expect(marksIn('bulk-original')).toEqual([]);
+		expect(marksIn('bulk-translation-new')).toEqual([]);
+		expect(at('bulk-original-value')!.textContent).toBe(`Sommer ${SUN}`);
+	});
+
+	it('marks a character reference of an HTML original where the translation adds the same character', async () => {
+		const x = translated(1, 'tr_body_html', { text: '<p>Oliven&shy;öl</p>', locale: 'de' }, null, '<p>Hui&shy;le</p>');
+		x.hiddenAdds = [{ field: 'tr_body_html', codePoints: [0xad], html: true }];
 		waiting(x);
 		await render();
-		expect(at('bulk-original')!.querySelectorAll('[data-testid="bulk-hidden-mark"]')).toHaveLength(1);
-		expect(at('bulk-translation-new')!.querySelector('[data-testid="bulk-hidden-mark"]')).toBeNull();
+		expect(marksIn('bulk-original')).toHaveLength(1);
+	});
+
+	it.each([0x200e, 0x200f, 0x061c])('always marks a direction mark that only the original holds: %i', async (cp) => {
+		// Behind a letter real text may carry one, so it is not printed as its code point there.
+		const original = `Paket${String.fromCodePoint(cp)} 5 - 3`;
+		waiting(translated(1, 'tr_title', { text: original, locale: 'de' }, null, 'Lot 5 - 3'));
+		await render();
+		expect(at('bulk-original-value')!.textContent).not.toContain('U+');
+		expect(marksIn('bulk-original')).toHaveLength(1);
+		expect(marksIn('bulk-translation-new')).toEqual([]);
 	});
 
 	it('says before and after itself on a row without an original beside translated ones, on a wide screen too', async () => {

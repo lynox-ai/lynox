@@ -25,7 +25,7 @@ import { AUDIT_RETENTION_MS } from './audit-retention.js';
 import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
-import { hiddenAddsOf, hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
+import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
@@ -94,27 +94,14 @@ function shownBefore(before: BeforeImage | null): BeforeImage | null {
   return before === null || before.absent ? before : { absent: false, value: before.value };
 }
 
-/**
- * A text a translation target translates. `locale`: of its language, where the store named one.
- * `codePoints`: the hidden characters it holds that a page would not show (`bulk-hidden-adds.ts`), for
- * the view to mark as it marks those of the translation, so one both hold does not look added; `html`:
- * an HTML field, whose character references count too.
- */
-export interface TranslationOriginal { field: string; text: string | null; locale?: string; codePoints?: number[]; html?: true }
-
 /** The texts a translation target translates, as its read kept them beside the before-image. */
-function originalsOf(image: BeforeImage, htmlFields: readonly string[]): TranslationOriginal[] {
+function originalsOf(image: BeforeImage): { field: string; text: string | null; locale?: string }[] {
   if (image.absent || image.value === null || typeof image.value !== 'object') return [];
   const { sources, sourceLocale } = image;
-  return Object.keys(image.value).map((field) => {
-    const text = sources !== undefined && Object.hasOwn(sources, field) ? sources[field] ?? null : null;
-    const html = htmlFields.includes(field);
-    const codePoints = text === null ? [] : hiddenAddsOf(null, text, html) ?? [];
-    return {
-      field, text, ...(sourceLocale === undefined ? {} : { locale: sourceLocale }),
-      ...(codePoints.length === 0 ? {} : { codePoints, ...(html ? { html: true as const } : {}) }),
-    };
-  });
+  return Object.keys(image.value).map((field) => ({
+    field, text: sources !== undefined && Object.hasOwn(sources, field) ? sources[field] ?? null : null,
+    ...(sourceLocale === undefined ? {} : { locale: sourceLocale }),
+  }));
 }
 
 /** One metafield a run writes: its namespace, key and the type the store's definition holds. */
@@ -1200,7 +1187,7 @@ export interface PreviewTarget {
    *  preview read it, whole, or `null` where none was kept, and the locale the store named its
    *  language by. What the owner compares the translation with. Absent on every other target, on an
    *  undo, and on a refused target: that one writes nothing, and its text may be why (a secret). */
-  originals?: TranslationOriginal[] | undefined;
+  originals?: { field: string; text: string | null; locale?: string }[] | undefined;
   change: BulkChange;
   undo: UndoKind | null;
   before: BeforeImage | null;
@@ -2862,7 +2849,7 @@ export class BulkLedger {
         // is left unwritten for a reason of its own.
         ...((r.change === 'update' || r.change === 'unchanged') && !pending && this.unwrittenOf(r.unwritten_fields).length > 0
           ? { unwritten: this.unwrittenOf(r.unwritten_fields) } : {}),
-        ...(translates && r.change !== 'invalid' && !pending && image !== null ? { originals: originalsOf(image, htmlFields) } : {}),
+        ...(translates && r.change !== 'invalid' && !pending && image !== null ? { originals: originalsOf(image) } : {}),
         ...(markupChanges.length > 0 ? { markupChanges } : {}),
         ...(refusedValues.length > 0 ? { refusedValues } : {}),
         ...(seoEntityFields.length > 0 ? { seoEntityFields } : {}),
