@@ -597,7 +597,7 @@ export function canonicalBeforeWithinBounds(value: string): string | null {
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
   try {
     if (!withinReadingBounds(input.after) || (input.before !== null && !withinReadingBounds(input.before))) {
-      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads.');
+      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     // The serialised forms are parsed again below: the value's within the bounds it is stored and
     // sent within, the before-image's within those of its tree (`canonicalBeforeWithinBounds`).
@@ -654,7 +654,7 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     const shortcode = shortcodeRefusalOf(input.after, input.before);
     return shortcode === null ? tree : refused('shortcode_changed', shortcode);
   } catch {
-    // parse5 does not throw on any string; this is the fixed reason should it ever.
+    // A value the parser gives up on is refused above; this is the fixed reason for anything else.
     return refused('not_canonical', 'The value could not be read as HTML.');
   }
 }
@@ -674,7 +674,7 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     // The bytes sent read back unchanged add nothing, whatever their size.
     if (input.back === input.sent) return { ok: true };
     if (!withinReadingBounds(input.sent) || !withinReadingBounds(input.back)) {
-      return refused('not_canonical', 'The value read back or the value sent is larger or nested deeper than this check reads.');
+      return refused('not_canonical', 'The value read back or the value sent is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     // A tag, comment or attribute value left open at the end falls away from the fragment's tree,
     // so no tree check sees it, nor what the host writes into it; the theme's next `>` closes it,
@@ -736,13 +736,19 @@ export function showsWhitespace(value: string): boolean {
  * (`droppedTagsOf`), or shows its whitespace ({@link showsWhitespace}). Those compare byte for
  * byte: the tree does not see what the page does with them. `sameHtmlField` parses neither side
  * beyond the reading bounds ({@link withinReadingBounds}): such a value compares byte for byte too.
+ * It never throws: a value within them can still stop the parser where a mark is appended or places
+ * are asked for, and then the two are not known to be the same.
  */
 export function sameHtmlField(a: string, b: string): boolean {
   if (!withinReadingBounds(a) || !withinReadingBounds(b)) return a === b;
   if (a === b) return true;
-  if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
-  if (showsWhitespace(a) || showsWhitespace(b)) return false;
-  return htmlEqual(a, b);
+  try {
+    if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
+    if (showsWhitespace(a) || showsWhitespace(b)) return false;
+    return htmlEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 /** `tree` is the value's own tree where the caller has parsed it already, so it is not parsed again. */
@@ -1857,7 +1863,7 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     // The bounds count the attribute text of every element the parser builds, the copies it makes
     // of a formatting element included, so every check below reads a bounded tree.
     if (sourceRead === null || targetRead === null) {
-      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads.');
+      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
     const dropped = droppedTagsOf(target);
@@ -1868,7 +1874,7 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     // grow past what the checks below read.
     const tree = readWithinBounds(serialized);
     if (tree === null) {
-      return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads.');
+      return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
     const safety = translationSafetyRefusal(tree);

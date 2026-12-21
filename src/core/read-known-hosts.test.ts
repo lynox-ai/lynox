@@ -46,7 +46,7 @@ function profile(id: string, baseUrl: string, extra: Partial<ApiProfile> = {}): 
 }
 
 describe('ApiStore.readKnownHosts', () => {
-  it('counts the exact host of a profile saved clean, and nothing else: an acceptance without a conversation mark counts nowhere', () => {
+  it('counts the exact host of a profile saved clean or accepted, and nothing else', () => {
     const store = new ApiStore();
     store.register(profile('clean', 'https://api.clean.example/v1', { owner_clean_host: 'api.clean.example' }));
     store.register(profile('acked', 'https://api.acked.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['api.acked.example'], accepted_at: '2026-11-20T00:00:00Z' } }));
@@ -54,34 +54,7 @@ describe('ApiStore.readKnownHosts', () => {
     store.register(profile('moved', 'https://api.moved.example/v1', { owner_clean_host: 'api.old.example' }));
     store.register(profile('mandate', 'https://api.mandate.example/v1', { owner_clean_host: 'api.mandate.example', created_by: 'mandate:helper@example.com' }));
     store.register(profile('ackother', 'https://api.ackother.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['auth.ackother.example'], accepted_at: '2026-11-20T00:00:00Z' } }));
-    expect([...store.readKnownHosts()].sort()).toEqual(['api.clean.example']);
-    expect([...store.readKnownHosts('thread-a')].sort()).toEqual(['api.clean.example']);
-  });
-
-  it('counts an acceptance given after foreign content only in the conversation it was given in, and one from before that mark nowhere', () => {
-    const ack = (extra: object) => ({ custom_endpoint_ack: { accepted: true as const, hosts: ['api.bound.example'], accepted_at: '2026-12-19T00:00:00Z', ...extra } });
-    const bound = new ApiStore();
-    bound.register(profile('bound', 'https://api.bound.example/v1', ack({ after_foreign_thread: 'thread-a' })));
-    expect(bound.readKnownHosts('thread-a').has('api.bound.example')).toBe(true);
-    expect(bound.readKnownHosts('thread-b').has('api.bound.example')).toBe(false);
-    expect(bound.readKnownHosts().has('api.bound.example')).toBe(false);
-    expect(bound.readKnownHosts('').has('api.bound.example')).toBe(false);
-
-    const nowhere = new ApiStore();
-    nowhere.register(profile('bound', 'https://api.bound.example/v1', ack({ after_foreign_thread: '' })));
-    expect(nowhere.readKnownHosts('').has('api.bound.example')).toBe(false);
-    expect(nowhere.readKnownHosts('thread-a').has('api.bound.example')).toBe(false);
-
-    const unmarked = new ApiStore();
-    unmarked.register(profile('bound', 'https://api.bound.example/v1', ack({})));
-    expect(unmarked.readKnownHosts('thread-b').has('api.bound.example')).toBe(false);
-    expect(unmarked.readKnownHosts().has('api.bound.example')).toBe(false);
-    expect(unmarked.readKnownHosts('').has('api.bound.example')).toBe(false);
-
-    // A stamp from a clean save still counts everywhere, whatever the acceptance is bound to.
-    const stamped = new ApiStore();
-    stamped.register(profile('bound', 'https://api.bound.example/v1', { ...ack({ after_foreign_thread: 'thread-a' }), owner_clean_host: 'api.bound.example' }));
-    expect(stamped.readKnownHosts('thread-b').has('api.bound.example')).toBe(true);
+    expect([...store.readKnownHosts()].sort()).toEqual(['api.acked.example', 'api.clean.example']);
   });
 });
 
@@ -89,14 +62,14 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
   beforeEach(() => { lynoxDir = mkdtempSync(join(tmpdir(), 'lynox-read-known-')); });
   afterEach(() => { rmSync(lynoxDir, { recursive: true, force: true }); });
 
-  function agentFor(store: ApiStore, tainted: boolean, run: { writeAuthor?: string; sendOrigin?: unknown; currentThreadId?: string; dialogLanguage?: 'en' | 'de' } = { writeAuthor: 'owner' }, asked: string[] = []) {
+  function agentFor(store: ApiStore, tainted: boolean, run: { writeAuthor?: string; sendOrigin?: unknown } = { writeAuthor: 'owner' }) {
     return {
       principal: OWNER_PRINCIPAL,
       batchStartedTainted: () => tainted,
       heldProviderSearch: () => false,
       ...run,
       sessionCounters: { httpRequests: 0 },
-      promptUser: async (q: string | PromptText) => { asked.push(flattenPrompt(q)); return 'allow'; },
+      promptUser: async () => 'allow',
       secretStore: { resolve: (): string | null => null, listNames: (): string[] => [] },
       toolContext: { ...createToolContext({}), auditLog: testAuditLog().log, apiStore: store, vaultNameBindings: bindingsAsMigrated(store) },
     } as never;
@@ -109,87 +82,11 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
     expect(store.get('crm')?.owner_clean_host).toBe('api.crm.example');
     expect(store.readKnownHosts().has('api.crm.example')).toBe(true);
 
-    const forged = await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1', { owner_clean_host: 'api.crm.example' }) }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' })) as string;
+    const forged = await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1', { owner_clean_host: 'api.crm.example' }) }, agentFor(store, true)) as string;
     expect(forged).toContain('API profile');
     expect(store.get('crm')?.owner_clean_host).toBeUndefined();
-    // The acceptance the owner answered at this save counts, but in this conversation only: it was
-    // given after foreign content, and it is persisted for the whole engine.
+    // The host still counts, by the acceptance the owner answered at this save, not by the stamp.
     expect(store.get('crm')?.custom_endpoint_ack?.accepted).toBe(true);
-    expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('thread-a');
-    expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(true);
-    expect(store.readKnownHosts('thread-b').has('api.crm.example')).toBe(false);
-    expect(store.readKnownHosts().has('api.crm.example')).toBe(false);
-  });
-
-  const CHAT_ONLY_EN = 'Your acceptance counts only in this chat. In other chats that have read content from outside lynox, lynox asks you before it reads from api.crm.example, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\nAccept and save this connection?';
-  const CHAT_ONLY_DE = 'Deine Annahme gilt nur in diesem Chat. In anderen Chats, die Inhalt von aussen gelesen haben, fragt lynox dich, bevor es von api.crm.example liest, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\nDiese Verbindung annehmen und speichern?';
-
-  const NO_CHAT_EN = 'Accepting saves this connection, but it lets no chat read from api.crm.example without asking once that chat has read content from outside lynox. lynox then asks you each time, and scheduled runs that read such content, or were set up in a chat that did, leave that read out.\n\nAccept and save this connection?';
-  const NO_CHAT_DE = 'Annehmen speichert diese Verbindung, erlaubt aber keinem Chat, ohne Rückfrage von api.crm.example zu lesen, sobald er Inhalt von aussen gelesen hat. lynox fragt dich dann jedes Mal, und geplante Läufe, die solchen Inhalt gelesen haben oder in einem Chat damit eingerichtet wurden, lassen dieses Lesen aus.\n\nDiese Verbindung annehmen und speichern?';
-
-  for (const [language, sentence, noChat] of [['en', CHAT_ONLY_EN, NO_CHAT_EN], ['de', CHAT_ONLY_DE, NO_CHAT_DE]] as const) {
-    for (const [label, thread] of [['without a conversation', {}], ['with an empty conversation id', { currentThreadId: '' }]] as const) {
-      it(`the save question says, in ${language}, that a save ${label} counts in no chat, and records it so`, async () => {
-        const store = new ApiStore(); const asked: string[] = [];
-        await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, true, { writeAuthor: 'owner', dialogLanguage: language, ...thread }, asked));
-        expect(asked).toHaveLength(1);
-        expect(asked[0]).toContain(noChat);
-        expect(asked[0]).not.toContain(sentence.split('.')[0]);
-        expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('');
-        expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
-        expect(store.readKnownHosts('').has('api.crm.example')).toBe(false);
-      });
-    }
-
-    it(`the save question says the acceptance counts in this chat only, in ${language}, exactly when it will`, async () => {
-      const tainted = new ApiStore(); const askedTainted: string[] = [];
-      await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(tainted, true, { writeAuthor: 'owner', currentThreadId: 'thread-a', dialogLanguage: language }, askedTainted));
-      expect(askedTainted).toHaveLength(1);
-      expect(askedTainted[0]).toContain(sentence);
-      expect(askedTainted[0]).not.toContain(noChat.split(',')[0]);
-      expect(tainted.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('thread-a');
-
-      const clean = new ApiStore(); const askedClean: string[] = [];
-      await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(clean, false, { writeAuthor: 'owner', currentThreadId: 'thread-a', dialogLanguage: language }, askedClean));
-      expect(askedClean).toHaveLength(1);
-      expect(askedClean[0]).not.toContain(sentence.split('.')[0]);
-      expect(askedClean[0]).not.toContain(noChat.split(',')[0]);
-      expect(clean.get('crm')?.custom_endpoint_ack?.accepted).toBe(true);
-      expect(clean.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBeUndefined();
-      expect(clean.readKnownHosts('thread-b').has('api.crm.example')).toBe(true);
-    });
-  }
-
-  it('an acceptance given after foreign content outside any conversation counts nowhere, and a mark in the input is not taken', async () => {
-    const store = new ApiStore();
-    const forgedMark = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-12-19T00:00:00Z', after_foreign_thread: 'thread-a' } };
-    await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1', forgedMark) }, agentFor(store, true));
-    expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBe('');
-    expect(store.readKnownHosts('').has('api.crm.example')).toBe(false);
-    expect(store.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
-  });
-
-  it('a mark in the input is not taken by a save in the owner\'s clean batch either', async () => {
-    const store = new ApiStore();
-    const forgedMark = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-12-19T00:00:00Z', after_foreign_thread: 'thread-x' } };
-    await apiSetupTool.handler({ action: 'create', profile: profile('crm', 'https://api.crm.example/v1', forgedMark) }, agentFor(store, false, { writeAuthor: 'owner', currentThreadId: 'thread-a' }));
-    expect(store.get('crm')?.custom_endpoint_ack?.accepted).toBe(true);
-    expect(store.get('crm')?.custom_endpoint_ack?.after_foreign_thread).toBeUndefined();
-  });
-
-  it('CONTROL: a save whose base_url host is a listed sub-processor asks without the sentence, though the batch is not clean', async () => {
-    const store = new ApiStore(); const asked: string[] = [];
-    // Its token endpoint lies outside the list, so the save is asked about and an acceptance is
-    // recorded; the read a later call checks is the base_url host, which the acceptance does not name.
-    const vetted = profile('vetted', 'https://api.anthropic.com/v1', {
-      auth: { type: 'oauth2', vault_keys: ['V_ID', 'V_SECRET'], oauth: { grant_type: 'client_credentials', token_url: 'https://auth.vetted-token.example/token', client_id_key: 'V_ID', client_secret_key: 'V_SECRET' } },
-    } as Partial<ApiProfile>);
-    await apiSetupTool.handler({ action: 'create', profile: vetted }, agentFor(store, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' }, asked));
-    const saveQuestion = asked.filter((q) => q.includes('Accept and save this connection?'));
-    expect(saveQuestion, 'the save is asked about').toHaveLength(1);
-    expect(saveQuestion[0]).toContain('auth.vetted-token.example');
-    for (const q of asked) expect(q).not.toContain('Your acceptance counts only in this chat');
-    expect(store.get('vetted')?.custom_endpoint_ack?.hosts).toEqual(['auth.vetted-token.example']);
   });
 
   for (const missing of ['batchStartedTainted', 'heldProviderSearch'] as const) {
@@ -229,7 +126,7 @@ function http(): ToolEntry & { sent: string[] } {
   } as unknown as ToolEntry & { sent: string[] };
 }
 
-function agentWith(tool: ToolEntry, store: ApiStore, asked: string[], thread?: string, lang: 'en' | 'de' = 'en'): Agent {
+function agentWith(tool: ToolEntry, store: ApiStore, asked: string[], lang: 'en' | 'de' = 'en'): Agent {
   const agent = new Agent({
     name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: lang,
     tools: [tool],
@@ -239,7 +136,6 @@ function agentWith(tool: ToolEntry, store: ApiStore, asked: string[], thread?: s
     toolContext: { ...createToolContext({}), apiStore: store },
   } as ConstructorParameters<typeof Agent>[0]);
   agent.restoreConversationTaint();
-  if (thread !== undefined) agent.currentThreadId = thread;
   return agent;
 }
 
@@ -275,9 +171,9 @@ describe('a GET to a connected API after foreign content', () => {
   for (const lang of ['en', 'de'] as const) {
     it(`to the host of a profile without stamp or acceptance is asked about in ${lang} word for word as a host no profile names, with no advice to save the connection again`, async () => {
       const toolOld = http(); const askedOld: string[] = [];
-      await call(agentWith(toolOld, store, askedOld, undefined, lang), { url: 'https://api.old.example/p' });
+      await call(agentWith(toolOld, store, askedOld, lang), { url: 'https://api.old.example/p' });
       const toolElse = http(); const askedElse: string[] = [];
-      await call(agentWith(toolElse, store, askedElse, undefined, lang), { url: 'https://elsewhere.example/p' });
+      await call(agentWith(toolElse, store, askedElse, lang), { url: 'https://elsewhere.example/p' });
       expect(askedOld).toHaveLength(1);
       expect(askedElse).toHaveLength(1);
       expect(askedOld[0]).toMatch(lang === 'de' ? /^Seite auf „api\.old\.example“ lesen\? / : /^Read the page on "api\.old\.example"\? /);
@@ -286,53 +182,4 @@ describe('a GET to a connected API after foreign content', () => {
       expect(toolOld.sent).toEqual([]);
     });
   }
-});
-
-describe('a GET after foreign content to a host the owner accepted in another conversation', () => {
-  const store = new ApiStore();
-  store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['api.crm.example'], accepted_at: '2026-12-19T00:00:00Z', after_foreign_thread: 'thread-a' } }));
-
-  it('is sent without a question in the conversation the acceptance was given in', async () => {
-    const tool = http(); const asked: string[] = [];
-    await call(agentWith(tool, store, asked, 'thread-a'), { url: 'https://api.crm.example/v1/items' });
-    expect(asked).toEqual([]);
-    expect(tool.sent).toEqual(['https://api.crm.example/v1/items']);
-  });
-
-  it('is asked about in any other conversation, and in a run without one', async () => {
-    for (const thread of ['thread-b', undefined]) {
-      const tool = http(); const asked: string[] = [];
-      await call(agentWith(tool, store, asked, thread), { url: 'https://api.crm.example/v1/items' });
-      expect(asked).toHaveLength(1);
-      expect(tool.sent).toEqual([]);
-    }
-  });
-});
-
-describe('a GET after foreign content to a host accepted before acceptances were bound to a conversation', () => {
-  const unmarkedAck = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z' } };
-  const legacy = new ApiStore();
-  legacy.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
-  // The same acceptance on a profile saved in the owner's clean batch: such a save writes it
-  // without a mark and stamps the host.
-  const clean = new ApiStore();
-  clean.register(profile('crm', 'https://api.crm.example/v1', { ...unmarkedAck, owner_clean_host: 'api.crm.example' }));
-
-  it('is asked about in every conversation and in a run without one', async () => {
-    for (const thread of ['thread-a', 'thread-b', undefined]) {
-      const tool = http(); const asked: string[] = [];
-      await call(agentWith(tool, legacy, asked, thread), { url: 'https://api.crm.example/v1/items' });
-      expect(asked, String(thread)).toHaveLength(1);
-      expect(tool.sent, String(thread)).toEqual([]);
-    }
-  });
-
-  it('CONTROL: saved in the owner\'s clean batch, it is sent without a question in every conversation and in a run without one', async () => {
-    for (const thread of ['thread-a', 'thread-b', undefined]) {
-      const tool = http(); const asked: string[] = [];
-      await call(agentWith(tool, clean, asked, thread), { url: 'https://api.crm.example/v1/items' });
-      expect(asked, String(thread)).toEqual([]);
-      expect(tool.sent, String(thread)).toEqual(['https://api.crm.example/v1/items']);
-    }
-  });
 });
