@@ -8,6 +8,7 @@ import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
 import { bulkTranslationHeld, bulkTranslationHeldRefusal } from './bulk-translation-hold.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
 import { isOwnerPrincipal, principalTag } from '../../core/request-principal.js';
+import { DESCRIPTION_TRANSLATION_HELD, namesTranslatedDescription } from './bulk-description-translation-hold.js';
 import { loadConfig } from '../../core/config.js';
 import { noticeLanguage } from '../../core/notice-language.js';
 import { detectSecretInContent } from './http.js';
@@ -287,7 +288,7 @@ const SHOPIFY_FORM_RULES: Record<string, string> = {
   shopify: `Form shopify plans the products of target_host (<store>.myshopify.com), all of them, those of some product types and/or vendors and/or statuses, or a few named by title: no path, id_field or write_method. All of them means every product in every status, gift cards included. To leave out drafts and archived products, name status active — it leaves out unlisted products too, an active product is not always published, and a gift card can be active, so a status does not leave gift cards out. source_list.filters may name product_type, vendor, status or several, or title alone; title names 1 to ${String(SHOPIFY_LIST_TITLE_MAX)} products by their whole title as the store shows it (one as text, 2 to ${String(SHOPIFY_LIST_TITLE_MAX)} as a list), with no other filter beside it, and a title no product holds is named in the preview, never matched to a similar one; status is one of ${SHOPIFY_LIST_STATUS_VALUES.join(', ')} as written, or a list of 2 or more of them; a status narrows a group, it never replaces it: for the products of one type or vendor, name that too, with the status beside it; product_type and vendor each take one value as text or several (2 to ${String(SHOPIFY_LIST_FILTER_MAX_VALUES)}) as a list, of which a product matches any one — one run for several groups, not a run per group; each value (a title too) as the store shows it (letter case of A-Z aside, nothing else), which may hold ${SHOPIFY_FILTER_VALUE_RULE} (a value that does not fit is refused, never changed); source_list.after sets only ${SHOPIFY_WRITABLE_FIELDS.join(', ')}, each as text or null, descriptionHtml only as text that is not empty; a judge (then without after) sets only the same fields, each of type "string".`,
   shopify_media: `Form shopify_media plans the images of the products of target_host (<store>.myshopify.com): no path, filters, id_field, write_method or judge; source_list.after sets only ${SHOPIFY_MEDIA_WRITABLE_FIELDS.join(', ')}, as text of at most ${String(SHOPIFY_ALT_MAX_CHARS)} characters or null. For product fields, use form shopify.`,
   shopify_metafields: `Form shopify_metafields plans metafields of the products of target_host (<store>.myshopify.com), every product: no path, filters, id_field or write_method; source_list.after sets 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} metafields of the store's own namespace, each named metafield:custom.<key> (the key as the store's metafield definition names it: lower-case letters, digits and _) and set to text that is not empty. Only a metafield the store has a definition for, of a plain type (text, number, true/false, date, dimension, weight or volume), can be written: lynox reads its type from the store when the run is started, and a field without one stops the run before anything is written. A judge (then without after) decides 1 to ${String(SHOPIFY_METAFIELD_PAIRS_MAX)} such metafields per product, each of type "string", from the product's own data: judge.context names what it reads (${SHOPIFY_CONTEXT_FIELDS.join(', ')}), judge.literal names every metafield it decides, and a value is written only where it stands word for word in that context. A judged run writes only text metafields (single or multi line): a field of another type stops it before anything is judged.`,
-  shopify_translation: `Form shopify_translation plans translations of the products of target_host (<store>.myshopify.com), every product, into one language: no path, filters, id_field, write_method or after. source_list.locale is the language's code, one of ${Object.keys(TRANSLATION_LANGUAGES).join(', ')}, and the store must have it as a language that is not its main one. Only with a judge: its schema sets exactly one of tr_title, tr_meta_title, tr_meta_description, tr_body_html, of type "string" (tr_body_html is the description, HTML: the translation adds no tag, link or image the text it translates does not hold, keeps its paragraphs and {{ placeholders }} in their order, and only its words change; one that does not is not written) — to translate several, plan one run per field and tell the user they follow one after another; judge.context is exactly ["source", "language"] (the text in the store's main language and the language to translate into, both read by lynox, never given by you); no judge.literal. judge.rule says how to translate (tone, terms to keep). Nothing is written until the store connection covers translations and the user approved the run.`,
+  shopify_translation: `Form shopify_translation plans translations of the products of target_host (<store>.myshopify.com), every product, into one language: no path, filters, id_field, write_method or after. source_list.locale is the language's code, one of ${Object.keys(TRANSLATION_LANGUAGES).join(', ')}, and the store must have it as a language that is not its main one. Only with a judge: its schema sets exactly one of tr_title, tr_meta_title, tr_meta_description, of type "string" — to translate several, plan one run per field and tell the user they follow one after another; judge.context is exactly ["source", "language"] (the text in the store's main language and the language to translate into, both read by lynox, never given by you); no judge.literal. judge.rule says how to translate (tone, terms to keep). Nothing is written until the store connection covers translations and the user approved the run.`,
 };
 
 /** Why {@link runSourceStamp} plans no run: a stamp it must read cannot be read. */
@@ -338,7 +339,8 @@ export function runSourceStamp(
 /** Record a run whose targets come from a list on the host (PRD bulk-loop §3.2): nothing
  *  is read here — the list is read once the user starts the run. A refused plan in a Shopify form
  *  gets that form's rules (`SHOPIFY_FORM_RULES`), unless the refusal is that the read is off, that
- *  the store connection may not run the form, or about where the run's data came from. */
+ *  the store connection may not run the form, that the description's translation is held back, or about
+ *  where the run's data came from. */
 function planList(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judgeInput: unknown, ruleSource: JudgeRuleSource | undefined): string {
   try {
     return planListChecked(input, agent, ledger, judgeInput, ruleSource);
@@ -450,7 +452,8 @@ const SHOPIFY_TRANSLATION_NO_GRANT: Readonly<Record<Exclude<TranslationCase, 'wr
   not_granted: (host: string) => `The bulk run cannot write translations: the Shopify connection for ${host} asked for the permissions to write translations, but Shopify did not grant them. Tell the user this in one sentence. ${TRANSLATION_BY_HAND_OFFER} Do not suggest reconnecting the store: a new connection asks for the same permissions.`,
 });
 
-/** A Shopify plan refused for its connection's access: thrown as is, without the form's rules. */
+/** A Shopify plan refused for its connection's access, or because it translates the description: thrown as is,
+ *  without the form's rules. */
 class ShopifyAccessRefusal extends BulkSourceError {}
 
 /** Where the connections are listed, as the owner's UI names it (web-ui `nav.settings` → `settings.apis`,
@@ -573,6 +576,8 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     const form = listForm;
     // Checked when the run is planned and again on every tick of it (`bulk-preview.ts`).
     if (!shopifyBulkReadEnabled()) throw new BulkSourceError(SHOPIFY_READ_OFF);
+    // Before the connection is looked at: no connection can run it, so none is offered to be changed.
+    if (form === SHOPIFY_TRANSLATION_LIST_FORM && namesTranslatedDescription(listInput, judgeInput)) throw new ShopifyAccessRefusal(DESCRIPTION_TRANSLATION_HELD);
     // REST names and parts that cannot change the run, read as the form takes them, before its
     // checks; the answer says what was read how (`bulk-shopify-plan-names.ts`).
     const names = shopifyPlanNames(form, input.write_method, listInput as Record<string, unknown>, judgeInput);
