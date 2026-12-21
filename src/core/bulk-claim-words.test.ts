@@ -292,6 +292,15 @@ describe('a claim word read by its plain letters', () => {
     expect(claimWordsIn(text)).toEqual([]);
   });
 
+  it('takes a capital for the letter it looks like before its case is folded, beside an accent', () => {
+    // A Greek capital mu looks like an M; the small one does not.
+    expect(plainClaimIdsOf('\u039c\u00e9rino')).toEqual(['wool']);
+  });
+
+  it('rules a word out by a part whose own letter carries an accent', () => {
+    expect(plainClaimIdsOf('umweltfreundlich\u00f6konomisch')).toEqual([]);
+  });
+
   it('places the form in a word by its plain letters, so a word cut for the list keeps it', () => {
     expect(stemSpanIn('Extra-v\u00e9gan', 'vegan')).toEqual([6, 11]);
     expect(stemSpanIn('Extra-\u04e7ko', 'eco')).toEqual([6, 9]);

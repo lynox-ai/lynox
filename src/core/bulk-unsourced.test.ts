@@ -618,6 +618,10 @@ describe('a claim read by its plain letters', () => {
     expect(numbersIn('365 St\u00fcck, 100 unit\u00e9s').map((t) => [t.value, t.plain])).toEqual([['365', undefined], ['100', undefined]]);
   });
 
+  it('reads a number without a unit once in a text with an accent', () => {
+    expect(numbersIn('F\u00fcr 500 Kannen').map((t) => [t.value, t.unit, t.plain])).toEqual([['500', '', undefined]]);
+  });
+
   it('leaves the micro units what they are, with the micro sign and the Greek mu', () => {
     for (const mu of ['\u00b5', '\u03bc']) {
       const units = ['g', 'm', 'l'].map((u) => numbersIn(`5 ${mu}${u}`));
@@ -643,6 +647,10 @@ describe('a claim read by its plain letters', () => {
     expect(claims('Kanne', 'Kanne 500 ml', read)).toEqual(['500|ml']);
     expect(claims('Kanne 5\u030800 ml', 'Kanne 500 Stk')).toEqual(['500|stk']);
     expect(claims('Kanne 5\u030800 ml', 'Kanne Nr. 500')).toEqual(['500|']);
+  });
+
+  it('never carries an outright claim where a tag splits both, the old one and the new', () => {
+    expect(claims('<p>\u0412<a>i</a>o</p>', '<p>B<a>i</a>o</p>', [], ['d'])).toEqual(['organic|#w']);
   });
 
   it('counts words only where the run kept what it read', () => {
@@ -704,6 +712,8 @@ describe('a claim read by its plain letters', () => {
     expect(listed('', '10 \u0441\u043c')).toEqual(['10|cm 10 \u0441\u043c']);
     expect(listed('', '\u039c\u03ae\u03ba\u03bf\u03c2 40 \u039c\u039c')).toEqual(['40|mm 40 \u039c\u039c']);
     expect(listed('', '\u03a4\u03c3\u03ac\u03bd\u03c4\u03b1 \u0392\u03b9\u03bf \u03b3\u03b9\u03b1 \u03c4\u03b7\u03bd \u03b1\u03b3\u03bf\u03c1\u03ac')).toEqual(['organic|#w \u0392\u03b9\u03bf']);
+    // Its own script stands only after the claim, a Latin name before it.
+    expect(listed('', 'Lynox 40 \u0441\u043c, \u0421\u0443\u043c\u043a\u0430')).toEqual(['40|cm 40 \u0441\u043c']);
     // A Latin name in such a text does not make its own script the odd one.
     expect(listed('', `Lynox: ${russian}`)).toEqual(['40|cm 40 \u0441\u043c']);
     // A word that mixes both is named in any text.
