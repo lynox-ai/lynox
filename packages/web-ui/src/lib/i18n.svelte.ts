@@ -688,7 +688,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.hidden.legend': { de: 'Markiert sind Zeichen, die man nicht sieht, die aber mitgeschrieben werden. Macht dieser Lauf ein solches Zeichen in einem Feld häufiger, ist jedes Vorkommen markiert.', en: 'Marked characters cannot be seen but will be written. When this run adds more of such a character to a field, every occurrence is marked.' },
 	'bulk.unsourced.chip': { de: '{n} ohne Quelle', en: '{n} without a source' },
 	'bulk.unsourced.mark': { de: '(ohne Quelle)', en: '(no source)' },
-	'bulk.unsourced.list': { de: 'Ohne Quelle:', en: 'Without a source:' },
+	'bulk.unsourced.list': { de: 'Angaben ohne Quelle:', en: 'Claims without a source:' },
 	'bulk.unsourced.over': { de: 'Dieses Ziel hat mehr als 100 Angaben ohne Quelle, zu viele, um sie hier zu zeigen. Freigeben geht erst, wenn es nicht geschrieben wird.', en: 'This target has more than 100 claims without a source, too many to show here. You can approve once it is not written.' },
 	// The mandate cannot approve: the sentence without what approving waits for (U-638 N4).
 	'bulk.unsourced.over_mandate': { de: 'Dieses Ziel hat mehr als 100 Angaben ohne Quelle, zu viele, um sie hier zu zeigen.', en: 'This target has more than 100 claims without a source, too many to show here.' },
@@ -713,6 +713,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.unsourced.deselect': { de: 'Die {x} markierten Ziele nicht schreiben', en: "Don't write the {x} marked targets" },
 	'bulk.unsourced.deselect_one': { de: 'Das markierte Ziel nicht schreiben', en: "Don't write the marked target" },
 	'bulk.unsourced.many': { de: 'Mehr als die Hälfte der Ziele enthält Angaben ohne Quelle. Bitte lynox im Chat, die Regel zu schärfen, zum Beispiel mit „nur Angaben aus den Produktdaten“, und den Lauf neu zu planen.', en: 'More than half of the targets contain claims without a source. Ask lynox in the chat to tighten the rule, for example with “only claims from the product data”, and to plan the run again.' },
+	'bulk.unsourced.same_value': { de: 'Dieser Lauf schreibt denselben Wert in alle Ziele, und darin stehen Angaben ohne Quelle. Prüf, ob sie für jedes Ziel stimmen. Wenn nicht, bitte lynox im Chat, den Wert zu ändern und den Lauf neu zu planen.', en: 'This run writes the same value to every target, and it contains claims without a source. Check that they are true for every target. If not, ask lynox in the chat to change the value and to plan the run again.' },
 	'bulk.unsourced.filter': { de: 'Nur Ziele mit Angaben ohne Quelle', en: 'Only targets with claims without a source' },
 	'bulk.hidden.count': { de: '{n} Ziele fügen unsichtbare Zeichen hinzu. Sie sind in der Vorschau markiert.', en: '{n} targets add invisible characters. They are marked in the preview.' },
 	'bulk.hidden.count_one': { de: '1 Ziel fügt unsichtbare Zeichen hinzu. Es ist in der Vorschau markiert.', en: '1 target adds invisible characters. It is marked in the preview.' },

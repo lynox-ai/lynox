@@ -2856,10 +2856,14 @@ export class BulkLedger {
    * {@link hiddenCounts}; a judged target without its verdict counts in neither number. `products`:
    * whether the run writes a shop's products (a Shopify run, or a WooCommerce product or variation
    * among its targets), so the page says "product data" there and "data" for a file or a data store.
+   * `sameValue`: whether the run writes one value to every target, a list read without a rule: its
+   * claims are the planner's own, so the page asks to check them, not to tighten a rule it has not.
    */
-  unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean; seen: number } {
+  unsourcedCounts(runId: string): { targets: number; of: number; read: boolean; products: boolean; seen: number; sameValue: boolean } {
     const { seqs, of, read, products, seen } = this.unsourcedTargets(runId);
-    return { targets: seqs.length, of, read, products, seen };
+    const run = this.runRow(runId);
+    const sameValue = run !== undefined && run.list_source !== null && run.judge_rule === null;
+    return { targets: seqs.length, of, read, products, seen, sameValue };
   }
 
   /** Whether a marked target's list was on screen as it now stands: the owner's acknowledgement holds

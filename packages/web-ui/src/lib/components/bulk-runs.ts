@@ -189,7 +189,7 @@ export interface BulkRunDetailData extends BulkRun {
 	 *  writes, and whether it kept what it read (else the legend says it compared with the old text
 	 *  alone). `seen`: how many of those targets came on screen on the owner's page; the approval
 	 *  waits until all did or were taken out. Null where the run cannot be approved. */
-	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined } | null | undefined;
+	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined; sameValue?: boolean | undefined } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
 	/** Whether the engine asks the owner's confirmation of an unmeasured form before approving or
@@ -3283,7 +3283,11 @@ export function bulkUnsourcedSeenText(counts: BulkRunDetailData['unsourced'], i1
  *  rule and a new plan, not reading them one by one (U-638). */
 export function bulkUnsourcedManyText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
 	// Not for a run of one target: there, checking it or taking it out is the way.
-	return counts !== null && counts !== undefined && counts.of > 1 && counts.targets > 0 && counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
+	if (counts === null || counts === undefined || counts.of <= 1 || counts.targets <= 0) return null;
+	// A run that writes one value to every target has no rule to tighten (U-806): its value is
+	// checked for every target, from the first marked one on.
+	if (counts.sameValue === true) return i18n.t('bulk.unsourced.same_value');
+	return counts.targets * 2 > counts.of ? i18n.t('bulk.unsourced.many') : null;
 }
 
 /** The button that takes every marked target out at once: the count is the sentence's. */
