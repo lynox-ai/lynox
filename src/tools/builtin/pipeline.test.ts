@@ -2810,7 +2810,8 @@ describe('A1: every entrypoint routes a complete run-context (contract test)', (
     const opts = mockRunManifest.mock.calls[0]![2] as Record<string, unknown>;
     // Its own record of the files its create calls make, and its own set of link targets,
     // both empty: nothing from outside is in them.
-    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
+    // Nobody can answer in it, so a page it is refused fails the step.
+    expect(opts['runTaint']).toEqual({ seeded: 'none', earned: 'none', failOnRefusedRead: true, onOriginRefused: expect.any(Function), createdDocuments: expect.any(CreatedDocuments), allowedTargets: expect.any(AllowedTargets) });
     const targets = (opts['runTaint'] as { allowedTargets: AllowedTargets }).allowedTargets;
     expect(targets.entries()).toEqual([]);
     expect(targets.runId).toBe(opts['runId']);

@@ -336,6 +336,9 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn', 'sinceOn',
   // A run held by a locked tier: it names the tier.
   'slotLocked',
+  // A workflow that was refused a page: said in its report and push, never stored as a result. The
+  // first puts in nothing, the second the run and the workflow.
+  'workflowReadRefused', 'workflowReadRefusedReply',
 ]);
 
 /**
