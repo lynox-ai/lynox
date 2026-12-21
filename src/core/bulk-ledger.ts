@@ -26,7 +26,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { claimExcerpts, isHtml, placesOf, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
+import { claimExcerpts, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -1785,7 +1785,7 @@ export function inChangedLines(fields: FieldUnsourced[], after: unknown, diff: T
     const at = new Set(kept.map(([a, b]) => `${String(a)}:${String(b)}`));
     // Only the claims the field named: a word the engine left out (no read kept) stays out here too.
     const named = new Set(f.claims);
-    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))]
+    const claims = [...new Set(placesOf(after, isHtml('', after, htmlFields), readsAsText('', after, htmlFields)).filter((t) => at.has(`${String(t.start)}:${String(t.end)}`)).map(tokenKey))]
       .filter((k) => named.has(k)).sort();
     return claims.length === 0 ? [] : [{ ...rest, spans, ...words, claims }];
   });
@@ -1822,7 +1822,7 @@ export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown
   };
   for (const f of found) {
     const value = f.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[f.field] : undefined;
-    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims)) add(e.id, e.excerpt);
+    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims, readsAsText(f.field, value, htmlFields))) add(e.id, e.excerpt);
   }
   for (const id of claimIdsOf(found)) add(id, id);
   return out;

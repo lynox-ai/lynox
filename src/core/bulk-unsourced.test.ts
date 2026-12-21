@@ -241,7 +241,7 @@ describe('targetUnsourced', () => {
 
   it('reads a number written wholly or partly as references as the page shows it, marked over all of it', () => {
     const text = 'Inhalt &#50;&#53;&#48; ml, 2&#53;0 g';
-    const out = targetUnsourced({ d: 'x' }, { d: text }, []);
+    const out = targetUnsourced({ d: 'x' }, { d: text }, [], ['d']);
     expect(out[0]!.claims).toEqual(['250|g', '250|ml']);
     expect(out[0]!.spans.map(([a, b]) => text.slice(a, b))).toEqual(['&#50;&#53;&#48; ml', '2&#53;0 g']);
     expect(placesOf('&#x32;&#x35; cm &amp; 3&nbsp;kg', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['25|cm', '3|kg']);
@@ -265,8 +265,8 @@ describe('targetUnsourced', () => {
     expect(out[0]!.spans.map(([a, b]) => text.slice(a, b))).toEqual(['5 %', '250 ml', '70 %']);
     const title = 'Flasche <500 ml>';
     expect(targetUnsourced({ t: 'Flasche' }, { t: title }, [])[0]!.spans.map(([a, b]) => title.slice(a, b))).toEqual(['500 ml']);
-    // A real tag is still no text: its attribute holds no claim.
-    expect(targetUnsourced({ d: 'x' }, { d: '<img width="80"> Kanne' }, [])).toEqual([]);
+    // A real tag is still no text in an HTML field: its attribute holds no claim.
+    expect(targetUnsourced({ d: 'x' }, { d: '<img width="80"> Kanne' }, [], ['d'])).toEqual([]);
   });
 
   it('leaves out a field the run does not change, one that is not text, and a value that is only a number', () => {
@@ -296,7 +296,7 @@ describe('the marks read a text as the page shows it', () => {
     expect(stemSpanIn('Extra\u2013Bio', 'organic')).toEqual([6, 9]);
   });
 
-  it('a dash that stands between two words as punctuation parts them, so one word cannot rule out the claim of the next', () => {
+  it('a dash that stands between two words as punctuation parts them, so a not-part cannot reach across it into the word before', () => {
     for (const dash of ['\u2014', '\u2015', '\u2E3A', '\u2E3B', '\uFE58']) {
       expect(claimsOf(`Reines Leinen${dash}kleine Unebenheiten`), JSON.stringify(dash)).toEqual(['linen|#w']);
       expect(claimsOf(`Aus Glas${dash}glazed finish`), JSON.stringify(dash)).toEqual(['glass|#w']);
@@ -407,10 +407,11 @@ describe('the marks read a text as the page shows it', () => {
     expect(claimsOf('<style>b{display:none}</style>Aus Glas<b>ur</b>', true)).toEqual(['glass|#w']);
     expect(claimsOf('<span style="display:none">x</span>Bio', true)).toEqual(['organic|#w']);
     expect(placed('<svg><template>5 kg</template></svg>', true)).toEqual(['5|kg@15-19']);
-    expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|m@0-4', '2|@9-10']);
+    // Read with the tag as a blank and as nothing: "25 m 2" and "25 m2".
+    expect(placed('25 m<sup>2</sup>', true)).toEqual(['25|@0-2', '25|m@0-4', '2|@9-10']);
   });
 
-  it('a reference named like a property every object has reads as one blank, on the new side and the reading side', () => {
+  it('a reference named like a property every object has is no reference and reads as written, on the new side and the reading side', () => {
     for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty']) {
       expect(placesOf(`Bio &${name}; 5 ml`, true).map((t) => `${t.value}|${t.unit}`), name).toEqual(['organic|#w', '5|ml']);
       expect(claimsOf(`Bio &${name}; 5 ml`, true), name).toEqual(['5|ml', 'organic|#w']);
@@ -493,5 +494,91 @@ describe('a letter that folds to more than one letter', () => {
     const text = '5 ml \uFB01 7 ml';
     expect(numbersIn(text).map((t) => `${t.value}|${t.unit}@${String(t.start)}-${String(t.end)}`)).toEqual(['5|ml@0-4', '7|ml@7-11']);
     expect(numbersIn(text).map((t) => text.slice(t.start, t.end))).toEqual(['5 ml', '7 ml']);
+  });
+});
+
+describe('a new text read in every way the page may show it', () => {
+  const claimsOf = (prior: string, text: string, html: readonly string[] = ['d']): string[] =>
+    targetUnsourced({ d: prior }, { d: text }, [], html).flatMap((f) => f.claims);
+
+  it('reads a tag inside a word as nothing too, so a claim the page shows whole is marked', () => {
+    expect(claimsOf('Tasche', 'Tasche aus B<a href="/bio">io</a>-Baumwolle')).toEqual(['cotton|#w', 'organic|#w']);
+    expect(claimsOf('Tasche', 'Aus Edel<abbr title="x">stahl</abbr>')).toEqual(['stainless_steel|#w']);
+    expect(claimsOf('Tasche', 'Bi<!-- -->o')).toEqual(['organic|#w']);
+    expect(claimsOf('Tasche', 'Fasst 1<!---->500 ml')).toEqual(['1500|ml', '1|', '500|ml']);
+    expect(claimsOf('Tasche', 'Fasst 5<b>00</b> ml')).toEqual(['00|ml', '500|ml', '5|']);
+  });
+
+  it('keeps every claim the tag read as a blank finds, so a word a style parts on the page stays marked', () => {
+    const flex = '<p style="display:flex;flex-wrap:wrap;width:4.5em;height:1.2em;overflow:hidden">Aus Glas<b>ur</b></p>';
+    expect(claimsOf('Tasche', flex)).toEqual(['glass|#w']);
+    expect(claimsOf('Tasche', `${'<p>x</p>'.repeat(2600)}${flex}`)).toEqual(['glass|#w']);
+    expect(claimsOf('Tasche', '<p style="display:flex;gap:1em">Bio<b>grafie</b></p>')).toEqual(['organic|#w']);
+  });
+
+  it('reads a tag that parts the text on the page as a blank only', () => {
+    expect(claimsOf('Tasche', '<ul><li>Kunststoff</li><li>frei</li></ul>')).toEqual(['plastic|#w']);
+    expect(claimsOf('Tasche', '<table><tr><td>5</td><td>00 ml</td></tr></table>')).toEqual(['00|ml', '5|']);
+    expect(claimsOf('Tasche', 'Bio<br>graf')).toEqual(['organic|#w']);
+  });
+
+  it('reads the before-image the same ways, so a word a tag splits in both states nothing new', () => {
+    expect(claimsOf('Aus Edel<b>stahl</b>, 1 l', 'Aus Edel<b>stahl</b>, 2 l')).toEqual(['2|l']);
+    expect(claimsOf('Kanne &#8211; Glas', 'Kanne &#8211; Glas, neu', [])).toEqual([]);
+  });
+
+  it('reads every HTML before-image in the browser\'s readings too, so a reference left as it was states nothing new', () => {
+    expect(claimsOf('<p>Made in &Ouml;sterreich</p>', '<p>Made in &Ouml;sterreich. <b>Neu</b></p>')).toEqual([]);
+    expect(claimsOf('<p>Inhalt 5 &micro;g</p>', '<p>Inhalt 5 &micro;g, <a href="/x">mehr</a></p>')).toEqual([]);
+    expect(claimsOf('Made in &Ouml;sterreich', 'Made in &Ouml;sterreich, neu')).toEqual([]);
+  });
+
+  it('carries on the reading side only what the tag read as a blank carries', () => {
+    const before = '<p style="display:flex;gap:1em">5<b>00</b> ml</p>';
+    expect(sourceTokensOf({ d: before })).not.toContain('500|ml');
+    expect(targetUnsourced({ d: 'Tasche' }, { d: '<p>500 ml</p>' }, sourceTokensOf({ d: before }), ['d']).flatMap((f) => f.claims)).toEqual(['500|ml']);
+    expect(sourceTokensOf({ d: 'Tasche aus B<a>io</a>' })).not.toContain('organic|#w');
+  });
+
+  it('reads a plain field held as markup as it stands too, as a shop may show it escaped', () => {
+    expect(claimsOf('Becher', 'Becher <Bio>', [])).toEqual(['organic|#w']);
+    expect(claimsOf('Becher', 'Becher <Bio>', ['d'])).toEqual([]);
+    expect(claimsOf('Becher <Bio>', 'Becher <Bio>, neu', [])).toEqual([]);
+  });
+
+  it('reads a plain field held as markup as it stands too, references and attributes included', () => {
+    const text = 'Inhalt &#50;&#53;&#48; ml, 2&#53;0 g';
+    expect(claimsOf('x', text, [])).toEqual(['0|g', '250|g', '250|ml', '2|', '48|', '50|', '53|']);
+    expect(claimsOf('x', '<img width="80"> Kanne', [])).toEqual(['80|']);
+  });
+
+  it('keeps the reading the marks have always made of a reference as the first reading, on both sides', () => {
+    // A browser shows a letter or a sign right after the digits; read as a blank, the number stays one the marks see.
+    expect(claimsOf('x', '<p>Waschbar bis 40&ordm;</p>')).toContain('40|');
+    expect(targetUnsourced({ d: 'x' }, { d: '<p>Inhalt 500&zz;ml</p>' }, ['500|g'], ['d']).flatMap((f) => f.claims)).toContain('500|ml');
+    expect(targetUnsourced({ d: 'x' }, { d: '<p>Inhalt 500&#0;ml</p>' }, ['500|g'], ['d']).flatMap((f) => f.claims)).toContain('500|ml');
+    // A read carries only what that reading reads: no reference without its semicolon.
+    const read = sourceTokensOf({ d: 'Set &#50&#48 Stk' });
+    expect(read).toEqual(expect.arrayContaining(['50|', '48|stk']));
+    expect(read).not.toContain('20|stk');
+  });
+
+  it('reads a reference as a browser does, a name without its semicolon included', () => {
+    expect(claimsOf('Tasche', 'Made in &Ouml;sterreich')).toEqual(['austria|#w']);
+    expect(claimsOf('Tasche', '&Oumlko-Tasche')).toEqual(['eco|#w']);
+    // The first reading takes the references without a semicolon as text, as the marks always have.
+    expect(claimsOf('Tasche', 'Inhalt &#49&#50&#48 ml')).toEqual(['120|ml', '48|ml', '49|', '50|']);
+    expect(claimsOf('Tasche', 'Fasst 5&#150;7 l')).toEqual(['5|', '7|l']);
+    expect(placesOf('Made in &Ouml;sterreich', true).map((t) => ['Made in &Ouml;sterreich'.slice(t.start, t.end), t.value])).toEqual([['&Ouml;sterreich', 'austria']]);
+    // A name a browser does not know stands as written.
+    expect(claimsOf('Tasche', '&Bio; Tasche')).toEqual(['organic|#w']);
+    // A reference cut off at the end of the text, as a browser reads it there.
+    expect(placesOf('Fasst &#53', true).map((t) => `${t.value}|${t.unit}`)).toEqual(['5|', '53|']);
+  });
+
+  it('shows each claim in the words of the first reading that holds it', () => {
+    expect(claimExcerpts('Tasche aus B<a href="/bio">io</a>', true, ['organic|#w'])).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
+    expect(claimExcerpts('Becher <Bio>', true, ['organic|#w'], true)).toEqual([{ id: 'organic|#w', excerpt: 'Bio' }]);
+    expect(claimExcerpts('Becher <Bio>', true, ['organic|#w'])).toEqual([]);
   });
 });
