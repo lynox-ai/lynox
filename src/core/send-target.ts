@@ -9,8 +9,8 @@
 // `max@firma.ch`, `a.ch` is not `firma.ch`, and `x.firma.ch` is not `firma.ch`. Every value
 // is normalized the same way before it is compared: lower case, an international domain in
 // its ASCII (punycode) form, no trailing dot on a host. A domain is lower-cased by that mapping
-// alone, as the mail library maps the domain it delivers to: `toLowerCase()` first would give
-// another domain for U+1E9E and for a U+03A3 at the end of a word. A document ID is compared as written:
+// alone, as the mail library maps the domain it delivers to: `toLowerCase()` first can give
+// another domain, for a U+03A3 at the end of a word for example. A document ID is compared as written:
 // Google file IDs are case-sensitive, and an ID is read only in the one shape such an ID has.
 
 import { domainToASCII } from 'node:url';

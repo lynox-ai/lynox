@@ -79,8 +79,8 @@ describe('the checked mail domain is the one the mail library delivers to', () =
   };
   const domainOf = (address: string): string => domainToASCII(address.slice(address.lastIndexOf('@') + 1));
 
-  // The capital letters are written as escapes: U+1E9E and U+03A3 are the two whose lower case in
-  // JavaScript can differ from the mapping a domain gets.
+  // U+1E9E and U+03A3 are capitals whose lower case in JavaScript can differ from the mapping a
+  // domain gets; how U+1E9E is mapped depends on the Node build, so no fixed value is expected.
   it.each([
     ['ASCII capitals', 'Anna@Firma.CH'],
     ['an umlaut', 'anna@M\u00dcLLER.ch'],

@@ -505,7 +505,10 @@ export function wrapSmtpError(err: unknown, op: 'send' | 'verify'): MailError {
   if (isAuthError(err)) return new MailError('auth_failed', 'SMTP authentication failed', { cause: err });
   const message = err instanceof Error ? err.message : String(err);
   const lower = message.toLowerCase();
-  if (lower.includes('timeout')) return new MailError('timeout', 'SMTP timeout', { cause: err });
+  // By code as well: nodemailer words some of its timeouts without "timeout" ("TLS handshake timed
+  // out", "Greeting never received") and gives all of them `ETIMEDOUT`.
+  const timedOut = typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ETIMEDOUT';
+  if (timedOut || lower.includes('timeout')) return new MailError('timeout', 'SMTP timeout', { cause: err });
   if (lower.includes('certificate')) return new MailError('tls_failed', 'SMTP TLS verification failed', { cause: err });
   return op === 'send'
     ? new MailError('send_rejected', `SMTP send failed: ${message}`, { cause: err })
