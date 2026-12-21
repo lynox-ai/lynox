@@ -8,7 +8,9 @@
 // Targets are compared as exact tokens, never as substrings: `x@firma.ch` is not
 // `max@firma.ch`, `a.ch` is not `firma.ch`, and `x.firma.ch` is not `firma.ch`. Every value
 // is normalized the same way before it is compared: lower case, an international domain in
-// its ASCII (punycode) form, no trailing dot on a host. A document ID is compared as written:
+// its ASCII (punycode) form, no trailing dot on a host. A domain is lower-cased by that mapping
+// alone, as the mail library maps the domain it delivers to: `toLowerCase()` first would give
+// another domain for U+1E9E and for a U+03A3 at the end of a word. A document ID is compared as written:
 // Google file IDs are case-sensitive, and an ID is read only in the one shape such an ID has.
 
 import { domainToASCII } from 'node:url';
@@ -40,18 +42,19 @@ const HOST_NAME_CHARS = /^[\p{L}\p{N}\p{M}.-]+$/u;
  * name, no trailing dot. `null` for anything that is not a host name.
  */
 export function normalizeHostName(raw: string): string | null {
-  const trimmed = raw.trim().toLowerCase().replace(/\.+$/, '');
+  // Not lower-cased here: `domainToASCII` does its own case mapping (see the top of this file).
+  const trimmed = raw.trim().replace(/\.+$/, '');
   if (trimmed === '' || !HOST_NAME_CHARS.test(trimmed)) return null;
   const ascii = domainToASCII(trimmed);
   return ascii === '' ? null : ascii;
 }
 
-/** A mail address as one token: trimmed, lower case, its domain in ASCII form. */
+/** A mail address as one token: trimmed, the part before the `@` lower case, the domain as {@link normalizeHostName} maps it. */
 export function normalizeMailTarget(raw: string): SendTarget | null {
-  const addr = raw.trim().toLowerCase();
+  const addr = raw.trim();
   const at = addr.lastIndexOf('@');
   if (at <= 0 || at === addr.length - 1) return null;
-  const local = addr.slice(0, at);
+  const local = addr.slice(0, at).toLowerCase();
   if (/[\s<>@]/.test(local)) return null;
   const domain = normalizeHostName(addr.slice(at + 1));
   if (domain === null) return null;
