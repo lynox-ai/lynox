@@ -1,6 +1,24 @@
 # Changelog
 
-## 2.25.0 — 2026-12-23
+## 2.25.1 — 2026-12-22
+
+This release contains everything in 2.25.0. That version was tagged on
+2026-12-21, but neither a container image nor an npm package was published for
+it: a security advisory for one of its libraries, reviewed by GitHub that
+evening, stopped the release build.
+
+### Security
+
+- `mammoth`, the library that reads `.docx` files, moves from 1.12.0 to 1.12.3,
+  which fixes several problems with crafted files, GHSA-fp33-4hh4-xjj5 among
+  them. We recommend updating.
+
+### Upgrade notes
+
+- Coming from 2.24.0 or earlier, read the upgrade notes of 2.25.0 below. 2.25.1
+  itself changes no schema and no setting.
+
+## 2.25.0 — 2026-12-21
 
 Each workflow run has its own progress card in the chat. A Shopify translation
 run names its targets by product and language. Keyword lists the owner approved
