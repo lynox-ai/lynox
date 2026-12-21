@@ -735,13 +735,19 @@ export function showsWhitespace(value: string): boolean {
  * (`droppedTagsOf`), or shows its whitespace ({@link showsWhitespace}). Those compare byte for
  * byte: the tree does not see what the page does with them. `sameHtmlField` parses neither side
  * beyond the reading bounds ({@link withinReadingBounds}): such a value compares byte for byte too.
+ * It never throws: a value within them can still stop the parser where a mark is appended or places
+ * are asked for, and then the two are not known to be the same.
  */
 export function sameHtmlField(a: string, b: string): boolean {
   if (!withinReadingBounds(a) || !withinReadingBounds(b)) return a === b;
   if (a === b) return true;
-  if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
-  if (showsWhitespace(a) || showsWhitespace(b)) return false;
-  return htmlEqual(a, b);
+  try {
+    if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
+    if (showsWhitespace(a) || showsWhitespace(b)) return false;
+    return htmlEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 /** `tree` is the value's own tree where the caller has parsed it already, so it is not parsed again. */
@@ -1202,7 +1208,10 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const beforeCandidates = linkCandidatesOf(before);
   const heldKey = (c: LinkCandidate): string => JSON.stringify([c.place, c.value]);
   const held = counts(beforeCandidates.map(heldKey));
-  const linked = linkedDomains(markupOf(parseHtmlFragment(before)).triples, input.storeHost);
+  // A text field's before-image comes here with no bound asked before. Beyond the reading bounds its
+  // HTML is not read and lends no domain; what it holds in a shortcode or on its own line still does.
+  const tree = readWithinBounds(before);
+  const linked = tree === null ? new Set<string>() : linkedDomains(markupOf(tree).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
     for (const form of linkForms(c)) {

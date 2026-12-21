@@ -1,7 +1,7 @@
 /**
  * Each accepted OSV finding (ACCEPTED in scripts/osv-report-gate.mjs) rests on a claim about this
- * repo: that the vulnerable path is not reachable, or that every input it needs is refused before
- * it. This file checks that claim against the tree for every entry, so the acceptance cannot outlive its reason. An entry without a check here fails.
+ * repo: that the vulnerable path is not reachable, or that no input it needs gets past a guard in
+ * front of it. This file checks that claim against the tree for every entry, so the acceptance cannot outlive its reason. An entry without a check here fails.
  */
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -55,7 +55,12 @@ export function unguardedParserUse(tree: Array<[string, string]>): string[] {
       const doors = text.match(/\.write\(/g)?.length ?? 0;
       const guarded = text.match(/\.tokenizer\.write\(value\.replace\(HALF_CHARACTERS, '\\uFFFD'\), true\)/g)?.length ?? 0;
       if (doors !== 1 || guarded !== 1) found.push(`${path}: ${doors} way(s) into the parser, ${guarded} guarded`);
-      if (/\b(?:parseFragment|parse)\b[^;]*from\s+['"]parse5/.test(text)) found.push(`${path}: a parse entry of parse5 beside the guarded door`);
+      const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      if (/\b(?:parseFragment|parse)\b[^;]*from\s+['"]parse5/.test(code)) found.push(`${path}: a parse entry of parse5 beside the guarded door`);
+      // The class itself: imported once, named as a type, or asked for a fragment parser that holds no text yet.
+      const beside = code.replace(/^import \{[^}]*\} from 'parse5';$/gm, '').match(/\bParser\b(?!<|\.getFragmentParser\()/g)?.length ?? 0;
+      if (beside > 0) found.push(`${path}: ${beside} other use(s) of the parser class`);
+      if (/\btokenizer\s*(?:\?\.)?\[|\.\s*(?:insertHtmlAtCurrentPos)\b/.test(code)) found.push(`${path}: the tokenizer reached by another name`);
       continue;
     }
     // Shipped code only: a script reads no store's text, and the acceptance itself names the package.
@@ -129,6 +134,9 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     expect(unguardedParserUse([[PARSER_HOME, home.replace("value.replace(HALF_CHARACTERS, '\\uFFFD')", 'value')]])).toHaveLength(1);
     expect(unguardedParserUse([[PARSER_HOME, `${home}\nparser.tokenizer.write(value, true);`]])).toHaveLength(1);
     expect(unguardedParserUse([[PARSER_HOME, `import { parseFragment } from 'parse5';\n${home}`]])).toHaveLength(1);
+    for (const line of ['Parser.parse(value, {});', "parser.tokenizer['write'](value, true);", 'export { Parser };', 'const P = Parser;', 'parser.tokenizer.insertHtmlAtCurrentPos(value);']) {
+      expect(unguardedParserUse([[PARSER_HOME, `${home}\n${line}`]]), line).toHaveLength(1);
+    }
     expect(other("import { parseFragment } from 'parse5';")).toHaveLength(1);
     expect(other("import { serialize, Parser as P } from 'parse5';")).toHaveLength(1);
     expect(other("import * as p5 from 'parse5';")).toHaveLength(1);
