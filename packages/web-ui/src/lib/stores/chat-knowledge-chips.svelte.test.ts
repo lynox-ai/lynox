@@ -32,7 +32,6 @@ function liveStream(): Live {
 }
 
 const RUN_ID = 'cccccccc-3333-4333-8333-cccccccccccc';
-const STEPS = [{ id: 'recherche', task: 'look' }, { id: 'speichern', task: 'save', inputFrom: ['recherche'] }];
 
 let store: Store;
 let transcript: unknown;

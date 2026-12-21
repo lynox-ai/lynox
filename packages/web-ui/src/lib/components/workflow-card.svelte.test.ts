@@ -41,7 +41,8 @@ const head = (): string => text(host.querySelector('[data-workflow-card] > butto
 const toggle = (): void => { host.querySelector('button')!.click(); flushSync(); };
 const lines = (): string[] => [...host.querySelectorAll('li')].map((li) => `${li.getAttribute('data-step-status')}|${text(li)}`);
 
-const run = (steps: PipelineInfo['steps'], name = 'Kundenbericht'): PipelineInfo => ({ pipelineId: 'r', name, steps });
+let runs = 0;
+const run = (steps: PipelineInfo['steps'], name = 'Kundenbericht'): PipelineInfo => ({ pipelineId: `r${++runs}`, name, steps });
 
 describe('the workflow card', () => {
 	it('names the workflow and the step it is on, in the language of the app', () => {
@@ -73,13 +74,13 @@ describe('the workflow card', () => {
 
 	it('folds while a question is open and says in its head that it waits; unfolded, the step says it', () => {
 		setLocale('de');
-		const p = run([{ id: 'recherche', task: '', status: 'running', startedAt: Date.now() }, { id: 'preise', task: '', status: 'running', startedAt: Date.now() }]);
+		const p = { ...run([{ id: 'recherche', task: '', status: 'running', startedAt: Date.now() }, { id: 'preise', task: '', status: 'running', startedAt: Date.now() }]), pipelineId: 'asks' };
 		show(p, { questionOpen: true });
 		expect(lines(), 'the question comes from elsewhere').toEqual([]);
 		expect(head()).toBe('Workflow „Kundenbericht“ · Schritt 1 von 2');
 		show(p, { questionOpen: true, waitingStepId: 'preise' });
 		expect(lines()).toEqual([]);
-		expect(head()).toBe('Workflow „Kundenbericht“ · Schritt 1 von 2, wartet auf dich');
+		expect(head()).toBe('Workflow „Kundenbericht“ · Schritt 2 von 2, wartet auf dich');
 		toggle();
 		expect(head()).toBe('Workflow „Kundenbericht“ · Schritt 1 von 2');
 		expect(lines()).toEqual(['running|Recherche läuft 0s', 'waiting|Preise wartet auf dich 0s']);
@@ -92,10 +93,13 @@ describe('the workflow card', () => {
 		expect([expanded(), lines().length]).toEqual(['true', 1]);
 		toggle();
 		expect([expanded(), lines().length]).toEqual(['false', 0]);
-		show(run([{ id: 'a', task: '', status: 'completed' }]));
+		const done = { ...run([{ id: 'a', task: '', status: 'completed' as const }]), pipelineId: 'done' };
+		show(done);
 		expect([expanded(), lines().length]).toEqual(['false', 0]);
 		toggle();
 		expect([expanded(), lines().length]).toEqual(['true', 1]);
+		show(done);
+		expect(expanded(), 'the same run, shown again after leaving the chat').toBe('true');
 	});
 
 	it('says in the head of a run that is over what was done, failed and skipped', () => {

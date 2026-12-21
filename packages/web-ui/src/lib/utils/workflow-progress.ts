@@ -9,7 +9,8 @@ import { toPromptOrigin, type PromptOrigin } from './prompt-origin.js';
 /**
  * The workflow runs of the turn in progress, in the order they started: those of the last answer
  * that has any, not looking past the user's last sent message (a run of an earlier turn has ended,
- * however its steps were left). A message still waiting in the queue is not that turn's end.
+ * however its steps were left). A message still waiting in the queue is not that turn's end, nor is
+ * the bubble a dictation shows while it is transcribed.
  *
  * Reads what a browser saved, so a shape that is not a run is left out instead of taking the chat
  * down with it.
@@ -19,7 +20,7 @@ export function workflowRunsOnScreen(messages: readonly ChatMessage[]): Pipeline
 		const m = messages[i];
 		if (!m) continue;
 		if (m.role === 'user') {
-			if (m.queued) continue;
+			if (m.queued || m.placeholder) continue;
 			return [];
 		}
 		if (!Array.isArray(m.pipelines)) continue;

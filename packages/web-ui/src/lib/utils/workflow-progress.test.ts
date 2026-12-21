@@ -14,7 +14,8 @@ describe('workflowRunsOnScreen', () => {
 		expect(ids([user(), answer(run('old', 'running')), user(), { role: 'assistant', content: '' }])).toEqual([]);
 	});
 
-	it('keeps the runs on screen while a message waits in the queue', () => {
+	it('keeps the runs on screen while a message waits in the queue or is being dictated', () => {
+		expect(ids([user(), answer(run('a', 'running')), user({ placeholder: true })])).toEqual(['a']);
 		expect(ids([user(), answer(run('a', 'running')), user({ queued: true })])).toEqual(['a']);
 	});
 

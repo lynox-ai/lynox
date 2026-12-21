@@ -1,4 +1,10 @@
+<script module lang="ts">
+	/** What the user folded or unfolded, by run: a card that comes back after leaving the chat keeps it. */
+	const chosenByRun = new Map<string, boolean>();
+</script>
+
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { PipelineInfo, PipelineStepInfo } from '../stores/chat.svelte.js';
 	import { formatStepTime, workflowLabel, workflowProgress } from '../utils/workflow-progress.js';
 	import { t, tf } from '../i18n.svelte.js';
@@ -17,14 +23,15 @@
 	const progress = $derived(workflowProgress(pipeline.steps));
 	const label = $derived(workflowLabel(pipeline.name));
 	// What the user folds or unfolds stays that way; until then the card decides.
-	let chosen = $state<boolean | null>(null);
+	let chosen = $state<boolean | null>(untrack(() => chosenByRun.get(pipeline.pipelineId) ?? null));
 	const open = $derived(chosen ?? (!questionOpen && progress.state !== 'done'));
-	// Folded, the head says what the step's line would.
+	// Folded, the head says what the step's line would: which step waits, also when others run beside it.
 	const waitsFolded = $derived(!open && waitingStepId !== undefined);
 	const headState = $derived(
 		progress.state === 'done' ? (progress.skipped > 0 ? tf('chat.workflow_done_skipped', { s: String(progress.skipped) }) : t('chat.workflow_done'))
 		: progress.state === 'failed' ? tf(progress.skipped > 0 ? 'chat.workflow_partly_skipped' : 'chat.workflow_partly', { k: String(progress.done), m: String(progress.total), f: String(progress.failed), s: String(progress.skipped) })
-		: tf(waitsFolded ? 'chat.workflow_step_of_waiting' : 'chat.workflow_step_of', { n: String(progress.at), m: String(progress.total) }),
+		: waitsFolded ? tf('chat.workflow_step_of_waiting', { n: String(pipeline.steps.findIndex((s) => s.id === waitingStepId) + 1), m: String(progress.total) })
+		: tf('chat.workflow_step_of', { n: String(progress.at), m: String(progress.total) }),
 	);
 
 	const ticking = $derived(pipeline.steps.some((s) => s.status === 'running'));
@@ -49,7 +56,7 @@
 		type="button"
 		class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm md:text-xs text-text"
 		aria-expanded={open}
-		onclick={() => { chosen = !open; }}
+		onclick={() => { chosen = !open; chosenByRun.set(pipeline.pipelineId, chosen); }}
 	>
 		<span
 			aria-hidden="true"

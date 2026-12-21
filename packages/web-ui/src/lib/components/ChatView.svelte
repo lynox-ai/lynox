@@ -3617,7 +3617,8 @@
 	<!-- Workflow progress: sticky above input while the turn runs, one card per run -->
 	{#if workflowRuns.length > 0}
 		<div class="border-t border-border bg-bg-subtle px-4 py-2">
-			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1.5">
+			<!-- Under an open question many cards scroll in their own box: they never push it out of view. -->
+			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1.5 {pendingPromptHead !== null ? 'max-h-[30dvh] overflow-y-auto scrollbar-thin' : ''}">
 				{#each workflowRuns as run (run.pipelineId)}
 					<PipelineProgress
 						pipeline={run}

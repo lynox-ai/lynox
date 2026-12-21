@@ -101,6 +101,8 @@ export interface ChatMessage {
 	toolCalls?: ToolCallInfo[];
 	/** Ordered blocks for interleaved rendering (text ↔ tool calls) */
 	blocks?: ContentBlock[];
+	/** A bubble that stands in for a message still to be sent (see `pushPlaceholder`). */
+	placeholder?: boolean;
 	/** The workflow runs this turn started, in that order: one entry per run, not per workflow. */
 	pipelines?: PipelineInfo[];
 	/** Sub-agent delegations in this turn, keyed by the engine's `spawnId`.
@@ -4817,7 +4819,7 @@ function noticeBlock(code: (typeof ENGINE_NOTICES)[number], result: string, budg
 /** Add a temporary placeholder message (e.g. voice transcription bubble). Returns its index. */
 export function pushPlaceholder(content: string): number {
 	const idx = messages.length;
-	messages.push({ role: 'user', content, createdAt: new Date().toISOString() });
+	messages.push({ role: 'user', content, createdAt: new Date().toISOString(), placeholder: true });
 	return idx;
 }
 /** Update placeholder content at given index (for live transcription). */
