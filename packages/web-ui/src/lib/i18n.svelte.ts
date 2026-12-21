@@ -1814,6 +1814,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.created': { de: 'Backup erstellt.', en: 'Backup created.' },
 	'backups.create_failed': { de: 'Das Backup ist nicht gelungen. Schau im Log von lynox nach.', en: 'The backup did not succeed. Check the lynox log.' },
 	'backups.create_failed_managed': { de: 'Das Backup ist nicht gelungen. Versuch es noch einmal. Klappt es wieder nicht, schreib an support@lynox.ai.', en: 'The backup did not succeed. Try again. If it fails again, write to support@lynox.ai.' },
+	'backups.create_failed_unknown': { de: 'Das Backup ist nicht gelungen.', en: 'The backup did not succeed.' },
 	'backups.create_erasing': { de: 'Gerade werden Daten gelöscht. Erstelle das Backup, wenn das fertig ist.', en: 'Data is being erased right now. Create the backup once that is done.' },
 	'backups.creating': { de: 'Erstelle Backup...', en: 'Creating backup...' },
 	'backups.encrypted': { de: 'Verschlüsselt', en: 'Encrypted' },
@@ -1856,8 +1857,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'backups.retention_never_value': { de: 'Nie löschen', en: 'Never delete' },
 	'backups.retention_managed': { de: 'Bei lynox-Hosting werden lokale Backups nach höchstens 30 Tagen gelöscht, auch wenn hier mehr steht. Das neueste Backup bleibt immer.', en: 'On lynox hosting, local backups are deleted after 30 days at most, even if a longer period is set here. The newest backup always stays.' },
 	'backups.retention_never': { de: 'Lokale Backups werden nie gelöscht. Diese Einstellung lässt sich nicht mehr neu wählen, sie bleibt, bis du sie änderst.', en: 'Local backups are never deleted. This setting can no longer be chosen anew; it stays until you change it.' },
-	'backups.retention_confirm': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, jeweils beim ersten Start einer neuen Version. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days each time it first starts on a new version. Older backups are gone after that.' },
-	'backups.retention_confirm_managed': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Start. Ältere Backups sind danach weg.', en: 'From now on lynox deletes local backups older than {days} days, starting with its next start. Older backups are gone after that.' },
+	'backups.retention_confirm': { de: 'Startet lynox zum ersten Mal in einer neuen Version, löscht es lokale Backups, die älter als {days} Tage sind. Die Backups der Version davor bleiben mindestens bis zum nächsten Versionswechsel.', en: 'When lynox first starts on a new version, it deletes local backups older than {days} days. Backups made by the version before stay at least until the next change of version.' },
+	'backups.retention_confirm_managed': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind, schon beim nächsten Start. Das letzte Backup vor einer neuen Version bleibt bis zu 30 Tage.', en: 'From now on lynox deletes local backups older than {days} days, starting with its next start. The last backup before a new version stays for up to 30 days.' },
+	'backups.retention_confirm_unknown': { de: 'Ab jetzt löscht lynox lokale Backups, die älter als {days} Tage sind. Das letzte Backup vor einer neuen Version kann länger bleiben.', en: 'From now on lynox deletes local backups older than {days} days. The last backup before a new version can stay longer.' },
 	'backups.retention_apply': { de: 'Übernehmen', en: 'Apply' },
 
 	// API Store

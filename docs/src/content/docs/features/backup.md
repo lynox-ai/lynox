@@ -29,8 +29,12 @@ Go to Settings → Backups → **Create Backup**.
 ### Via API
 
 ```bash
-curl -X POST -H "Authorization: Bearer <your access token>" http://localhost:3000/api/backups
+curl -X POST -H @<file> http://localhost:3000/api/backups
 ```
+
+`<file>` holds one line, `Authorization: Bearer <your access token>`, and only you can read it
+(`chmod 600`). That keeps the token out of the shell history, the crontab and the process list. The
+access token is the one you log in with; an instance without one needs no header.
 
 ## Scheduled Backups
 
@@ -55,13 +59,9 @@ cron:
 curl -fsS -o /dev/null -X POST -H @<file> http://localhost:3000/api/backups
 ```
 
-`<file>` holds one line, `Authorization: Bearer <your access token>`, and only you can read it
-(`chmod 600`). That keeps the token out of the crontab and the process list.
-
-The access token is the one you log in with; an instance without one needs no header. With `-f` the
-command ends with an error when the backup fails. Check the lynox log then. Make sure your scheduler
-tells you about a failed command. After the first run, check that the new backup is listed under
-Settings → Backups.
+`<file>` is the one from above. With `-f` the command ends with an error when the backup fails. Check
+the lynox log then. Make sure your scheduler tells you about a failed command. After the first run,
+check that the new backup is listed under Settings → Backups.
 
 The other keys below do work:
 
@@ -74,7 +74,7 @@ The other keys below do work:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `backup_retention_days` | 30 | Delete backups older than this. A self-hosted instance does so when it first starts on a new version. On lynox hosting, at most 30 days: a longer or switched-off retention counts as 30, and the newest backup always stays |
+| `backup_retention_days` | 30 | Delete backups older than this. A self-hosted instance does so when it first starts on a new version, and keeps the backups of the version before at least until the next change of version. Delete a backup folder by hand if it must go sooner. On lynox hosting, at most 30 days: a longer or switched-off retention counts as 30, and the newest backup always stays |
 | `backup_encrypt` | on when `LYNOX_VAULT_KEY` is non-empty | Encrypt backups with your vault key |
 | `backup_dir` | `<data dir>/backups/` (`~/.lynox/backups/` by default) | Where to store backup files |
 | `backup_gdrive` | `false` | Upload backups to Google Drive — see below |

@@ -93,8 +93,23 @@ describe('what the Backups page says to "create backup"', () => {
 		expect(await create()).toEqual([{ type: 'error', message: 'Gerade werden Daten gelöscht. Erstelle das Backup, wenn das fertig ist.' }]);
 	});
 
-	it('any other refusal is an error too', async () => {
-		answer = { status: 403, body: 'no json' };
+	// The engine has not said whether it is hosted: neither support nor a log is named.
+	it('a failed backup while it is unknown who runs the instance says only that', async () => {
+		config = { backup_retention_days: 30, backup_encrypt: false, viewer: 'owner' };
+		answer = { status: 500, body: { success: false, error: REASON } };
+		expect(await create()).toEqual([{ type: 'error', message: 'Das Backup ist nicht gelungen.' }]);
+	});
+
+	it('a backup that failed its check is on disk, so the list is read again', async () => {
+		answer = { status: 500, body: { success: false, error: REASON } };
+		const reads = (): number => vi.mocked(fetch).mock.calls.filter(([u, i]) => String(u).endsWith('/backups') && i?.method !== 'POST').length;
+		await create();
+		expect(reads()).toBe(2);
+	});
+
+	// A proxy's own answer: the backup behind it may still finish.
+	it.each([[403, 'no json'], [502, '<html>'], [504, '<html>']])('any other refusal is an error too, not a failed backup (status %i)', async (status, body) => {
+		answer = { status, body };
 		expect(await create()).toEqual([{ type: 'error', message: t('common.error') }]);
 	});
 });
