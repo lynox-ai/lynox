@@ -1,0 +1,133 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { setLocale } from '../i18n.svelte.js';
+import type { BulkRunDetailData, BulkTarget } from './bulk-runs.js';
+
+// A translation run shows, per field, the text it translates beside the new translation, whole, with the
+// previous one below (U-797): the owner approves a translation only against its original.
+
+const CLIENT_ENTRY = join(dirname(createRequire(import.meta.url).resolve('svelte/package.json')), 'src/index-client.js');
+type SvelteClient = {
+	mount: (c: unknown, o: { target: Element; props?: Record<string, unknown> }) => Record<string, unknown>;
+	unmount: (c: Record<string, unknown>) => void;
+	flushSync: () => void;
+	tick: () => Promise<void>;
+};
+const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
+
+function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
+	return {
+		id: 'r1', createdAt: '2026-11-12T07:50:00Z', targetSystem: 'http:demo.myshopify.com', phase: 'undone', total: 2,
+		changes: { update: 2, create: 0, delete: 0, unchanged: 0, invalid: 0 }, applied: 2, failed: 0, conflicts: 0, sentUnknown: 0, undone: 2,
+		kind: 'apply', atomic: false, sourceRunId: null, writeMethod: null, probeConfirmed: true, writeForm: 'unmeasured', haltReason: null, haltKey: null,
+		costUsd: 0, costCapUsd: null, judge: null, maxTargets: 2, failedOnce: 0, failureLimit: 0, resumeOpen: 0, resumeTries: 0, resumeSends: 0, deselected: 0,
+		checksum: null, writeFormNote: null, writeFormConfirmation: null, judgeModel: null, resumesAt: null, probe: null, undoable: 0,
+		listFirstPage: null, listStartChecksum: null, listNote: null, listFilters: null, judgeRule: null, judgeRuleHash: null, judgeServedBy: null, judgeOwnKey: false,
+		undoneBy: { runId: 'u1', at: '2026-11-12T08:00:30.000Z' },
+		...o,
+	};
+}
+const LONG = `<p>${'Olivenöl aus erster Pressung. '.repeat(60)}Ende 19,90 CHF</p>`;
+const translated = (seq: number, field: string, original: { text: string | null; locale?: string } | null, before: string | null, after: string): BulkTarget =>
+	({ seq, key: `gid://shopify/Product/${seq}#fr/${field.slice(3)}`, title: 'Olivenöl', change: 'update', diff: { kind: 'fields', fields: [{ field, before, after }] }, error: null,
+		deselected: false, written: false, undone: false, ...(original === null ? {} : { originals: [{ field, ...original }] }) }) as BulkTarget;
+const waiting = (...list: BulkTarget[]): void => {
+	targets = list;
+	run = makeRun({ phase: 'previewed', undone: 0, undoneBy: null, applied: 0, total: list.length, changes: { update: list.length, create: 0, delete: 0, unchanged: 0, invalid: 0 }, checksum: 'c' });
+};
+
+let target: HTMLElement;
+let component: Record<string, unknown> | undefined;
+let run: BulkRunDetailData;
+let targets: BulkTarget[];
+
+beforeEach(() => {
+	setLocale('de');
+	target = document.createElement('div');
+	document.body.appendChild(target);
+	run = makeRun();
+	targets = [];
+	vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+		const u = String(url);
+		const reply = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+		if (u.endsWith('/config')) return reply({ managed: true, viewer: 'owner' });
+		const page = /\/targets\?offset=(\d+)&limit=(\d+)(?:&changed=1)?$/.exec(u);
+		if (page) {
+			return reply({ targets: targets.slice(Number(page[1]), Number(page[1]) + Number(page[2])) });
+		}
+		return reply(run);
+	}));
+});
+
+afterEach(() => {
+	if (component) unmount(component);
+	component = undefined;
+	target.remove();
+	vi.unstubAllGlobals();
+	setLocale('de');
+});
+
+async function render(): Promise<void> {
+	const { default: BulkRunDetail } = await import('./BulkRunDetail.svelte');
+	component = mount(BulkRunDetail, { target, props: { runId: 'r1', onBack: () => {}, onOpen: () => {} } });
+	for (let i = 0; i < 10; i++) {
+		await new Promise((r) => setTimeout(r, 0));
+		await tick();
+		flushSync();
+	}
+}
+const at = (id: string): HTMLElement | null => target.querySelector(`[data-testid="${id}"]`);
+const text = (id: string): string => (at(id)?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+describe('a translation run\'s values', () => {
+	it('shows the original, the new and the previous translation in this order, each named, without the arrow or its head', async () => {
+		waiting(translated(1, 'tr_title', { text: 'Olivenöl kalt gepresst', locale: 'de' }, 'Ancien titre', 'Huile d’olive'));
+		await render();
+		expect([...at('bulk-translated')!.children].map((c) => (c.textContent ?? '').replace(/\s+/g, ' ').trim())).toEqual([
+			'Original (Deutsch) Olivenöl kalt gepresst', 'Neue Übersetzung Huile d’olive', 'Bisherige Übersetzung Ancien titre',
+		]);
+		expect(text('bulk-values-cell')).not.toContain('→');
+		expect(at('bulk-values-label')).toBeNull();
+		expect(text('bulk-values-head')).toBe('Original, neue und bisherige Übersetzung');
+	});
+
+	it('names them in English, and says where there is no previous translation', async () => {
+		setLocale('en');
+		waiting(translated(1, 'tr_title', { text: 'Olivenöl', locale: 'de' }, null, 'Huile d’olive'));
+		await render();
+		expect([...at('bulk-translated')!.children].map((c) => (c.textContent ?? '').replace(/\s+/g, ' ').trim())).toEqual([
+			'Original (German) Olivenöl', 'New translation Huile d’olive', 'Previous translation: none',
+		]);
+	});
+
+	it('shows a long HTML original whole and as text, its markup never rendered', async () => {
+		waiting(translated(1, 'tr_body_html', { text: LONG, locale: 'de' }, null, '<p>Huile</p>'));
+		await render();
+		expect(at('bulk-original-value')!.textContent).toBe(LONG);
+		expect(at('bulk-original-value')!.querySelector('p')).toBeNull();
+		expect(at('bulk-original-value')!.querySelector('bdi')).not.toBeNull();
+	});
+
+	it('marks a hidden character of the original as in the translation', async () => {
+		waiting(translated(1, 'tr_title', { text: `Oliven${String.fromCharCode(0x202e)}öl`, locale: 'de' }, null, 'Huile'));
+		await render();
+		expect(at('bulk-original-value')!.textContent).not.toContain(String.fromCharCode(0x202e));
+	});
+
+	it('names the shop\'s main language where none is known, and says where no original is kept', async () => {
+		waiting(translated(1, 'tr_title', { text: null }, 'Ancien', 'Huile'));
+		await render();
+		expect(text('bulk-original-label')).toBe('Original (Hauptsprache des Shops)');
+		expect(text('bulk-original-missing')).toBe('Das Original ist für dieses Ziel nicht gespeichert.');
+		expect(at('bulk-original-value')).toBeNull();
+	});
+
+	it('keeps before and after with their arrow for a target without an original', async () => {
+		waiting(translated(1, 'tr_title', null, 'Ancien', 'Huile'));
+		await render();
+		expect(at('bulk-translated')).toBeNull();
+		expect(text('bulk-values-cell')).toMatch(/Ancien → Huile/);
+		expect(text('bulk-values-head')).toBe('Vorher → Nachher');
+	});
+});

@@ -1270,6 +1270,10 @@ export interface BulkTarget {
 	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
 	 *  Absent where there is none, on a refused target and from an older engine. */
 	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
+	/** On a translation run's target: per field, the text it translates, whole, `null` where none is
+	 *  kept, and the locale of its language where the store named one. Absent on every other target
+	 *  and from an older engine. */
+	originals?: { field: string; text: string | null; locale?: string | undefined }[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -3141,6 +3145,18 @@ export function bulkSkippedHead(
 	if (n > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.${noun}`, n), { n: String(n) }) + judged, nothing: false };
 	if (m > 0) return { text: i18n.tf('bulk.skipped.taken_out', { m: String(m) }), nothing: false };
 	return { text: null, nothing: false };
+}
+
+/** The text a field of a translation target translates, or null for a field that is no translation:
+ *  the page then shows before and after as for any other run. */
+export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: string): { text: string | null; locale?: string | undefined } | null {
+	return target.originals?.find((o) => o.field === field) ?? null;
+}
+
+/** The label over an original: its language where the store named one, else that it is the shop's
+ *  main language (U-797). */
+export function bulkOriginalLabel(original: { locale?: string | undefined }, i18n: BulkI18n, uiLang: string): string {
+	return original.locale === undefined ? i18n.t('bulk.original.label_unknown') : i18n.tf('bulk.original.label', { language: bulkLanguageName(original.locale, uiLang) });
 }
 
 /** A value of a target as the preview shows it: text as it is, anything else as JSON. */

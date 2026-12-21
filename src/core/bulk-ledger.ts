@@ -84,12 +84,24 @@ export type BulkRunKind = 'apply' | 'undo';
  * (`null` where the store answered none). Stored beside the value, so the checksum covers it and
  * the digest pins it; the checks of a translation against its source take it from here and from
  * nowhere else — never from the plan or a model.
+ * `sourceLocale`: the locale the store named that text's language by, for the page to name it.
+ * Absent where the store answered none, and on a run read before it was kept.
  */
-export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> };
+export type BeforeImage = { absent: true } | { absent: false; value: unknown; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>>; sourceLocale?: string };
 
 /** A before-image as a view shows it: the digests left out. */
 function shownBefore(before: BeforeImage | null): BeforeImage | null {
   return before === null || before.absent ? before : { absent: false, value: before.value };
+}
+
+/** The texts a translation target translates, as its read kept them beside the before-image. */
+function originalsOf(image: BeforeImage): { field: string; text: string | null; locale?: string }[] {
+  if (image.absent || image.value === null || typeof image.value !== 'object') return [];
+  const { sources, sourceLocale } = image;
+  return Object.keys(image.value).map((field) => ({
+    field, text: sources !== undefined && Object.hasOwn(sources, field) ? sources[field] ?? null : null,
+    ...(sourceLocale === undefined ? {} : { locale: sourceLocale }),
+  }));
 }
 
 /** One metafield a run writes: its namespace, key and the type the store's definition holds. */
@@ -1171,6 +1183,11 @@ export interface PreviewTarget {
    *  each with why ({@link UnwrittenReason}), in the order of the rule's schema. Absent where there
    *  is none, and on a target refused or still being judged. */
   unwritten?: BulkUnwrittenField[] | undefined;
+  /** On a translation run's target with its after-state: per text it translates, that text as the
+   *  preview read it, whole, or `null` where none was kept, and the locale the store named its
+   *  language by. What the owner compares the translation with. Absent on every other target, on an
+   *  undo, and on a refused target: that one writes nothing, and its text may be why (a secret). */
+  originals?: { field: string; text: string | null; locale?: string }[] | undefined;
   change: BulkChange;
   undo: UndoKind | null;
   before: BeforeImage | null;
@@ -2744,10 +2761,12 @@ export class BulkLedger {
     // the page shows them as what the plan could not write, never as a change. Only a planned run's:
     // an undo's refused target holds the image it would have written back, and a judged run's its verdict.
     const refusedRows = run?.target_system === 'data_store' && run.kind === 'apply' && !judged;
+    const translates = run !== undefined && run.kind === 'apply' && this.shopifyFormOfRun(run) === 'shopify_product_translation';
     return rows.map((r) => {
       const title = r.target_title === null ? null : this.engineDb.dec(r.target_title);
       const titleShared = title !== null && shared.has(bulkSharedTitleForm(title));
-      const before = shownBefore(r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage);
+      const image = r.before === null ? null : JSON.parse(this.engineDb.dec(r.before)) as BeforeImage;
+      const before = shownBefore(image);
       const refusedRow = refusedRows && r.change === 'invalid';
       const rejected = refusedRow && r.after_planned !== null ? rejectedShape(JSON.parse(this.engineDb.dec(r.after_planned)) as unknown) : null;
       // A judged target without its verdict holds the template (every field null), not a plan:
@@ -2830,6 +2849,7 @@ export class BulkLedger {
         // is left unwritten for a reason of its own.
         ...((r.change === 'update' || r.change === 'unchanged') && !pending && this.unwrittenOf(r.unwritten_fields).length > 0
           ? { unwritten: this.unwrittenOf(r.unwritten_fields) } : {}),
+        ...(translates && r.change !== 'invalid' && !pending && image !== null ? { originals: originalsOf(image) } : {}),
         ...(markupChanges.length > 0 ? { markupChanges } : {}),
         ...(refusedValues.length > 0 ? { refusedValues } : {}),
         ...(seoEntityFields.length > 0 ? { seoEntityFields } : {}),
@@ -5331,7 +5351,7 @@ export class BulkLedger {
   recordRead(
     runId: string, seq: number,
     /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
-    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
+    read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>>; sourceLocale?: string } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
     /** The after-state the read completed (a Shopify target's seo pair): stored with the image, in one transaction, and classified against. */
@@ -5378,6 +5398,7 @@ export class BulkLedger {
       ...(read.digests === undefined ? {} : { digests: read.digests }),
       ...(read.outdated === undefined ? {} : { outdated: read.outdated }),
       ...(read.sources === undefined ? {} : { sources: read.sources }),
+      ...(read.sourceLocale === undefined ? {} : { sourceLocale: read.sourceLocale }),
     };
     // A before-image an earlier write left marked is the store's addition, not the
     // owner's state. Refused with the image kept, so the preview can name that write.
