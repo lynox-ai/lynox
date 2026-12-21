@@ -188,7 +188,8 @@ export interface BulkRunDetailData extends BulkRun {
 	/** The targets the run writes that state a number nothing they read carries, of how many it
 	 *  writes, and whether it kept what it read (else the legend says it compared with the old text
 	 *  alone). `seen`: how many of those targets came on screen on the owner's page; the approval
-	 *  waits until all did or were taken out. Null where the run cannot be approved. */
+	 *  waits until all did or were taken out. `sameValue`: whether the run writes one value to every
+	 *  target (a list without a rule). Null where the run cannot be approved. */
 	unsourced?: { targets: number; of: number; read: boolean; products?: boolean | undefined; seen?: number | undefined; sameValue?: boolean | undefined } | null | undefined;
 	writeFormNote: string | null;
 	writeFormConfirmation: string | null;
@@ -3280,7 +3281,8 @@ export function bulkUnsourcedSeenText(counts: BulkRunDetailData['unsourced'], i1
 }
 
 /** Under that: where more than half of the targets the run writes are marked, the way out is a sharper
- *  rule and a new plan, not reading them one by one (U-638). */
+ *  rule and a new plan, not reading them one by one (U-638). A run that writes one value to every
+ *  target has no rule: from its first marked target on, it asks to check the value (U-806). */
 export function bulkUnsourcedManyText(counts: BulkRunDetailData['unsourced'], i18n: BulkI18n): string | null {
 	// Not for a run of one target: there, checking it or taking it out is the way.
 	if (counts === null || counts === undefined || counts.of <= 1 || counts.targets <= 0) return null;

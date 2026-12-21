@@ -631,6 +631,11 @@ describe("a marked target's list of claims counts once it came on screen", () =>
 		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toBe(line);
 	});
 
+	it('quotes only what the text shows: a claim it shows no words for stands as its key, unquoted', async () => {
+		const { row } = await shown('Titel 2', { ...U806_LIST, unsourcedList: [{ ids: ['2|'], excerpt: '2' }, { ids: ['1.5|l'], excerpt: '1.5|l' }] });
+		expect(row.querySelector('[data-testid="bulk-unsourced-list"]')!.textContent).toBe(`${t('bulk.unsourced.list')} ${tf('bulk.list.value', { value: '2' })}, 1.5|l`);
+	});
+
 	it('shows every claim in words in the row, and reports the list with the hash shown beside it', async () => {
 		// A word holding a number: the marks overlap, the list has both claims.
 		const list = [{ ids: ['oekotex|#w'], excerpt: 'Oeko-Tex-Standard-100' }, { ids: ['100|'], excerpt: '100' }];
