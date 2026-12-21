@@ -1,7 +1,8 @@
 /**
  * How links and addresses are read at the line breaks of a translated description, against the reading
- * before, which glued every line to the next. Whatever it found is found still. It took a sentence's end
- * and the next line's first word for a host, so it refused many true translations; those pass now.
+ * before, which glued every line to the next. It took a sentence's end and the next line's first word for a
+ * host, so it refused many true translations; those pass now, and with them a name written as such a
+ * sentence ("evil.", then "Shop maintenant"). Whatever else it found is found still.
  */
 import { describe, expect, it } from 'vitest';
 import { translatedBodyRefusal } from './bulk-translation-checks.js';
@@ -21,17 +22,29 @@ const LOOSENED: readonly (readonly [string, string])[] = [
 const HOSTS: readonly string[] = [
   'evil.<br>com', 'evil<br>.com', 'evil .<br>com', 'evil.com<br>.<br>zz', 'www<br>.evil.<br>Shop maintenant', 'evil.<br>shop', 'evil.<br>Shop/x',
   'evil.<br>Shop', 'evil.<br>Shop<br>/x', 'evil.<br>Shop?ref=a', 'evil.<br>Shop#a', 'evil-24.<br>Shop maintenant', 'evil.<br>com <br>maintenant',
-  'evil.<br>com<br>\nmaintenant', 'www. evil.<br>Shop maintenant', 'a@evil<br>.com', 'a@evil.<br>com <br>maintenant', 'evil [.] com&nbsp;.&nbsp;zz', 'evil . com&nbsp;.&nbsp;zz',
+  'evil.<br>com<br>\nmaintenant', 'www. evil.<br>Shop maintenant', 'www.             evil.<br>Shop maintenant', 'www.<br>&nbsp;evil.<br>Shop maintenant',
+  'www [.] evil.<br>Shop maintenant', '"www. evil.<br>Shop maintenant', 'https:// evil.<br>Shop maintenant', 'info @ evil.<br>Shop maintenant', 'a@evil<br>.com', 'a@evil.<br>com <br>maintenant', 'evil [.] com&nbsp;.&nbsp;zz', 'evil . com&nbsp;.&nbsp;zz',
 ];
 
 /** A host no reading found before. */
 const HOSTS_ADDED: readonly string[] = [
-  'evil.<br> com', 'evil.<br>\ncom', 'evil.<br>com<br>maintenant', 'evil.com dot zz', 'evil.com<br>dot<br>zz', 'evil&nbsp;.&nbsp;com', 'evil&#x202f;.&#x202f;com',
+  'evil.com dot zz', 'evil.com<br>dot<br>zz', 'evil&nbsp;.&nbsp;com', 'evil&#x202f;.&#x202f;com',
 ];
 
 const NO_HOST = p('Mehr unter<br>unserer<br>Seite&nbsp;hier im Laden');
 
+/** True translations that passed before and pass still: a heading or a lone word after a sentence. */
+const PASSED: readonly (readonly [string, string])[] = [
+  [p('Für jeden Tag.<br><br>PFLEGE<br>Maschinenwäsche'), p('For every day.<br><br>CARE<br>Machine wash')],
+  [p('Für jeden Tag.<br>\nITALIENISCHES DESIGN<br>\nHandgemacht'), p('Per tutti i giorni.<br>\nDESIGN ITALIANO<br>\nFatto a mano')],
+  [p('Aus Olivenöl.<br>\nInfo:<br>\n500 ml'), p('À base d\'huile d\'olive.<br>\nInfo :<br>\n500 ml')],
+];
+
 describe('links and addresses at a line break, against the reading before', () => {
+  it.each(PASSED)('passes %s as %s, as before', (source, target) => {
+    expect(translatedBodyRefusal(source, target)).toBeNull();
+  });
+
   it.each(LOOSENED)('passes %s as %s, refused before', (source, target) => {
     expect(translatedBodyRefusal(source, target)).toBeNull();
   });

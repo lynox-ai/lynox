@@ -635,15 +635,10 @@ function cellTexts(blocks: BodyBlocks, lineBreak: string): string[] {
   return blocks.flatMap((cells) => cells.map((lines) => lines.join(lineBreak))).filter((t) => t.trim() !== '');
 }
 
-/** The lines without the white space at their ends, which a page does not show there; a line with
- *  nothing else is none. */
-function shownLines(lines: readonly string[]): string[] {
-  return lines.map((t) => t.replace(/^[\t\n\f\r ]+/, '').replace(/(?<![\t\n\f\r ])[\t\n\f\r ]+$/, '')).filter((t) => t !== '');
-}
-
-/** The text of each block with nothing at all for a line break and a cell's edge. */
+/** The text of each block with nothing at all for a line break and a cell's edge; a block with no text
+ *  is none. */
 function unpartedText(blocks: BodyBlocks): string {
-  return blocks.map((cells) => cells.flat().join('')).join('\n');
+  return blocks.map((cells) => cells.flat().join('')).filter((t) => t.trim() !== '').join('\n');
 }
 
 /** The top-level domains that are also words a line starts with ("Info", "Shop", "Au"). */
@@ -658,34 +653,28 @@ function startsSentence(line: string, next: string): boolean {
   let from = line.length - 1;
   while (from > 0 && !/\s/u.test(line[from - 1]!)) from -= 1;
   const word = line.slice(from, -1);
-  // "www. evil." is the start of a host, whatever blank stands in it.
-  if (/(?:^|\s)(?:www\.|\p{L}+:\/\/)\s+$/iu.test(line.slice(Math.max(0, from - 16), from))) return false;
-  return /^\p{Nd}[\p{Nd}.,'\u2019]*$/u.test(word) || (/^(?:\p{L}{1,5}['\u2019])?\p{L}+(?:-\p{L}+)*$/u.test(word) && word.toLowerCase() !== 'www');
+  return /^\p{Nd}[\p{Nd}.,'\u2019]*$/u.test(word) || /^(?:\p{L}{1,5}['\u2019])?\p{L}+(?:-\p{L}+)*$/u.test(word);
 }
 
-/** The lines as one text, a break parting nothing, so that a host split there reads whole, but for a
- *  break between two sentences ({@link startsSentence}). A word itself glued over a break ends no
- *  sentence. */
-function gluedLines(lines: readonly string[]): string {
-  let text = lines[0] ?? '';
-  let glued = false;
-  for (let k = 1; k < lines.length; k += 1) {
-    const line = lines[k - 1]!;
-    const parts: boolean = !(glued && !/\s/u.test(line)) && startsSentence(line, lines[k]!);
-    text += parts ? ` ${lines[k]!}` : lines[k]!;
-    glued = !parts;
-  }
-  return text;
-}
-
-/** The text of each block with a line break and a cell's edge parting nothing: as written, as shown,
- *  and each two lines on their own, since a third glued on may hide the host the two make. */
+/** The text of each block with a line break and a cell's edge parting nothing, so that a host split
+ *  there reads whole, but for a break between two sentences ({@link startsSentence}). A word itself
+ *  glued over a break ends no sentence, and none ends once the block holds what a link or an address
+ *  opens with ("www. evil."). */
 function joinedTexts(blocks: BodyBlocks): string {
-  return blocks.flatMap((cells) => {
+  return blocks.map((cells) => {
     const lines = cells.flat().filter((l) => l !== '');
-    const shown = shownLines(lines);
-    return [gluedLines(lines), gluedLines(shown), ...shown.slice(1).map((l, k) => gluedLines([shown[k]!, l]))];
-  }).join('\n');
+    let text = lines[0] ?? '';
+    let glued = false;
+    let opened = false;
+    for (let k = 1; k < lines.length; k += 1) {
+      const line = lines[k - 1]!;
+      opened ||= /www|:\/\/|@/iu.test(line);
+      const parts: boolean = !opened && !(glued && !/\s/u.test(line)) && startsSentence(line, lines[k]!);
+      text += parts ? ` ${lines[k]!}` : lines[k]!;
+      glued = !parts;
+    }
+    return text;
+  }).filter((t) => t.trim() !== '').join('\n');
 }
 
 /**

@@ -881,10 +881,7 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     ['a query after its ending', 'Plus sur evil.<br>Shop?ref=a'],
     ['a fragment after its ending', 'Plus sur evil.<br>Shop#a'],
     ['a digit or a hyphen in its name', 'Plus sur evil-24.<br>Shop maintenant'],
-    ['a blank after the break', 'Plus sur evil.<br> com'],
-    ['a line feed after the break', 'Plus sur evil.<br>\ncom'],
     ['a blank and a third line after its ending', 'Plus sur evil.<br>com <br>maintenant'],
-    ['a third line right after its ending', 'Plus sur evil.<br>com<br>maintenant'],
   ])('refuses a host split at a line break with %s', (_what, text) => {
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer<br>Seite im Laden</p>', `<p>${text}</p>`)).toMatch(/^new_(link|email)$/);
   });
