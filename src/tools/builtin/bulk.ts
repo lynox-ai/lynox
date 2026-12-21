@@ -451,7 +451,7 @@ const SHOPIFY_TRANSLATION_NO_GRANT: Readonly<Record<Exclude<TranslationCase, 'wr
   not_granted: (host: string) => `The bulk run cannot write translations: the Shopify connection for ${host} asked for the permissions to write translations, but Shopify did not grant them. Tell the user this in one sentence. ${TRANSLATION_BY_HAND_OFFER} Do not suggest reconnecting the store: a new connection asks for the same permissions.`,
 });
 
-/** A Shopify plan refused for its connection's access, or because its form is held back: thrown as is,
+/** A Shopify plan refused for its connection's access, or because it translates the description: thrown as is,
  *  without the form's rules. */
 class ShopifyAccessRefusal extends BulkSourceError {}
 

@@ -12,15 +12,17 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  * in the judge's schema, read as `normalizeJudgeRule` reads it (the properties themselves or a
  * JSON-schema object around them), or in an after-state. Such a plan is held back on every instance.
  *
- * Temporary. Removed together: this file, its test, its call in `bulk.ts` and that call's line in
- * `shopify-list-filter.test.ts`; then the form's rules in `bulk.ts` and the two refusals of
+ * Temporary. Removed together: this file, its test, its call in `bulk.ts` with what the comments of
+ * `planList` and `ShopifyAccessRefusal` say of it, and that call's line in `shopify-list-filter.test.ts`; then the form's rules in `bulk.ts` and the two refusals of
  * `parseShopifyTranslationListSource` (`bulk-list.ts`), with their assertions, name the field again.
  */
 export function namesTranslatedDescription(list: unknown, judge: unknown): boolean {
   const schema = isRecord(judge) ? judge['schema'] : undefined;
   const fields = isRecord(schema) && isRecord(schema['properties']) ? schema['properties'] : schema;
   const after = isRecord(list) ? list['after'] : undefined;
-  return [fields, after].some((named) => isRecord(named) && Object.keys(named).some(isDescriptionName));
+  // `description` with a text is a JSON schema's note on another field, not a field of its own.
+  return [fields, after].some((named) => isRecord(named)
+    && Object.keys(named).some((name) => isDescriptionName(name) && !(name === 'description' && typeof named[name] === 'string')));
 }
 
 /** What the planner is told instead. Wording U-794. */

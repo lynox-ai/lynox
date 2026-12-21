@@ -53,6 +53,7 @@ describe('a bulk translation plan that names the product description', () => {
   it.each([
     ['alone', translation({ tr_body_html: TEXT })],
     ['under the product form\'s name for it', translation({ descriptionHtml: TEXT })],
+    ['under the plain word', translation({ description: TEXT })],
     ['under the store\'s name for it', translation({ body_html: TEXT })],
     ['under a name made after its neighbours', translation({ tr_description: TEXT })],
     ['longer than another text may be', translation({ tr_body_html: { type: 'string', maxLength: 20000 } })],
@@ -103,6 +104,13 @@ describe('a bulk translation plan that names the product description', () => {
 });
 
 describe('what the hold leaves alone', () => {
+  it('answers a title plan whose schema carries a note with the form\'s rules', async () => {
+    const answer = await plan(translation({ description: 'French product title', tr_title: TEXT }));
+    expect(answer).toContain('Form shopify_translation plans translations of the products');
+    expect(answer).not.toContain('product description');
+    expect(runs()).toEqual({ n: 0 });
+  });
+
   it.each(['tr_title', 'tr_meta_title', 'tr_meta_description'])('records a translation plan of %s', async (field) => {
     vi.stubEnv('LYNOX_BILLING_TIER', '');
     vi.stubEnv('LYNOX_MANAGED_MODE', '');
