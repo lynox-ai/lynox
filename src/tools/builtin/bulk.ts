@@ -5,6 +5,7 @@ import { BULK_WRITE_METHODS, canonicalHost, isPlainObject, mintBulkContract, pla
 import { SHOPIFY_LIST_FORM, SHOPIFY_MEDIA_LIST_FORM, SHOPIFY_METAFIELDS_LIST_FORM, SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, listReadContract, parseListSource } from '../../core/bulk-list.js';
 import { shopifyBulkReadEnabled, shopifyMediaAccess, translationWriteAccess, type ShopifyMediaAccess } from '../../core/bulk-shopify.js';
 import { controlPlaneFromEnv } from '../../core/exact-clearance.js';
+import { bulkTranslationHeld, bulkTranslationHeldRefusal } from './bulk-translation-hold.js';
 import { SHOPIFY_SELF_HOSTED } from '../../core/shopify-host.js';
 import { isOwnerPrincipal, principalTag } from '../../core/request-principal.js';
 import { DESCRIPTION_TRANSLATION_HELD, namesTranslatedDescription } from './bulk-description-translation-hold.js';
@@ -559,6 +560,8 @@ function shopifyHostHint(input: BulkPlanInput, agent: IAgent): string {
 const SHOPIFY_READ_OFF = 'Reading a Shopify store in a bulk run is switched off on this instance.';
 
 function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judgeInput: unknown, ruleSource: JudgeRuleSource | undefined): string {
+  // First: most refusals below teach the form's rules, and some on the connection offer to change it.
+  if ((input.source_list as { form?: unknown } | null | undefined)?.form === SHOPIFY_TRANSLATION_LIST_FORM && bulkTranslationHeld()) throw new ShopifyAccessRefusal(bulkTranslationHeldRefusal(TRANSLATION_BY_HAND_OFFER));
   if (input.target_system !== 'http') throw new BulkSourceError('source_list needs target_system "http".');
   // Said, not dropped: a planner who gave one expects it to narrow or shape the run.
   const unused = (['source_filter', 'source_format', 'target_collection'] as const).filter((k) => input[k] !== undefined && input[k] !== null);
