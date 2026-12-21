@@ -403,7 +403,7 @@ describe('the export command beside an engine with the shell sidecar', () => {
     withDirFd((fd3) => refuses({ fd3 }));
   }, 120_000);
 
-  it('with both the socket and a handle, the start check decides: a handle that is not the sidecar\'s is refused', () => {
+  it('with both the socket and a directory as the handle, takes the start check, which refuses here', () => {
     withDirFd((fd3) => refuses({ socket: SOCKET, fd3 }));
   }, 120_000);
 

@@ -32,6 +32,9 @@
  * WITH THE SHELL SIDECAR the archive leaves the workspace out and its manifest and README say so.
  * The command has the socket variable there but not the engine's workspace handle, see
  * `archiveIsolation`.
+ *
+ * RUN IT AS THE USER THE ENGINE RUNS AS, the owner of the data directory: what it stages and the slot
+ * it takes must be the engine's own to sweep.
  */
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
