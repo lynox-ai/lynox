@@ -644,34 +644,45 @@ function unpartedText(blocks: BodyBlocks): string {
 /** The top-level domains that are also words a line starts with ("Info", "Shop", "Au"). */
 const LINE_START_TLDS = new Set(['info', 'shop', 'store', 'online', 'site', 'top', 'club', 'link', 'click', 'app', 'net', 'ai', 'au', 'li', 'se', 'su']);
 
-/** Whether a line ends a sentence and the next starts one, so that the two are not one host: a word of
- *  letters, hyphened or after an elided one, or a number, and a full stop; then a capitalised word of
- *  {@link LINE_START_TLDS} the line goes on after. Anything else at a break may be a host it splits. */
+/** A word of a sentence: letters, hyphened or after an elided one, or a number, and the comma after it. */
+const SENTENCE_WORD = /^(?:(?:\p{L}{1,5}['\u2019])?\p{L}+(?:-\p{L}+)*|\p{Nd}+(?:[.,'\u2019]\p{Nd}+)*)[,;]?$/u;
+
+/** The signs of a host or an address written as words, in the languages of a source and a target. */
+const SPELLED_SIGNS = new Set(['dot', 'point', 'punto', 'at', 'arobase', 'chiocciola']);
+
+/** Whether a line ends a sentence and the next starts one, so that the two are not one host: the line
+ *  ends with a full stop after two {@link SENTENCE_WORD}s or more that no other mark parts and none of
+ *  which is of {@link SPELLED_SIGNS}, and the next starts with a capitalised word of {@link LINE_START_TLDS} and goes on after it. Anything else at a
+ *  break may be a host it splits. */
 function startsSentence(line: string, next: string): boolean {
   const opens = /^([A-Z][a-z]+)(?=\s+[\p{L}\p{N}]|\s?[,:;!]\s)/u.exec(next);
-  if (opens === null || !LINE_START_TLDS.has(opens[1]!.toLowerCase()) || !line.endsWith('.')) return false;
-  let from = line.length - 1;
-  while (from > 0 && !/\s/u.test(line[from - 1]!)) from -= 1;
-  const word = line.slice(from, -1);
-  return /^\p{Nd}[\p{Nd}.,'\u2019]*$/u.test(word) || /^(?:\p{L}{1,5}['\u2019])?\p{L}+(?:-\p{L}+)*$/u.test(word);
+  if (opens === null || !LINE_START_TLDS.has(opens[1]!.toLowerCase()) || !/[^.]\.$/u.test(line)) return false;
+  const words = line.slice(0, -1).trim().split(/\s+/u);
+  let count = 0;
+  for (let k = words.length - 1; k >= 0; k -= 1) {
+    const word = words[k]!;
+    // The end of the sentence before, or what a list or a label stands behind.
+    if (k < words.length - 1 && /[.!?:]$/u.test(word)) break;
+    if (!SENTENCE_WORD.test(word) || SPELLED_SIGNS.has(word.toLowerCase())) return false;
+    count += 1;
+  }
+  return count >= 2;
 }
 
+/** What a link or an address opens with, read without accents. */
+const opensHost = (text: string): boolean => /www|:\/\/|@/iu.test(text.normalize('NFKD').replace(/\p{M}/gu, ''));
+
 /** The text of each block with a line break and a cell's edge parting nothing, so that a host split
- *  there reads whole, but for a break between two sentences ({@link startsSentence}). A word itself
- *  glued over a break ends no sentence, and none ends once the block holds what a link or an address
- *  opens with ("www. evil."). */
+ *  there reads whole, but for a break between two sentences ({@link startsSentence}). No break is one
+ *  where the text holds, anywhere and also across a break or a block, what a link or an address opens
+ *  with ("www. evil."). */
 function joinedTexts(blocks: BodyBlocks): string {
+  const opened = opensHost(blocks.flat(2).join(''));
   return blocks.map((cells) => {
     const lines = cells.flat().filter((l) => l !== '');
     let text = lines[0] ?? '';
-    let glued = false;
-    let opened = false;
     for (let k = 1; k < lines.length; k += 1) {
-      const line = lines[k - 1]!;
-      opened ||= /www|:\/\/|@/iu.test(line);
-      const parts: boolean = !opened && !(glued && !/\s/u.test(line)) && startsSentence(line, lines[k]!);
-      text += parts ? ` ${lines[k]!}` : lines[k]!;
-      glued = !parts;
+      text += !opened && startsSentence(lines[k - 1]!, lines[k]!) ? ` ${lines[k]!}` : lines[k]!;
     }
     return text;
   }).filter((t) => t.trim() !== '').join('\n');

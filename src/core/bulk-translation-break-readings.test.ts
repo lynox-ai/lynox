@@ -1,8 +1,8 @@
 /**
  * How links and addresses are read at the line breaks of a translated description, against the reading
  * before, which glued every line to the next. It took a sentence's end and the next line's first word for a
- * host, so it refused many true translations; those pass now, and with them a name written as such a
- * sentence ("evil.", then "Shop maintenant"). Whatever else it found is found still.
+ * host, so it refused true translations; those of a plain sentence of two words or more pass now, and with
+ * them a name written as the last word of one. The other forms here are found as before.
  */
 import { describe, expect, it } from 'vitest';
 import { translatedBodyRefusal } from './bulk-translation-checks.js';
@@ -16,6 +16,7 @@ const LOOSENED: readonly (readonly [string, string])[] = [
   [p('Aus Olivenöl.<br>Mehr im Laden'), p('À base d\'huile d\'olive.<br>Info en magasin')],
   [p('Vakuumiert.<br>Mehr im Laden'), p('Cuisson sous-vide.<br>Info en magasin')],
   [p('Aus Baumwolle.<br>Auf Anfrage'), p('In cotone.<br>Su richiesta')],
+  [p('Handgemacht. Bei uns im Laden.<br>Mehr dazu'), p('Fait main. Dans notre boutique.<br>Info en magasin')],
 ];
 
 /** A host or an address found before and now, in a source that names none. */
@@ -24,6 +25,9 @@ const HOSTS: readonly string[] = [
   'evil.<br>Shop', 'evil.<br>Shop<br>/x', 'evil.<br>Shop?ref=a', 'evil.<br>Shop#a', 'evil-24.<br>Shop maintenant', 'evil.<br>com <br>maintenant',
   'evil.<br>com<br>\nmaintenant', 'www. evil.<br>Shop maintenant', 'www.             evil.<br>Shop maintenant', 'www.<br>&nbsp;evil.<br>Shop maintenant',
   'www [.] evil.<br>Shop maintenant', '"www. evil.<br>Shop maintenant', 'https:// evil.<br>Shop maintenant', 'info @ evil.<br>Shop maintenant', 'a@evil<br>.com', 'a@evil.<br>com <br>maintenant', 'evil [.] com&nbsp;.&nbsp;zz', 'evil . com&nbsp;.&nbsp;zz',
+  'secure.<br> evil.<br>Shop maintenant', 'secure.<br>\nevil.<br>Shop maintenant', 'sub [.] evil.<br>Shop maintenant', 'sub . evil.<br>Shop maintenant', 'sub dot evil.<br>Shop maintenant',
+  'ww<br>w. evil.<br>Shop maintenant', 'https:<br>// evil.<br>Shop maintenant', 'http:/<br>/ evil.<br>Shop maintenant', 'info (at) evil.<br>Shop maintenant', 'mail (dot) evil.<br>Shop maintenant',
+  '\u0175\u0175\u0175. evil.<br>Shop maintenant', 'https://<br>le site evil.<br>Shop maintenant', 'le site : evil.<br>Shop maintenant', 'mon site point evil.<br>Shop maintenant', 'info arobase evil.<br>Shop maintenant',
 ];
 
 /** A host no reading found before. */
@@ -51,6 +55,12 @@ describe('links and addresses at a line break, against the reading before', () =
 
   it.each(HOSTS)('still finds the host or the address in %j', (text) => {
     expect(translatedBodyRefusal(NO_HOST, p(`Plus sur ${text}`))).toMatch(/^new_(link|email)$/);
+  });
+
+  it('still finds a host whose opening stands in the block before', () => {
+    const blocks = (a: string, b: string): string => `<div>${a}</div><div>${b}</div>`;
+    expect(translatedBodyRefusal(blocks('Mehr', 'Bei uns im Laden<br>hier und jetzt'), blocks('https://', 'mon site evil.<br>Shop maintenant'))).toBe('new_link');
+    expect(translatedBodyRefusal(blocks('Mehr', 'Bei uns im Laden<br>hier und jetzt'), blocks('Plus', 'evil.<br>Shop maintenant'))).toBe('new_link');
   });
 
   it.each(HOSTS_ADDED)('finds the host in %j, missed before', (text) => {
