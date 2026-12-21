@@ -553,6 +553,17 @@ describe('a judged translation run', () => {
     expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
   });
 
+  it('sends nothing for a target whose German text names a price, and says why', async () => {
+    const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = 'Olivenseife CHF 9'; } });
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_price']]);
+    expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
+  it('leaves out a verdict that names a price the text it translates does not, for the same reason', async () => {
+    const id = await judgedWith('Huile, prix en CHF');
+    expect(titles(id).map((r) => r.slice(1))).toEqual([['invalid', 'translation_price'], ['invalid', 'translation_price']]);
+  });
+
   it('names a German text within the characters whose context is too long by its context, not by the number', async () => {
     const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = '"'.repeat(3990); } });
     expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_context_too_long']]);
@@ -674,6 +685,24 @@ describe('a translated description, from its preview to its undo', () => {
     store();
     const { id } = await previewed({ tr_body_html: FRENCH.replace('pressée à froid', 'pressée à froid en 2019') });
     expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_new_number']]);
+  });
+
+  it('leaves out a description whose German text or whose translation names a price', async () => {
+    store(GERMAN.replace('</p>', ' Nur 9.–</p>'));
+    const inBoth = await previewed({ tr_body_html: FRENCH.replace('</p>', ' Seulement 9.–</p>') });
+    expect(decoded(inBoth.id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_price']]);
+    store();
+    const inOne = await previewed({ tr_body_html: FRENCH.replace('</p>', ' Prix en francs.</p>') });
+    expect(decoded(inOne.id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_price']]);
+  });
+
+  it('takes a run back to a description that names a price: an undo states what the store held', async () => {
+    const priced = '<p>Ancienne huile, CHF 9.</p>';
+    store(GERMAN, priced);
+    const undo = plannedUndo(await written());
+    await apply(undo, 'bulk_undo');
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 1, failed: 0, conflicts: 0 });
+    expect(frenchBody()).toBe(priced);
   });
 
   it('writes the checked description against the digest of the German text, and reads it back as kept', async () => {

@@ -15,6 +15,7 @@
  *   too, after NFKC, as a check behind the reading. What this reading leaves to the back-translation
  *   and the review of every row: a number written as a word (`douze`), and a measure word longer
  *   than three letters the unit table does not hold, which reads as the thing counted;
+ * - neither text names a price (`namesPrice`), whatever the other checks say of it;
  * - a character reference (`&#x37;`, `&#xbd`, `&amp;`), with or without its `;`, stands in the
  *   target only as the source writes it, character for character: a page may show it as the
  *   character it names;
@@ -35,6 +36,7 @@ import { checkSeoText } from './seo-text.js';
 import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
 import { BLOCK_ELEMENTS, parseHtmlFragment, withinReadingBounds } from './html-tree.js';
 import { TRANSLATION_BLOCKS } from './bulk-html.js';
+import { namesPrice } from './translation-price.js';
 
 /** The product fields a translation run writes. */
 export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
@@ -48,6 +50,7 @@ export function isTranslationKey(key: string): key is TranslationKey {
 export type TranslationRefusal =
   | 'new_link' | 'new_email' | 'new_phone' | 'new_script'
   | 'new_number'
+  | 'price'
   | 'character_reference'
   | 'seo_link' | 'seo_address' | 'seo_markup'
   | 'too_long'
@@ -581,7 +584,13 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
   const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
   const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
   if (n < low || n > high) return 'length_out_of_band';
-  return null;
+  // Last, so a text another check refuses keeps that reason.
+  return textNamesPrice(source) || textNamesPrice(target) ? 'price' : null;
+}
+
+/** Whether a title or a meta text names a price, read as written and with its references decoded. */
+export function textNamesPrice(text: string): boolean {
+  return namesPrice(text) || namesPrice(decoded(text));
 }
 
 /** Where a description's text parts into blocks: the skeleton a translation keeps, and every
@@ -682,7 +691,16 @@ export function translatedBodyRefusal(source: string, target: string): Translati
     const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
     if (n < low || n > high) return 'length_out_of_band';
   }
-  return null;
+  return bodyNamesPrice(source) || bodyNamesPrice(target) ? 'price' : null;
+}
+
+/** Whether a description names a price, in its text on any of {@link BODY_READINGS} or in an `alt` or
+ *  `title` attribute. For a caller within the reading bounds. */
+export function bodyNamesPrice(value: string): boolean {
+  return BODY_READINGS.some((reading) => {
+    const { blocks, attributes } = bodyTextOf(value, reading);
+    return [...blocks, ...attributes].some(namesPrice);
+  });
 }
 
 /**

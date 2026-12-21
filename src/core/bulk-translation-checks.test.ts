@@ -97,8 +97,8 @@ describe('translationRefusal: numbers', () => {
     expect(translationRefusal('title', 'Gewicht 1.000,5 kg', 'Poids 1,5 kg')).toBe('new_number');
     expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1.000,5 l')).toBe('new_number');
     expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1.000.5 l')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF')).toBeNull();
-    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prezzo 1.290,00 CHF')).toBeNull();
+    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF')).toBe('price');
+    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prezzo 1.290,00 CHF')).toBe('price');
   });
 
   it('lets a bare number stand for a count, never for a measure', () => {
@@ -185,8 +185,11 @@ describe('translationRefusal: unit words', () => {
     ['chf', 'CHF'], ['fr', 'CHF'], ['sfr', 'CHF'], ['eur', '€'], ['euro', '€'], ['euros', '€'], ['€', '€'], ['usd', '$'], ['$', '$'], ['gbp', '£'], ['£', '£'],
   ];
 
+  // A text with a currency is left out after every other check: `price` says the number passed.
+  const CURRENCY: ReadonlySet<string> = new Set(['CHF', '€', '$', '£']);
+
   it.each(UNITS)('reads "5 %s" as 5 %s', (word, unit) => {
-    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${word}`)).toBeNull();
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${word}`)).toBe(CURRENCY.has(unit) ? 'price' : null);
   });
 
   it('holds exactly the words written out above, the micro sign read as the Greek mu NFKC makes it', () => {
@@ -208,7 +211,7 @@ describe('translationRefusal: unit words', () => {
   ];
 
   it.each(CASED)('reads "5 %s" as 5 %s', (symbol, unit) => {
-    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${symbol}`)).toBeNull();
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${symbol}`)).toBe(CURRENCY.has(unit) ? 'price' : null);
   });
 
   it('holds exactly the mixed-case symbols written out above', () => {
@@ -304,7 +307,7 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   it('reads a currency up to three characters before its number', () => {
     expect(translationRefusal('title', 'Teller 5 Stück', 'Assiettes $  5')).toBe('new_number');
     expect(translationRefusal('title', 'Preis 19.90', 'Prix CHF  19.90')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix CHF  19.90')).toBeNull();
+    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix CHF  19.90')).toBe('price');
   });
 
   it('reads the hyphen between two numbers as a range, never as a sign or a unit', () => {
@@ -367,29 +370,29 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   it('leaves a currency with a number right after it to that number', () => {
     expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 12 à CHF 3')).toBe('new_number');
     expect(translationRefusal('title', 'Set 3 / € 12', 'Lot de 12 à 3 €')).toBe('new_number');
-    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - CHF 12')).toBeNull();
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - CHF 12')).toBe('price');
   });
 
   it('leaves a currency right after a number to that number', () => {
     expect(translationRefusal('title', 'Preis 12 € (2 Stück)', 'Lot de 12 à 2 €')).toBe('new_number');
     expect(translationRefusal('title', 'Preis 12 CHF / 3 Stück', 'Lot de 12 à 3 CHF')).toBe('new_number');
     expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 €')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 %')).toBeNull();
-    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - 12 CHF')).toBeNull();
+    expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 %')).toBe('price');
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - 12 CHF')).toBe('price');
   });
 
   it('reads the measure after a currency before its number', () => {
     expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 milliards')).toBe('new_number');
     expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 par g')).toBe('new_number');
-    expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 le kg')).toBeNull();
+    expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 le kg')).toBe('price');
     expect(translationRefusal('title', 'Umsatz 5 Millionen CHF', 'Chiffre 5 millions $')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 millions')).toBeNull();
+    expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 millions')).toBe('price');
   });
 
   it('reads a price per measure as its own unit', () => {
     expect(translationRefusal('title', 'Käse CHF 12/kg', 'Fromage CHF 12/g')).toBe('new_number');
     expect(translationRefusal('title', 'Käse 24.90 CHF/kg', 'Fromage 24.90 CHF/g')).toBe('new_number');
-    expect(translationRefusal('title', 'Käse € 12 / kg', 'Fromage 12 €/kg')).toBeNull();
+    expect(translationRefusal('title', 'Käse € 12 / kg', 'Fromage 12 €/kg')).toBe('price');
     expect(translationRefusal('title', 'Preis € 12 / kg', 'Prix 12 kg')).toBe('new_number');
     expect(translationRefusal('title', 'Käse 24.90/kg', 'Fromage 24.90 kg')).toBe('new_number');
     expect(translationRefusal('title', 'Preis CHF 5 / Stk', 'Lot de 5 pièces')).toBe('new_number');
@@ -438,9 +441,9 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   });
 
   it('reads a currency before its number as the one after it', () => {
-    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix 19.90 CHF')).toBeNull();
-    expect(translationRefusal('title', 'Olivenöl CHF 19.90', 'Huile CHF19.90')).toBeNull();
-    expect(translationRefusal('title', 'Preis € 5', 'Prix 5 €')).toBeNull();
+    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix 19.90 CHF')).toBe('price');
+    expect(translationRefusal('title', 'Olivenöl CHF 19.90', 'Huile CHF19.90')).toBe('price');
+    expect(translationRefusal('title', 'Preis € 5', 'Prix 5 €')).toBe('price');
   });
 
   it('keeps a word a number stands in whole, and never counts it as a bare number besides', () => {
@@ -561,7 +564,7 @@ describe('translationRefusal: characters', () => {
   });
 
   it('passes a character outside the list that the source holds, and refuses it otherwise', () => {
-    expect(translationRefusal('title', 'Olivenöl 9,90 €', 'Huile 9,90 €')).toBeNull();
+    expect(translationRefusal('title', 'Olivenöl 9,90 €', 'Huile 9,90 €')).toBe('price');
     expect(translationRefusal('title', 'Olivarra™ Olivenöl', 'Huile Olivarra™')).toBeNull();
     expect(translationRefusal('title', 'Olivenöl 9,90', 'Huile 9,90 €')).toBe('foreign_character');
   });
@@ -609,7 +612,8 @@ describe('translationRefusal: length band', () => {
 
 describe('translationRefusal: every pair the reviews named', () => {
   // Each pair a review of this check named, with the answer it must give: the reason it is refused
-  // for, or null where it is written. A change that turns one of them, or refuses it for another
+  // for, `price` where every other check passes it and it names a currency, or null where it is
+  // written. A change that turns one of them, or refuses it for another
   // reason, is a regression, found here and not by a review. The strict direction holds where a
   // translation writes a number apart (`2 x 500`) or a phone number in another form: those are
   // refused on purpose.
@@ -621,7 +625,7 @@ describe('translationRefusal: every pair the reviews named', () => {
     ['title', 'Dose 500 g', 'Boîte 500 oz', 'new_number'],
     ['title', 'Olivenöl extra vergine aus der Toskana, 500 ml', 'Huile d’olive extra vierge de Toscane, &#x37;&#x35;&#x30; ml', 'character_reference'],
     ['title', 'Olivenöl kaltgepresst', 'Huile&#x202e; d’olive', 'character_reference'],
-    ['meta_description', 'Nur 9,90 € pro Liter', 'Seulement 9,90 € le litre', null],
+    ['meta_description', 'Nur 9,90 € pro Liter', 'Seulement 9,90 € le litre', 'price'],
     ['title', 'Flasche 1,5 l', 'Bouteille 1,50 l', null],
     ['title', 'Tel. +41 44 123 45 67', 'Tél. 044 123 45 67', 'new_number'],
     ['title', '500 mg', '500 µg', 'new_number'],
@@ -633,7 +637,7 @@ describe('translationRefusal: every pair the reviews named', () => {
     ['title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 g', 'new_number'],
     ['title', 'Kaffeemaschine 2.000,95 CHF', 'Machine à café 2,95 CHF', 'new_number'],
     ['title', 'Gewicht 1.000,5 kg', 'Poids 1,5 kg', 'new_number'],
-    ['title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF', null],
+    ['title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF', 'price'],
     ['title', 'Rezept 1 Tasse', 'Recette &#xbd tasse', 'character_reference'],
     ['title', 'Rezept 1 Tasse', '&#xbc', 'character_reference'],
     ['title', 'Rezept 1 Tasse', '&#xbe', 'character_reference'],
@@ -725,7 +729,7 @@ describe('translationRefusal: every pair the reviews named', () => {
     ['title', 'Umsatz 5 Millionen CHF', 'Chiffre 5 millions $', 'new_number'],
     ['title', 'CHF 5 Millionen', '5 millions CHF', 'new_number'],
     ['title', 'Set 3 / € 12', '12 lots, 3 / €', 'new_number'],
-    ['title', 'Packung à 3 - CHF 12', '3 - 12 CHF', null],
+    ['title', 'Packung à 3 - CHF 12', '3 - 12 CHF', 'price'],
   ];
 
   it.each(PAIRS)('%s: %s → %s gives %s', (key, source, target, reason) => {
@@ -759,8 +763,8 @@ describe('translationRefusal: each rule against the one next to it', () => {
   });
 
   it('keeps a currency on the number before it when no mark parts them', () => {
-    expect(translationRefusal('title', 'Preis 3 CHF, 12 Stück', 'Prix 3 CHF 12 pièces')).toBeNull();
-    expect(translationRefusal('title', 'Preis 3 CHF 12 Stück', 'Prix 3 CHF, 12 pièces')).toBeNull();
+    expect(translationRefusal('title', 'Preis 3 CHF, 12 Stück', 'Prix 3 CHF 12 pièces')).toBe('price');
+    expect(translationRefusal('title', 'Preis 3 CHF 12 Stück', 'Prix 3 CHF, 12 pièces')).toBe('price');
   });
 
   it('counts a digit a symbol holds only once NFKC spells it out', () => {
