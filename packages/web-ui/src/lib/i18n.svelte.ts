@@ -3380,6 +3380,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'triggers.blocked_reason.watch_allow_list': { de: 'Liest die Seite nicht: Der Host {host} steht nicht in der Netzwerk-Liste dieser Instanz. Aufnehmen kann ihn der Betreiber der Instanz.', en: "Not reading the page: the host {host} is not in this instance's network allow-list. The instance operator can add it." },
 	'triggers.blocked_reason.watch_deny_all': { de: 'Liest die Seite nicht: Diese Instanz liest keine Webseiten. Ändern kann das der Betreiber der Instanz.', en: 'Not reading the page: this instance reads no web pages. The instance operator can change that.' },
 	'triggers.blocked_reason.watch_https': { de: 'Liest die Seite nicht: Diese Instanz liest nur https-Seiten. Bitte lynox im Chat, die Beobachtung auf die https-Adresse umzustellen.', en: 'Not reading the page: this instance only reads https pages. Ask lynox in the chat to switch the watch to the https address.' },
+	'triggers.run_cause.read_refused': { de: 'Beim letzten Lauf nicht gelesen, weil dafür ein Ja nötig war: {hosts}', en: 'Not read at the last run, because it needed a yes: {hosts}' },
+	'triggers.run_cause.read_refused_more': { de: 'und {n} weitere', en: 'and {n} more' },
 	'triggers.run_cause.watch.blocked': { de: 'Die Adresse führt in ein privates oder internes Netz, das eine Beobachtung nicht liest.', en: 'The address leads into a private or internal network, which a watch does not read.' },
 	'triggers.run_cause.watch.refused': { de: 'lynox liest Seiten an dieser Adresse nicht.', en: 'lynox does not read pages at this address.' },
 	'triggers.run_cause.watch.unresolved': { de: 'Der Hostname lässt sich nicht auflösen.', en: 'The host name does not resolve.' },

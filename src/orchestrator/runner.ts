@@ -19,7 +19,7 @@ import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineS
 import { computePhases } from './graph.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepReadRefusedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -1354,6 +1354,10 @@ async function executeStep(
     stepTokensIn = r.tokensIn;
     stepTokensOut = r.tokensOut;
     stepDurationMs = r.durationMs;
+
+    // The step went on without a page it was refused: it failed, whatever its agent answered. Ahead
+    // of the agent's own report, whose words can name the page.
+    if (r.readRefused === true) throw new StepReadRefusedError(step.id);
 
     // The step's agent reported that it could not complete its task (`fail_step`). Thrown here,
     // after its spend is stamped like a gate rejection's, so the catch records what it cost and

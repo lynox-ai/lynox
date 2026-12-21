@@ -691,13 +691,20 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
+ *  list does not name leaves with the plan's words. */
+const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
+  watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+};
+
 /**
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
  * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
  * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
- * watch the network policy holds keeps no reason either: that reason names the page's host.
+ * watch the network policy holds keeps no reason either, nor does a run that was refused a page: that
+ * reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
@@ -707,7 +714,7 @@ export function withoutChatWords<T extends { title: string; title_workflow?: str
   return {
     ...rest,
     title: '',
-    ...(blocked === undefined || blocked.kind === 'watch_allow_list' ? {} : { blocked_reason: blocked }),
+    ...(blocked === undefined || REASON_WITHOUT_HOST[blocked.kind] !== true ? {} : { blocked_reason: blocked }),
     ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };

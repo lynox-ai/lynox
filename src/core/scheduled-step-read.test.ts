@@ -1,0 +1,211 @@
+/**
+ * A headless run of a saved workflow (what a schedule starts): step 1 reads a page, step 2 asks to
+ * read a page on a host nobody named. Nobody is there to ask, so the read is refused, and the step
+ * fails for it: it would otherwise complete on a source it never read.
+ *
+ * Real: `runSavedWorkflow`, the runner, the runtime adapter, the step agents and their origin check,
+ * and the declarations of `http_request`. Mocked: the LLM and the handler of `http_request`.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('@anthropic-ai/sdk', () => {
+  class MockAnthropic { beta = { messages: { stream: () => ({}) } }; }
+  class APIError extends Error {}
+  return { default: MockAnthropic, APIError };
+});
+
+const { mockProcess } = vi.hoisted(() => ({ mockProcess: vi.fn() }));
+vi.mock('./stream.js', () => ({
+  StreamProcessor: vi.fn().mockImplementation(function (this: { process: typeof mockProcess }) {
+    this.process = mockProcess;
+  }),
+}));
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createToolContext } from './tool-context.js';
+import { RunHistory } from './run-history.js';
+import { EngineDb } from './engine-db.js';
+import { AuditLog } from './audit-log.js';
+import { runSavedWorkflow, _resetPipelineStore } from '../tools/builtin/pipeline.js';
+import { httpRequestTool } from '../tools/builtin/http.js';
+import type { LynoxUserConfig, ToolEntry } from '../types/index.js';
+import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
+import { STEP_READ_REFUSED_ERROR, type Manifest } from '../types/orchestration.js';
+import { runManifest } from '../orchestrator/runner.js';
+import { newRunTaint } from '../orchestrator/runtime-adapter.js';
+import type { OriginRefusal } from './origin-notices.js';
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
+const CONFIG = { api_key: 'test-key', durable_memory_enabled: false } as unknown as LynoxUserConfig;
+const PAGE = 'https://news.example.org/today';
+const NEW_HOST = 'https://source.example.net/report';
+
+let seq = 0;
+const get = (url: string) => ({
+  content: [{ type: 'tool_use' as const, id: `tu_${++seq}`, name: 'http_request', input: { url } }],
+  stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 },
+});
+const say = (text: string) => ({ content: [{ type: 'text' as const, text }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } });
+
+let dir: string;
+let history: RunHistory;
+let db: EngineDb;
+
+beforeEach(() => {
+  mockProcess.mockReset();
+  _resetPipelineStore();
+  dir = mkdtempSync(join(tmpdir(), 'lynox-sched-read-'));
+  history = new RunHistory(join(dir, 'history.db'));
+  db = new EngineDb(join(dir, 'engine.db'));
+  history.setVerbGraph(db);
+});
+
+afterEach(() => {
+  history.close();
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1' };
+
+/** `http_request` with its real declarations; what its handler was asked for lands in `sent`. */
+function httpTool(sent: string[], answer = 'news text'): ToolEntry {
+  return {
+    ...(httpRequestTool as unknown as ToolEntry),
+    handler: async (input: { url: string }) => { sent.push(input.url); return answer; },
+  } as unknown as ToolEntry;
+}
+
+/** With the actor trail, without which a call of someone other than the owner reads nothing. */
+const context = () => Object.assign(createToolContext(CONFIG), { auditLog: new AuditLog(db.getDb()) });
+
+const STEPS = [
+  { id: 'read', task: 'Read the news page', tools: ['http_request'] },
+  { id: 'fetch', task: 'Read the source and report', tools: ['http_request'], input_from: ['read'] },
+  { id: 'send', task: 'Send the report', tools: ['http_request'], input_from: ['fetch'] },
+];
+
+function run(o: { onFailure?: 'stop' | 'continue'; principal?: RequestPrincipal; answer?: string; sent?: string[] } = {}) {
+  history.insertPlannedPipeline({
+    id: 'wf', name: 'Research', goal: 'g', steps: STEPS, reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), executed: false,
+    executionMode: 'orchestrated', template: true, mode: 'autonomous', parameters: [], on_failure: o.onFailure ?? 'stop',
+  } as never, OWNER_PRINCIPAL);
+  return runSavedWorkflow('wf', history, CONFIG, undefined, {
+    principal: o.principal ?? OWNER_PRINCIPAL, tools: [httpTool(o.sent ?? [], o.answer)], toolContext: context(),
+  });
+}
+/** Step one reads its page, step two asks for the host nobody named and answers all the same. */
+const refusedInStepTwo = (): void => {
+  mockProcess
+    .mockResolvedValueOnce(get(PAGE)).mockResolvedValueOnce(say('read'))
+    .mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValueOnce(say('Report written.'));
+};
+
+describe('a step of a run nobody watches that is refused a page', () => {
+  it.each([['the owner', OWNER_PRINCIPAL], ['a person with access', MANDATE]] as const)('fails and ends the run before the next step, for %s', async (_who, principal) => {
+    const sent: string[] = [];
+    refusedInStepTwo();
+    const result = await run({ principal, sent });
+    expect({ sent, result }).toMatchObject({ sent: [PAGE], result: { ok: true, status: 'failed' } });
+    // Two turns each for two steps: the third step never started.
+    expect(mockProcess).toHaveBeenCalledTimes(4);
+    expect(result).toMatchObject({ ok: true, status: 'failed', error: STEP_READ_REFUSED_ERROR });
+    expect(result.originRefusals).toMatchObject([{ noun: 'page', targets: { values: ['source.example.net'], unreadable: false } }]);
+    // What the first step did stays in the run's record; no error names the host.
+    const steps = history.getPipelineStepResults(result.runId!);
+    expect(steps.map((s) => [s.step_id, s.status])).toEqual([['read', 'completed'], ['fetch', 'failed']]);
+    expect(JSON.stringify([result.error, result.stepErrors, steps.map((s) => s.error)])).not.toContain('source.example');
+  });
+
+  it('fails and lets the next step run where the workflow goes on after a failure', async () => {
+    refusedInStepTwo();
+    mockProcess.mockResolvedValueOnce(say('sent'));
+    const result = await run({ onFailure: 'continue' });
+    expect(mockProcess).toHaveBeenCalledTimes(5);
+    expect(result.stepErrors).toMatchObject([{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR }]);
+  });
+
+  it('CONTROL: a page that answers with an error is no refusal: the step completes as before', async () => {
+    mockProcess.mockResolvedValueOnce(get(PAGE)).mockResolvedValueOnce(say('The page is gone.')).mockResolvedValue(say('ok'));
+    const result = await run({ answer: 'HTTP 404 Not Found' });
+    expect(result).toMatchObject({ ok: true, status: 'completed', stepErrors: [] });
+    expect(result.originRefusals).toBeUndefined();
+  });
+
+  it('CONTROL: a refused send alone does not fail the step', async () => {
+    mockProcess
+      .mockResolvedValueOnce(get(PAGE)).mockResolvedValueOnce(say('read'))
+      .mockResolvedValueOnce({ ...get(NEW_HOST), content: [{ type: 'tool_use', id: 'tu_post', name: 'http_request', input: { url: NEW_HOST, method: 'POST', body: '{}' } }] })
+      .mockResolvedValue(say('done'));
+    const result = await run();
+    expect(result.status).toBe('completed');
+    expect((result.originRefusals ?? []).every((r) => r.noun !== 'page')).toBe(true);
+  });
+});
+
+/** A run of a manifest the way a headless run seeds one: after outside content, with no one to ask. */
+async function manifestRun(agents: unknown[], o: { watched?: boolean; prompt?: 'no'; principal?: RequestPrincipal; execution?: 'parallel' } = {}) {
+  const refusals: OriginRefusal[] = [];
+  const taint = newRunTaint();
+  taint.seeded = 'external-tool';
+  taint.onOriginRefused = (r) => { refusals.push(r); };
+  if (o.watched !== true) taint.failOnRefusedRead = true;
+  const asked: string[] = [];
+  const state = await runManifest({
+    manifest_version: '1.1', name: 'm', triggered_by: 'test', context: {}, agents, gate_points: [], on_failure: 'continue', execution: o.execution ?? 'sequential',
+  } as unknown as Manifest, CONFIG, {
+    source: { kind: 'adhoc' }, principal: o.principal ?? OWNER_PRINCIPAL, parentTools: [httpTool([])], parentToolContext: context(), runTaint: taint,
+    ...(o.prompt !== undefined ? { parentPrompt: { parentPromptUser: async (q: string) => { asked.push(q); return 'Deny'; } } as never } : {}),
+  });
+  return { state, refusals, asked, errors: Object.fromEntries([...state.outputs.values()].map((s) => [s.stepId, s.error])) };
+}
+const inline = (id: string, task: string) => ({ id, agent: id, runtime: 'inline', task, tools: ['http_request'] });
+describe('which step a refused page fails', () => {
+  it('the one that was refused, not the one beside it in the same phase', async () => {
+    let first = true;
+    mockProcess.mockImplementation(async () => { if (first) { first = false; return get(NEW_HOST); } return say('done'); });
+    const r = await manifestRun([inline('a', 'Read'), inline('b', 'Write')], { execution: 'parallel' });
+    expect(r.refusals).toHaveLength(1);
+    expect(Object.values(r.errors).filter((e) => e === STEP_READ_REFUSED_ERROR)).toHaveLength(1);
+    expect(Object.values(r.errors).filter((e) => e === undefined)).toHaveLength(1);
+  });
+
+  it('the step that holds a nested run whose step was refused', async () => {
+    mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
+    const r = await manifestRun([{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'inner', task: 'Read', tools: ['http_request'] }] }]);
+    expect(r.refusals).toHaveLength(1);
+    expect(r.errors).toEqual({ outer: STEP_READ_REFUSED_ERROR });
+  });
+
+  it('CONTROL: none in a run a person watches', async () => {
+    mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
+    const r = await manifestRun([inline('a', 'Read')], { watched: true });
+    expect(r.refusals).toHaveLength(1);
+    expect(r.errors).toEqual({ a: undefined });
+  });
+
+  it('one of a run for a person with access, whom no one asks either', async () => {
+    mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
+    const r = await manifestRun([inline('a', 'Read')], { principal: MANDATE });
+    expect(r.refusals).toMatchObject([{ noun: 'page' }]);
+    expect(r.errors).toEqual({ a: STEP_READ_REFUSED_ERROR });
+  });
+
+  it('none when the owner was asked and said no', async () => {
+    mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
+    const r = await manifestRun([inline('a', 'Read')], { prompt: 'no' });
+    expect(r.asked).toHaveLength(1);
+    expect(r.refusals).toEqual([]);
+    expect(r.errors).toEqual({ a: undefined });
+  });
+
+  it('a person with access in their own chat reads the refusal there: it is not reported to the run', async () => {
+    mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
+    const r = await manifestRun([inline('a', 'Read')], { prompt: 'no', principal: MANDATE });
+    expect(r.refusals).toEqual([]);
+    expect(r.errors).toEqual({ a: undefined });
+  });
+});

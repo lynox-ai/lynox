@@ -169,6 +169,14 @@ export interface OriginRefusal {
   readonly origin: SendOrigin;
 }
 
+/**
+ * Whether a refusal is a page a run went on without: its address was read and is not one the owner
+ * named. An address that could not be read does not count: the model can correct it in the same step.
+ */
+export function isRefusedRead(refusal: OriginRefusal): boolean {
+  return refusal.noun === 'page' && !refusal.targets.unreadable;
+}
+
 /** Every character that reads as a quote mark: the initial and final quote punctuation of every
  *  script, and the look-alikes Unicode files elsewhere (fullwidth, primes, CJK corner brackets,
  *  ornaments). */

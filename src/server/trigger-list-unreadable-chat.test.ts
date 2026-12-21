@@ -191,6 +191,28 @@ describe('the trigger list and a plan written in, or whose workflow was written 
     expect(row).toMatchObject({ schedule_cron: '0 9 * * 1', status: 'open' });
   };
 
+  it('the hosts of pages a run was refused go to who may read the plan, without the digest stored with them', async () => {
+    const history = (api as unknown as Inner).engine.getRunHistory()!;
+    const cause = JSON.stringify({ kind: 'read_refused', hosts: ['read.example.invalid'], repeat: 'a'.repeat(64) });
+    const end = (status: string, lastRunCause: string | null): void => {
+      for (const id of ['p-scheduled', 'p-scheduled-open']) history.updateTriggerRunResult(id, { lastRunAt: '2026-01-05T09:00:00.000Z', lastRunResult: 'r', lastRunStatus: status, lastRunCause } as never);
+    };
+    end('failed', cause);
+    try {
+      const reason = { kind: 'read_refused', hosts: ['read.example.invalid'] };
+      const owner = await triggers(asOwner());
+      expect(owner.get('p-scheduled')!['blocked_reason']).toEqual(reason);
+      const mandate = await triggers(asMandate());
+      expect(mandate.get('p-scheduled-open')!['blocked_reason']).toEqual(reason);
+      const closed = mandate.get('p-scheduled')!;
+      hidden(closed);
+      expect(JSON.stringify(closed)).not.toContain('read.example');
+      for (const rows of [owner, mandate]) expect(JSON.stringify([...rows.values()])).not.toContain('a'.repeat(64));
+    } finally {
+      end('success', null);
+    }
+  });
+
   it('control: the owner reads every plan whole, by cookie and by bearer', async () => {
     for (const headers of [{ cookie: `lynox_session=${ownerCookie}` }, { authorization: `Bearer ${SECRET}` }]) {
       const rows = await triggers(headers);
@@ -777,5 +799,8 @@ describe('withoutChatWords', () => {
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_allow_list' as const, host: 'watched.example.invalid' } })).not.toHaveProperty('blocked_reason');
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_deny_all' as const } }).blocked_reason).toEqual({ kind: 'watch_deny_all' });
     expect(withoutChatWords({ ...row, blocked_reason: { kind: 'watch_https' as const } }).blocked_reason).toEqual({ kind: 'watch_https' });
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'read_refused' as const, hosts: ['read.example.invalid'] } })).not.toHaveProperty('blocked_reason');
+    // A kind the list does not know leaves too: it may carry a value.
+    expect(withoutChatWords({ ...row, blocked_reason: { kind: 'later', host: 'later.example.invalid' } as never })).not.toHaveProperty('blocked_reason');
   });
 });

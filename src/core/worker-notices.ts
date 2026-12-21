@@ -383,6 +383,13 @@ export interface WorkerNotices {
   /** The ids the agent needs to diagnose the run when the owner replies. */
   workflowRef(runId: string | undefined, workflowId: string | undefined): string;
   workflowReply(ref: string): string;
+  /** Why a scheduled workflow failed that was refused a page. Names no host: it goes to devices and into
+   *  the owner's next chat turn. The Triggers view names it. `nextSilent`: the next run that ends the
+   *  same way is not told again. `chatAsks`: started in the owner's chat, the workflow runs for them, so
+   *  they can be asked; one another person made or changed runs for that person there too, and asks no one. */
+  workflowReadRefused(at: { readonly nextSilent: boolean; readonly chatAsks: boolean }): string;
+  /** In place of `workflowReply` where that is all the run failed on. */
+  workflowReadRefusedReply(ref: string): string;
   /** The title of a standalone reminder. */
   readonly reminderTitle: string;
   /** A run the engine's restart cut off; recorded and pushed (ux U-099 A). */
@@ -702,6 +709,12 @@ const EN: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(run ${runId}${workflowId ? ` · workflow ${workflowId}` : ''})`
     : (workflowId ? `(workflow ${workflowId})` : ''),
+  workflowReadRefused: ({ nextSilent, chatAsks }: { readonly nextSilent: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'A step did not read a page. lynox needed your yes for that, and this run could not ask you. lynox asks like this when a workflow, or the chat it was made in, has read content from outside, even if the address is in the workflow. Which website the page is on is shown under Automation › Triggers.'
+    : 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat. Which website the page is on is shown under Automation › Triggers.')
+    + (nextSilent ? ' If the next run fails for the same reason, it is shown only there.' : '')
+    + (chatAsks ? ' If you start the workflow in the chat, lynox can ask you. A yes there does not count for the scheduled runs.' : ''),
+  workflowReadRefusedReply: (ref: string) => `Reply here if you want to change the workflow, for example so that it leaves this page out. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   workflowReply: (ref: string) => `Reply here and I'll help you fix it. I have this run loaded${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Reminder',
   interrupted: 'lynox restarted while this run was in progress. It is recorded as interrupted and does not continue by itself, so that nothing it already did happens twice. Check what it already did, and start it again if needed.',
@@ -923,6 +936,12 @@ const DE: WorkerNotices = Object.freeze({
   workflowRef: (runId: string | undefined, workflowId: string | undefined) => runId
     ? `(Lauf ${runId}${workflowId ? ` · Workflow ${workflowId}` : ''})`
     : (workflowId ? `(Workflow ${workflowId})` : ''),
+  workflowReadRefused: ({ nextSilent, chatAsks }: { readonly nextSilent: boolean; readonly chatAsks: boolean }) => (chatAsks
+    ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen. lynox fragt so, wenn ein Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat, auch wenn die Adresse im Workflow steht. Von welcher Website die Seite ist, steht unter Automation → Trigger.'
+    : 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat. Von welcher Website die Seite ist, steht unter Automation → Trigger.')
+    + (nextSilent ? ' Scheitert der nächste Lauf aus demselben Grund, steht es nur noch dort.' : '')
+    + (chatAsks ? ' Startest du den Workflow im Chat, kann lynox dich fragen. Ein Ja dort gilt nicht für die geplanten Läufe.' : ''),
+  workflowReadRefusedReply: (ref: string) => `Antworte hier, wenn du den Workflow ändern willst, etwa so, dass er diese Seite auslässt. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   workflowReply: (ref: string) => `Antworte hier, dann helfe ich dir, ihn zu reparieren. Ich habe diesen Lauf geladen${ref ? ` ${ref}` : ''}.`,
   reminderTitle: 'Erinnerung',
   interrupted: 'lynox wurde während dieses Laufs neu gestartet. Er gilt als unterbrochen und läuft nicht von selbst weiter, damit Erledigtes nicht doppelt geschieht. Prüf, was schon erledigt ist, und starte ihn bei Bedarf neu.',

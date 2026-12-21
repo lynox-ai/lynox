@@ -1108,6 +1108,7 @@ export async function runSavedWorkflow(
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    headlessTaint.failOnRefusedRead = true;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
     // lists is written under `run:<id>`, exactly as a conversation writes under its thread. What

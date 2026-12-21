@@ -151,6 +151,21 @@ export class StepReportedFailureError extends Error {
   }
 }
 
+/** What a step's error says when the step was refused a page. Names neither the page nor its host. */
+export const STEP_READ_REFUSED_ERROR = "This step did not read a page: that needed the owner's yes, and this run could not ask. Naming the address in the step does not change that.";
+
+/**
+ * A step of a run nobody watches that was refused a page (`isRefusedRead`): it would otherwise
+ * complete on a source it never read. Thrown by the runner after the step's cost is stamped, like
+ * {@link StepReportedFailureError}, and ahead of it: that reason is model text and can name the host.
+ */
+export class StepReadRefusedError extends Error {
+  constructor(public readonly stepId: string) {
+    super(STEP_READ_REFUSED_ERROR);
+    this.name = 'StepReadRefusedError';
+  }
+}
+
 /**
  * The fixed sentence that stands for a reported failure wherever its model-written reason must not
  * go (a later step's input). Written by lynox alone. The escalation thread says it in the owner's

@@ -122,14 +122,16 @@ export function failureAccount(run: FailedRun, notices: WorkerNotices, positionO
  *  writes to read, and the ids the reply needs (`ref`). */
 export function failedRunBody(
   notices: WorkerNotices,
-  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined },
+  at: { title: string; status: string | undefined; run: FailedRun; grantLines: readonly string[]; ref: string; positionOf?: (id: string) => number | undefined; refused?: { readonly only: boolean; readonly nextSilent: boolean; readonly chatAsks: boolean } | undefined },
 ): string {
   const failure = failureAccount(at.run, notices, at.positionOf);
   return `${notices.workflowIncomplete(at.title, at.status)}\n\n` +
+    (at.refused !== undefined ? `${notices.workflowReadRefused(at.refused)}\n\n` : '') +
     (failure.runError !== undefined ? `${notices.errorLabel} ${failure.runError}\n\n` : '') +
     // A list as Markdown reads it, and as plain text does (Telegram): a blank line after the label (U-201).
     (failure.steps.length > 0 ? `${notices.affectedStepsLabel}\n\n${failure.steps.join('\n')}\n\n` : '') +
     (failure.where !== undefined ? `${failure.where}\n\n` : '') +
     (at.grantLines.length > 0 ? `${notices.writesLabel}\n\n${at.grantLines.map((l) => `- ${l}`).join('\n')}\n\n` : '') +
-    notices.workflowReply(at.ref);
+    // Nothing to repair where a page the run may not read is all it failed on.
+    (at.refused?.only === true ? notices.workflowReadRefusedReply(at.ref) : notices.workflowReply(at.ref));
 }
