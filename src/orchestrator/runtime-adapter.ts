@@ -13,7 +13,7 @@ import type { IMemory } from '../types/memory.js';
 import { getActiveProvider } from '../core/llm-client.js';
 import type { ManifestStep, AgentDef, AgentTool, GateAdapter, Manifest } from '../types/orchestration.js';
 import { isRefusedRead, type OriginRefusal } from '../core/origin-notices.js';
-import { GateRejectedError, STEP_READ_REFUSED_ERROR, StepReadRefusedError, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
+import { GateRejectedError, StepReadRefusedError, failedOnlyOnRefusedReads, StepReportedFailureError, reportedFailureNotice, reportedErrorStep } from '../types/orchestration.js';
 import { getRole, getRoleNames, roleToolProfile, statedToolGrant } from '../core/roles.js';
 import { resolveRunModel, resolveCrossProviderSlotCreds } from '../core/tier-resolver.js';
 import { resolveProviderApiKey } from '../core/llm/provider-keys.js';
@@ -1932,8 +1932,8 @@ export async function spawnPipeline(
   if (state.status === 'failed' && reportedErrorStep(state) !== undefined) {
     throw new StepReportedFailureError(step.id, state.error ?? '');
   }
-  // A sub-step that was refused a page fails this step for that reason, told by lynox's own sentence.
-  if (state.status === 'failed' && state.error === STEP_READ_REFUSED_ERROR) throw new StepReadRefusedError(step.id);
+  // A run whose sub-steps failed on nothing but pages they were refused fails this step for that reason.
+  if (state.status === 'failed' && failedOnlyOnRefusedReads(state)) throw new StepReadRefusedError(step.id);
   // A sub-run stopped for its makers' access: the outer run ends with the same cause (1184).
   if (state.status === 'failed' && isAuthorStop(state.error)) {
     throw new NestedRunEndedError(state.error, `Nested pipeline "${step.id}" failed: ${state.error}`);

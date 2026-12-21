@@ -15,8 +15,8 @@ import type { PlannedPipeline } from '../types/index.js';
  * double that ends as the real one does (`scheduled-step-read.test.ts` drives that one).
  */
 
-const runner = vi.hoisted(() => ({ result: {} as Record<string, unknown>, planned: {} as Record<string, unknown> }));
-vi.mock('./saved-workflow-runner.js', () => ({ runGuardedSavedWorkflow: async () => runner.result }));
+const runner = vi.hoisted(() => ({ result: {} as Record<string, unknown>, planned: {} as Record<string, unknown>, during: (): void => undefined }));
+vi.mock('./saved-workflow-runner.js', () => ({ runGuardedSavedWorkflow: async () => { runner.during(); return runner.result; } }));
 vi.mock('../tools/builtin/pipeline.js', async (orig) => ({
   ...(await orig<typeof import('../tools/builtin/pipeline.js')>()),
   getPipeline: () => runner.planned,
@@ -42,12 +42,13 @@ const page = (...values: string[]): OriginRefusal => ({ targets: { values, unrea
 const mail: OriginRefusal = { targets: { values: ['x@other.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
 const refusedRun = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   ok: true, status: 'failed', runId: 'run-1', error: STEP_READ_REFUSED_ERROR,
-  stepErrors: [{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR, costUsd: 0 }], originRefusals: [page(HOST)], ...over,
+  stepErrors: [{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR, costUsd: 0 }], readsRefusedOnly: true, originRefusals: [page(HOST)], ...over,
 });
 
 const closers: Array<() => void> = [];
 afterEach(() => {
   vi.restoreAllMocks();
+  runner.during = () => undefined;
   for (const c of closers.splice(0).reverse()) c();
 });
 
@@ -73,6 +74,7 @@ function boot(o: Opts = {}) {
   ends.record({ kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1', mandateExp: nowS + 86_400 }, nowS - 60);
   const audit = new AuditLog(db);
   const reported: Array<Promise<void>> = [];
+  const erased = { unreadable: false };
   const engine = {
     getTaskManager: () => manager, getToolContext: () => ({ containment: null }), getPromptStore: () => null,
     getRunHistory: () => history, getSecretStore: () => null, getBulkLedger: () => null,
@@ -82,7 +84,7 @@ function boot(o: Opts = {}) {
       reported.push(new Promise((r) => { done = r; }));
       return escalateToUser(o.threads === false ? null : threads, router, { ...opts, onReported: (d, detail) => { try { opts.onReported?.(d, detail); } finally { done(); } } });
     },
-    getEngineDb: () => null, getAuditLog: () => audit, getMandateEnds: () => ends,
+    getEngineDb: () => { if (erased.unreadable) throw new Error('engine.db busy'); return null; }, getAuditLog: () => audit, getMandateEnds: () => ends,
   } as unknown as Engine;
   vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   runner.planned = { id: 'wf', name: 'Research', mode: 'autonomous', confirmedAt: '2026-01-01T00:00:00.000Z', steps: [{ id: 'fetch', task: 'Read the source' }] } satisfies Partial<PlannedPipeline>;
@@ -105,7 +107,7 @@ function boot(o: Opts = {}) {
     await Promise.all(reported);
   };
   return {
-    db, loop, row, pushed, channel, manager,
+    db, row, pushed, erased,
     /** One due run that ends as `result`. */
     run: async (result: Record<string, unknown>) => { runner.result = result; await ended(async () => { db.prepare("UPDATE triggers SET next_run_at = ? WHERE id = 'trg'").run(PAST); await loop.tick(); }); },
     byHand: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg')); },
@@ -135,6 +137,9 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(t.pushed[0]!.body.startsWith(lang === 'de'
       ? 'Ein Schritt hat eine Seite nicht gelesen. Dafür brauchte lynox dein Ja, und dieser Lauf konnte dich nicht fragen.'
       : 'A step did not read a page. lynox needed your yes for that, and this run could not ask you.')).toBe(true);
+    // The reason is the error: no second line that offers to look it up.
+    expect(chat).not.toContain(n.errorLabel);
+    expect(chat).not.toContain(n.errorWhere);
     expect(`${chat}${JSON.stringify(t.pushed)}`).not.toContain('source.example');
   });
 
@@ -169,7 +174,7 @@ describe('a scheduled workflow whose step was refused a page', () => {
 
   it('keeps the usual reply line and promises no silence when another step failed too', async () => {
     const t = boot();
-    await t.run(refusedRun({ stepErrors: [{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR, costUsd: 0 }, { stepId: 'b', error: 'boom', costUsd: 0 }] }));
+    await t.run(refusedRun({ readsRefusedOnly: undefined, stepErrors: [] }));
     expect(t.chat()).toContain(WORKER_NOTICES.en.workflowReadRefused({ nextSilent: false, chatAsks: true }));
     expect(t.chat()).toContain(WORKER_NOTICES.en.workflowReply('').slice(0, 25));
   });
@@ -180,7 +185,7 @@ describe('what the report promises', () => {
   const IN_CHAT = 'If you start the workflow in the chat, lynox can ask you.';
   const many = page(...Array.from({ length: 11 }, (_, i) => `h${String(i).padStart(2, '0')}.example.net`));
   it.each([
-    ['another failed step', { stepErrors: [{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR, costUsd: 0 }, { stepId: 'b', error: 'boom', costUsd: 0 }] }],
+    ['another failed step', { readsRefusedOnly: undefined, stepErrors: [] }],
     ['a refused send', { originRefusals: [page(HOST), mail] }],
     ['a write to report', { writeNotes: ['A write was refused.'] }],
     ['more hosts than the cause names', { originRefusals: [many] }],
@@ -241,15 +246,37 @@ describe('the same refusal at the next run', () => {
   it('CONTROL: silent with nothing in between', async () => { expect(await second(boot(), () => undefined)).toBe(0); });
   it('is told again with another host', async () => { expect(await second(boot(), () => undefined, refusedRun({ originRefusals: [page(HOST), page('new.example.org')] }))).toBe(1); });
   it('is told again when another step fails too', async () => {
-    expect(await second(boot(), () => undefined, refusedRun({ stepErrors: [{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR, costUsd: 0 }, { stepId: 'b', error: 'boom', costUsd: 0 }] }))).toBe(1);
+    expect(await second(boot(), () => undefined, refusedRun({ readsRefusedOnly: undefined, stepErrors: [] }))).toBe(1);
   });
-  it('is told again when the run ended on an error of its own', async () => { expect(await second(boot(), () => undefined, refusedRun({ error: 'Budget exceeded' }))).toBe(1); });
+  it('is told again when the run ended on an error of its own', async () => { expect(await second(boot(), () => undefined, refusedRun({ readsRefusedOnly: undefined, error: 'Budget exceeded' }))).toBe(1); });
   it('is told again with a refused send', async () => { expect(await second(boot(), () => undefined, refusedRun({ originRefusals: [page(HOST), mail] }))).toBe(1); });
   it('is told each time while it has a write to report', async () => {
     const t = boot();
     const noted = refusedRun({ writeNotes: ['A write was refused.'] });
     await t.run(noted);
     await t.run(noted);
+    expect(t.owner()).toBe(2);
+  });
+  it('is told each time where the workflow asks questions: each one writes the record of the last report', async () => {
+    const t = boot();
+    runner.planned = { ...runner.planned, mode: 'interactive', steps: [{ id: 'fetch', task: 'ask_user which source to read' }] };
+    await t.run(refusedRun());
+    await t.run(refusedRun());
+    expect(t.owner()).toBe(2);
+    expect(t.chat()).not.toContain('If the next run fails for the same reason');
+  });
+  it('is told once the record of erased plans reads again, when nobody was told while it did not', async () => {
+    const t = boot();
+    await t.run({ ok: true, status: 'failed', runId: 'r', error: 'boom', stepErrors: [] });
+    expect(t.owner()).toBe(1);
+    // Unreadable from the middle of the run on: the run started, and its report is held back.
+    runner.during = () => { t.erased.unreadable = true; };
+    await t.run(refusedRun());
+    expect(t.row()['last_run_status']).toBe('failed');
+    expect(t.owner()).toBe(1);
+    runner.during = () => undefined;
+    t.erased.unreadable = false;
+    await t.run(refusedRun());
     expect(t.owner()).toBe(2);
   });
   it('is told again after a run that succeeded', async () => {

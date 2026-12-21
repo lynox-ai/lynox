@@ -94,6 +94,9 @@ export interface RunState {
   errorReportedBy?: { stepId: string; reason: string } | undefined;
   /** Why the run went on without the contract it was handed (a run under a grant it could not record). */
   grantNote?: string | undefined;
+  /** The error of every step that failed, in order. `outputs` holds none of them under
+   *  `on_failure: stop`, and `error` only the first: a step beside it can have failed for another reason. */
+  stepFailures?: string[] | undefined;
 }
 
 export interface RunHooks {
@@ -164,6 +167,14 @@ export class StepReadRefusedError extends Error {
     super(STEP_READ_REFUSED_ERROR);
     this.name = 'StepReadRefusedError';
   }
+}
+
+/** Whether pages its steps were refused are all a run failed on: no step failed for another reason,
+ *  nor the run itself (its budget, say). */
+export function failedOnlyOnRefusedReads(state: Pick<RunState, 'error' | 'stepFailures'>): boolean {
+  const failures = state.stepFailures ?? [];
+  return failures.length > 0 && failures.every((e) => e === STEP_READ_REFUSED_ERROR)
+    && (state.error === undefined || state.error === STEP_READ_REFUSED_ERROR);
 }
 
 /**

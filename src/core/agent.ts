@@ -5891,7 +5891,7 @@ export class Agent implements IAgent {
       // Nobody watches a run that has no one to ask: the page it goes on without is told in its
       // result, whoever the run is for. In a chat the person reads the refusal themselves.
       if (noun === 'page' && !this.promptUser) {
-        try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));

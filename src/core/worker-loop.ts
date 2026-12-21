@@ -60,7 +60,7 @@ import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './ru
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
 import { storedNotRunCause } from './not-run-cause.js';
-import { failedOnlyOnRefusedReads, readRefusedCause, readRefusedRepeats, type ReadRefusedCause } from './read-refused-cause.js';
+import { readRefusedCause, readRefusedRepeats, type ReadRefusedCause } from './read-refused-cause.js';
 import { STEP_READ_REFUSED_ERROR } from '../types/orchestration.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
@@ -4813,7 +4813,10 @@ export class WorkerLoop {
     const { lines: grantLines } = reportNamed(task.title, (result.originRefusals ?? []).filter((r) => !isRefusedRead(r)));
     // A run that went on without a page it was refused did not do its work, whatever its status: under
     // `on_failure: continue` it completes with the failed step.
-    const readRefused = readRefusedCause(task, result, { otherLines: grantLines, workflow: () => runHistory.workflowStampDigest(planned), runFor: principalTag(runAs) });
+    // Not silent the next time: a workflow that asks questions (each one writes the record of the last
+    // report anew), and a run whose report `#escalateEnd` holds back, so nobody was told of it.
+    const mayRepeat = planned.mode !== 'interactive' && this.#erasedNow(task.id) === false;
+    const readRefused = readRefusedCause(task, result, { otherLines: grantLines, workflow: () => (mayRepeat ? runHistory.workflowStampDigest(planned) : null), runFor: principalTag(runAs) });
     const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
@@ -4881,7 +4884,7 @@ export class WorkerLoop {
     const endedAs = readRefused !== null ? 'failed' : result.status;
     // The next run is silent only for a schedule that ends the same way (`readRefusedRepeats`).
     const refused = readRefused === null ? undefined
-      : { only: failedOnlyOnRefusedReads(result), nextSilent: readRefused.repeat !== undefined && Boolean(task.schedule_cron), chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
+      : { only: result.readsRefusedOnly === true, nextSilent: readRefused.repeat !== undefined && Boolean(task.schedule_cron), chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
     this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,

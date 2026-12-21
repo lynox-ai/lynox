@@ -127,10 +127,11 @@ export function failedRunBody(
   const failure = failureAccount(at.run, notices, at.positionOf);
   return `${notices.workflowIncomplete(at.title, at.status)}\n\n` +
     (at.refused !== undefined ? `${notices.workflowReadRefused(at.refused)}\n\n` : '') +
-    (failure.runError !== undefined ? `${notices.errorLabel} ${failure.runError}\n\n` : '') +
+    // The sentence above is the error where it is all the run failed on: nothing more to ask for.
+    (failure.runError !== undefined && at.refused?.only !== true ? `${notices.errorLabel} ${failure.runError}\n\n` : '') +
     // A list as Markdown reads it, and as plain text does (Telegram): a blank line after the label (U-201).
     (failure.steps.length > 0 ? `${notices.affectedStepsLabel}\n\n${failure.steps.join('\n')}\n\n` : '') +
-    (failure.where !== undefined ? `${failure.where}\n\n` : '') +
+    (failure.where !== undefined && at.refused?.only !== true ? `${failure.where}\n\n` : '') +
     (at.grantLines.length > 0 ? `${notices.writesLabel}\n\n${at.grantLines.map((l) => `- ${l}`).join('\n')}\n\n` : '') +
     // Nothing to repair where a page the run may not read is all it failed on.
     (at.refused?.only === true ? notices.workflowReadRefusedReply(at.ref) : notices.workflowReply(at.ref));

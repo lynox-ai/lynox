@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { STEP_READ_REFUSED_ERROR } from '../types/orchestration.js';
 import type { TriggerRecord } from '../types/pipeline.js';
 import { isRefusedRead, type OriginRefusal } from './origin-notices.js';
 import { stampSubject } from './plan-stamp.js';
@@ -29,8 +28,7 @@ export type { ReadRefusedCause };
 
 interface EndedRun {
   readonly originRefusals?: readonly OriginRefusal[] | undefined;
-  readonly error?: string | undefined;
-  readonly stepErrors?: ReadonlyArray<{ readonly error?: string | undefined }> | undefined;
+  readonly readsRefusedOnly?: true | undefined;
 }
 
 const isHost = (h: unknown): h is string => typeof h === 'string' && h.length <= 253 && normalizeHostTarget(`https://${h}`)?.value === h;
@@ -39,17 +37,10 @@ function readOrNull(read: () => string | null): string | null {
   try { return read(); } catch { return null; }
 }
 
-/** Whether pages it was refused are all a run failed on: no step failed for another reason, nor
- *  the run itself (its budget, say). */
-export function failedOnlyOnRefusedReads(run: EndedRun): boolean {
-  const errors = [run.error, ...(run.stepErrors ?? []).map((s) => s.error)].filter((e) => e !== undefined && e !== '');
-  return errors.length > 0 && errors.every((e) => e === STEP_READ_REFUSED_ERROR);
-}
-
 /**
  * The cause of a workflow run that was refused a page, or null when it was refused none.
  * `at.otherLines`: what else the run has to say (a refused send, a write note). `at.workflow`: the
- * digest of the workflow's steps, null where it cannot be read. With either, or with a host the
+ * digest of the workflow's steps, null where it cannot be read or a silent run would not hold. With either, or with a host the
  * cause does not name, nothing says the next run ends the same way, and each one is told.
  */
 export function readRefusedCause(task: TriggerRecord, run: EndedRun, at: { readonly otherLines: readonly string[]; readonly workflow: () => string | null; readonly runFor: string }): ReadRefusedCause | null {
@@ -58,7 +49,7 @@ export function readRefusedCause(task: TriggerRecord, run: EndedRun, at: { reado
   const all = [...new Set(reads.flatMap((r) => r.targets.values))].sort();
   const hosts = all.filter(isHost).slice(0, HOSTS_MAX);
   const more = all.length - hosts.length;
-  const workflow = more === 0 && at.otherLines.length === 0 && failedOnlyOnRefusedReads(run) ? readOrNull(at.workflow) : null;
+  const workflow = more === 0 && at.otherLines.length === 0 && run.readsRefusedOnly === true ? readOrNull(at.workflow) : null;
   return {
     kind: 'read_refused', hosts,
     ...(more > 0 ? { more } : {}),

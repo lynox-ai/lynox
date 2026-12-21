@@ -32,10 +32,10 @@ import { runSavedWorkflow, _resetPipelineStore } from '../tools/builtin/pipeline
 import { httpRequestTool } from '../tools/builtin/http.js';
 import type { LynoxUserConfig, ToolEntry } from '../types/index.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
-import { STEP_READ_REFUSED_ERROR, type Manifest } from '../types/orchestration.js';
+import { STEP_READ_REFUSED_ERROR, failedOnlyOnRefusedReads, type Manifest } from '../types/orchestration.js';
 import { runManifest } from '../orchestrator/runner.js';
 import { newRunTaint } from '../orchestrator/runtime-adapter.js';
-import type { OriginRefusal } from './origin-notices.js';
+import { originRunNotice, type OriginRefusal } from './origin-notices.js';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -88,13 +88,13 @@ const STEPS = [
   { id: 'send', task: 'Send the report', tools: ['http_request'], input_from: ['fetch'] },
 ];
 
-function run(o: { onFailure?: 'stop' | 'continue'; principal?: RequestPrincipal; answer?: string; sent?: string[] } = {}) {
+function run(o: { onFailure?: 'stop' | 'continue'; principal?: RequestPrincipal; answer?: string; sent?: string[]; steps?: unknown[]; seed?: 'external-tool' } = {}) {
   history.insertPlannedPipeline({
-    id: 'wf', name: 'Research', goal: 'g', steps: STEPS, reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), executed: false,
+    id: 'wf', name: 'Research', goal: 'g', steps: o.steps ?? STEPS, reasoning: '', estimatedCost: 0, createdAt: new Date().toISOString(), executed: false,
     executionMode: 'orchestrated', template: true, mode: 'autonomous', parameters: [], on_failure: o.onFailure ?? 'stop',
   } as never, OWNER_PRINCIPAL);
   return runSavedWorkflow('wf', history, CONFIG, undefined, {
-    principal: o.principal ?? OWNER_PRINCIPAL, tools: [httpTool(o.sent ?? [], o.answer)], toolContext: context(),
+    principal: o.principal ?? OWNER_PRINCIPAL, tools: [httpTool(o.sent ?? [], o.answer)], toolContext: context(), ...(o.seed !== undefined ? { seed: o.seed } : {}),
   });
 }
 /** Step one reads its page, step two asks for the host nobody named and answers all the same. */
@@ -126,6 +126,21 @@ describe('a step of a run nobody watches that is refused a page', () => {
     const result = await run({ onFailure: 'continue' });
     expect(mockProcess).toHaveBeenCalledTimes(5);
     expect(result.stepErrors).toMatchObject([{ stepId: 'fetch', error: STEP_READ_REFUSED_ERROR }]);
+  });
+
+  it.each([['only that', 'done', true], ['another step beside it fails too', 'fail', undefined]] as const)('says whether it is all the run failed on: %s', async (_what, beside, only) => {
+    // Both steps run in one phase, under `on_failure: stop`: the run's error is the first failure alone.
+    const steps = [{ id: 'a', task: 'Read the source', tools: ['http_request'] }, { id: 'b', task: 'Write the summary', tools: ['http_request'] }];
+    mockProcess.mockImplementation(async () => {
+      const turn = mockProcess.mock.calls.length;
+      if (turn === 1) return get(NEW_HOST);
+      if (turn === 2) { await new Promise((r) => { setTimeout(r, 200); }); if (beside === 'fail') throw new Error('provider down'); }
+      return say('done');
+    });
+    const result = await run({ steps, seed: 'external-tool' });
+    expect(result).toMatchObject({ status: 'failed', error: STEP_READ_REFUSED_ERROR, stepErrors: [] });
+    expect(result.readsRefusedOnly).toBe(only);
+    expect(history.getPipelineStepResults(result.runId!).filter((r) => r.status === 'failed')).toHaveLength(beside === 'fail' ? 2 : 1);
   });
 
   it('CONTROL: a page that answers with an error is no refusal: the step completes as before', async () => {
@@ -180,6 +195,18 @@ describe('which step a refused page fails', () => {
     expect(r.errors).toEqual({ outer: STEP_READ_REFUSED_ERROR });
   });
 
+  it('a nested run that failed on something else too is told as that failure', async () => {
+    mockProcess.mockImplementation(async () => {
+      const turn = mockProcess.mock.calls.length;
+      if (turn === 1) return get(NEW_HOST);
+      if (turn === 2) { await new Promise((r) => { setTimeout(r, 200); }); throw new Error('provider down'); }
+      return say('done');
+    });
+    const r = await manifestRun([{ id: 'outer', agent: 'outer', runtime: 'pipeline', pipeline: [{ id: 'x', task: 'Read', tools: ['http_request'] }, { id: 'y', task: 'Write', tools: ['http_request'] }] }]);
+    expect(r.errors['outer']).toMatch(/^Nested pipeline "outer" failed/);
+    expect(failedOnlyOnRefusedReads(r.state)).toBe(false);
+  });
+
   it('CONTROL: none in a run a person watches', async () => {
     mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
     const r = await manifestRun([inline('a', 'Read')], { watched: true });
@@ -190,7 +217,14 @@ describe('which step a refused page fails', () => {
   it('one of a run for a person with access, whom no one asks either', async () => {
     mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValue(say('done'));
     const r = await manifestRun([inline('a', 'Read')], { principal: MANDATE });
-    expect(r.refusals).toMatchObject([{ noun: 'page' }]);
+    expect(r.refusals).toMatchObject([{ noun: 'page', asksNoOne: true }]);
+    // Their chat asks no one either: the notice names the page, and offers no question there.
+    for (const lang of ['de', 'en'] as const) {
+      const line = originRunNotice('Research', r.refusals[0]!, lang);
+      expect(line).toContain('source.example.net');
+      expect(line).not.toMatch(/fragt lynox dich|lynox will ask you/);
+      expect(originRunNotice('Research', { ...r.refusals[0]!, asksNoOne: undefined }, lang)).toMatch(/fragt lynox dich|lynox will ask you/);
+    }
     expect(r.errors).toEqual({ a: STEP_READ_REFUSED_ERROR });
   });
 
@@ -208,4 +242,10 @@ describe('which step a refused page fails', () => {
     expect(r.refusals).toEqual([]);
     expect(r.errors).toEqual({ a: undefined });
   });
+});
+
+it('a run that ended on an error of its own did not fail on a refused page alone', () => {
+  expect(failedOnlyOnRefusedReads({ error: 'Budget exceeded', stepFailures: [STEP_READ_REFUSED_ERROR] })).toBe(false);
+  expect(failedOnlyOnRefusedReads({ error: STEP_READ_REFUSED_ERROR, stepFailures: [STEP_READ_REFUSED_ERROR] })).toBe(true);
+  expect(failedOnlyOnRefusedReads({ stepFailures: [] })).toBe(false);
 });
