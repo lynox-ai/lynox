@@ -87,6 +87,15 @@ describe('a bulk translation plan that names the product description', () => {
     expect(runs()).toEqual({ n: 0 });
   });
 
+  it('is refused as every translation plan is where the control plane pays, not for the description alone', async () => {
+    // The answer for the description says the titles are not affected, which is untrue there.
+    vi.stubEnv('LYNOX_BILLING_TIER', 'managed');
+    const all = await plan(translation({ tr_title: TEXT }));
+    expect(all).toContain('cannot write translations: this is not available on this instance yet');
+    expect(await plan(translation({ tr_body_html: TEXT }))).toBe(all);
+    expect(runs()).toEqual({ n: 0 });
+  });
+
   it('is refused as any other plan of a store where reading one is switched off', async () => {
     vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '0');
     const switchedOff = await plan(translation({ tr_title: TEXT }));
