@@ -81,6 +81,17 @@ describe('a bulk translation plan where the control plane pays the model calls',
     expect(await plan(store)).toBe(HELD);
     expect(runs()).toEqual({ n: 0 });
   });
+
+  it.each([
+    ['a plan that asks to be atomic', { atomic: true }],
+    ['a plan without a host', { target_host: undefined }],
+    ['a plan with a source filter', { source_filter: { a: 1 } }],
+    ['a plan with a path the form does not take', { source_list: { ...TRANSLATION.source_list, path: '/admin/products' } }],
+  ])('is refused before the form\'s rules are taught: %s', async (_what, over) => {
+    instance({ tier: 'managed' });
+    expect(await plan(WRITABLE, { ...TRANSLATION, ...over })).toBe(HELD);
+    expect(runs()).toEqual({ n: 0 });
+  });
 });
 
 describe('what the hold leaves alone', () => {

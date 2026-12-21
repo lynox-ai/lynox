@@ -557,6 +557,8 @@ function shopifyHostHint(input: BulkPlanInput, agent: IAgent): string {
 const SHOPIFY_READ_OFF = 'Reading a Shopify store in a bulk run is switched off on this instance.';
 
 function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judgeInput: unknown, ruleSource: JudgeRuleSource | undefined): string {
+  // First: every refusal below says the form's rules, and those on the connection offer to change it.
+  if (isPlainObject(input.source_list) && input.source_list['form'] === SHOPIFY_TRANSLATION_LIST_FORM && bulkTranslationHeld()) throw new ShopifyAccessRefusal(bulkTranslationHeldRefusal(TRANSLATION_BY_HAND_OFFER));
   if (input.target_system !== 'http') throw new BulkSourceError('source_list needs target_system "http".');
   // Said, not dropped: a planner who gave one expects it to narrow or shape the run.
   const unused = (['source_filter', 'source_format', 'target_collection'] as const).filter((k) => input[k] !== undefined && input[k] !== null);
@@ -571,8 +573,6 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
     const form = listForm;
     // Checked when the run is planned and again on every tick of it (`bulk-preview.ts`).
     if (!shopifyBulkReadEnabled()) throw new BulkSourceError(SHOPIFY_READ_OFF);
-    // Before anything is asked of the connection: no refusal below may offer to widen or renew it first.
-    if (form === SHOPIFY_TRANSLATION_LIST_FORM && bulkTranslationHeld()) throw new ShopifyAccessRefusal(bulkTranslationHeldRefusal(TRANSLATION_BY_HAND_OFFER));
     // REST names and parts that cannot change the run, read as the form takes them, before its
     // checks; the answer says what was read how (`bulk-shopify-plan-names.ts`).
     const names = shopifyPlanNames(form, input.write_method, listInput as Record<string, unknown>, judgeInput);

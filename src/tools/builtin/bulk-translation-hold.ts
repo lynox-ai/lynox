@@ -4,8 +4,9 @@ import { poolSuppliesLLMKeys } from '../../core/llm/provider-keys.js';
 
 /**
  * Bulk translation is held back on an instance whose model calls the control plane pays from the
- * customer's budget: such a run would spend that budget. Temporary, and all of it is this file and
- * its one call in `bulk.ts`: once a translation run is paid from a budget of its own, both go.
+ * customer's budget: such a run would spend that budget. Temporary: this file, its test, its one call
+ * in `bulk.ts` and that call's line in `shopify-list-filter.test.ts` go once a translation run is paid
+ * from a budget of its own.
  *
  * An instance that brings its own key, and a self-hosted one, plan as before. A managed instance
  * whose billing tier is missing or unknown is held too: the engine cannot tell who pays there.
