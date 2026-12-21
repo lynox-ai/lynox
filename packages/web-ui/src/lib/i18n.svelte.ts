@@ -691,6 +691,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// A hidden character a run adds where text may carry one, marked behind it.
 	'bulk.hidden.mark': { de: 'unsichtbar', en: 'invisible' },
 	'bulk.invalid.value_hidden': { de: 'Markierte Zeichen sieht man nicht, sie werden aber mitkopiert.', en: 'Marked characters cannot be seen, but they are copied too.' },
+	'bulk.hidden.previous_cut': { de: 'Hier sind nicht alle unsichtbaren Zeichen markiert, weil es auf dieser Seite zu viele sind. Der Text selbst ist vollständig.', en: 'Not all invisible characters are marked here, because there are too many on this page. The text itself is complete.' },
 	'bulk.hidden.label': { de: 'Unsichtbares Zeichen: {kind}', en: 'Invisible character: {kind}' },
 	'bulk.hidden.kind.soft_hyphen': { de: 'weiches Trennzeichen', en: 'soft hyphen' },
 	'bulk.hidden.kind.zwnj': { de: 'Bindehemmer', en: 'zero-width non-joiner' },

@@ -182,6 +182,31 @@ describe('a translation run\'s values', () => {
 		expect(marksIn('bulk-original').map((m) => m.className.includes('warning'))).toEqual([false, false]);
 	});
 
+	it('keeps a direction mark grey in a translation whose numbers are marked, inside such a mark and beside it', async () => {
+		const number = '300&lrm; ml';
+		const after = `<p>Th&rlm; ${number}</p>`;
+		const x = translated(1, 'tr_body_html', { text: '<p>Tee&rlm;</p>', locale: 'de' }, `<p>Th&rlm; ${number}</p>.`, after);
+		x.unsourced = [{ field: 'tr_body_html', spans: [[after.indexOf(number), after.indexOf(number) + number.length]], claims: [] }];
+		waiting(x);
+		await render();
+		expect(at('bulk-translation-new')!.querySelector('[data-testid="bulk-unsourced-mark"] [data-testid="bulk-hidden-mark"]')).not.toBeNull();
+		expect(marksIn('bulk-translation-new').map((m) => m.className.includes('warning'))).toEqual([false, false]);
+	});
+
+	it('says under a previous translation that marks are missing, and keeps those of the original and the new one', async () => {
+		const added = `<a href="https://shop.example/tee${String.fromCodePoint(0x200e)}">`;
+		const x = translated(1, 'tr_body_html', { text: `<p>${added}Tee</a></p>`, locale: 'de' }, 'a&rlm; '.repeat(1001), `<p>${added}Th</a></p>`);
+		x.hiddenAdds = [{ field: 'tr_body_html', codePoints: [0x200e], html: true }];
+		waiting(x, translated(2, 'tr_title', { text: 'Tee', locale: 'de' }, 'Ancien', 'Th'));
+		await render();
+		expect(marksIn('bulk-translation-previous')).toHaveLength(1000);
+		expect(marksIn('bulk-translation-new').map((m) => m.className.includes('warning'))).toEqual([true]);
+		expect(marksIn('bulk-original')).toHaveLength(1);
+		const said = [...target.querySelectorAll('[data-testid="bulk-marks-cut"]')];
+		expect(said.map((e) => e.textContent)).toEqual(['Hier sind nicht alle unsichtbaren Zeichen markiert, weil es auf dieser Seite zu viele sind. Der Text selbst ist vollständig.']);
+		expect(at('bulk-translation-previous')!.contains(said[0]!)).toBe(true);
+	});
+
 	it('leaves a reference in a title as the text it is, in every column', async () => {
 		waiting(translated(1, 'tr_title', { text: 'Paket&lrm; Tee', locale: 'de' }, 'Lot&lrm;', 'Lot&lrm; de th'));
 		await render();
