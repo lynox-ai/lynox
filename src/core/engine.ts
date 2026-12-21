@@ -47,8 +47,9 @@ import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncCon
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
 import { AuditLog, recordMandateRevoked } from './audit-log.js';
+import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_SWEEP_MS, sweepBackupAge, type BackupAgeSweepState } from './backup-age-sweep.js';
 import { auditRetentionState, sqliteErrorCode, sweepAuditLog, type AuditSweepRecord } from './audit-retention.js';
-import type { AuditRetentionState } from '../contract/http.js';
+import type { AuditRetentionState, BackupRetentionState } from '../contract/http.js';
 import { MandateEnds, liveIn } from './mandate-ends.js';
 import { OwnerSessions, OWNER_SESSIONS_GENERATION_KEY } from './owner-sessions.js';
 import { pauseEndedPlans } from './plan-pause.js';
@@ -625,6 +626,9 @@ export class Engine {
   private _wireRetentionTimer: ReturnType<typeof setInterval> | null = null;
   /** Hourly actor-trail retention sweep; see `_sweepAuditLog`. */
   private _auditRetentionTimer: ReturnType<typeof setInterval> | null = null;
+  /** The hourly age check of local backups, on an instance the hosting provisioned; null elsewhere. */
+  private _backupAgeTimer: ReturnType<typeof setInterval> | null = null;
+  private _backupAge: BackupAgeSweepState | null = null;
   /** The last actor-trail sweep, for the health word; null before the first. */
   private _auditSweep: AuditSweepRecord | null = null;
   private _runRegistry: import('./run-registry.js').RunRegistry | null = null;
@@ -3016,8 +3020,13 @@ export class Engine {
           const pruned = this._backupManager.pruneBackups();
           if (pruned > 0) process.stderr.write(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
         } catch {
-          // A prune that fails leaves the backups as they were; the next start or backup tries again.
+          // A prune that fails leaves the backups as they were; the hourly check tries again.
         }
+        // And hourly from here on: a backup that passes the bound between two starts goes too.
+        this._backupAge = { cleanAt: performance.now(), failed: false };
+        // run-group-starter: boot code, before any run exists; the check reports no spend.
+        this._backupAgeTimer = setInterval(() => void this._sweepBackupAge(), BACKUP_AGE_SWEEP_MS);
+        this._backupAgeTimer.unref();
       }
     }
 
@@ -4234,6 +4243,17 @@ export class Engine {
     return auditRetentionState(db, Date.now(), this._auditSweep, performance.now());
   }
 
+  private async _sweepBackupAge(): Promise<void> {
+    if (this._backupManager === null || this._backupAge === null) return;
+    const outcome = await sweepBackupAge(this._backupManager, getLynoxDir(), (line) => process.stderr.write(line));
+    this._backupAge = afterBackupAgeSweep(this._backupAge, outcome, performance.now());
+  }
+
+  /** The health body's `engine.backup_retention` word; undefined where the hosting sets no age limit. */
+  getBackupRetentionState(): BackupRetentionState | undefined {
+    return this._backupAge === null ? undefined : backupRetentionState(this._backupAge, performance.now());
+  }
+
   /** Fire orchestrator shutdown hooks (for Pro extensions — includes worker pool shutdown). */
   private async _runShutdownHooks(): Promise<void> {
     for (const hook of this._hooks) {
@@ -4360,6 +4380,10 @@ export class Engine {
     if (this._auditRetentionTimer) {
       clearInterval(this._auditRetentionTimer);
       this._auditRetentionTimer = null;
+    }
+    if (this._backupAgeTimer) {
+      clearInterval(this._backupAgeTimer);
+      this._backupAgeTimer = null;
     }
 
     // Save file manifest for next session's diff

@@ -7,7 +7,7 @@
  * All operations are designed to be safe during concurrent lynox operation.
  */
 
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, statSync, readdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, writeSync, renameSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { snapshotSqlite } from './sqlite-snapshot.js';
@@ -396,8 +396,9 @@ export interface BackupConfig {
    * A bound in days no setting widens, or none. With it every prune keeps a backup at most this
    * long: a longer or switched-off retention counts as this bound, the way back across a version
    * change holds only within it, and a folder the prune cannot read as a backup goes by its age
-   * once it carries a backup's name. The newest backup always stays. The engine sets it on an
-   * instance the hosting provisioned, from the environment, which no setting reaches.
+   * once it carries a backup's name. A prune always leaves the newest; {@link BackupManager.refreshNewest}
+   * takes a fresh one before the newest passes the bound, so that it goes as well. The engine sets
+   * it on an instance the hosting provisioned, from the environment, which no setting reaches.
    */
   maxAgeDays?: number | undefined;
   /**
@@ -1769,14 +1770,10 @@ export class BackupManager {
     return pruned;
   }
 
-  /**
-   * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
-   * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
-   * folder's newest outlives the bound. `hasBackup`: the folder held a backup it could read.
-   */
-  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean): { pruned: number; hasBackup: boolean } {
+  /** One folder's backups, oldest first, and the folders with a backup's name that cannot be read as one. */
+  private scanFolder(dir: string, namedOnly: boolean): { backups: Array<{ name: string; createdAt: Date; version: unknown }>; unread: string[] } {
     const max = this.maxAgeDays;
-    if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
+    if (!existsSync(dir)) return { backups: [], unread: [] };
     const now = Date.now();
 
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -1814,6 +1811,76 @@ export class BackupManager {
 
     // Sort oldest first; the name decides between two of the same moment.
     backups.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return { backups, unread };
+  }
+
+  /**
+   * Under {@link BackupConfig.maxAgeDays}: when the newest backup is within a day of the bound, take
+   * a fresh one, so the prune that follows may remove the old one at the bound. The newest never
+   * goes otherwise. A folder without a readable backup but with something a backup left, there or in a
+   * former folder, counts as due: that goes only beside a backup that can be read. No backup at all is not due.
+   *
+   * It does not write when the disk has no room for two of the last one, or of the databases as
+   * they are: a run every hour that fills the disk before it fails would harm the instance. A backup
+   * that fails its own check is removed again: left behind it would be the newest, and the good one
+   * before it would go.
+   */
+  async refreshNewest(): Promise<{ status: 'not_due' | 'made' } | { status: 'failed'; error: string }> {
+    const max = this.maxAgeDays;
+    if (max === undefined) return { status: 'not_due' };
+    const { backups, unread } = this.scanFolder(this.backupDir, false);
+    const newest = backups[backups.length - 1];
+    if (newest !== undefined) {
+      if (Date.now() - newest.createdAt.getTime() < Math.max(max - 1, max / 2) * 24 * 60 * 60_000) return { status: 'not_due' };
+    } else if (unread.length === 0 && !this.formerBackupDirs.some((dir) => {
+      const former = this.scanFolder(dir, true);
+      return former.backups.length > 0 || former.unread.length > 0;
+    })) {
+      return { status: 'not_due' };
+    }
+    const last = newest === undefined ? 0 : this.manifestBytes(join(this.backupDir, newest.name, 'manifest.json'));
+    const needed = 2 * Math.max(last, this.liveDbBytes());
+    const free = this.freeBytes(existsSync(this.backupDir) ? this.backupDir : this.lynoxDir);
+    if (free < needed) return { status: 'failed', error: `not enough free disk space (${String(free)} bytes free, ${String(needed)} needed)` };
+    const result = await this.createBackup();
+    if (result.success) return { status: 'made' };
+    if (result.path !== '') rmSync(result.path, { recursive: true, force: true });
+    return { status: 'failed', error: result.error ?? 'unknown error' };
+  }
+
+  /** The summed size of the files a manifest names. */
+  private manifestBytes(manifestPath: string): number {
+    const read = readManifestFile(manifestPath, this.manifestMax);
+    if (!read.ok) return 0;
+    const files = (JSON.parse(read.raw.toString('utf-8')) as Partial<BackupManifest>).files;
+    return Array.isArray(files) ? files.reduce((sum, f) => sum + (Number.isFinite(f.size_bytes) ? f.size_bytes : 0), 0) : 0;
+  }
+
+  /** The size of the databases a backup would copy now. */
+  private liveDbBytes(): number {
+    let sum = 0;
+    for (const db of SQLITE_DBS) {
+      const path = join(this.lynoxDir, db);
+      if (existsSync(path)) sum += statSync(path).size;
+    }
+    return sum;
+  }
+
+  /** What this process may still write on the disk that holds `dir`; a seam for tests. */
+  protected freeBytes(dir: string): number {
+    const fs = statfsSync(dir);
+    return fs.bavail * fs.bsize;
+  }
+
+  /**
+   * One folder's part of {@link pruneBackups}. `namedOnly`: only folders with a backup's name are
+   * touched, for a folder that is not the one in use and may hold other things. `keepNewest`: the
+   * folder's newest outlives the bound. `hasBackup`: the folder held a backup it could read.
+   */
+  private pruneFolder(dir: string, cutoff: Date, maxCutoff: Date, keepVersions: readonly string[] | undefined, namedOnly: boolean, keepNewest: boolean): { pruned: number; hasBackup: boolean } {
+    const max = this.maxAgeDays;
+    if (!existsSync(dir)) return { pruned: 0, hasBackup: false };
+    const { backups, unread } = this.scanFolder(dir, namedOnly);
 
     const keep = new Set<string>();
     // Never delete the most recent backup.

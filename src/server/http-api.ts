@@ -3076,6 +3076,7 @@ export class LynoxHTTPApi {
     } catch {
       auditRetention = 'stalled';
     }
+    const backupRetention = engine?.getBackupRetentionState();
 
     // BUILD_SHA is baked into the production Dockerfile via --build-arg.
     // Empty in dev images and any locally-built container that didn't pass
@@ -3110,6 +3111,7 @@ export class LynoxHTTPApi {
         total_threads: threadCount,
         ...(engine !== null ? { durable_memory: durableMemoryState(engine.getLegacyMemoryReason()) } : {}),
         ...(auditRetention !== undefined ? { audit_retention: auditRetention } : {}),
+        ...(backupRetention !== undefined ? { backup_retention: backupRetention } : {}),
         ...(engine !== null ? { search: engine.getSearchProbeState() } : {}),
       },
       // What a migration into this instance may hold in memory; a source reads it before it
