@@ -42,6 +42,7 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const CONFIG = { api_key: 'test-key', durable_memory_enabled: false } as unknown as LynoxUserConfig;
 const PAGE = 'https://news.example.org/today';
 const NEW_HOST = 'https://source.example.net/report';
+const OTHER_HOST = 'https://other.example.org/b';
 
 let seq = 0;
 const get = (url: string) => ({
@@ -143,6 +144,21 @@ describe('a step of a run nobody watches that is refused a page', () => {
     expect(history.getPipelineStepResults(result.runId!).filter((r) => r.status === 'failed')).toHaveLength(beside === 'fail' ? 2 : 1);
   });
 
+  it('does not count as all the run failed on when a step beside it reports the very sentence of a refused page', async () => {
+    mockProcess.mockImplementation(async () => {
+      const turn = mockProcess.mock.calls.length;
+      if (turn === 1) return get(NEW_HOST);
+      if (turn === 2) {
+        await new Promise((r) => { setTimeout(r, 200); });
+        return { content: [{ type: 'tool_use' as const, id: 'tu_fail', name: 'fail_step', input: { reason: STEP_READ_REFUSED_ERROR } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } };
+      }
+      return say('done');
+    });
+    const result = await run({ steps: [{ id: 'a', task: 'Read the source', tools: ['http_request'] }, { id: 'b', task: 'Write the summary', tools: ['http_request'] }], seed: 'external-tool' });
+    expect(history.getPipelineStepResults(result.runId!).filter((r) => r.status === 'failed')).toHaveLength(2);
+    expect(result.readsRefusedOnly).toBeUndefined();
+  });
+
   it('does not count as all the run failed on when the same step also reported a failure, in no word of its reason', async () => {
     const reason = 'The mail server rejected the login';
     mockProcess.mockResolvedValueOnce(get(NEW_HOST)).mockResolvedValueOnce({
@@ -200,6 +216,20 @@ describe('which step a refused page fails', () => {
     expect(r.refusals).toHaveLength(1);
     expect(Object.values(r.errors).filter((e) => e === STEP_READ_REFUSED_ERROR)).toHaveLength(1);
     expect(Object.values(r.errors).filter((e) => e === undefined)).toHaveLength(1);
+  });
+
+  // Under `continue` the run has no error of its own: only what each step failed on tells.
+  it.each([
+    ['only refused pages', [() => get(NEW_HOST), () => say('done'), () => get(OTHER_HOST), () => say('done')], true],
+    ['another failure before a refused page', [() => { throw new Error('provider down'); }, () => get(NEW_HOST), () => say('done')], false],
+    ['a page refused to a step that also reported a failure, after one that did not', [() => get(NEW_HOST), () => say('done'), () => get(OTHER_HOST),
+      () => ({ content: [{ type: 'tool_use' as const, id: 'tu_fail', name: 'fail_step', input: { reason: 'The mail server rejected the login' } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } })], false],
+  ])('says whether refused pages are all it failed on when it goes on: %s', async (_what, turns, only) => {
+    mockProcess.mockImplementation(async () => (turns[mockProcess.mock.calls.length - 1] ?? (() => say('done')))());
+    const r = await manifestRun([inline('a', 'Read'), inline('b', 'Read more')]);
+    expect(Object.values(r.errors).filter((e) => e !== undefined)).toHaveLength(2);
+    expect(r.state.error).toBeUndefined();
+    expect(failedOnlyOnRefusedReads(r.state)).toBe(only);
   });
 
   it('the step that holds a nested run whose step was refused', async () => {
@@ -260,7 +290,7 @@ describe('which step a refused page fails', () => {
 });
 
 it('a run that ended on an error of its own did not fail on a refused page alone', () => {
-  expect(failedOnlyOnRefusedReads({ error: 'Budget exceeded', stepFailures: [STEP_READ_REFUSED_ERROR] })).toBe(false);
-  expect(failedOnlyOnRefusedReads({ error: STEP_READ_REFUSED_ERROR, stepFailures: [STEP_READ_REFUSED_ERROR] })).toBe(true);
-  expect(failedOnlyOnRefusedReads({ stepFailures: [] })).toBe(false);
+  expect(failedOnlyOnRefusedReads({ error: 'Budget exceeded', onlyRefusedReads: true })).toBe(false);
+  expect(failedOnlyOnRefusedReads({ error: STEP_READ_REFUSED_ERROR, onlyRefusedReads: true })).toBe(true);
+  expect(failedOnlyOnRefusedReads({})).toBe(false);
 });

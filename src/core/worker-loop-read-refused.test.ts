@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Engine } from './engine.js';
-import type { ChannelOutcome, NotificationMessage } from './notification-router.js';
+import type { NotificationMessage } from './notification-router.js';
 import type { EscalateOpts } from './escalation.js';
 import type { OriginRefusal } from './origin-notices.js';
 import type { PlannedPipeline } from '../types/index.js';
@@ -50,7 +50,7 @@ afterEach(() => {
   for (const c of closers.splice(0).reverse()) c();
 });
 
-interface Opts { cron?: boolean; maxRetries?: number; mandate?: boolean; byMandate?: boolean; push?: ChannelOutcome; threads?: boolean; lang?: 'de' | 'en' }
+interface Opts { cron?: boolean; maxRetries?: number; mandate?: boolean; byMandate?: boolean; lang?: 'de' | 'en' }
 
 function boot(o: Opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'lynox-read-refused-'));
@@ -65,8 +65,7 @@ function boot(o: Opts = {}) {
   const threads = new ThreadStore(history.getDb());
   const router = new NotificationRouter();
   const pushed: NotificationMessage[] = [];
-  const channel = { outcome: o.push ?? ('delivered' as ChannelOutcome) };
-  router.register({ name: 'push', send: async (msg) => { pushed.push(msg); return channel.outcome; } });
+  router.register({ name: 'push', send: async (msg) => { pushed.push(msg); return 'delivered'; } });
   const ends = new MandateEnds(db);
   const nowS = Math.floor(Date.now() / 1000);
   ends.record({ kind: 'mandate', email: 'eva@example.com', mandateId: 'M-1', mandateExp: nowS + 86_400 }, nowS - 60);
@@ -79,7 +78,7 @@ function boot(o: Opts = {}) {
     escalateToUser: (opts: EscalateOpts) => {
       let done!: () => void;
       reported.push(new Promise((r) => { done = r; }));
-      return escalateToUser(o.threads === false ? null : threads, router, { ...opts, onReported: (d, detail) => { try { opts.onReported?.(d, detail); } finally { done(); } } });
+      return escalateToUser(threads, router, { ...opts, onReported: (d, detail) => { try { opts.onReported?.(d, detail); } finally { done(); } } });
     },
     getEngineDb: () => null, getAuditLog: () => audit, getMandateEnds: () => ends,
   } as unknown as Engine;
@@ -108,6 +107,7 @@ function boot(o: Opts = {}) {
     /** One due run that ends as `result`. */
     run: async (result: Record<string, unknown>) => { runner.result = result; await ended(async () => { db.prepare("UPDATE triggers SET next_run_at = ? WHERE id = 'trg'").run(PAST); await loop.tick(); }); },
     byHand: async (result: Record<string, unknown>) => { runner.result = result; await ended(() => loop.runTriggerNow('trg')); },
+    pause: () => { db.prepare("UPDATE triggers SET enabled = 0 WHERE id = 'trg'").run(); },
     owner: () => pushed.filter((m) => m.audience === 'owner').length,
     chat: () => { const id = (history.getDb().prepare('SELECT id FROM threads').all() as Array<{ id: string }>)[0]?.id; return id === undefined ? '' : JSON.stringify(threads.getMessages(id)); },
   };
@@ -126,7 +126,7 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(row['next_run_at']).not.toBe(PAST);
     const chat = t.chat();
     const n = WORKER_NOTICES[lang];
-    expect(chat).toContain(n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true }));
+    for (const part of n.workflowReadRefused({ only: true, scheduled: true, chatAsks: true }).split('\n\n')) expect(chat).toContain(part);
     expect(chat).toContain(n.workflowReadRefusedReply('').slice(0, 40));
     expect(chat).not.toContain(n.workflowReply('').slice(0, 25));
     expect(t.pushed).toHaveLength(1);
@@ -169,12 +169,14 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(t.row()).toMatchObject({ last_run_status: 'success', last_run_cause: null });
   });
 
-  it('says so and keeps the usual reply line when the run reported another failure too', async () => {
-    const t = boot();
+  it.each([
+    ['en', 'The run also reported a failure, which can be about this page or about something else.'],
+    ['de', 'Der Lauf hat ausserdem einen Fehler gemeldet. Der Fehler kann an dieser Seite liegen oder an etwas anderem.'],
+  ] as const)('says so and keeps the usual reply line when the run reported another failure too (%s)', async (lang, sentence) => {
+    const t = boot({ lang });
     await t.run(refusedRun({ readsRefusedOnly: undefined, stepErrors: [] }));
-    expect(t.chat()).toContain(WORKER_NOTICES.en.workflowReadRefused({ only: false, scheduled: true, chatAsks: true }));
-    expect(t.chat()).toContain('The run also reported a failure, which can be about this page or about something else.');
-    expect(t.chat()).toContain(WORKER_NOTICES.en.workflowReply('').slice(0, 25));
+    expect(t.chat()).toContain(sentence);
+    expect(t.chat()).toContain(WORKER_NOTICES[lang].workflowReply('').slice(0, 25));
   });
 });
 
@@ -183,8 +185,8 @@ describe('what the report promises', () => {
 
   // The whole text, word for word: a run of this workflow asks the owner nowhere.
   const NOT_ASKED = {
-    en: 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat. Which website the page is on is shown under Automation › Triggers. There you can also pause the workflow, or change its schedule with “Manage in chat”. Until it leaves the page out, you get this message after every such run.\\n\\n',
-    de: 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat. Von welcher Website die Seite ist, steht unter Automation → Trigger. Dort kannst du den Workflow auch pausieren oder mit „Im Chat verwalten“ seinen Zeitplan ändern. Bis er die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.\\n\\n',
+    en: 'A step did not read a page. lynox left it out because the workflow, or the chat it was made in, has read content from outside. This also applies if the address is in the workflow. For this workflow lynox does not ask, not even in the chat.\\n\\nWhich website the page is on is shown under Automation › Triggers. There you can also pause the schedule. Until the workflow leaves the page out, you get this message after every such run.\\n\\n',
+    de: 'Ein Schritt hat eine Seite nicht gelesen. lynox hat sie ausgelassen, weil der Workflow oder der Chat, in dem er entstand, Inhalt von aussen gelesen hat. Das gilt auch, wenn die Adresse im Workflow steht. Bei diesem Workflow fragt lynox nicht nach, auch nicht im Chat.\\n\\nVon welcher Website die Seite ist, steht unter Automation → Trigger. Dort kannst du den Zeitplan auch pausieren. Bis der Workflow die Seite auslässt, kommt diese Meldung nach jedem solchen Lauf.\\n\\n',
   };
   it.each(['en', 'de'] as const)('no question for a workflow another person made: it runs for them in the chat too (%s)', async (lang) => {
     const t = boot({ byMandate: true, lang });
@@ -212,6 +214,14 @@ describe('the same refusal at the next runs', () => {
     expect(t.pushed).toHaveLength(6);
     for (const runId of ['run-1', 'run-2', 'run-3']) expect(t.chat()).toContain(runId);
     expect(t.row()).toMatchObject({ last_run_status: 'failed', last_run_id: 'run-3' });
+  });
+  it('is told when the owner starts it by hand while its schedule is paused, with no word of pausing or of a next run', async () => {
+    const t = boot();
+    t.pause();
+    await t.byHand(refusedRun());
+    expect(t.owner()).toBe(1);
+    expect(t.chat()).toContain('Which website the page is on');
+    expect(t.chat()).not.toMatch(/pause the schedule|after every such run/);
   });
   it('is told when the owner starts it by hand', async () => {
     const t = boot();

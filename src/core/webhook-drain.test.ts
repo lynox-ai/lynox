@@ -10,7 +10,7 @@ import { WorkflowStore } from './workflow-store.js';
 import { ConnectionStore } from './connection-store.js';
 import { InboundEventStore } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore } from './trigger-store.js';
-import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
+import { EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_READ_REFUSED, EVENT_RUN_FAILED, EVENT_SHOP_MOVED, EVENT_STOPPED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, WEBHOOK_ASKS_RESULT, WorkerLoop, outcomeOfRun } from './worker-loop.js';
 import { WORKER_NOTICES } from './worker-notices.js';
 import { QUEUE_FULL_REASON, SHOP_MISMATCH_REASON } from '../server/webhook-receiver.js';
 import { currentWorkerRunStart } from './worker-run-start.js';
@@ -353,6 +353,19 @@ describe('the webhook drain', () => {
 
   // ux Rest-P rule 1: a reason is stored in English and said in the owner's language, rows stored
   // before included; one that is not lynox's own is not quoted: it stays on the event.
+  it.each(['en', 'de'] as const)('tells the owner that an event\'s run did not read a page, without its host (%s)', async (language) => {
+    const t = sharedTrigger();
+    Object.assign(engine, { config: { language } });
+    const id = deliver(t);
+    runner.run.mockResolvedValue({ ok: true, status: 'completed', runId: 'run-1', originRefusals: [{ targets: { values: ['source.example.net'], unreadable: false }, noun: 'page', origin: { kind: 'readContent' } }] } as never);
+    await loop.tick();
+    await settled(t, id, 'failed');
+    await loop.tick();
+    expect(eventOf(t, id)).toMatchObject({ state: 'failed', reason: EVENT_READ_REFUSED });
+    expect(pushes(WORKER_NOTICES[language].eventReason(EVENT_READ_REFUSED))).toBe(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('source.example');
+  });
+
   it('tells a German owner of dropped events stored in English in German, one reason at a time', async () => {
     (engine as unknown as { config: { language: string } }).config = { language: 'de' };
     const t = sharedTrigger();

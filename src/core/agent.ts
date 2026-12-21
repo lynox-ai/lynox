@@ -5889,7 +5889,8 @@ export class Agent implements IAgent {
     // protect nothing. A target the owner named goes out as it would for the owner.
     if (this.principal.kind !== 'owner') {
       // Nobody watches a run that has no one to ask: the page it goes on without is told in its
-      // result, whoever the run is for. In a chat the person reads the refusal themselves.
+      // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
+      // In a chat the person reads the refusal themselves.
       if (noun === 'page' && !this.promptUser) {
         try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
       }

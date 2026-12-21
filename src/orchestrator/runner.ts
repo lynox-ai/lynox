@@ -1425,7 +1425,7 @@ async function executeStep(
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(String(err));
     options.hooks?.onError?.(step.id, error);
-    (state.stepFailures ??= []).push(error.message);
+    state.onlyRefusedReads = state.onlyRefusedReads !== false && error instanceof StepReadRefusedError && !error.alsoReported;
     // A2: finalize the step's progress row as failed (errorText is encrypted at
     // rest like response_text). The error also surfaces via state.error/outputs.
     if (stepRunId && options.runHistory) {
