@@ -47,7 +47,7 @@ import { ContainmentMirror, ExactMirror, exactHeldAtBoot, exactMarkerOf, syncCon
 import { exactMarkerOnDisk, isExactHeld, refuseDebug } from './exact-debug-refusal.js';
 import { OnboardingFlagStore } from './onboarding-flag-store.js';
 import { AuditLog, recordMandateRevoked } from './audit-log.js';
-import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_SWEEP_MS, sweepBackupAge, type BackupAgeSweepState } from './backup-age-sweep.js';
+import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_FIRST_SWEEP_MS, BACKUP_AGE_SWEEP_MS, sweepBackupAge, type BackupAgeSweepState } from './backup-age-sweep.js';
 import { auditRetentionState, sqliteErrorCode, sweepAuditLog, type AuditSweepRecord } from './audit-retention.js';
 import type { AuditRetentionState, BackupRetentionState } from '../contract/http.js';
 import { MandateEnds, liveIn } from './mandate-ends.js';
@@ -628,6 +628,7 @@ export class Engine {
   private _auditRetentionTimer: ReturnType<typeof setInterval> | null = null;
   /** The hourly age check of local backups, on an instance the hosting provisioned; null elsewhere. */
   private _backupAgeTimer: ReturnType<typeof setInterval> | null = null;
+  private _backupAgeFirst: ReturnType<typeof setTimeout> | null = null;
   private _backupAge: BackupAgeSweepState | null = null;
   /** The last actor-trail sweep, for the health word; null before the first. */
   private _auditSweep: AuditSweepRecord | null = null;
@@ -3016,18 +3017,27 @@ export class Engine {
       // task keeps every copy until the next version change. The newest backup stays, and so does
       // the way back within the bound (pruneBackups keeps it, whoever prunes).
       if (isProvisionedInstance()) {
+        let failed = true;
         try {
+          const at = new Date();
           const pruned = this._backupManager.pruneBackups();
           if (pruned > 0) process.stderr.write(`[lynox] Removed ${String(pruned)} backup(s) older than the retention period\n`);
+          failed = this._backupManager.pastBound(at) > 0;
         } catch {
           // A prune that fails leaves the backups as they were; the hourly check tries again.
         }
         // And hourly from here on: a backup that passes the bound between two starts goes too.
-        this._backupAge = { cleanAt: performance.now(), failed: false };
+        this._backupAge = { cleanAt: performance.now(), failed };
         // run-group-starter: boot code, before any run exists; the check reports no spend.
+        this._backupAgeFirst = setTimeout(() => void this._sweepBackupAge(), BACKUP_AGE_FIRST_SWEEP_MS);
+        this._backupAgeFirst.unref();
+        // run-group-starter: as above.
         this._backupAgeTimer = setInterval(() => void this._sweepBackupAge(), BACKUP_AGE_SWEEP_MS);
         this._backupAgeTimer.unref();
       }
+    } else if (isProvisionedInstance()) {
+      // No manager, so nothing keeps the bound: the health word says so instead of being absent.
+      this._backupAge = { cleanAt: performance.now(), failed: true };
     }
 
     // Wire Google Drive backup upload — SELF-HOSTED ONLY.
@@ -4380,6 +4390,10 @@ export class Engine {
     if (this._auditRetentionTimer) {
       clearInterval(this._auditRetentionTimer);
       this._auditRetentionTimer = null;
+    }
+    if (this._backupAgeFirst) {
+      clearTimeout(this._backupAgeFirst);
+      this._backupAgeFirst = null;
     }
     if (this._backupAgeTimer) {
       clearInterval(this._backupAgeTimer);

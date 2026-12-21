@@ -1051,9 +1051,15 @@ export class BackupManager {
         : verifiableFiles;
       const verification = verifyBackup(finalDir, verifyFiles, this.checkDir);
       if (!verification.valid) {
+        // Under a bound it does not stay: as the newest it would send the good one before it away.
+        let path = finalDir;
+        if (this.maxAgeDays !== undefined) {
+          rmSync(finalDir, { recursive: true, force: true });
+          path = '';
+        }
         return {
           success: false,
-          path: finalDir,
+          path,
           manifest,
           duration_ms: Date.now() - start,
           error: `Verification failed: ${verification.errors.join('; ')}`,
@@ -1820,12 +1826,12 @@ export class BackupManager {
    * goes otherwise. A folder without a readable backup but with something a backup left, there or in a
    * former folder, counts as due: that goes only beside a backup that can be read. No backup at all is not due.
    *
-   * It does not write when the disk has no room for two of the last one, or of the databases as
-   * they are: a run every hour that fills the disk before it fails would harm the instance. A backup
-   * that fails its own check is removed again: left behind it would be the newest, and the good one
-   * before it would go.
+   * It does not write when the disk has no room for the data twice: a run every hour that fills the
+   * disk before it fails would harm the instance. `undisturbed` is asked once the copy is made:
+   * when something began to replace or erase the data meanwhile, the copy may hold half of each and
+   * is removed again.
    */
-  async refreshNewest(): Promise<{ status: 'not_due' | 'made' } | { status: 'failed'; error: string }> {
+  async refreshNewest(undisturbed: () => boolean = () => true): Promise<{ status: 'not_due' | 'made' | 'disturbed' } | { status: 'failed'; error: string }> {
     const max = this.maxAgeDays;
     if (max === undefined) return { status: 'not_due' };
     const { backups, unread } = this.scanFolder(this.backupDir, false);
@@ -1838,30 +1844,64 @@ export class BackupManager {
     })) {
       return { status: 'not_due' };
     }
-    const last = newest === undefined ? 0 : this.manifestBytes(join(this.backupDir, newest.name, 'manifest.json'));
-    const needed = 2 * Math.max(last, this.liveDbBytes());
+    const needed = 2 * this.liveBytes();
     const free = this.freeBytes(existsSync(this.backupDir) ? this.backupDir : this.lynoxDir);
     if (free < needed) return { status: 'failed', error: `not enough free disk space (${String(free)} bytes free, ${String(needed)} needed)` };
     const result = await this.createBackup();
-    if (result.success) return { status: 'made' };
-    if (result.path !== '') rmSync(result.path, { recursive: true, force: true });
-    return { status: 'failed', error: result.error ?? 'unknown error' };
+    if (!result.success) return { status: 'failed', error: result.error ?? 'unknown error' };
+    if (undisturbed()) return { status: 'made' };
+    rmSync(result.path, { recursive: true, force: true });
+    return { status: 'disturbed' };
   }
 
-  /** The summed size of the files a manifest names. */
-  private manifestBytes(manifestPath: string): number {
-    const read = readManifestFile(manifestPath, this.manifestMax);
-    if (!read.ok) return 0;
-    const files = (JSON.parse(read.raw.toString('utf-8')) as Partial<BackupManifest>).files;
-    return Array.isArray(files) ? files.reduce((sum, f) => sum + (Number.isFinite(f.size_bytes) ? f.size_bytes : 0), 0) : 0;
+  /**
+   * How many backups were past {@link BackupConfig.maxAgeDays} at `at` and are still there. A prune
+   * goes on when a folder cannot be removed; this is how its caller learns of it. Ask with a time
+   * from before the prune, so a backup that passes the bound in between is not counted.
+   */
+  pastBound(at: Date): number {
+    if (this.maxAgeDays === undefined) return 0;
+    const cutoff = new Date(at);
+    cutoff.setDate(cutoff.getDate() - this.maxAgeDays);
+    let past = 0;
+    const count = (dir: string, namedOnly: boolean): void => {
+      const { backups, unread } = this.scanFolder(dir, namedOnly);
+      past += backups.filter((b) => b.createdAt < cutoff).length;
+      past += unread.filter((name) => (lstatSync(join(dir, name), { throwIfNoEntry: false })?.mtime ?? at) < cutoff).length;
+    };
+    count(this.backupDir, false);
+    for (const dir of this.formerBackupDirs) if (!sameBackupFolder(dir, this.backupDir)) count(dir, true);
+    return past;
   }
 
-  /** The size of the databases a backup would copy now. */
-  private liveDbBytes(): number {
+  /** The size of what a backup would copy now, as far as it can be read. */
+  private liveBytes(): number {
+    const data = statSync(this.lynoxDir);
+    const size = (path: string): number => lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
+    const tree = (dir: string): number => {
+      let sum = 0;
+      let entries;
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
+      for (const entry of entries) {
+        const path = join(dir, entry.name);
+        if (entry.isFile()) sum += size(path);
+        else if (entry.isDirectory()) {
+          // The data dir may lie inside the workspace root; a backup leaves it out there.
+          const at = lstatSync(path, { throwIfNoEntry: false });
+          if (at !== undefined && !(at.dev === data.dev && at.ino === data.ino)) sum += tree(path);
+        }
+      }
+      return sum;
+    };
     let sum = 0;
-    for (const db of SQLITE_DBS) {
-      const path = join(this.lynoxDir, db);
-      if (existsSync(path)) sum += statSync(path).size;
+    for (const db of SQLITE_DBS) sum += size(join(this.lynoxDir, db)) + size(join(this.lynoxDir, `${db}-wal`));
+    for (const file of COPY_FILES) sum += size(join(this.lynoxDir, file));
+    for (const dir of COPY_DIRS) if (dir !== WORKSPACE) sum += tree(join(this.lynoxDir, dir));
+    if (shellIsolation().kind !== 'sidecar') {
+      const lease = leaseWorkspaceFor(this.lynoxDir);
+      if (lease !== null) {
+        try { sum += tree(lease.access.root.path); } finally { lease.release(); }
+      }
     }
     return sum;
   }

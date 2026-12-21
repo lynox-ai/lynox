@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
 import { BackupManager, PROVISIONED_BACKUP_MAX_AGE_DAYS } from './backup.js';
 import { afterBackupAgeSweep, backupRetentionState, BACKUP_AGE_STALL_MS, sweepBackupAge, type BackupAgeSweepOutcome } from './backup-age-sweep.js';
 import { acquireSlot } from './export-slot.js';
@@ -102,12 +103,15 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
   });
 
   it('a fresh one that fails its own check is removed, so the good one stays the newest', async () => {
-    const { manager, backupDir, sweep } = setup();
+    const { manager, backupDir, lines, sweep } = setup();
     const first = await made(manager);
     forward(40 * DAY);
-    const real = manager.createBackup.bind(manager);
-    vi.spyOn(manager, 'createBackup').mockImplementation(async () => ({ ...(await real()), success: false, error: 'Verification failed' }));
+    type Entry = { path: string; size_bytes: number; checksum_sha256: string; type: string };
+    const inner = manager as unknown as { fileEntry(dir: string, rel: string, type: string): Entry };
+    const real = inner.fileEntry.bind(manager);
+    vi.spyOn(inner, 'fileEntry').mockImplementation((dir, rel, type) => ({ ...real(dir, rel, type), checksum_sha256: '0'.repeat(64) }));
     expect(await sweep()).toBe('failed');
+    expect(lines.join('')).toContain('Verification failed');
     expect(names(backupDir)).toEqual([first]);
   });
 
@@ -128,6 +132,11 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
 
   it.each([
     ['a restore or a migration import holds the data', (dir: string) => { expect(takeRestoreLock('import', dir)).toBeNull(); return () => releaseRestoreLock('import'); }],
+    ['the erasure of a store connection is open', (dir: string) => {
+      const db = new Database(join(dir, 'engine.db'));
+      db.exec('CREATE TABLE containment_erasures (released_at TEXT); INSERT INTO containment_erasures VALUES (NULL)');
+      return () => { db.exec("UPDATE containment_erasures SET released_at = 'x'"); db.close(); };
+    }],
     ['an erasure runs', (dir: string) => { const s = acquireSlot(dir, 'erasure', 'command'); if (!s.ok) throw new Error('held'); return () => s.slot.release(); }],
   ])('waits while %s: nothing made, nothing removed', async (_what, hold) => {
     const { manager, backupDir, lynoxDir, sweep } = setup();
@@ -158,7 +167,8 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     const real = manager.createBackup.bind(manager);
     vi.spyOn(manager, 'createBackup').mockImplementation(async () => { const r = await real(); takeRestoreLock('restore', lynoxDir); return r; });
     expect(await sweep()).toBe('waited');
-    expect(names(backupDir)).toContain(old);
+    // The fresh one may hold half of each state, so it does not stay as the newest.
+    expect(names(backupDir)).toEqual([old]);
     releaseRestoreLock('restore');
   });
 
@@ -172,24 +182,84 @@ describe('sweepBackupAge: local backups under the bound while the engine runs', 
     expect(await free.manager.refreshNewest()).toEqual({ status: 'not_due' });
   });
 
-  it('a folder it cannot read as a backup gets a readable one beside it, and goes', async () => {
+  it('a folder it cannot read as a backup gets a readable one beside it, and goes at the bound', async () => {
     const { manager, backupDir, sweep } = setup();
     const first = await made(manager);
     writeFileSync(join(backupDir, first, 'manifest.json'), 'not json');
+    const age = (): void => utimesSync(join(backupDir, first), new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+    age();
     forward(DAY);
     expect(await sweep()).toBe('ok');
     expect(names(backupDir)).toHaveLength(2);
+    forward(28 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).toContain(first);
+    forward(2 * DAY);
+    expect(await sweep()).toBe('ok');
+    expect(names(backupDir)).not.toContain(first);
   });
 
-  it('databases that grew since the last backup count for the room it needs', async () => {
+  it.each([
+    ['a database', ['history.db']],
+    ['the log a database has not folded in yet', ['history.db-wal']],
+    ['a file deep in a folder', ['artifacts', 'a', 'b.bin']],
+    ['a workspace file', ['workspace', 'big.bin']],
+    ['a single file', ['config.json']],
+  ])('%s that grew since the last backup counts for the room it needs', async (_what, path) => {
     const { manager, lynoxDir, sweep } = setup();
     await made(manager);
-    writeFileSync(join(lynoxDir, 'history.db'), 'x'.repeat(1000));
-    const create = vi.spyOn(manager, 'createBackup');
-    manager.free = 1999;
+    const file = join(lynoxDir, ...path);
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, 'x'.repeat(1000));
+    const create = vi.spyOn(manager, 'createBackup').mockRejectedValue(new Error('asked'));
+    manager.free = 2 * (1000 + 'as it was'.length) - 1;
     forward(40 * DAY);
     expect(await sweep()).toBe('failed');
     expect(create).not.toHaveBeenCalled();
+    manager.free++;
+    await sweep();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('data that shrank since the last backup needs no more than it is', async () => {
+    const { manager, lynoxDir, sweep } = setup();
+    writeFileSync(join(lynoxDir, 'memory', 'big.md'), 'x'.repeat(1000));
+    await made(manager);
+    rmSync(join(lynoxDir, 'memory', 'big.md'));
+    manager.free = 2 * 'as it was'.length;
+    forward(40 * DAY);
+    expect(await sweep()).toBe('ok');
+  });
+
+  it('a backup past the bound that cannot be removed is a failure with a line, every hour', async () => {
+    const { manager, backupDir, lines, sweep } = setup();
+    const old = await made(manager);
+    forward(40 * DAY);
+    // The prune goes on past a folder it cannot remove; here it removes nothing.
+    const prune = vi.spyOn(manager, 'pruneBackups').mockReturnValue(0);
+    expect(await sweep()).toBe('failed');
+    expect(names(backupDir)).toContain(old);
+    expect(lines.join('')).toContain('1 backup(s) past their age limit could not be removed');
+    forward(HOUR);
+    expect(await sweep()).toBe('failed');
+    prune.mockRestore();
+    expect(await sweep()).toBe('ok');
+  });
+
+  it('counts what is past the bound in every folder, readable or not', async () => {
+    const { manager, backupDir, lynoxDir } = setup();
+    const old = await made(manager);
+    const unread = join(backupDir, '2025-12-01T00000000Z');
+    mkdirSync(unread);
+    utimesSync(unread, new Date('2025-12-01T00:00:00Z'), new Date('2025-12-01T00:00:00Z'));
+    const moved = new Manager(lynoxDir, { backupDir: join(lynoxDir, '..', 'moved'), retentionDays: 30, encrypt: false, maxAgeDays: PROVISIONED_BACKUP_MAX_AGE_DAYS, formerBackupDirs: [backupDir] }, null);
+    expect(moved.pastBound(new Date())).toBe(1);
+    forward(29 * DAY);
+    expect(manager.pastBound(new Date())).toBe(1);
+    forward(2 * DAY);
+    expect(manager.pastBound(new Date())).toBe(2);
+    expect(moved.pastBound(new Date())).toBe(2);
+    expect(names(backupDir)).toContain(old);
   });
 
   it('a backup left in a former folder gets a fresh one in the folder in use, and goes at the bound', async () => {

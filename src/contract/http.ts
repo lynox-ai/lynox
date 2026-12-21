@@ -436,9 +436,9 @@ export interface HealthBody {
     audit_retention?: AuditRetentionState | undefined;
     /**
      * Whether local backups keep the age limit of an instance the hosting provisioned: `ok`;
-     * `stalled` when a fresh backup was due and failed, so the newest stays past the limit, or when
-     * the hourly check has not run through for hours. The control plane alerts its operator on
-     * `stalled`. One word, no reason: the route answers without auth. Absent from engines older
+     * `stalled` when one is past it and still there, when the fresh backup that is due shortly
+     * before the limit failed, or when the hourly check cannot run or has not run through for hours.
+     * The control plane alerts its operator on `stalled`. One word, no reason: the route answers without auth. Absent from engines older
      * than this field and from an instance the hosting did not provision.
      */
     backup_retention?: BackupRetentionState | undefined;
