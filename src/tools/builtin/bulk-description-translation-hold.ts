@@ -1,6 +1,8 @@
-import { SHOPIFY_TRANSLATION_BODY_KEY, shopifyTranslationField } from '../../core/shopify-translation-shape.js';
-
-const DESCRIPTION_FIELD = shopifyTranslationField(SHOPIFY_TRANSLATION_BODY_KEY);
+/** The names a planner gives the product description, without the prefix of a translated field, letter
+ *  case and `_`: the form's own (`tr_body_html`), the product form's, the store's, and the plain word.
+ *  The form's rules name no field for it, so the plan may hold any of them. Never the SEO description. */
+const DESCRIPTION_NAMES: ReadonlySet<string> = new Set(['bodyhtml', 'body', 'descriptionhtml', 'description', 'productdescription']);
+const isDescriptionName = (field: string): boolean => DESCRIPTION_NAMES.has(field.replace(/^tr_/iu, '').replaceAll('_', '').toLowerCase());
 
 /** Any object but an array, as `normalizeJudgeRule` takes it: whatever it would read is read here. */
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -10,14 +12,15 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  * in the judge's schema, read as `normalizeJudgeRule` reads it (the properties themselves or a
  * JSON-schema object around them), or in an after-state. Such a plan is held back on every instance.
  *
- * Temporary: this file, its test, its one call in `bulk.ts` and that call's line in
- * `shopify-list-filter.test.ts` go together, and the form's rules then name the field again.
+ * Temporary. Removed together: this file, its test, its call in `bulk.ts` and that call's line in
+ * `shopify-list-filter.test.ts`; then the form's rules in `bulk.ts` and the two refusals of
+ * `parseShopifyTranslationListSource` (`bulk-list.ts`), with their assertions, name the field again.
  */
 export function namesTranslatedDescription(list: unknown, judge: unknown): boolean {
   const schema = isRecord(judge) ? judge['schema'] : undefined;
   const fields = isRecord(schema) && isRecord(schema['properties']) ? schema['properties'] : schema;
   const after = isRecord(list) ? list['after'] : undefined;
-  return [fields, after].some((named) => isRecord(named) && Object.hasOwn(named, DESCRIPTION_FIELD));
+  return [fields, after].some((named) => isRecord(named) && Object.keys(named).some(isDescriptionName));
 }
 
 /** What the planner is told instead. Wording U-794. */

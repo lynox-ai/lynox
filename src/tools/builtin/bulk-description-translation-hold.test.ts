@@ -52,6 +52,9 @@ const runs = (): unknown => engineDb.getDb().prepare('SELECT COUNT(*) AS n FROM 
 describe('a bulk translation plan that names the product description', () => {
   it.each([
     ['alone', translation({ tr_body_html: TEXT })],
+    ['under the product form\'s name for it', translation({ descriptionHtml: TEXT })],
+    ['under the store\'s name for it', translation({ body_html: TEXT })],
+    ['under a name made after its neighbours', translation({ tr_description: TEXT })],
     ['longer than another text may be', translation({ tr_body_html: { type: 'string', maxLength: 20000 } })],
     ['beside another field', translation({ tr_title: TEXT, tr_body_html: TEXT })],
     ['inside a JSON schema', translation({ type: 'object', properties: { tr_body_html: TEXT }, required: ['tr_body_html'] })],
@@ -81,6 +84,13 @@ describe('a bulk translation plan that names the product description', () => {
   ])('is refused before the connection is looked at, so none is offered to be changed: %s', async (_what, store) => {
     expect(await plan(translation({ tr_body_html: TEXT }), store)).toBe(HELD);
     expect(runs()).toEqual({ n: 0 });
+  });
+
+  it('is refused as any other plan of a store where reading one is switched off', async () => {
+    vi.stubEnv('LYNOX_FEATURE_SHOPIFY_BULK_READ', '0');
+    const switchedOff = await plan(translation({ tr_title: TEXT }));
+    expect(switchedOff).toContain('switched off on this instance');
+    expect(await plan(translation({ tr_body_html: TEXT }))).toBe(switchedOff);
   });
 
   it('is offered by none of the refusals that teach the form', async () => {

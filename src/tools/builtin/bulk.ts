@@ -338,7 +338,8 @@ export function runSourceStamp(
 /** Record a run whose targets come from a list on the host (PRD bulk-loop §3.2): nothing
  *  is read here — the list is read once the user starts the run. A refused plan in a Shopify form
  *  gets that form's rules (`SHOPIFY_FORM_RULES`), unless the refusal is that the read is off, that
- *  the store connection may not run the form, or about where the run's data came from. */
+ *  the store connection may not run the form, that the description's translation is held back, or about
+ *  where the run's data came from. */
 function planList(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger, judgeInput: unknown, ruleSource: JudgeRuleSource | undefined): string {
   try {
     return planListChecked(input, agent, ledger, judgeInput, ruleSource);
@@ -450,7 +451,8 @@ const SHOPIFY_TRANSLATION_NO_GRANT: Readonly<Record<Exclude<TranslationCase, 'wr
   not_granted: (host: string) => `The bulk run cannot write translations: the Shopify connection for ${host} asked for the permissions to write translations, but Shopify did not grant them. Tell the user this in one sentence. ${TRANSLATION_BY_HAND_OFFER} Do not suggest reconnecting the store: a new connection asks for the same permissions.`,
 });
 
-/** A Shopify plan refused for its connection's access: thrown as is, without the form's rules. */
+/** A Shopify plan refused for its connection's access, or because its form is held back: thrown as is,
+ *  without the form's rules. */
 class ShopifyAccessRefusal extends BulkSourceError {}
 
 /** Where the connections are listed, as the owner's UI names it (web-ui `nav.settings` → `settings.apis`,
@@ -569,10 +571,10 @@ function planListChecked(input: BulkPlanInput, agent: IAgent, ledger: BulkLedger
   let namesNote: string | null = null;
   if (isPlannerShopifyForm(listForm)) {
     const form = listForm;
-    // Before the connection is looked at: no connection can run it, so none is offered to be changed.
-    if (form === SHOPIFY_TRANSLATION_LIST_FORM && namesTranslatedDescription(listInput, judgeInput)) throw new ShopifyAccessRefusal(DESCRIPTION_TRANSLATION_HELD);
     // Checked when the run is planned and again on every tick of it (`bulk-preview.ts`).
     if (!shopifyBulkReadEnabled()) throw new BulkSourceError(SHOPIFY_READ_OFF);
+    // Before the connection is looked at: no connection can run it, so none is offered to be changed.
+    if (form === SHOPIFY_TRANSLATION_LIST_FORM && namesTranslatedDescription(listInput, judgeInput)) throw new ShopifyAccessRefusal(DESCRIPTION_TRANSLATION_HELD);
     // REST names and parts that cannot change the run, read as the form takes them, before its
     // checks; the answer says what was read how (`bulk-shopify-plan-names.ts`).
     const names = shopifyPlanNames(form, input.write_method, listInput as Record<string, unknown>, judgeInput);
