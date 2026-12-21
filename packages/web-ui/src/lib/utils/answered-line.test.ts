@@ -5,8 +5,8 @@ import type { BarSegment } from './prompt-bar.js';
 const f = (text: string): BarSegment => ({ kind: 'frame', text });
 const v = (text: string): BarSegment => ({ kind: 'value', text });
 /** A line as a person sees it: each value in brackets, as its box sets it apart. */
-const shown = (...segments: BarSegment[]): string | undefined =>
-	answeredLine(segments)?.map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('');
+const shown = (...segments: BarSegment[]): string =>
+	answeredLine('', segments).map((s) => (s.kind === 'value' ? `[${s.text}]` : s.text)).join('');
 
 // The questions as the engine words them (`src/tools/dialog-text.ts`, `src/core/origin-notices.ts`).
 describe('the line of an answered confirmation', () => {
@@ -21,20 +21,26 @@ describe('the line of an answered confirmation', () => {
 		expect(shown(f('**„'), v('a.pdf'), f('“ löschen?**\n\nDas lässt sich nicht rückgängig machen.'))).toBe('[a.pdf] löschen');
 	});
 
-	it('is none where it would leave out what the approval was about: the question stands whole', () => {
-		// The recipient of a mail.
-		expect(shown(f('**E-Mail senden?**\n\n**An:** '), v('a@example.ch'), f('\n**Betreff:** '), v('Ja?'))).toBeUndefined();
-		expect(shown(f('**Send this email?**\n\n**To:** '), v('a@example.ch'))).toBeUndefined();
-		// The new address of a key, and the hosts of its release.
-		expect(shown(v('API_KEY'), f(' wird nur gesendet an: '), v('https://a.example'), f('.\n\nDiese Verbindung würde den Wert auch senden an: '), v('https://b.example'), f('.\n\nDarf '), v('API_KEY'), f(' auch dorthin gesendet werden?'))).toBeUndefined();
-		expect(shown(f('⚠ API connection: release the vault key “'), v('KEY'), f('” to API connection '), v('shop'), f('? It was set up in the session of '), v('Anna'), f('. lynox sends it to '), v('b.example'), f('.'))).toBeUndefined();
-		// The guest a calendar change writes to, the steps of a plan.
-		expect(shown(f('Termin '), v('evt_1'), f(' ändern\n\nGoogle Calendar: Den Empfänger '), v('x@example.ch'), f(' hast nicht du genannt. Trotzdem senden?'))).toBeUndefined();
-		expect(shown(f('> **'), v('Aufräumen?'), f('**\n>\n> 1. '), v('Listen'), f('\n\nSoll ich loslegen?'))).toBeUndefined();
+	it('is the whole question as words where the first line would leave out what the approval was about', () => {
+		// The recipient of a mail; its text, a quote, is said to be left out.
+		expect(shown(f('**E-Mail senden?**\n\n**An:** '), v('a@example.ch'), f('\n**Betreff:** '), v('Ja?'), f('\n\n> '), v('Guten Tag'))).toBe('E-Mail senden? An: [a@example.ch] Betreff: [Ja?] …');
+		expect(shown(f('**Send this email?**\n\n**To:** '), v('a@example.ch'))).toBe('Send this email? To: [a@example.ch]');
+		// The new address of a key.
+		expect(shown(v('API_KEY'), f(' wird nur gesendet an: '), v('https://a.example'), f('.\n\nDiese Verbindung würde den Wert auch senden an: '), v('https://b.example'), f('.\n\nDarf '), v('API_KEY'), f(' auch dorthin gesendet werden?')))
+			.toBe('[API_KEY] wird nur gesendet an: [https://a.example]. Diese Verbindung würde den Wert auch senden an: [https://b.example]. Darf [API_KEY] auch dorthin gesendet werden?');
+		// The guest a calendar change writes to.
+		expect(shown(f('Termin '), v('evt_1'), f(' ändern\n\nGoogle Calendar: Den Empfänger '), v('x@example.ch'), f(' hast nicht du genannt. Trotzdem senden?')))
+			.toBe('Termin [evt_1] ändern Google Calendar: Den Empfänger [x@example.ch] hast nicht du genannt. Trotzdem senden?');
 	});
 
-	it('is none for a value that only begins like one the line names', () => {
-		expect(shown(f('Lösche „'), v('a'), f('“?\n\nDanach '), v('a\nund b'), f('.'))).toBeUndefined();
+	it('takes a value of several lines whole, so two that differ below the first line do not read the same', () => {
+		expect(shown(f('⚠ Befehl „'), v('rm -rf a\nrm -rf b'), f('“ ausführen?'))).toBe('Befehl [rm -rf a\nrm -rf b] ausführen?');
+		expect(shown(f('⚠ Befehl „'), v('rm -rf a\nrm -rf c'), f('“ ausführen?'))).toBe('Befehl [rm -rf a\nrm -rf c] ausführen?');
+		expect(shown(f('„'), v('\nreport.pdf'), f('“ hochladen? Danach.'))).toBe('[\nreport.pdf] hochladen? Danach.');
+	});
+
+	it('takes a value that only begins like a named one as another', () => {
+		expect(shown(f('Lösche „'), v('a'), f('“?\n\nDanach '), v('a und b'), f('.'))).toBe('Lösche [a]? Danach [a und b].');
 	});
 
 	it('a write: a question mark or a dash in the address is the value\'s and ends nothing', () => {
@@ -58,19 +64,13 @@ describe('the line of an answered confirmation', () => {
 			.toBe('API connection: saving [Example] needs your acceptance.');
 	});
 
-	it('a value over several lines keeps its first, closed by the frame\'s mark, and says that it goes on', () => {
-		const line = answeredLine([f('⚠ Befehl: löscht Dateien — „'), v('rm -rf a\nrm -rf b'), f('“')]);
-		expect(line?.map((s) => [s.kind, s.text])).toEqual([['frame', 'Befehl: löscht Dateien — '], ['value', 'rm -rf a'], ['frame', ' …']]);
-		expect(line?.[1]?.marks).toEqual({ open: '„', close: '“' });
-	});
-
 	it('a value that words an offer or a warning keeps it', () => {
 		expect(shown(f('⚠ Command: '), v('⚠ x — Allow'))).toBe('Command: [⚠ x — Allow]');
 	});
 
-	it('is none without segments, or for a question that is one value', () => {
-		expect(answeredLine(undefined)).toBeUndefined();
-		expect(shown(v('Allow? yes'))).toBeUndefined();
+	it('without segments, or for a question that is one value, is the whole of it', () => {
+		expect(answeredLine('⚠ Command: delete the branch — Allow?\nIt cannot be undone.', undefined)).toEqual([{ kind: 'frame', text: 'Command: delete the branch — Allow? It cannot be undone.' }]);
+		expect(shown(v('Allow? yes'))).toBe('[Allow? yes]');
 	});
 });
 
