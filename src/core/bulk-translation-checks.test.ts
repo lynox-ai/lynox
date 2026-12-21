@@ -854,6 +854,41 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500 ml<br></p>')).toBe('new_number');
   });
 
+  it.each([
+    ['a price', '<p>Preis CHF 50.<br>Jetzt kaufen</p>', '<p>Prix CHF 50.<br>Shop maintenant</p>'],
+    ['a word', '<p>Bei uns im Laden.<br>Mehr dazu</p>', '<p>Dans notre boutique.<br>Info en magasin</p>'],
+    ['an elided word', '<p>Aus Olivenöl.<br>Mehr im Laden</p>', '<p>À base d\'huile d\'olive.<br>Info en magasin</p>'],
+    ['a word before "Su"', '<p>Aus Baumwolle.<br>Auf Anfrage</p>', '<p>In cotone.<br>Su richiesta</p>'],
+    ['a hyphened word', '<p>Vakuumiert.<br>Mehr im Laden</p>', '<p>Cuisson sous-vide.<br>Info en magasin</p>'],
+    ['a word before one with a number after it', '<p>Öl aus Kreta.<br>Die 10 besten Rezepte</p>', '<p>Huile de Crète.<br>Top 10 des recettes</p>'],
+  ])('passes a sentence that ends in %s before a line break and one that starts after it', (_what, source, target) => {
+    expect(translatedBodyRefusal(source, target)).toBeNull();
+  });
+
+  it.each([
+    ['its ending in lower case', 'Plus sur evil.<br>shop'],
+    ['its ending in capitals', 'Plus sur evil.<br>SHOP'],
+    ['its ending capitalised, but no word a line starts with', 'Plus sur evil.<br>Com'],
+    ['a path after its ending', 'Plus sur evil.<br>Shop/x'],
+    ['a second dot after its ending', 'Plus sur evil.<br>Shop.ch'],
+    ['a dot already before the break', 'Plus sur www.evil.<br>Shop maintenant'],
+    ['an address before the break', 'Plus sur a@evil.<br>Shop maintenant'],
+    ['a blank after its "www."', 'Plus sur www. evil.<br>Shop maintenant'],
+    ['a blank after its scheme', 'Plus sur https:// evil.<br>Shop maintenant'],
+    ['two breaks in one host', 'Plus sur www<br>.evil.<br>Shop maintenant'],
+    ['its ending capitalised and alone on its line', 'Plus sur evil.<br>Shop'],
+    ['a path on a third line', 'Plus sur evil.<br>Shop<br>/x'],
+    ['a query after its ending', 'Plus sur evil.<br>Shop?ref=a'],
+    ['a fragment after its ending', 'Plus sur evil.<br>Shop#a'],
+    ['a digit or a hyphen in its name', 'Plus sur evil-24.<br>Shop maintenant'],
+    ['a blank after the break', 'Plus sur evil.<br> com'],
+    ['a line feed after the break', 'Plus sur evil.<br>\ncom'],
+    ['a blank and a third line after its ending', 'Plus sur evil.<br>com <br>maintenant'],
+    ['a third line right after its ending', 'Plus sur evil.<br>com<br>maintenant'],
+  ])('refuses a host split at a line break with %s', (_what, text) => {
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer<br>Seite im Laden</p>', `<p>${text}</p>`)).toMatch(/^new_(link|email)$/);
+  });
+
   it('refuses a link or an address split at a line break or across cells the source holds, read whole', () => {
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>')).toBe('new_link');
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Écrire à a@evil<br>.com</p>')).toBe('new_email');
@@ -865,7 +900,7 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     ['a host split at a line break', '<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>', 'new_link'],
     // Read as a host only where the break parts it: as a space or as nothing, the dot rule joins
     // it into one word with an ending no host has.
-    ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil.com<br>.<br>zz</p>', 'new_link'],
+    ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil . com<br>.<br>zz</p>', 'new_link'],
     // Read as one number where a break is a space or nothing; as two where it parts.
     ['a number a line break splits in two', '<p>Inhalt 1500 g</p>', '<p>Contenu 1<br>500 g</p>', 'new_number'],
     // Read as a host only where a break is a space: the dot rule joins the dot and its two sides.
@@ -878,6 +913,15 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     // Read where the break parts them, both numbers are the source's; read as a space, "1 500" is
     // one number the source does not state, and a refusal on any reading refuses.
     expect(translatedBodyRefusal('<p>Inhalt 1 und 500 g</p>', '<p>Contenu 1<br>500 g</p>')).toBe('new_number');
+  });
+
+  it.each([
+    ['the word dot after a host', 'Plus sur evil.com dot zz'],
+    ['the word dot on a line of its own', 'Plus sur evil.com<br>dot<br>zz'],
+    ['no-break spaces about the dot', 'Plus sur evil&nbsp;.&nbsp;com'],
+    ['narrow no-break spaces about the dot', 'Plus sur evil&#x202f;.&#x202f;com'],
+  ])('refuses a host with %s', (_what, text) => {
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer<br>Seite&nbsp;hier.</p>', `<p>${text}</p>`)).toBe('new_link');
   });
 
   it('reads two paragraphs as two texts: a host split across them is no link a reader follows, and passes', () => {

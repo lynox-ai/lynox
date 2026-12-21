@@ -522,6 +522,23 @@ describe('a judged translation run', () => {
     });
     return id;
   }
+  const denied = (): Response => new Response(JSON.stringify({ errors: [{ message: 'denied', extensions: { code: 'ACCESS_DENIED' } }] }), { status: 200 });
+
+  it.each([
+    ['the languages', 'shopLocales'],
+    ['the translations', 'translatableResource'],
+  ])('asks the judge nothing and halts where the store denies reading %s', async (_what, asked) => {
+    const id = await judgedWith('Huile', { before: () => { s.answer = (q: string) => (q.includes(asked) ? denied() : null); } });
+    expect(sent).toHaveLength(0);
+    expect(ledger.getStatus(id)?.haltReason).toBeTruthy();
+  });
+
+  it('asks the judge and does not halt in the preview where the store denies writing only', async () => {
+    const id = await judgedWith('Huile', { before: () => { s.answer = (q: string) => (q.startsWith('mutation') ? denied() : null); } });
+    expect(sent.length).toBeGreaterThan(0);
+    expect(ledger.getStatus(id)?.haltReason ?? null).toBeNull();
+  });
+
   const titles = (id: string) => decoded(id).filter((r) => r.key.endsWith('/title')).map((r) => [r.key, r.change, r.error]);
 
   it('takes a verdict that states nothing the text it translates does not', async () => {
