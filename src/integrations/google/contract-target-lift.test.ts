@@ -25,6 +25,7 @@ import { ConversationLatch } from '../../core/conversation-latch.js';
 import { runInCallSlot } from '../../core/call-connection.js';
 import { boundSheetId, withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
 import { acceptedWorkflowContract, approvedRunContract, engineReadContract } from '../../../tests/helpers/contract-brands.js';
+import { issueWorkflowBrand } from '../../tools/contract-proof.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -217,6 +218,7 @@ describe('a Sheets write to a fixed contract target in the workflow run', () => 
     ['a bulk run\'s read contract', () => runAgent(engineReadContract(targetsContract)), 'google_sheets', write(SHEET)],
     ['an approved bulk run\'s contract, which names no grant', () => runAgent(approvedRunContract(targetsContract)), 'google_sheets', write(SHEET)],
     ['a copy of the run\'s contract, spread into a new object', () => runAgent({ ...runContract }), 'google_sheets', write(SHEET)],
+    ['a contract that names another grant than the one its acceptance was checked for', () => runAgent(issueWorkflowBrand(withGrantId(targetsContract, 'grant-1'), 'grant-2')), 'google_sheets', write(SHEET)],
     ['no contract', () => runAgent(undefined), 'google_sheets', write(SHEET)],
   ];
   it.each(blocked)('stays blocked for %s, Google is not asked, and nothing is sent', async (_label, agent, tool, input) => {
