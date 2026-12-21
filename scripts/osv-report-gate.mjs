@@ -63,7 +63,7 @@ const BLOCKING_BANDS = new Set(['HIGH', 'CRITICAL']);
 
 /**
  * Blocking findings accepted for a limited time, each because the vulnerable code path is shown
- * not to be reachable in this repo, or every input it needs is refused before the vulnerable call.
+ * not to be reachable in this repo, or no input it needs gets past a guard in front of the vulnerable call.
  * No other ground is accepted. An entry matches one advisory id on one package at the exact
  * versions listed, and only until its `expires` date (inclusive, UTC); after that the finding
  * blocks again and says that its acceptance ran out. A matched finding is still printed. An entry
@@ -72,7 +72,7 @@ const BLOCKING_BANDS = new Set(['HIGH', 'CRITICAL']);
  * next finding that happens to fit it.
  *
  * Every entry has a premise check in tests/osv-accepted-premise.test.ts that fails as soon as the
- * code starts using what the advisory needs, or the refusal in front of it is gone; an entry without
+ * code starts using what the advisory needs, or the guard in front of it is gone; an entry without
  * one fails that test.
  */
 export const ACCEPTED = [
@@ -94,9 +94,9 @@ export const ACCEPTED = [
     versions: ['8.0.1'],
     expires: '2027-01-15',
     reason:
-      'Uncaught exception on a string that is not well-formed UTF-16. readWithinBounds in ' +
-      'src/core/html-tree.ts refuses such a value before it is parsed, and that file is the only one ' +
-      'that holds a parser; tests/osv-accepted-premise.test.ts checks both. The fix is parse5 8.1.1, ' +
+      'Uncaught exception on a string that is not well-formed UTF-16. src/core/html-tree.ts is the ' +
+      'only file that holds a parser: readWithinBounds refuses such a value, and its one way into the ' +
+      'parser (feed) hands over well-formed text only. tests/osv-accepted-premise.test.ts checks both. The fix is parse5 8.1.1, ' +
       'which rebuilds the tree builder the step bound of that file is written against, so the upgrade ' +
       'is planned before the expiry.',
   },
