@@ -909,16 +909,6 @@ describe('Task Tools', () => {
       expect(tm.listTriggers().find((t) => t.title === 'Scratch run')).toBeUndefined();
     });
 
-    it('leaves a workflow the lookup cannot find to the manager and the worker, as before', async () => {
-      // No row inserted: the manager stores the task and the worker reports the
-      // missing target at its tick — unchanged by the confirmation check.
-      const result = await taskCreateTool.handler(
-        { title: 'Ghost', assignee: 'lynox', workflow_id: 'wf-missing', schedule: '0 2 * * *' },
-        makeAgent(),
-      );
-      expect(result).toContain('Workflow task created');
-    });
-
     it('carries `params` onto pipeline_params so one workflow can run per batch', async () => {
       // The whole point of the field: the column, the TaskManager and the
       // WorkerLoop read (`task.pipeline_params` → bindWorkflowParameters) all
@@ -1219,11 +1209,20 @@ describe('Task Tools', () => {
       expect(tm.listTriggers({}).find((x) => x.title === 'Dup owner')!.pipeline_id).toBe(checked);
     });
 
-    it('task_create refuses a mandate a workflow it cannot find, and lets the owner through to the worker', async () => {
-      expect(await taskCreateTool.handler({ title: 'Ghost', assignee: 'lynox', workflow_id: 'wf-nowhere', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate)))
-        .toMatch(/^Error: workflow wf-nowhere: Not scheduled: lynox found no saved workflow with this id/);
+    it('task_create refuses a workflow it cannot find for the owner and a mandate alike, and stores nothing', async () => {
+      for (const agent of [makeAgent(undefined, mandate), makeAgent()]) {
+        const answer = await taskCreateTool.handler({ title: 'Ghost', assignee: 'lynox', workflow_id: 'wf-nowhere', schedule: '0 9 * * 1' }, agent);
+        expect(answer).toMatch(/^Error: workflow wf-nowhere: Not scheduled: lynox found no saved workflow with this id/);
+        expect(taskCreateFailure(answer)).not.toBeNull();
+      }
       expect(tm.listTriggers({}).some((x) => x.title === 'Ghost')).toBe(false);
-      expect(await taskCreateTool.handler({ title: 'Ghost', assignee: 'lynox', workflow_id: 'wf-nowhere', schedule: '0 9 * * 1' }, makeAgent())).toContain('Workflow task created');
+    });
+
+    it('control: the owner schedules a saved and confirmed workflow by its id', async () => {
+      history.insertPlannedPipeline({ id: 'wf-there', name: 'There', goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, null);
+      history.setWorkflowConfirmedAt('wf-there', '2026-07-01T00:00:00.000Z');
+      expect(await taskCreateTool.handler({ title: 'There', assignee: 'lynox', workflow_id: 'wf-there', schedule: '0 9 * * 1' }, makeAgent())).toContain('Workflow task created');
+      expect(tm.listTriggers({}).find((x) => x.title === 'There')!.pipeline_id).toBe('wf-there');
     });
 
     it('task_create schedules the workflow its exact id names, not a longer one that starts with it', async () => {
@@ -1246,6 +1245,10 @@ describe('Task Tools', () => {
       engine.getDb().prepare("UPDATE workflows SET definition_json = '{' WHERE id = 'wf-garbled'").run();
       expect(await taskCreateTool.handler({ title: 'Garbled', assignee: 'lynox', workflow_id: 'wf-garbled', schedule: '0 9 * * 1' }, makeAgent(undefined, mandate)))
         .toMatch(/^Error: workflow wf-garbled: Not scheduled: lynox could not read who set up this workflow/);
+      // The owner may schedule any workflow, so the owner hears that it cannot run, not who may plan it.
+      expect(await taskCreateTool.handler({ title: 'Garbled', assignee: 'lynox', workflow_id: 'wf-garbled', schedule: '0 9 * * 1' }, makeAgent()))
+        .toMatch(/^Error: workflow wf-garbled: Not scheduled: lynox could not read this saved workflow, so a task for it could not run\./);
+      expect(tm.listTriggers({}).some((x) => x.title === 'Garbled')).toBe(false);
     });
 
     it('control: a mandate\'s task_create assigned to lynox makes a schedule', async () => {
@@ -2296,6 +2299,8 @@ describe('Task Tools', () => {
       // harmless while the result was one line; with a detail line it printed
       // "— next run: …" underneath "workflow <id>", where it reads as a
       // property of the workflow rather than of the schedule.
+      history.insertPlannedPipeline({ id: 'wf-abc-123', name: 'Nightly report', goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, null);
+      history.setWorkflowConfirmedAt('wf-abc-123', '2026-07-01T00:00:00.000Z');
       const out = await taskCreateTool.handler(
         { title: 'Nightly report', description: 'Run the nightly report workflow', schedule: '0 6 * * *', workflow_id: 'wf-abc-123', params: { region: 'eu' } },
         makeAgent(),
