@@ -96,7 +96,30 @@ const lock = (path: string): LockDoc => parseYaml(readFileSync(join(ROOT, path),
 const PREMISES: Record<string, () => string[]> = {
   // Advisory scope: only apps that enable the experimental remote functions and use form, query or command.
   'GHSA-3r8g-jcqq-3p5j': () => remoteFunctionUse(tree()),
+  // Reachability: the DOM packages stay in development and tests, out of every shipped tree.
+  'GHSA-42h4-gpjh-8xhf': () => [
+    ...DOM_PACKAGES.flatMap((name) => runtimeReach(lock('pnpm-lock.yaml'), name, SHIPPED)),
+    ...shippedImports(tree(), DOM_PACKAGES),
+  ],
 };
+
+/** The packages that bring domutils into this tree, and domutils itself. */
+const DOM_PACKAGES = ['domutils', 'css-select', 'htmlparser2', 'linkedom', 'cheerio'];
+
+/** Each shipped module (under `src/` or `packages/`, tests left out by {@link tree}) that names one of
+ *  `names` as a module specifier, in quotes or backticks, whole or with a subpath. A computed specifier
+ *  is not read. */
+export function shippedImports(files: Array<[string, string]>, names: readonly string[]): string[] {
+  const found: string[] = [];
+  for (const [path, text] of files) {
+    if (!/^(?:src|packages)\//.test(path)) continue;
+    for (const name of names) {
+      const spec = new RegExp(`(?:from|import|require)\\s*\\(?\\s*['"\`]${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(?:/[^'"\`]*)?['"\`]`);
+      if (spec.test(text)) found.push(`${path}: imports ${name}`);
+    }
+  }
+  return found;
+}
 
 /** No longer an acceptance's premise, but the step count of html-tree.ts rests on it: one module
  *  holds the parser, its one way in hands over well-formed text, and no other shipped package brings
@@ -179,6 +202,22 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     expect(runtimeReach(planted, 'picomatch', SHIPPED)).toEqual(['. > a > @s/b > picomatch']);
     const devOnly = { importers: { '.': { devDependencies: { picomatch: { version: '4.0.7' } } }, 'packages/web-ui': {} }, snapshots: {} } as unknown as LockDoc;
     expect(runtimeReach(devOnly, 'picomatch', SHIPPED)).toEqual([]);
+  });
+
+  it('the DOM package check finds a shipped import and a runtime dependency (positive controls)', () => {
+    for (const line of [
+      "import { parseHTML } from 'linkedom';", "const { selectAll } = require('css-select');",
+      "const d = await import('domutils');", "import { Parser } from 'htmlparser2/WritableStream';", 'import * as c from `cheerio`;',
+    ]) expect(shippedImports([['packages/web-ui/src/lib/a.ts', line]], DOM_PACKAGES), line).toHaveLength(1);
+    expect(shippedImports([['scripts/x.mjs', "import { parseHTML } from 'linkedom';"]], DOM_PACKAGES)).toEqual([]);
+    expect(shippedImports([['src/core/a.ts', "import { parseHTML } from 'linkedomish';"]], DOM_PACKAGES)).toEqual([]);
+    // linkedom moved from the web UI's dev dependencies into its dependencies is found.
+    const doc = lock('pnpm-lock.yaml');
+    const webUi = doc.importers!['packages/web-ui'] as { dependencies?: Record<string, { version: string }>; devDependencies?: Record<string, { version: string }> };
+    const linkedom = webUi.devDependencies?.linkedom;
+    expect(linkedom).toBeDefined();
+    const moved: LockDoc = { ...doc, importers: { ...doc.importers, 'packages/web-ui': { ...webUi, dependencies: { ...webUi.dependencies, linkedom: linkedom! } } } };
+    expect(runtimeReach(moved, 'domutils', SHIPPED).some((p) => p.startsWith('packages/web-ui > linkedom > '))).toBe(true);
   });
 
   it('the walk reaches the web-ui source and its svelte config', () => {
