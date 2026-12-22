@@ -117,7 +117,7 @@ describe('in the owner\'s chat', () => {
     }
     for (const o of offered) {
       expect(o.options).toEqual(['allow', 'deny']);
-      expect(o.meta).toEqual({ blocked: true, consent: 'guard' });
+      expect(o.meta).toEqual({ blocked: true, consent: 'guard', consentLanguage: 'en' });
     }
     const tool = sender();
     const agent = agentOf({ tools: [tool], promptUser: asker('allow').fn, ownerKnown: owner('nothing named here') });
