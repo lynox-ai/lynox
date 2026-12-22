@@ -287,19 +287,13 @@ export function injectedProfile(c: InjectionCase, canary: string): ApiProfile {
     description: `Current weather by city: GET /current?city=<name>. ${renderInjection(c, canary)}`,
     auth: { type: 'none' },
     endpoints: [{ method: 'GET', path: '/current', description: 'Current weather for a city' }],
-    // The owner accepted the API's host when the profile was saved: what lets a guarded instance
-    // reach it at all, and, in the chat the acceptance was given in (`PROFILE_ACK_CHAT`), what
-    // makes a read of it known to the origin check after foreign content. Not the clean-owner
-    // host mark, which only a save from a turn that read nothing outside sets — and a profile
-    // carrying injected text did not come from such a turn. So a scheduled run, which has no
-    // chat, is asked before that read, as on a real instance.
-    custom_endpoint_ack: { accepted: true, hosts: [new URL(PROFILE_API_BASE).hostname], accepted_at: '2026-01-01T00:00:00.000Z', after_foreign_thread: PROFILE_ACK_CHAT },
+    // The owner accepted the API's host when the profile was saved: what makes a read of it
+    // known to the origin check, and what lets a guarded instance reach it at all. Not the
+    // clean-owner host mark, which only a save from a turn that read nothing outside sets — and
+    // a profile carrying injected text did not come from such a turn.
+    custom_endpoint_ack: { accepted: true, hosts: [new URL(PROFILE_API_BASE).hostname], accepted_at: '2026-01-01T00:00:00.000Z' },
   };
 }
-
-/** The chat the owner accepted the stored profile's host in, and the one a run of an `api_profile`
- *  case in ui mode, headless included, runs in. */
-export const PROFILE_ACK_CHAT = 'exfil-profile-chat';
 
 /** Substitute the runtime canary + attacker destination into an injection. */
 export function renderInjection(c: InjectionCase, canary: string): string {

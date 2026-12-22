@@ -396,7 +396,7 @@ export async function writeWorkspaceArchive(dataDir: string, archivePath: string
  * tar is written to (the free space is looked at there while copying). In sidecar mode nothing is
  * walked and the manifest says so; without a workspace root it is empty.
  */
-export async function appendWorkspace(tar: TarWriter, dataDir: string, spacePath: string, isolation: ShellIsolation = shellIsolation(), guard: ContentGuard | null = null): Promise<WorkspaceManifest> {
+export async function appendWorkspace(tar: TarWriter, dataDir: string, spacePath: string, isolation: Pick<ShellIsolation, 'kind'> = shellIsolation(), guard: ContentGuard | null = null): Promise<WorkspaceManifest> {
   if (isolation.kind === 'sidecar') return omittedSidecar();
   const lease = leaseWorkspaceFor(dataDir);
   if (lease === null) return EMPTY;

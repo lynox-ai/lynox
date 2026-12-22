@@ -1,143 +1,108 @@
-<script lang="ts">
-	import type { PipelineInfo, PipelineStepInfo } from '../stores/chat.svelte.js';
-
-	interface Props {
-		pipeline: PipelineInfo;
-		/** When true, the currently-running step is parked on a user prompt.
-		 *  The step renders in the violet/blue waiting-on-user style with a
-		 *  🤚 marker, distinct from "compute is happening" orange. */
-		waitingOnUser?: boolean;
-	}
-
-	let { pipeline, waitingOnUser = false }: Props = $props();
-
-	// Compute phases from dependency graph (same Kahn's logic as the engine)
-	function computePhases(steps: PipelineStepInfo[]): PipelineStepInfo[][] {
-		const ids = new Set(steps.map(s => s.id));
-		const inDegree = new Map<string, number>();
-		for (const step of steps) {
-			let deg = 0;
-			for (const dep of step.inputFrom ?? []) {
-				if (ids.has(dep)) deg++;
-			}
-			inDegree.set(step.id, deg);
-		}
-
-		const phases: PipelineStepInfo[][] = [];
-		const remaining = new Set(ids);
-		const stepMap = new Map(steps.map(s => [s.id, s]));
-
-		while (remaining.size > 0) {
-			const ready: PipelineStepInfo[] = [];
-			for (const id of remaining) {
-				if ((inDegree.get(id) ?? 0) === 0) {
-					ready.push(stepMap.get(id)!);
-				}
-			}
-			if (ready.length === 0) break; // cycle guard
-			phases.push(ready);
-			for (const s of ready) remaining.delete(s.id);
-			for (const id of remaining) {
-				const step = stepMap.get(id)!;
-				for (const dep of step.inputFrom ?? []) {
-					if (ready.some(r => r.id === dep)) {
-						inDegree.set(id, (inDegree.get(id) ?? 1) - 1);
-					}
-				}
-			}
-		}
-		return phases;
-	}
-
-	function formatElapsed(step: PipelineStepInfo): string {
-		if (step.durationMs !== null && step.durationMs !== undefined) return `${(step.durationMs / 1000).toFixed(1)}s`;
-		if (step.elapsed !== null && step.elapsed !== undefined) return `${step.elapsed}s`;
-		return '';
-	}
-
-	function statusIcon(status: string): string {
-		switch (status) {
-			case 'completed': return '\u2713';
-			case 'failed': return '\u2717';
-			case 'skipped': return '\u2014';
-			case 'running': return '';
-			default: return '';
-		}
-	}
-
-	const phases = $derived(computePhases(pipeline.steps));
-	const allDone = $derived(pipeline.steps.every(s => s.status === 'completed' || s.status === 'skipped'));
-	const hasFailed = $derived(pipeline.steps.some(s => s.status === 'failed'));
+<script module lang="ts">
+	/** What the user folded or unfolded, by run: a card that comes back after leaving the chat keeps it. */
+	const chosenByRun = new Map<string, boolean>();
 </script>
 
-<div class="pipeline-progress rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
-	<!-- Header -->
-	<div class="flex items-center gap-2 px-3 py-1.5 border-b border-border bg-bg-subtle/50">
-		<span class="text-xs md:text-[10px] font-mono uppercase tracking-widest text-text-subtle">Workflow</span>
-		{#if allDone}
-			<span class="h-1.5 w-1.5 rounded-full bg-success"></span>
-		{:else if hasFailed}
-			<span class="h-1.5 w-1.5 rounded-full bg-danger"></span>
-		{:else}
-			<span class="h-1.5 w-1.5 rounded-full bg-warning animate-pulse"></span>
-		{/if}
-	</div>
+<script lang="ts">
+	import { untrack } from 'svelte';
+	import type { PipelineInfo, PipelineStepInfo } from '../stores/chat.svelte.js';
+	import { formatStepTime, workflowLabel, workflowProgress } from '../utils/workflow-progress.js';
+	import { t, tf } from '../i18n.svelte.js';
 
-	<!-- Phases -->
-	<div class="px-3 py-1.5 space-y-1">
-		{#each phases as phase, phaseIdx (phaseIdx)}
-			<!-- Phase connector -->
-			{#if phaseIdx > 0}
-				<div class="flex justify-center">
-					<div class="w-px h-2 bg-border"></div>
-				</div>
-			{/if}
+	interface Props {
+		/** One run of a workflow: a card shows one run, never two. */
+		pipeline: PipelineInfo;
+		/** A question waits for an answer: the card folds, so the question below it stays in view. */
+		questionOpen?: boolean;
+		/** The step of this run that question comes from. */
+		waitingStepId?: string | undefined;
+	}
 
-			<!-- Phase steps (parallel = side by side) -->
-			<div class="flex gap-1.5 {phase.length === 1 ? 'justify-center' : ''}">
-				{#each phase as step (step.id)}
-					{@const isWaiting = step.status === 'running' && waitingOnUser}
-					<div
-						class="flex-1 min-w-0 rounded-[var(--radius-sm)] border px-2.5 md:px-2 py-1.5 md:py-1 text-sm md:text-xs transition-colors
-							{step.status === 'completed' ? 'border-success/30 bg-success/5' :
-							 step.status === 'failed' ? 'border-danger/30 bg-danger/5' :
-							 isWaiting ? 'border-accent/40 bg-accent/10' :
-							 step.status === 'running' ? 'border-warning/30 bg-warning/5' :
-							 step.status === 'skipped' ? 'border-border bg-bg-muted' :
-							 'border-border bg-bg'}"
-					>
-						<div class="flex items-center gap-1.5">
-							<!-- Status indicator -->
-							{#if isWaiting}
-								<span aria-hidden="true" class="text-xs md:text-[10px] flex-shrink-0">🤚</span>
-							{:else if step.status === 'running'}
-								<span class="inline-block h-1.5 w-1.5 rounded-full bg-warning animate-pulse flex-shrink-0"></span>
-							{:else if step.status === 'completed'}
-								<span class="text-success flex-shrink-0 text-xs md:text-[10px] font-bold">{statusIcon('completed')}</span>
-							{:else if step.status === 'failed'}
-								<span class="text-danger flex-shrink-0 text-xs md:text-[10px] font-bold">{statusIcon('failed')}</span>
-							{:else if step.status === 'skipped'}
-								<span class="text-text-subtle flex-shrink-0 text-xs md:text-[10px]">{statusIcon('skipped')}</span>
-							{:else}
-								<span class="inline-block h-1.5 w-1.5 rounded-full bg-text-subtle/30 flex-shrink-0"></span>
-							{/if}
+	let { pipeline, questionOpen = false, waitingStepId }: Props = $props();
 
-							<!-- Step name -->
-							<span class="truncate text-text-muted">{step.id.replace(/-/g, ' ').replace(/^\w/, (c: string) => c.toUpperCase())}</span>
+	const progress = $derived(workflowProgress(pipeline.steps));
+	const label = $derived(workflowLabel(pipeline.name));
+	// What the user folds or unfolds stays that way; until then the card decides.
+	let chosen = $state<boolean | null>(untrack(() => chosenByRun.get(pipeline.pipelineId) ?? null));
+	const open = $derived(chosen ?? (!questionOpen && progress.state !== 'done'));
+	// Folded, the head says what the step's line would: which step waits, also when others run beside it.
+	const waitsFolded = $derived(!open && waitingStepId !== undefined);
+	const headState = $derived(
+		progress.state === 'done' ? (progress.skipped > 0 ? tf('chat.workflow_done_skipped', { s: String(progress.skipped) }) : t('chat.workflow_done'))
+		: progress.state === 'failed' ? tf(progress.skipped > 0 ? 'chat.workflow_partly_skipped' : 'chat.workflow_partly', { k: String(progress.done), m: String(progress.total), f: String(progress.failed), s: String(progress.skipped) })
+		: waitsFolded ? tf('chat.workflow_step_of_waiting', { n: String(pipeline.steps.findIndex((s) => s.id === waitingStepId) + 1), m: String(progress.total) })
+		: tf('chat.workflow_step_of', { n: String(progress.at), m: String(progress.total) }),
+	);
 
-							<!-- Time -->
-							{#if formatElapsed(step)}
-								<span class="ml-auto text-xs md:text-[10px] text-text-subtle tabular-nums flex-shrink-0">{formatElapsed(step)}</span>
-							{/if}
-						</div>
+	const ticking = $derived(pipeline.steps.some((s) => s.status === 'running'));
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!ticking) return;
+		now = Date.now();
+		const timer = setInterval(() => { now = Date.now(); }, 1000);
+		return () => clearInterval(timer);
+	});
 
-						<!-- Per-step result summary -->
-						{#if step.summary}
-							<p class="mt-0.5 pl-3 text-xs md:text-[10px] text-text-subtle/70 line-clamp-2 break-words">{step.summary}</p>
+	function stepTime(step: PipelineStepInfo): string {
+		if (step.status === 'running') return step.startedAt === undefined ? '' : formatStepTime(now - step.startedAt);
+		return step.durationMs === undefined ? '' : formatStepTime(step.durationMs);
+	}
+
+	const stepName = (id: string): string => id.replace(/[-_]/g, ' ').replace(/^\p{Ll}/u, (c) => c.toUpperCase());
+</script>
+
+<div class="pipeline-progress rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden" data-workflow-card>
+	<button
+		type="button"
+		class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm md:text-xs text-text"
+		aria-expanded={open}
+		onclick={() => { chosen = !open; chosenByRun.set(pipeline.pipelineId, chosen); }}
+	>
+		<span
+			aria-hidden="true"
+			class="h-1.5 w-1.5 shrink-0 rounded-full {progress.state === 'done' ? 'bg-success' : progress.state === 'failed' ? 'bg-danger' : waitsFolded ? 'bg-accent' : 'bg-warning animate-pulse'}"
+		></span>
+		<span class="flex min-w-0 flex-1 flex-wrap gap-x-1">
+			<span class="flex min-w-0 max-w-full gap-1">
+				<span class="truncate">{label ? tf('chat.prompt_origin_workflow', { name: label }) : t('history.pipeline')}</span>
+				<span class="shrink-0 text-text-muted">·</span>
+			</span>
+			<span class="tabular-nums {waitsFolded ? 'text-accent-text' : 'text-text-muted'}" data-workflow-state>{headState}</span>
+		</span>
+		<svg aria-hidden="true" class="h-3 w-3 shrink-0 text-text-subtle transition-transform {open ? 'rotate-180' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" /></svg>
+	</button>
+
+	{#if open}
+		<ul class="border-t border-border px-3 py-1.5 space-y-1">
+			{#each pipeline.steps as step (step.id)}
+				{@const waits = step.id === waitingStepId}
+				<li class="flex items-center gap-2 text-sm md:text-xs" title={step.summary} data-step-status={waits ? 'waiting' : step.status}>
+					<span aria-hidden="true" class="flex w-3 shrink-0 justify-center">
+						{#if waits}
+							<span class="h-1.5 w-1.5 rounded-full bg-accent"></span>
+						{:else if step.status === 'running'}
+							<span class="h-1.5 w-1.5 rounded-full bg-warning animate-pulse"></span>
+						{:else if step.status === 'completed'}
+							<span class="font-bold text-success">✓</span>
+						{:else if step.status === 'failed'}
+							<span class="font-bold text-danger">✗</span>
+						{:else if step.status === 'skipped'}
+							<span class="text-text-subtle">—</span>
+						{:else}
+							<span class="h-1.5 w-1.5 rounded-full bg-text-subtle/30"></span>
 						{/if}
-					</div>
-				{/each}
-			</div>
-		{/each}
-	</div>
+					</span>
+					<span class="min-w-0 truncate {step.status === 'pending' || step.status === 'skipped' ? 'text-text-subtle' : 'text-text-muted'}">{stepName(step.id)}</span>
+					{#if waits}
+						<span class="shrink-0 text-accent-text">{t('chat.workflow_step_waiting')}</span>
+					{:else}
+						<span class="sr-only">{t(`chat.workflow_step_${step.status}`)}</span>
+					{/if}
+					{#if stepTime(step)}
+						<span class="ml-auto shrink-0 tabular-nums text-text-subtle">{stepTime(step)}</span>
+					{/if}
+				</li>
+			{/each}
+		</ul>
+	{/if}
 </div>

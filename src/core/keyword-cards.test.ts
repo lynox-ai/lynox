@@ -908,7 +908,7 @@ describe('KeywordCardStore', () => {
       engine.close();
       const raw = new Database(path);
       raw.exec(`ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json;
-        DELETE FROM schema_version WHERE version >= 105;`);
+        ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; DELETE FROM schema_version WHERE version >= 105;`);
       raw.close();
       engine = new EngineDb(path);
       store = new KeywordCardStore(engine.getDb());

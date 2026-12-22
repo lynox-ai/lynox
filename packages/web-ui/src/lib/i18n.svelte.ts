@@ -499,6 +499,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.heads.line_one': { de: '{n}\u00a0Ziel: {parts}', en: '{n}\u00a0target: {parts}' },
 	'bulk.heads.deselected': { de: '{n}\u00a0herausgenommen', en: '{n}\u00a0taken\u00a0out' },
 	'bulk.heads.invalid': { de: '{n}\u00a0ausgelassen', en: '{n}\u00a0left\u00a0out' },
+	'bulk.heads.no_new_value': { de: '{n}\u00a0ohne\u00a0neuen\u00a0Wert', en: '{n}\u00a0with\u00a0no\u00a0new\u00a0value' },
 	'bulk.heads.unchanged': { de: '{n}\u00a0unverändert', en: '{n}\u00a0unchanged' },
 	'bulk.heads.written': { de: '{n}\u00a0geschrieben', en: '{n}\u00a0written' },
 	'bulk.heads.undone': { de: '{n}\u00a0zurückgenommen', en: '{n}\u00a0taken\u00a0back' },
@@ -534,6 +535,11 @@ const translations: Record<string, Record<Locale, string>> = {
 	'bulk.rejected.not_written': { de: 'nicht geschrieben', en: 'not written' },
 	'bulk.rejected.withheld': { de: 'Den geplanten Wert zeigt lynox nicht: er sieht aus wie ein Passwort oder Schlüssel.', en: 'lynox does not show the planned value: it looks like a password or key.' },
 	'bulk.preview.sent_unchanged': { de: 'wird unverändert mitgesendet: {fields}', en: 'sent unchanged: {fields}' },
+	'bulk.preview.unwritten': { de: 'Nicht geschrieben, der bisherige Wert bleibt:', en: 'Not written, the current value stays:' },
+	'bulk.preview.unwritten.omitted': { de: 'lynox hat keinen Wert vorgeschlagen', en: 'lynox proposed no value' },
+	'bulk.preview.unwritten.not_found': { de: 'steht nicht wörtlich in den Produktdaten', en: 'not found word for word in the product data' },
+	'bulk.preview.unwritten.not_found_row': { de: 'steht nicht wörtlich in den Daten dieser Zeile', en: "not found word for word in this row's data" },
+	'bulk.preview.unwritten.source_unread': { de: 'steht nur in formatiertem Text oder einem zusammengesetzten Feld wie Masse oder Attributen, das lynox hier nicht liest', en: 'appears only in formatted text or a compound field such as dimensions or attributes, which lynox does not read here' },
 	'bulk.preview.show_all': { de: 'Alle {n} anzeigen', en: 'Show all {n}' },
 	'bulk.preview.show_unchanged': { de: '{n} unveränderte Produkte anzeigen', en: 'Show {n} unchanged products' },
 	'bulk.preview.show_unchanged_one': { de: '1 unverändertes Produkt anzeigen', en: 'Show 1 unchanged product' },
@@ -2338,6 +2344,19 @@ const translations: Record<string, Record<Locale, string>> = {
 	// the user can rely on, and it has to stay true even when the name says
 	// something else entirely.
 	'chat.prompt_origin_subagent': { de: 'Ein Unter-Agent fragt', en: 'A sub-agent is asking' },
+	// The head of a workflow card: the name (`chat.prompt_origin_workflow`), then one of these.
+	'chat.workflow_step_of': { de: 'Schritt {n} von {m}', en: 'step {n} of {m}' },
+	'chat.workflow_step_of_waiting': { de: 'Schritt {n} von {m}, wartet auf dich', en: 'step {n} of {m}, waiting for you' },
+	'chat.workflow_done': { de: 'fertig', en: 'done' },
+	'chat.workflow_done_skipped': { de: 'fertig, {s} übersprungen', en: 'done, {s} skipped' },
+	'chat.workflow_partly': { de: '{k} von {m} fertig, {f} gescheitert', en: '{k} of {m} done, {f} failed' },
+	'chat.workflow_partly_skipped': { de: '{k} von {m} fertig, {f} gescheitert, {s} übersprungen', en: '{k} of {m} done, {f} failed, {s} skipped' },
+	'chat.workflow_step_pending': { de: 'noch nicht gestartet', en: 'not started yet' },
+	'chat.workflow_step_running': { de: 'läuft', en: 'running' },
+	'chat.workflow_step_waiting': { de: 'wartet auf dich', en: 'waiting for you' },
+	'chat.workflow_step_completed': { de: 'fertig', en: 'done' },
+	'chat.workflow_step_failed': { de: 'gescheitert', en: 'failed' },
+	'chat.workflow_step_skipped': { de: 'übersprungen', en: 'skipped' },
 	'chat.batch_mode': { de: 'Fragen beantworten', en: 'Answer questions' },
 
 	// Pipeline status v2 — prompt anchor (sticky bar above the chat input)

@@ -167,6 +167,15 @@ export interface ChipBearer {
 	knowledgeWrites?: KnowledgeWriteChip[] | undefined;
 }
 
+/**
+ * Puts chips on a message. The list is read back after it is set: in Svelte state the assignment
+ * itself gives the plain array, and a chip pushed to that one is never shown.
+ */
+export function addKnowledgeChips(target: ChipBearer, chips: readonly KnowledgeWriteChip[]): void {
+	if (!target.knowledgeWrites) target.knowledgeWrites = [];
+	target.knowledgeWrites.push(...chips);
+}
+
 /** Every chip across the transcript, in message order. The SSE handler feeds this to
  *  `projectKnowledgeWrite` so replay-dedup is transcript-GLOBAL: after an adoption
  *  anchored a carried chip onto a different message (the reprojection fallback), a
@@ -221,14 +230,14 @@ export function carryKnowledgeWrites(
 		const fresh = src.knowledgeWrites.filter((w) => !seen.has(w.id));
 		for (const w of fresh) seen.add(w.id);
 		if (fresh.length === 0) continue;
-		if (target) (target.knowledgeWrites ??= []).push(...fresh);
+		if (target) addKnowledgeChips(target, fresh);
 		else unanchored.push(...fresh);
 	}
 	if (unanchored.length > 0) {
 		for (let j = adopted.length - 1; j >= 0; j--) {
 			const cand = adopted[j]!;
 			if (cand.role === 'assistant') {
-				(cand.knowledgeWrites ??= []).push(...unanchored);
+				addKnowledgeChips(cand, unanchored);
 				break;
 			}
 		}

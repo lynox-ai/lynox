@@ -82,7 +82,7 @@ describe('the plans move from the erasures\' records into their own table (v106)
     const path = join(dir, 'v105.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec('DROP TABLE erased_plans; DROP TABLE erased_plans_unknown; DELETE FROM schema_version WHERE version >= 106;');
+    raw.exec('DROP TABLE erased_plans; DROP TABLE erased_plans_unknown; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; DELETE FROM schema_version WHERE version >= 106;');
     const insert = raw.prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline, sinks_json)
       VALUES (?, 'api', ?, 'owner_remove', 'own_done', 5, 'done', '2026-10-21T08:00:00.000Z', '2026-11-20T08:00:00.000Z', ?)`);
     for (const [id, sinks] of rows) insert.run(id, `shop-${id}`, sinks);
@@ -123,7 +123,7 @@ describe('the plans move from the erasures\' records into their own table (v106)
     expect(planIsErased(d, 'p-1')).toBe(true);
     expect(planIsErased(d, 'p-4')).toBe(true);
     expect(() => planIsErased(d, 'p-9')).toThrow('does not read (erasure f-non-string)');
-    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(107);
+    expect((d.prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(108);
     expect(d.prepare("SELECT name FROM sqlite_temp_master WHERE name = 'erased_plans_v106'").get()).toBeUndefined();
   });
 
@@ -140,7 +140,7 @@ describe('the plans move from the erasures\' records into their own table (v106)
     engine.close();
     const path = join(dir, 'v105.db');
     const raw = new Database(path);
-    raw.exec('DELETE FROM schema_version WHERE version >= 106;');
+    raw.exec('ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; DELETE FROM schema_version WHERE version >= 106;');
     raw.close();
     engine = new EngineDb(path, '');
     expect({ plans: plans(engine.getDb()), unknown: unknown(engine.getDb()) }).toEqual(before);

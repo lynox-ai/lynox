@@ -45,6 +45,8 @@ interface Row {
   /** Found already holding its planned value (`found_unsent`): `refused` after a send the host
    *  refused (`2`), otherwise before any send (`1`). */
   found?: boolean | 'refused';
+  /** The verdict left a field unwritten for a reason of its own (`unwritten_fields`). */
+  unwritten?: boolean;
 }
 
 /** A run of the given targets, its counters as the rows say. */
@@ -54,10 +56,11 @@ function run(targetSystem: string, rows: Row[], phase = 'aborted'): string {
   db.prepare(`INSERT INTO bulk_runs (id, rule_hash, target_system, undo, phase, targets_total, targets_applied)
     VALUES (?, 'fixture', ?, 'restorable', ?, ?, ?)`).run(id, targetSystem, phase, rows.length, rows.filter((r) => r.applied).length);
   rows.forEach((r, seq) => {
-    db.prepare(`INSERT INTO bulk_targets (run_id, seq, target_key, change, deselected_at, applied_at, undone_at, error, unknown_sends, claimed_at, write_sent, failed_once, found_unsent)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    db.prepare(`INSERT INTO bulk_targets (run_id, seq, target_key, change, deselected_at, applied_at, undone_at, error, unknown_sends, claimed_at, write_sent, failed_once, found_unsent, unwritten_fields)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, seq, engineDb.enc(`k${String(seq)}`), r.change ?? 'update', r.deselected ? AT : null, r.applied ? AT : null,
       r.undone ? AT : null, r.error ?? null, r.unknownSends ?? 0, r.claimed ? AT : null, r.sent ? 1 : 0, r.failedOnce ? 1 : 0, r.found === 'refused' ? 2 : r.found ? 1 : 0,
+      r.unwritten ? '[{"field":"weight","reason":"source_unread"}]' : null,
     );
   });
   return id;
@@ -81,6 +84,7 @@ describe('the head counts of a run', () => {
     expect(classes(EXTERNAL, [
       { deselected: true },
       { change: 'invalid', error: 'redirect' },
+      { change: 'unchanged', unwritten: true },
       { change: 'unchanged' },
       { applied: true, undone: true },
       { applied: true },
@@ -224,13 +228,14 @@ describe('the head counts of a run', () => {
 
   it('every target of a mixed run counts once: the classes sum to the total, none negative', () => {
     const rows: Row[] = [
-      { deselected: true }, { deselected: true }, { change: 'invalid', error: 'redirect' }, { change: 'unchanged' },
+      { deselected: true }, { deselected: true }, { change: 'invalid', error: 'redirect' }, { change: 'unchanged' }, { change: 'unchanged', unwritten: true },
+      { change: 'update', unwritten: true }, { deselected: true, change: 'unchanged', unwritten: true },
       { applied: true }, { applied: true, error: 'conflict' }, { applied: true, undone: true }, { error: 'conflict' },
       { error: 'write_failed', unknownSends: 1 }, { error: 'write_failed' }, { error: 'secret' }, { undone: true }, {}, {},
     ];
     const s = ledger.getStatus(run(EXTERNAL, rows))!;
     expect(s.heads).toEqual({
-      deselected: 2, invalid: 1, unchanged: 1, takenBack: 1, written: 2, conflict: 1, unclear: 1, failed: 2, settled: 1, open: 2,
+      deselected: 3, invalid: 1, noNewValue: 1, unchanged: 1, takenBack: 1, written: 2, conflict: 1, unclear: 1, failed: 2, settled: 1, open: 3,
     });
     expect(Object.values(s.heads).reduce((a, b) => a + b, 0)).toBe(s.total);
     expect(Object.values(s.heads).every((n) => n >= 0)).toBe(true);
