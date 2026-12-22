@@ -99,6 +99,13 @@ describe('the steps the parser may spend', () => {
     }
   });
 
+  it('charge each run of text the parser moves out of a table for the place it looks up', () => {
+    // Each `a` becomes a node of its own before the table, the `i` before it in between.
+    const moved = steps('<table>' + 'a<i></i>'.repeat(1_000)) - steps('<table>' + '<i></i>'.repeat(1_000));
+    expect(moved).toBeGreaterThanOrEqual(1_000);
+    expect(moved).toBeLessThan(2_000);
+  });
+
   it('count the walk of the open elements each tag starts', () => {
     // Every end tag under deep blocks searches them for the element it closes.
     const value = '<div>'.repeat(400) + '</span>'.repeat(1_000);
@@ -127,6 +134,12 @@ describe('the steps the parser may spend', () => {
     expect(extra).toBeLessThan(100 * 1_000 + 1_000);
   });
 
+  it('charge keying the copy of a formatting element the adoption agency makes at its attribute text', () => {
+    // Each `</b>` past a block copies the `b` below the block: the copy is keyed as the `b` was.
+    const copied = (length: number): number => steps(`<b title="${'x'.repeat(length)}"><div>y</b>`.repeat(50));
+    expect(copied(1_000) - copied(0)).toBeGreaterThanOrEqual(2 * 50 * 1_000);
+  });
+
   it('count each child the parser moves out of a block it closes early, once', () => {
     // A misnested end tag moves every child of the block into a new element.
     const before = '<b><div>' + '<i></i>'.repeat(1_500);
@@ -148,6 +161,13 @@ describe('the steps the parser may spend', () => {
     const removed = (above: string): number => steps(tail(above) + '</b>') - steps(tail(above));
     expect(removed('')).toBeLessThan(4_000);
     expect(removed('<i>'.repeat(300))).toBeGreaterThan(30_000);
+  });
+
+  it('count each step the adoption agency takes up from the block it found', () => {
+    // From the `div` up to the `b`, through the 50 `span`s: one step each, on top of removing each
+    // `span` from the elements below the `b` (3,150 steps with the parser at 8.1.1).
+    const walked = steps('<b>' + '<span>'.repeat(50) + '<div>x</b>') - steps('<b><div>x</b>');
+    expect(walked).toBeGreaterThanOrEqual(3_200);
   });
 
   it('count the free slots a search of the open elements reads', () => {

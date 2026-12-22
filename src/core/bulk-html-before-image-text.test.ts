@@ -47,6 +47,15 @@ describe('a before-image that holds a select', () => {
     expect(check(`<p><a href="https://other.example/x">Alt</a></p>${SELECT}`, '<p><a href="https://other.example/y">Neu</a></p>')).toMatchObject({ ok: false });
   });
 
+  it('lends no domain to a link the value adds outside its HTML', () => {
+    const before = `<p><a href="https://other.example/x">Alt</a></p>${SELECT}`;
+    for (const added of ['\n[embed]https://other.example/y[/embed]\n', '\nhttps://other.example/y\n', '[video src="https://other.example/y"]']) {
+      expect(check(before, `<p>Neu</p>${added}`)).toMatchObject({ ok: false, reason: 'new_link_domain' });
+      // CONTROL: without the select, the domain it links to is lent.
+      expect(check('<p><a href="https://other.example/x">Alt</a></p>', `<p>Neu</p>${added}`)).toEqual({ ok: true });
+    }
+  });
+
   it('still lists what the value removes from it', () => {
     const removed = markupChangesOf('body', `<p>Alt</p>${SELECT}${IMG}`, '<p>Neu</p>').removed.map((i) => i.element);
     expect(removed).toEqual(expect.arrayContaining(['select', 'img']));
