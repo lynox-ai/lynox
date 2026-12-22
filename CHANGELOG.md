@@ -5,14 +5,20 @@
 ### Changed
 
 - The HTML parser that bulk runs use to read and compare product texts is
-  updated to parse5 8.1.1.
+  updated to parse5 8.1.1, and the decoder for HTML character references to
+  entities 9.0.0.
+- The markup check of bulk runs is stricter for some product texts: such a
+  text no longer counts as the source of the markup a new value keeps, and a
+  translation of it is refused.
 
 ### Upgrade notes
 
-- A bulk run previewed before 2.25.3 stops before it sends a value that does not
+- A bulk run planned before 2.25.3 stops before it sends a value that does not
   pass the updated check, or that was not checked in the form it would now be
   written. What the run already wrote stays; ask lynox in the chat to plan the
-  run again.
+  run again. Undo runs are not held back.
+- A product that a run emptied before 2.25.3 marked for markup the store added
+  now counts as marked, whatever its text holds.
 - 2.25.3 changes no schema and no setting.
 
 ## 2.25.2 — 2026-12-22
