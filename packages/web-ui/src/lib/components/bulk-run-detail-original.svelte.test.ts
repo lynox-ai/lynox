@@ -35,7 +35,7 @@ function makeRun(o: Partial<BulkRunDetailData> = {}): BulkRunDetailData {
 		...o,
 	};
 }
-const LONG = `<p>${'Olivenöl aus erster Pressung. '.repeat(60)}Ende 19,90 CHF</p>`;
+const LONG = `<p>${'Olivenöl aus erster Pressung. '.repeat(60)}Ende des Textes</p>`;
 const translated = (seq: number, field: string, original: { text: string | null; locale?: string } | null, before: string | null, after: string): BulkTarget =>
 	({ seq, key: `gid://shopify/Product/${seq}#fr/${field.slice(3)}`, title: 'Olivenöl', change: 'update', diff: { kind: 'fields', fields: [{ field, before, after }] }, error: null,
 		deselected: false, written: false, undone: false, ...(original === null ? {} : { originals: [{ field, ...original }] }) }) as BulkTarget;
