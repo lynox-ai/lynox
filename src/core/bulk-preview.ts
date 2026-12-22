@@ -145,7 +145,7 @@ function planMarkupRefusal(
   sources?: Readonly<Record<string, string | null>>,
 ): { invalid: BulkInvalidReason; linkDomain?: string | undefined } | null {
   if (!isRecord(after)) return null;
-  // With `new_link_domain` the refused link's domain goes with the reason (1010). The run was
+  // With `new_link_domain` or `new_link_domain_unread` the refused link's domain goes with the reason (1010). The run was
   // scanned for credentials as planned, as text; the domain is checked again as the link check
   // read it, which decodes percent-escapes and folds case (`shownLinkDomain`).
   const listForm = list?.source.form ?? null;

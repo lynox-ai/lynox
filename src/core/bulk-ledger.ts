@@ -5291,7 +5291,7 @@ export class BulkLedger {
    */
   recordRead(
     runId: string, seq: number,
-    /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
+    /** `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
     read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
@@ -5752,7 +5752,7 @@ export class BulkLedger {
   recordJudgement(
     runId: string, seq: number, token: string,
     /** `contextField`: with `secret_in_context`, the index in the rule's `context` of the field that held it.
-     *  `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
+     *  `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
     verdict: { after: unknown } | { invalid: BulkInvalidReason; refused?: Record<string, unknown> | undefined; contextField?: number | undefined; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined },
     now: number = Date.now(),
   ): boolean {

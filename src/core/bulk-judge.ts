@@ -806,9 +806,8 @@ const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>
 });
 
 /** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` or
- *  `new_link_domain_unread` the domain the
- *  new link points to, so the owner is told which one (1010). The domain is the link's host as the
- *  check read it, in ASCII. */
+ *  `new_link_domain_unread` the domain the new link points to, so the owner is told which one
+ *  (1010). The domain is the link's host as the check read it, in ASCII. */
 export interface VerdictTextRefusal {
   reason: BulkInvalidReason;
   linkDomain?: string | undefined;
