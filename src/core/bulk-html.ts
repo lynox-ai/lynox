@@ -703,9 +703,10 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     if (!endsClosed(input.back) && input.back !== input.sent) {
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
-    // The bytes sent hold for nothing where they hold a `select` ({@link holdsForAdded}): an undo
-    // sends the store's own before-image.
-    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) ? input.sent : '');
+    // The bytes sent hold for nothing where they hold a `select` the host did not keep
+    // ({@link holdsForAdded}): an undo sends the store's own before-image, and one read back still
+    // holding its `select` reads on the page as it did when lynox read it.
+    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) || !holdsForAdded(input.back) ? input.sent : '');
     const got = checkTrees(sentTree, parseHtmlFragment(input.back), {
       // Read back from a Shopify product only, whose shop runs no shortcodes.
       before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,

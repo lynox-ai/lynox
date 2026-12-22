@@ -72,6 +72,11 @@ describe('a text that holds a select, as the source of a translation or the byte
     expect(back(`<p>x</p>${SELECT}${IMG}`, `<p>x</p>${IMG}`)).toMatchObject({ ok: false, reason: 'new_img' });
   });
 
+  it('still holds for what a read-back keeping the select carries', () => {
+    const sent = `<p>x</p>${SELECT}<p>y</p>`;
+    expect(back(sent, `<p>x</p>\n${SELECT}\n<p>y</p>`)).toEqual({ ok: true });
+  });
+
   it('CONTROL: without the select both hold', () => {
     expect(checkTranslatedMarkup(LINKED, '<p>Hallo <a href="https://other.example/x">x</a></p>')).toMatchObject({ ok: true });
     expect(back(`<p>x</p><p>y</p>${IMG}`, `<p>x</p>${IMG}`)).toEqual({ ok: true });

@@ -45,3 +45,15 @@ describe('the halt notice for app credentials under other names', () => {
     expect(BULK_NOTICES.en.halted('apply', BULK_HALT_REASONS.storeClientMisnamed)).toBe('The Shopify connection keeps the app credentials under other names. Have lynox fix that in the chat, then the run can be continued.');
   });
 });
+
+/** The stored halt text is the key a run halted on keeps (since 2.21): the owner reads it in the
+ *  words of today's forms, whatever they are. */
+describe('a run halted on a changed markup check before', () => {
+  const STORED = 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again';
+  it('still shows the German and English sentence for its halt', () => {
+    expect(BULK_NOTICES.de.halted('apply', STORED)).toBe(BULK_NOTICES.de.halted('apply', BULK_HALT_REASONS.markupRuleChanged));
+    expect(BULK_NOTICES.de.halted('apply', STORED)).toContain('lynox prüft HTML in Beschreibungen jetzt anders.');
+    expect(BULK_NOTICES.en.halted('apply', STORED)).toContain('lynox now checks HTML in descriptions differently.');
+  });
+});
+

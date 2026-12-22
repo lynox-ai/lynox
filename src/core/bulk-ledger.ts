@@ -590,8 +590,11 @@ export const BULK_HALT_REASONS = {
   // then writes no further until the owner gives it (`writeFormUnconfirmed` on the ledger).
   writeFormUnconfirmed: 'lynox counted the write form of this run as checked with this provider when it was approved and counts it as unchecked now, and the approval did not confirm it; nothing more is written until the owner confirms it',
   // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
-  // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
-  markupRuleChanged: 'lynox now checks the HTML in descriptions differently than when this run was previewed. A value of the run does not pass the new check, or lynox did not check it in the form it would now write. Nothing was written in this call. The run cannot be continued, only planned again',
+  // (`MARKUP_RULE_VERSION`, bulk-html.ts), or a run read with an older parser
+  // (`heldUnderOlderParser`): an engine update changed the check since the preview. The text is the
+  // key runs halted since 2.21 hold in `halt_reason`, so it stays as it was; the owner reads the
+  // forms in `bulk-notices.ts`.
+  markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
   // A WooCommerce field the run writes is one no read returns as stored (`shownOnlyFieldOf`,
   // bulk-external.ts), in a run planned before planning refused it, or an undo of one: refused
   // where the request leaves, not as `contract`, so the reason names the field's cause.
