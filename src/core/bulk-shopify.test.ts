@@ -37,7 +37,7 @@ import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyCont
 import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
-import { MARKUP_RULE_VERSION } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION } from './bulk-html.js';
 import { ApiStore } from './api-store.js';
 import { TriggerStore } from './trigger-store.js';
 import { SecretStore } from './secret-store.js';
@@ -2896,6 +2896,36 @@ describe('applying a Shopify run', () => {
         const params = { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1, markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION };
         expect(ledger.approve(id, params)).toMatchObject({ ok: true });
         expect(ruleVersion(id)).toBe(MARKUP_RULE_VERSION - 1);
+      });
+
+      // The parser this engine holds writes `<` and `>` in an attribute value as references: such a
+      // value, stored by an engine with the parser before, is not the canonical form any longer.
+      const LINKED = '<p><a href="/x?q=a>b">x</a></p>';
+
+      it('halts a run previewed with the parser before where a value to send is not this parser\'s canonical form', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION - 1);
+        approvedOne(id);
+        // The current rule passes the value: it is held for its bytes alone.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ markupRuleChanged: false });
+        s.requests.length = 0;
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
+      });
+
+      it('CONTROL: halts the same value previewed with this parser at the send, not as a changed rule', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION);
+        approvedOne(id);
+        expect((await apply(id)).status).not.toBe('done');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
       });
     });
 

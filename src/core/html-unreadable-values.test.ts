@@ -1,4 +1,29 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// The parser gives up on no input this file can name, so a stand-in does: on the first marker at
+// once, and on the second only where something follows it or source locations are asked for, as a
+// parse of a value with more appended, or with locations, may give up where the counted parse did not.
+const GIVES_UP = vi.hoisted(() => ({ now: 'lynox-test-parser-gives-up', later: 'lynox-test-parser-gives-up-later' }));
+vi.mock('parse5', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('parse5')>();
+  const getFragmentParser = actual.Parser.getFragmentParser.bind(actual.Parser);
+  class GivingUpParser extends actual.Parser {
+    static override getFragmentParser(...args: Parameters<typeof getFragmentParser>): ReturnType<typeof getFragmentParser> {
+      const parser = getFragmentParser(...args);
+      const locations = args[1]?.sourceCodeLocationInfo === true;
+      const write = parser.tokenizer.write.bind(parser.tokenizer);
+      parser.tokenizer.write = (chunk: string, isLastChunk: boolean): void => {
+        const later = chunk.indexOf(GIVES_UP.later);
+        if (later >= 0 && (locations || later + GIVES_UP.later.length < chunk.length)) throw new TypeError('gave up');
+        if (later < 0 && chunk.includes(GIVES_UP.now)) throw new TypeError('gave up');
+        write(chunk, isLastChunk);
+      };
+      return parser;
+    }
+  }
+  return { ...actual, Parser: GivingUpParser };
+});
+
 import { checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, endsClosed, droppedTagsOf, markupAddedByHost, markupChangesOf, sameHtmlField, canonicalWithinBounds } from './bulk-html.js';
 import {
   canonicalHtml, htmlEqual, htmlLayoutForm, normalizeHtml, parseHtmlFragment, parseHtmlFragmentWithLocations, readWithinBounds, withinReadingBounds,
@@ -24,7 +49,7 @@ const HALF: [string, string][] = [
   ['two low halves in a comment', `<p>x</p><!--${LOW}${LOW}-->`],
   ['two low halves only the serialised form puts together', `<p>${LOW}</b>${LOW}</p>`],
 ];
-const GIVEN_UP: [string, string] = ['a value the parser gives up on', '<table><td><svg><select><desc><table></table><td>x'];
+const GIVEN_UP: [string, string] = ['a value the parser gives up on', `<p>${GIVES_UP.now}</p>`];
 const UNREADABLE: [string, string][] = [...HALF, GIVEN_UP];
 const FINE = '<p>x</p>';
 /** Whole characters of two code units each, one of them joined from several. */
@@ -73,8 +98,8 @@ describe('a value that cannot be read as HTML', () => {
 
   // Read by the counted parse, and given up on only once something follows it or places are asked for.
   it.each([
-    '<table><td><svg><select><desc><table></table></td></p ',
-    '<table><td><svg><select><desc><table></table><td><template><td></td></tr><tbody>',
+    `<p>x</p>${GIVES_UP.later}`,
+    `<ul><li>${GIVES_UP.later}`,
   ])('compares by its bytes where only a later parse gives up: %s', (value) => {
     expect(withinReadingBounds(value)).toBe(true);
     expect(() => { droppedTagsOf(value); parseHtmlFragment(`${value}<form></form>`); }).toThrow();

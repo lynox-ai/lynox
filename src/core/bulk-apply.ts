@@ -402,8 +402,10 @@ async function applyRunEffect(
   }
   // A value the markup rule now refuses, in a run previewed under an older rule: halted before its
   // writer is built, so nothing of the run is sent, on the first call and on every resume. The
-  // rule is never the older one: a run previewed before a stricter rule must not get past it.
-  if (apply !== null && apply.markupRuleChanged) {
+  // rule is never the older one: a run previewed before a stricter rule must not get past it. So
+  // also a run whose values were read with the older HTML parser, where no check runs again before
+  // its writes, or one of them would leave in bytes the check did not read (`heldUnderOlderParser`).
+  if ((apply !== null && apply.markupRuleChanged) || ledger.heldUnderOlderParser(runId)) {
     if (ledger.halt(runId, BULK_HALT_REASONS.markupRuleChanged, lease) === 'lease') return displaced();
     const nothingYet = run.applied === 0 && ledger.sentCount(runId) === 0;
     return {
