@@ -36,7 +36,7 @@ import { contractGrants } from '../tools/permission-guard.js';
 import type { SecretStoreLike } from '../types/index.js';
 import type { CapabilityContract, ReviewedGrantStamp } from '../types/capability-contract.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
-import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
+import { acceptedWorkflowContract } from '../../tests/helpers/contract-brands.js';
 
 const X = 'shop-acme';
 const Y = 'shop-other';
@@ -475,13 +475,13 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     // grants the write on the shop.
     const handed = decide('wf-shop').contract;
     expect(handed).toBeDefined();
-    // `decide` reads the records; the engine's own door adds its proof of the acceptance.
-    expect(contractGrants('http_request', put(X_HOST), approvedRunContract(handed!))).toBe(true);
+    // `decide` reads the records; the runner's grant decider adds its proof of the acceptance.
+    expect(contractGrants('http_request', put(X_HOST), acceptedWorkflowContract(handed!))).toBe(true);
     await eraseX();
     expect(contractOf('wf-shop').hostPatterns).toEqual([]);
     // The workflow's own contract now grants no host, not every host; the run is not handed it.
     // Asked here as if it had been accepted, so its host list is what refuses.
-    const emptied = approvedRunContract(contractOf('wf-shop'));
+    const emptied = acceptedWorkflowContract(contractOf('wf-shop'));
     for (const host of [X_HOST, 'acme2.myshopify.com', 'api.example.com']) {
       expect(contractGrants('http_request', put(host), emptied), host).toBe(false);
     }

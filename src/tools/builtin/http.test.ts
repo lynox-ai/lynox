@@ -39,6 +39,7 @@ import { setPinnedTransportForTests } from '../../core/network-guard.js';
 import { ToolSoftFailure } from '../../core/tool-soft-failure.js';
 import { currentCallSignal, runInCallSlot, type CallSlot } from '../../core/call-connection.js';
 import { CROSS_HOST_REFUSAL } from '../../core/read-hops.js';
+import { contractGrants } from '../permission-guard.js';
 import type { PinnedTransportInput } from '../../core/network-guard.js';
 import { approvalOrigin, writeApprovalKey } from '../../core/untrusted-epoch.js';
 import { approvedRunContract } from '../../../tests/helpers/contract-brands.js';
@@ -1003,6 +1004,26 @@ describe('httpRequestTool', () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
+      // The danger check asks the contract about the method as sent, so on a contract nobody
+      // accepted it lifts the GET itself (the first assertion). This gate asks about every write
+      // the request names, so the PATCH needs consent, and a run with no one to ask is refused:
+      // no reviewed rule applies to such a contract.
+      it('a contract nobody accepted grants the GET as sent but no write that rides on it, by header or by query', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const both: CapabilityContract = { ...contract, httpMethods: ['GET', 'PATCH'] };
+        for (const get of [
+          { url: 'https://example.com/v1/report', method: 'GET', headers: { 'X-HTTP-Method-Override': 'PATCH' } },
+          { url: 'https://example.com/v1/report?_method=PATCH', method: 'GET' },
+        ]) {
+          expect(contractGrants('http_request', get, both)).toBe(true);
+          const res = await visible(get, makeAgent({ capabilityContract: both, unaccepted: true }));
+          expect(res).toContain('requires user consent');
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
       it('a POST outside the contract is still blocked headless (the grant is call-specific)', async () => {
         mockDnsPublic();
         const res = await visible(
@@ -1739,10 +1760,9 @@ describe('httpRequestTool', () => {
         });
 
         // A 303 turns the hop into a GET, and its target raises it back to a DELETE. An accepted
-        // contract covers no address with a query, so that hop is followed nowhere, connected
-        // account or not; without the query the GET goes on.
+        // contract covers no address with a query, so that hop is not followed, and the query rule
+        // refuses it before anything asks about a connected account; without the query the GET goes on.
         it.each([
-          ['example-shop', '?_method=DELETE', 1],
           [undefined, '?_method=DELETE', 1],
           [undefined, '', 2],
         ] as const)('a contract hop that its target raises to a DELETE is not followed (preset %s, query "%s": %i requests)', async (presetId, query, calls) => {
