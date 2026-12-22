@@ -148,14 +148,15 @@ type DevLockDoc = LockDoc & { importers?: Record<string, { devDependencies?: Rec
 /**
  * The premise of the domutils acceptance, over the inputs it reads, so its positive controls run the
  * same function the premise does. Holds when: no runtime dependency of a shipped importer reaches a
- * DOM package; no dev dependency of the web UI that its shipped source imports (and the bundler would
- * then pull in) reaches one; no shipped module imports one; and the docs site, whose lockfile also
+ * DOM package; no dev dependency of the web UI or of the workspace root that the web UI's shipped
+ * source imports (and the bundler would then pull in) reaches one; no shipped module imports one; and the docs site, whose lockfile also
  * holds domutils, stays a static build that neither the npm package nor the image carries; and the
  * image takes no dependency store from a stage that installs dev dependencies ({@link imageStores}).
  */
 export function domPackagesPremise({ root, files: shipped, docs, dockerfile }: { root: DevLockDoc; files: Array<[string, string]>; docs: DocsSite; dockerfile: string }): string[] {
   const found = DOM_PACKAGES.flatMap((name) => runtimeReach(root, name, SHIPPED));
-  const webUiDev = root.importers?.['packages/web-ui']?.devDependencies ?? {};
+  // The web UI build installs the workspace root's dev dependencies too, so an import resolves to either.
+  const webUiDev = { ...root.importers?.['.']?.devDependencies, ...root.importers?.['packages/web-ui']?.devDependencies };
   const imported = new Set(shipped.filter(([p]) => p.startsWith('packages/web-ui/')).flatMap(([, text]) => [...importedPackages(text)]));
   const bundled = Object.fromEntries(Object.entries(webUiDev).filter(([name]) => imported.has(name)));
   const bundle: LockDoc = { importers: { 'packages/web-ui (bundled dev dependencies)': { dependencies: bundled } }, snapshots: root.snapshots ?? {} };
@@ -173,8 +174,9 @@ export function domPackagesPremise({ root, files: shipped, docs, dockerfile }: {
   return found;
 }
 
-/** The web UI's own dependency folder, copied as it is: its links point one level above where it
- *  lands, into a store only the production install fills. */
+/** The web UI's own dependency folder, copied as it is: its links are relative to where it was built
+ *  (`../../../node_modules/.pnpm/…`), so one level higher in the image they point at `/node_modules`,
+ *  which no stage fills, and carry nothing. */
 const WEB_UI_LINKS = 'COPY --from=build-webui /app/packages/web-ui/node_modules/ /app/web-ui/node_modules/';
 
 /** What the image takes from a stage that installs dev dependencies: build output and manifests,
@@ -191,13 +193,14 @@ const BUILD_STAGE_COPIES = new Set([
  * How the image could carry dev dependencies: a stage that installs them handing over more than
  * its build output, or the stage whose store the image takes no longer installing production
  * dependencies only. A stage installs dev dependencies when it runs `pnpm install` without
- * `--prod`; every copy from such a stage must be one of {@link BUILD_STAGE_COPIES}, every copy of
- * `node_modules` or `.pnpm` from any other stage must come from `deps`, and `deps` must install
- * with `--prod`.
+ * `--prod` (comment lines left out); every line that takes from such a stage (`COPY --from=`, `ADD
+ * --from=`, a `RUN --mount=…,from=`) must be one of {@link BUILD_STAGE_COPIES}, every copy of
+ * `node_modules` or `.pnpm` from any other stage must come from `deps`, and every `pnpm install` in
+ * `deps` must carry `--prod`.
  */
 export function imageStores(dockerfile: string): string[] {
   const found: string[] = [];
-  const joined = dockerfile.replace(/\\\n/g, ' ');
+  const joined = dockerfile.replace(/^\s*#.*$/gm, '').replace(/\\\n/g, ' ');
   const devStages = new Set<string>();
   let depsProd = false;
   for (const section of joined.split(/^FROM\s/m).slice(1)) {
@@ -208,11 +211,10 @@ export function imageStores(dockerfile: string): string[] {
     if (name === 'deps') depsProd = installs.length > 0 && installs.every((i) => /--prod\b/.test(i));
   }
   for (const line of joined.split('\n').map((l) => l.trim().replace(/\s+/g, ' '))) {
-    if (!/^COPY\b/i.test(line)) continue;
-    const from = /--from=(\S+)/.exec(line)?.[1];
-    if (from !== undefined && devStages.has(from)) {
+    const froms = [...line.matchAll(/\bfrom=([^\s,]+)/gi)].map((m) => m[1]!);
+    if (froms.some((f) => devStages.has(f))) {
       if (!BUILD_STAGE_COPIES.has(line)) found.push(`Dockerfile: ${line}`);
-    } else if (/node_modules|\.pnpm/.test(line) && from !== 'deps') found.push(`Dockerfile: ${line}`);
+    } else if (/^(?:COPY|ADD)\b/i.test(line) && /node_modules|\.pnpm/.test(line) && !(froms.length === 1 && froms[0] === 'deps')) found.push(`Dockerfile: ${line}`);
   }
   if (!depsProd) found.push('Dockerfile: the deps stage does not install production dependencies only');
   return found;
@@ -346,6 +348,18 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     // A broad copy from a stage that installs dev dependencies, whatever it names.
     expect(run({ dockerfile: `${dockerfile}\nCOPY --from=build-engine /app/ /app/engine/` })).toEqual(['Dockerfile: COPY --from=build-engine /app/ /app/engine/']);
     expect(run({ dockerfile: `${dockerfile}\nCOPY --from=build-webui /app/packages/ /app/packages/` })).toEqual(['Dockerfile: COPY --from=build-webui /app/packages/ /app/packages/']);
+    expect(run({ dockerfile: `${dockerfile}\nADD --from=build-webui /app/ /app/` })).toHaveLength(1);
+    expect(run({ dockerfile: `${dockerfile}\nRUN --mount=type=bind,from=build-webui,source=/app,target=/b cp -r /b/node_modules /app/` })).toHaveLength(1);
+    // A commented install does not stand in for a real one, and a second install without --prod counts.
+    expect(run({ dockerfile: dockerfile.replace(/pnpm install --frozen-lockfile --prod/, '# pnpm install --frozen-lockfile --prod\n    true') })).toContain('Dockerfile: the deps stage does not install production dependencies only');
+    const depsAt = dockerfile.indexOf(' AS deps');
+    expect(depsAt).toBeGreaterThan(0);
+    const secondInstall = `${dockerfile.slice(0, dockerfile.indexOf('\n', depsAt) + 1)}RUN pnpm install --frozen-lockfile\n${dockerfile.slice(dockerfile.indexOf('\n', depsAt) + 1)}`;
+    expect(run({ dockerfile: secondInstall })).toContain('Dockerfile: the deps stage does not install production dependencies only');
+    // A root dev dependency the web UI's shipped source imports is walked as well.
+    const rootDev = { ...root, importers: { ...root.importers, '.': { ...root.importers!['.'], devDependencies: { ...root.importers!['.']!.devDependencies, 'html-wrap': { version: '1.0.0' } } } }, snapshots: { ...root.snapshots, 'html-wrap@1.0.0': { dependencies: { linkedom: linkedom!.version } } } } as DevLockDoc;
+    expect(run({ root: rootDev })).toEqual([]);
+    expect(run({ root: rootDev, files: [...shipped, importer] }).some((p) => p.includes('html-wrap > linkedom'))).toBe(true);
   });
 
   it('the walk reaches the web-ui source and its svelte config', () => {
