@@ -99,8 +99,9 @@ describe('the steps the parser may spend', () => {
     }
   });
 
-  it('charge each run of text the parser moves out of a table for the place it looks up', () => {
-    // Each `a` becomes a node of its own before the table, the `i` before it in between.
+  it('charge each run of text the parser moves out of a table once', () => {
+    // Each `a` becomes a node of its own before the table, the `i` before it in between. An open
+    // table is the last child of its parent, so the place before it is found at once.
     const moved = steps('<table>' + 'a<i></i>'.repeat(1_000)) - steps('<table>' + '<i></i>'.repeat(1_000));
     expect(moved).toBeGreaterThanOrEqual(1_000);
     expect(moved).toBeLessThan(2_000);
@@ -164,10 +165,15 @@ describe('the steps the parser may spend', () => {
   });
 
   it('count each step the adoption agency takes up from the block it found', () => {
-    // From the `div` up to the `b`, through the 50 `span`s: one step each, on top of removing each
-    // `span` from the elements below the `b` (3,150 steps with the parser at 8.1.1).
-    const walked = steps('<b>' + '<span>'.repeat(50) + '<div>x</b>') - steps('<b><div>x</b>');
-    expect(walked).toBeGreaterThanOrEqual(3_200);
+    // What the `</b>` alone spends, the start tags before it left out. Each `span` between the `div`
+    // and the `b` adds nine steps to it: one step up from the `div` to the `span`, three lookups of
+    // the `span` among the open elements, two to remove it, and three more.
+    const endTag = (spans: number): number => {
+      const before = '<b>' + '<span>'.repeat(spans) + '<div>x';
+      return steps(before + '</b>') - steps(before);
+    };
+    expect(endTag(50) - endTag(0)).toBeGreaterThanOrEqual(50 * 9);
+    expect(endTag(50) - endTag(30)).toBeGreaterThanOrEqual(20 * 9);
   });
 
   it('count the free slots a search of the open elements reads', () => {
