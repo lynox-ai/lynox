@@ -271,6 +271,24 @@ describe('repairEdgeProvenance — the same answer as the full run, and no bind 
     w.engine.close();
   });
 
+  it('binds no name that is the legacy alias of an entity with no subject here (the full run would create one)', () => {
+    const w = world();
+    const subjects = new SubjectStore(w.engine);
+    const yvonne = subjects.createSubject({ kind: 'person', name: 'Yvonne', aliases: ['Al'] });
+    // Alicia has no subject here; the full run would create one carrying "Al".
+    w.legacy.createEntity({ canonicalName: 'Alicia', entityType: 'person', aliases: ['Alicia', 'Al'], scopeType: 'global', scopeId: 'g' });
+    const al = w.legacy.createEntity({ canonicalName: 'Al', entityType: 'person', scopeType: 'global', scopeId: 'g' });
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    const m = w.legacy.createMemory({ text: 'Al founded Acme', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(al, acme, 'founded', 'founder', m);
+    new RelationshipStore(w.engine).createRelationship({ fromSubjectId: yvonne, toSubjectId: w.acme, kind: 'founded', description: 'founder' });
+    new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(edges(w.engine).find(e => e.description === 'founder')).toEqual({ description: 'founder', origin_memory_id: null, source_memory_id: null });
+    w.legacy.close();
+    w.engine.close();
+  });
+
   it('repairs an edge to a project whose engagement subject exists', () => {
     const w = world();
     const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
