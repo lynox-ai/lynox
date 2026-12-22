@@ -1295,7 +1295,7 @@ export interface BulkTarget {
 	before?: { absent: boolean; value?: unknown } | null | undefined;
 	/** With `secret_in_context`: the field the judge only reads that held it, by its name. */
 	contextField?: string | undefined;
-	/** With `new_link_domain`: the domain the refused link points to, as the engine recorded it. */
+	/** With `new_link_domain` or `new_link_domain_unread`: the domain the refused link points to, as the engine recorded it. */
 	linkDomain?: string | undefined;
 	/** With `verdict_invalid`: the field of the rule the model's answer broke, the rule's kind and
 	 *  its bound, all from the rule (never the answer). Absent on older rows. */
@@ -2924,7 +2924,8 @@ export function bulkRefusalText(
 const BULK_INVALID_ANY_FORM: Readonly<Record<string, string>> = {
 	markup_dropped: 'markup_dropped', markup_dropped_before: 'markup_dropped_before',
 	shortcode_changed: 'shortcode_changed',
-	new_link_domain: 'new_link_domain', url_scheme: 'url_scheme', url_control_char: 'url_control_char',
+	new_link_domain: 'new_link_domain', new_link_domain_unread: 'new_link_domain_unread',
+	url_scheme: 'url_scheme', url_control_char: 'url_control_char',
 };
 /** The HTML check's refusals whose Shopify sentence holds on a WooCommerce run as well. */
 const BULK_INVALID_HTML: Readonly<Record<string, string>> = {
@@ -3050,7 +3051,7 @@ export function bulkInvalidText(
 		const where = i18n.t(shopify ? 'bulk.invalid.where_shopify' : 'bulk.invalid.where_other');
 		// The refused domain by name where the engine may show it (U-311): written by the model, so
 		// shown as text only and cut to a length; without it, the sentence that names none.
-		if (anyForm === 'new_link_domain' && context?.linkDomain !== undefined && context.linkDomain !== '') {
+		if ((anyForm === 'new_link_domain' || anyForm === 'new_link_domain_unread') && context?.linkDomain !== undefined && context.linkDomain !== '') {
 			const domain = bulkLinkDomainShown(context.linkDomain);
 			// The judged sentence asks the owner to enter this domain: a cut one would be entered cut.
 			if (key !== 'new_link_domain_judged' || domain === bulkVisibleText(context.linkDomain)) {

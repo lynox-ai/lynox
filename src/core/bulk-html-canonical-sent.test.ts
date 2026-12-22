@@ -435,6 +435,14 @@ describe('a judged run refused for shortcode_changed shows the judge\'s value to
       expect([secret.error, secret.linkDomain]).toEqual(['new_link_domain', undefined]);
     });
 
+    it('stores and shows the domain of a link whose field was not read', () => {
+      const { id, seq } = listed({}, true, both);
+      expect(ledger.recordRead(id, seq, { before })).toBe(true);
+      expect(ledger.claimJudge(id, seq, 'tok', Date.now(), 60_000)).toBe(true);
+      expect(ledger.recordJudgement(id, seq, 'tok', { invalid: 'new_link_domain_unread', linkDomain: 'evil.example' })).toBe(true);
+      expect([shownOf({ id, seq }).error, shownOf({ id, seq }).linkDomain]).toEqual(['new_link_domain_unread', 'evil.example']);
+    });
+
     it('stores a domain only with new_link_domain, whatever a caller hands in', () => {
       const { id, seq } = listed({}, true, both);
       expect(ledger.recordRead(id, seq, { before })).toBe(true);

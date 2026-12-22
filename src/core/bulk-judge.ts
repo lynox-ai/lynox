@@ -29,7 +29,7 @@ import {
 import { getPricing } from './pricing.js';
 import { isScalar, refuseExternalAfter } from './bulk-external.js';
 import { isWordPressShapedKey, outboundEffectField } from './outbound-write.js';
-import { checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
+import { carriesLinkDomain, checkMarkup, checkPlainTextShortcodeLinks, checkTranslatedMarkup, htmlFieldsOfListForm, plainTextMarkupOf, shortcodeAddedBy } from './bulk-html.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isEmptyShopifyDescription, type BulkListSourceForm } from './bulk-list.js';
 import { isTranslationKey, translatedBodyRefusal, translationRefusal, type TranslationRefusal } from './bulk-translation-checks.js';
 import { shopifyTranslationKeyOf } from './shopify-translation-shape.js';
@@ -805,7 +805,8 @@ const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>
   empty_source: 'translation_no_source',
 });
 
-/** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` the domain the
+/** A refusal of {@link verdictTextRefusalOf}: the reason, and with `new_link_domain` or
+ *  `new_link_domain_unread` the domain the
  *  new link points to, so the owner is told which one (1010). The domain is the link's host as the
  *  check read it, in ASCII. */
 export interface VerdictTextRefusal {
@@ -888,7 +889,7 @@ export function verdictTextRefusalOf(
       });
       if (!checked.ok && checked.reason === 'shortcode_changed') shortcode = { reason: checked.reason };
       else if (!checked.ok) {
-        return checked.reason === 'new_link_domain'
+        return carriesLinkDomain(checked.reason)
           ? { reason: checked.reason, linkDomain: checked.detail, linkDomainWritten: writtenDomain(checked.hostWritten, checked.detail) }
           : { reason: checked.reason };
       }
@@ -902,7 +903,7 @@ export function verdictTextRefusalOf(
     if (run.runsShortcodes && run.storeHost !== null) {
       const links = checkPlainTextShortcodeLinks({ before: was, after: value, storeHost: run.storeHost, startDomains: run.startDomains });
       if (!links.ok) {
-        return links.reason === 'new_link_domain'
+        return carriesLinkDomain(links.reason)
           ? { reason: links.reason, linkDomain: links.detail, linkDomainWritten: writtenDomain(links.hostWritten, links.detail) }
           : { reason: links.reason };
       }

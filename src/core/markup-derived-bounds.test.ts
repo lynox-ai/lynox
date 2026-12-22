@@ -94,9 +94,11 @@ describe("a text field's before-image, read for the domains it links to", () => 
 
   it('lends no domain from its HTML past the reading bounds, and does within them', () => {
     expect(withinReadingBounds(`${DEEP}${LINK}`)).toBe(false);
-    expect(links(`${DEEP}${LINK}`, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+    expect(links(`${DEEP}${LINK}`, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain_unread', detail: 'partner.example' });
     // CONTROL: the same link within the bounds lends its domain.
     expect(links(`<div>${LINK}`, NEW)).toEqual({ ok: true });
+    // CONTROL: a before-image within the bounds that links nowhere names the domain as new.
+    expect(links('<div>', NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
   });
 
   it('past the bounds, still lends the domain a shortcode of it names and passes a value it holds', () => {
@@ -106,7 +108,7 @@ describe("a text field's before-image, read for the domains it links to", () => 
     // A URL on its own line lends its domain too.
     expect(links(`${DEEP}\nhttps://partner.example/a\n`, NEW)).toEqual({ ok: true });
     // CONTROL: the value it does not hold, with no domain lent, is refused.
-    expect(links(DEEP, '[button url="partner.example/a"]')).toMatchObject({ ok: false, reason: 'new_link_domain' });
+    expect(links(DEEP, '[button url="partner.example/a"]')).toMatchObject({ ok: false, reason: 'new_link_domain_unread' });
   });
 
   it('counts a subdomain of a domain it links to, and neither its parent nor a host that only ends alike', () => {

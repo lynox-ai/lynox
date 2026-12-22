@@ -284,6 +284,7 @@ export type MarkupRefusal =
   | 'comment_added'
   | 'new_img'
   | 'new_link_domain'
+  | 'new_link_domain_unread'
   | 'url_scheme'
   | 'url_control_char'
   | 'hidden_char'
@@ -310,13 +311,18 @@ export interface MarkupCheckInput {
 
 export type MarkupCheckResult = { ok: true } | {
   ok: false; reason: MarkupRefusal; detail: string;
-  /** With `new_link_domain`: the host as the attribute value spells it, before `new URL` folds its
+  /** With `new_link_domain` or `new_link_domain_unread`: the host as the attribute value spells it, before `new URL` folds its
    *  case, decodes its escapes and maps it to Punycode; undefined where the value does not spell it
    *  in a form read here (`hostAsWritten`). */
   hostWritten?: string | undefined;
 };
 
 const DETAIL_MAX = 200;
+
+/** Whether a refusal names the domain of a refused link, which the owner's page may show (1010). */
+export function carriesLinkDomain(reason: string): boolean {
+  return reason === 'new_link_domain' || reason === 'new_link_domain_unread';
+}
 
 function refused(reason: MarkupRefusal, detail: string): MarkupCheckResult {
   return { ok: false, reason, detail: detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail };
@@ -1278,7 +1284,9 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
     if (n > 0) { held.set(heldKey(c), n - 1); continue; }
     for (const form of linkForms(c)) {
       const link = checkLink(form, input, linked);
-      if (!link.ok) return link;
+      // A before-image past the bounds was not read: whether it links to this domain is not known,
+      // and the owner is told so, not that the product never pointed there.
+      if (!link.ok) return tree === null && link.reason === 'new_link_domain' ? { ...link, reason: 'new_link_domain_unread' } : link;
     }
   }
   return { ok: true };
