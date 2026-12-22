@@ -699,6 +699,8 @@ describe('the registry', () => {
   const KEYWORD_SINK_OF_TOOL: Record<string, readonly string[]> = {
     keyword_card_propose: [KEYWORD_CARDS_SINK, 'run-content'],
     keyword_lookup: [KEYWORD_CARDS_SINK, 'run-content'],
+    // The rounds sent and the further terms they found are written to the same card.
+    keyword_expand: [KEYWORD_CARDS_SINK, 'run-content'],
   };
 
   it('names a sink for every keyword list tool behind the switch, and the engine registers every sink named with the switch off', () => {

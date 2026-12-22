@@ -7897,7 +7897,7 @@ describe('LynoxHTTPApi', () => {
 
     it('GET of the api profiles leaves out the grant\'s credential record — fingerprints, foreign tokens, key check — and keeps the rest', async () => {
       const profile = { id: 'shop', name: 'shop', base_url: 'https://shop.example', description: 'd', oauth_grant: { grant_id: 'g-1', fingerprints: { SHOP_KEY: 'k-1' }, foreign: ['t-1'], fingerprint_check: 'c-1' } };
-      mockGetApiStore.mockReturnValue({ getAll: () => [profile], importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => [profile], get: () => profile });
+      mockGetApiStore.mockReturnValue({ getAll: () => [profile], importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => [profile], get: () => profile });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: Array<{ oauth_grant?: Record<string, unknown> }> };
         expect(list.profiles[0]?.oauth_grant).toEqual({ grant_id: 'g-1', connected_by_reader: true, connection: false });
@@ -7921,7 +7921,7 @@ describe('LynoxHTTPApi', () => {
       const dead = store('dead', until);
       const { store_binding: _b, ...deadGrant } = dead['oauth_grant'] as Record<string, unknown>;
       const profiles = [store('soon', until), store('later', Date.now() + 30 * 24 * 3600 * 1000), { ...dead, oauth_grant: { ...deadGrant, state: 'refresh-dead' } }, { id: 'crm', name: 'crm', base_url: 'https://crm.example', description: '' }];
-      mockGetApiStore.mockReturnValue({ getAll: () => profiles, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => profiles, get: () => undefined });
+      mockGetApiStore.mockReturnValue({ getAll: () => profiles, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => profiles, get: () => undefined });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: Array<{ id: string; store_access_ends?: unknown }> };
         expect(list.profiles.map((p) => [p.id, p.store_access_ends ?? null])).toEqual([
@@ -7959,7 +7959,7 @@ describe('LynoxHTTPApi', () => {
       ];
       const accountsSeenBy = async (reader: RequestPrincipal): Promise<{ list: Record<string, unknown>; one: Record<string, unknown> }> => {
         mockGetApiStore.mockReturnValue({
-          getAll: () => PROFILES, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES,
+          getAll: () => PROFILES, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES,
           get: (id: string) => PROFILES.find((p) => p.id === id),
         });
         api.setPrincipalResolverForTesting(() => reader);
@@ -8006,7 +8006,7 @@ describe('LynoxHTTPApi', () => {
       });
 
       it('keeps who connected and the rest of the grant for every reader', async () => {
-        mockGetApiStore.mockReturnValue({ getAll: () => PROFILES, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES, get: () => PROFILES[3] });
+        mockGetApiStore.mockReturnValue({ getAll: () => PROFILES, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES, get: () => PROFILES[3] });
         api.setPrincipalResolverForTesting(() => EVA);
         const body = await (await jsonFetch('/api/api-profiles/toms')).json() as { profile: { oauth_grant?: Record<string, unknown> } };
         expect(body.profile.oauth_grant).toEqual({ grant_id: 'g-tom', connected_by: 'mandate:tom@example.invalid', connected_mandate_id: 'grant-1', connected_by_reader: false, account_withheld: true, connection: true });
@@ -8035,7 +8035,7 @@ describe('LynoxHTTPApi', () => {
         ];
         const yoursFor = async (reader: RequestPrincipal): Promise<Record<string, unknown>> => {
           mockGetApiStore.mockReturnValue({
-            getAll: () => WITH_NONE, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => WITH_NONE,
+            getAll: () => WITH_NONE, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => WITH_NONE,
             get: (id: string) => WITH_NONE.find((p) => p.id === id),
           });
           api.setPrincipalResolverForTesting(() => reader);
@@ -8070,13 +8070,55 @@ describe('LynoxHTTPApi', () => {
 
     // The API page shows the files the import of the earlier profiles waits on; the route hands
     // them over beside the profiles.
-    it('GET of the api profiles lists the files the import waits on', async () => {
+    it('GET of the api profiles lists the files the import waits on, then those it will not take in', async () => {
+      repayRateWindow();
       const waits = [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }];
-      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits });
+      const lost = [{ file: 'old.json', reason: 'not_imported', deleteId: null }];
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits, importNotImported: () => lost });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: unknown[]; importWaiting: unknown };
-        expect(list).toEqual({ profiles: [], importWaiting: waits });
+        expect(list).toEqual({ profiles: [], importWaiting: [...waits, ...lost] });
       } finally {
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    // A file name can name the shop or the customer of a connection the reader is not shown.
+    it('GET of the api profiles gives a mandate and the control plane\'s bearer no name of such a file', async () => {
+      repayRateWindow();
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      mockGetApiStore.mockReturnValue({
+        getAll: () => [],
+        importWaitsOn: () => [{ file: 'acme-shop.json', reason: 'malformed', deleteId: 'acme-shop' }],
+        importNotImported: () => [{ file: 'acme-old.json', reason: 'not_imported', deleteId: null }],
+      });
+      try {
+        for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
+          api.setPrincipalResolverForTesting(() => reader);
+          const res = await jsonFetch('/api/api-profiles');
+          expect(res.status).toBe(200);
+          expect(await res.json()).toEqual({ profiles: [], importWaiting: [] });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    it('GET of the api profiles tells the owner, and nobody else, of an import that waits without a file it can name', async () => {
+      repayRateWindow();
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => [{ file: null, reason: 'undetermined', deleteId: null }], importNotImported: () => [] });
+      try {
+        expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [], importUndetermined: true });
+        for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
+          api.setPrincipalResolverForTesting(() => reader);
+          expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [] });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
         mockGetApiStore.mockReturnValue(null);
       }
     });
@@ -8986,6 +9028,51 @@ describe('LynoxHTTPApi', () => {
         mockGetApiStore.mockReturnValue(null);
         mockSecretResolve.mockReset();
         mockSecretResolve.mockReturnValue(null);
+      }
+    });
+
+    // The settings page has a sentence of its own only for the directory the start could not look
+    // into; a single file that cannot be read keeps the refusal without a code.
+    it.each([
+      ['a profile directory the start could not look into', 'unknown', 'import_undetermined', 'could not check whether the API connections folder'],
+      ['a single file that cannot be read', 'open', undefined, 'First delete "old" with api_setup delete'],
+    ] as const)('refuses the delete of a connection whose token is stored beside %s, with a code only for the directory, and keeps it', async (_what, state, code, said) => {
+      repayRateWindow();
+      const { ApiStore } = await import('../core/api-store.js');
+      const { EngineDb } = await import('../core/engine-db.js');
+      const { ConnectionStore } = await import('../core/connection-store.js');
+      const { tokenFingerprint } = await import('../core/oauth-refresh-failure.js');
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-delete-held-'));
+      const db = new EngineDb(join(dir, 'engine.db'));
+      try {
+        const conn = new ConnectionStore(db);
+        const profile = {
+          id: 'crm-api', name: 'CRM', base_url: 'https://api.crm.example/v1', description: 'CRM', auth: { type: 'none' as const },
+          oauth_grant: { written: [{ name: 'CRM_API_ACCESS_TOKEN', fp: tokenFingerprint('at-1') }] },
+        };
+        // A link to nothing: the file is there and cannot be read.
+        symlinkSync(join(dir, 'gone.json'), join(dir, 'old.json'));
+        const store = new ApiStore();
+        store.importFromDirectoryIfNeeded(dir, conn, state);
+        // Held back, since it names a vault name the entry may hold; it is stored all the same.
+        store.register(profile as never);
+        expect(store.storedProfile('crm-api'), 'fixture: stored').toBeDefined();
+        mockSecretResolve.mockImplementation((n: string) => (n === 'CRM_API_ACCESS_TOKEN' ? 'at-1' : null));
+        mockGetApiStore.mockReturnValue(store);
+        mockSecretDelete.mockClear();
+        const res = await jsonFetch('/api/api-profiles/crm-api', { method: 'DELETE' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { error: string; code?: string };
+        expect(body.code).toBe(code);
+        expect(body.error).toContain(said);
+        expect(store.storedProfile('crm-api')).toBeDefined();
+        expect(mockSecretDelete).not.toHaveBeenCalled();
+      } finally {
+        mockGetApiStore.mockReturnValue(null);
+        mockSecretResolve.mockReset();
+        mockSecretResolve.mockReturnValue(null);
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 

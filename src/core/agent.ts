@@ -33,6 +33,7 @@ import type {
 } from '../types/index.js';
 import { headlessRefusalNote } from './write-notes.js';
 import { grantIdOf, liftsAfterUntrusted, getBetasForProvider, CHARS_PER_TOKEN, getCharsPerToken, claudeModelRejectsManualThinking, getDefaultMaxTokens, getMaxContinuations, effectiveContextWindow, AGENT_CACHE_TTL, getCacheProfile, DEFAULT_MAX_TOOL_RESULT_CHARS, MISTRAL_EU_HOST, MISTRAL_GLOBAL_HOST } from '../types/index.js';
+import { brandOf, isHumanAccepted } from '../tools/contract-proof.js';
 import type { ToolContext } from './tool-context.js';
 import { createToolContext, isPolicyUnread, markPolicyUnread } from './tool-context.js';
 import { StreamProcessor, type PartialReply } from './stream.js';
@@ -5629,14 +5630,16 @@ export class Agent implements IAgent {
    * Whether a person named exactly this file or calendar as a fixed target of the reviewed
    * contract this run holds. Read from the run's own contract, not from {@link governingContract}:
    * a target names one file and holds after outside content, where the request grant is withheld.
-   * Only in the reviewed workflow's own run (the grant ID is set only by the run that verified the
-   * stamp, never by a bulk run), and only while its switch is on now, read per call. A host or a
-   * mail address is never a contract target.
+   * Only in the reviewed workflow's own run: the contract carries the brand the engine puts on a
+   * workflow grant whose stamp it checked (`contract-proof.ts`), for the grant the contract names —
+   * never what its `origin` field says, and never a bulk run's brand. Only while its switch is on
+   * now, read per call. A host or a mail address is never a contract target.
    */
   contractNamesTarget(target: SendTarget): boolean {
     const contract = this.capabilityContract;
-    if (contract?.origin !== 'reviewed' || contract.targets === undefined) return false;
-    if (grantIdOf(contract) === undefined) return false;
+    const brand = brandOf(contract);
+    if (contract === undefined || brand?.kind !== 'workflow' || contract.targets === undefined) return false;
+    if (grantIdOf(contract) !== brand.grantId) return false;
     if (!workflowTargetsEnabled()) return false;
     const { documents, calendars } = contract.targets as { documents?: unknown; calendars?: unknown };
     if (target.kind === 'document') return Array.isArray(documents) && documents.includes(target.value);
@@ -5676,11 +5679,12 @@ export class Agent implements IAgent {
     // content (`contractNamesTarget`).
     if (this.contractNamesTarget(target)) return 'known';
     if (target.kind === 'host') {
-      // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
+      // Only a contract a person accepted: one the engine branded after checking its stamp or the
+      // run's approval (`contract-proof.ts`), not one whose field says reviewed. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
       // full, compared as a token: a pattern with a wildcard names no host.
       const contract = this.governingContract().contract;
-      if (contract?.origin === 'reviewed' && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
+      if (contract !== undefined && isHumanAccepted(contract) && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
     }
     return this.ownerKnown?.known(target) ?? 'foreign';
   }
@@ -5692,11 +5696,10 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
-   *  read is then asked about. */
+  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts(this.currentThreadId) ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
     } catch {
       return new Set();
     }
@@ -5879,6 +5882,12 @@ export class Agent implements IAgent {
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
     if (this.principal.kind !== 'owner') {
+      // Nobody watches a run that has no one to ask: the page it goes on without is told in its
+      // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
+      // In a chat the person reads the refusal themselves.
+      if (noun === 'page' && !this.promptUser) {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
+      }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));
     }

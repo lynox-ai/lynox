@@ -141,7 +141,7 @@ describe('a value beyond the bounds', () => {
 
   it('is refused by the check, within the same bound', () => {
     const [result, ms] = timed(() => check(measured));
-    expect(result).toEqual({ ok: false, reason: 'not_canonical', detail: 'The value or its before-image is larger or nested deeper than this check reads.' });
+    expect(result).toEqual({ ok: false, reason: 'not_canonical', detail: 'The value or its before-image is larger or nested deeper than this check reads, or cannot be read as HTML.' });
     expect(ms).toBeLessThan(3000);
   });
 
@@ -151,7 +151,7 @@ describe('a value beyond the bounds', () => {
   });
 
   it('is refused where only the before-image exceeds, which the shop wrote', () => {
-    expect(check('<p>a</p>', measured)).toEqual({ ok: false, reason: 'not_canonical', detail: 'The value or its before-image is larger or nested deeper than this check reads.' });
+    expect(check('<p>a</p>', measured)).toEqual({ ok: false, reason: 'not_canonical', detail: 'The value or its before-image is larger or nested deeper than this check reads, or cannot be read as HTML.' });
     expect(check('<p>a</p>', '<p>b</p>')).toEqual({ ok: true });
     expect(markupChangesOf('description', measured, '<p>a</p>').unread).toBe(true);
   });
@@ -168,7 +168,7 @@ describe('a value beyond the bounds', () => {
     const pairs = MARKUP_MAX_DEPTH / 2 + 1;
     const lists = '<ul><li>'.repeat(pairs) + 'x' + '</li></ul>'.repeat(pairs);
     expect(markupAddedByHost({ sent: '<p>a</p>', back: lists, storeHost: HOST, startDomains: [] })).toEqual({
-      ok: false, reason: 'not_canonical', detail: 'The value read back or the value sent is larger or nested deeper than this check reads.',
+      ok: false, reason: 'not_canonical', detail: 'The value read back or the value sent is larger or nested deeper than this check reads, or cannot be read as HTML.',
     });
   });
 });
@@ -195,6 +195,6 @@ describe('a value within the bounds', () => {
     expect(change.unread).toBeUndefined();
     expect(change.added.length).toBeGreaterThan(MARKUP_MAX_CARRIER_NESTING);
     const result = check(value);
-    expect(result).not.toEqual({ ok: false, reason: 'not_canonical', detail: 'The value or its before-image is larger or nested deeper than this check reads.' });
+    expect(result).not.toEqual({ ok: false, reason: 'not_canonical', detail: 'The value or its before-image is larger or nested deeper than this check reads, or cannot be read as HTML.' });
   });
 });
