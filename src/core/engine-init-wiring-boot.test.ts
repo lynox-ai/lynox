@@ -366,7 +366,8 @@ describe('Engine boot — the init() data-protection gates are actually wired', 
     writeFileSync(join(dir, '.last_version'), version);
     const backupDir = join(dir, 'backups');
     const old = seedBackup(backupDir, 45);
-    const newest = seedBackup(backupDir, 40);
+    // Young, so it is not past the bound itself: the health word can only come from the older one.
+    const newest = seedBackup(backupDir, 2);
     const engine = await boot();
     expect(existsSync(join(backupDir, old)), 'the older one stays beside a newest that is not shown whole').toBe(true);
     expect(existsSync(join(backupDir, newest)), 'the newest stays').toBe(true);
