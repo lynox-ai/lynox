@@ -13,12 +13,15 @@
 
 ### Upgrade notes
 
-- A bulk run planned before 2.25.3 stops before it sends a value that does not
-  pass the updated check, or that was not checked in the form it would now be
-  written. What the run already wrote stays; ask lynox in the chat to plan the
-  run again. Undo runs are not held back.
-- A product that a run emptied before 2.25.3 marked for markup the store added
-  now counts as marked, whatever its text holds.
+- A bulk run planned before 2.25.3 that changes product texts stops before it
+  writes them: in a WooCommerce store before any changed product text, in a
+  Shopify store before a value that does not pass the updated check or would
+  now be sent in other bytes than were checked. What the run already wrote
+  stays; ask lynox in the chat to plan the run again. This does not hold back
+  undo runs.
+- A product that a run marked as holding markup the store added, where that
+  run's details were cleared before 2.25.3, now counts as marked whatever its
+  text holds: bulk runs and undo runs do not write its product texts.
 - 2.25.3 changes no schema and no setting.
 
 ## 2.25.2 — 2026-12-22
