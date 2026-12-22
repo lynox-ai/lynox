@@ -99,7 +99,7 @@ export const EXPORT_TABLES: Readonly<Record<ExportedStore, ExportTableList>> = {
       approval_entries: { about: 'actions that waited for your approval, and your answers', strip: ['checksum', 'dedup_key', 'family_key'], encrypted: ['payload_json', 'result_json'] },
       keyword_cards: { about: 'search terms a chat that read data through a store connection proposed and checked against your product catalog, which of them were chosen, whether they were used, and the terms a fan-out sent and brought back', fromStoreConnections: true },
       bulk_runs: { about: 'list jobs the assistant ran over many items', strip: ['rule_hash', 'judge_rule_hash', 'approval_checksum'], encrypted: ['list_source', 'judge_rule', 'start_domains'] },
-      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] },
+      bulk_targets: { about: 'each item of a list job and what was changed', strip: ['markup_key_hmac', 'markup_values'], encrypted: ['target_key', 'before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] },
       inbound_events: { about: 'events other services sent to this installation', encrypted: ['values_json'] },
       audit_log: { about: 'a log of what the assistant changed, and when' },
       connections: { about: 'the services you connected (without their passwords or keys)', stripJson: { config_json: GRANT_RECORD_PATHS } },

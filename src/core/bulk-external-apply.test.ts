@@ -4232,7 +4232,7 @@ describe('a send without a clear answer is not sent again', () => {
 });
 
 describe('the head counts of an external run', () => {
-  const none = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+  const none = { deselected: 0, invalid: 0, noNewValue: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
 
   it('a send without an answer is counted once, as unclear, before and after a resume', async () => {
     const s = shop();

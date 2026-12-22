@@ -394,16 +394,13 @@ function toolWord(tool: string, input: unknown, lang: NoticeLanguage): PromptTex
 /**
  * `unchecked`: for a page read, whether lynox could not check that the owner did not name the host
  * (a source of named targets could not be read); the question then says so.
- * `connected`: the asked hosts a stored API profile names, for a page read only. Such a host counts
- * once the owner saves the profile again in a conversation without foreign content, and the
- * question says so.
  */
-export function originAsk(tool: string, input: unknown, noun: TargetNoun, targets: OriginTargets, origin: SendOrigin, lang: NoticeLanguage, connected: readonly string[] = [], unchecked = false): PromptText {
+export function originAsk(tool: string, input: unknown, noun: TargetNoun, targets: OriginTargets, origin: SendOrigin, lang: NoticeLanguage, unchecked = false): PromptText {
   const word = toolWord(tool, input, lang);
   const from = originFrom(origin, lang);
   const list = targetListText(targets, lang);
   const many = countOf(targets) > 1;
-  if (noun === 'page') return originReadAsk(targetListText(targets, lang, true), lang, connected.length > 0, unchecked, watchEveryMinutes(tool, input));
+  if (noun === 'page') return originReadAsk(targetListText(targets, lang, true), lang, unchecked, watchEveryMinutes(tool, input));
   if (isWriteNoun(noun)) return writeAsk(word, noun, list, from, many, lang);
   if (isItemNoun(noun)) return itemAsk(word, noun, targets, from, many, lang);
   const share = noun === 'shareRecipient';
@@ -539,16 +536,16 @@ function readHead(list: PromptText, lang: NoticeLanguage, every: number | null):
  * rest of the conversation (`owner-known-targets.ts`), so lynox does not ask about it again. For a
  * watch (`every`) it says how often the page is read, and that the yes holds for every check.
  */
-function originReadAsk(list: PromptText, lang: NoticeLanguage, connected: boolean, unchecked: boolean, every: number | null = null): PromptText {
+function originReadAsk(list: PromptText, lang: NoticeLanguage, unchecked: boolean, every: number | null = null): PromptText {
   // The condition lynox checks, not an origin it would have to know: the owner may have typed the
   // address themselves into a conversation with foreign content.
   const { head, whole, yes } = readHead(list, lang, every);
   if (lang === 'de') {
     if (unchecked) return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ob du ${list} genannt hast, konnte lynox nicht prüfen. ${whole} ${yes}`;
-    return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ${list} hast du nicht genannt. ${whole} ${yes}\n\nSchreib ${list} hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesem Host.${connected ? pv`\n\n${list} gehört zu einer gespeicherten Verbindung. Bitte lynox in einem neuen Gespräch, diese Verbindung noch einmal zu speichern; danach fragt lynox beim Lesen von dort nicht mehr.` : ''}`;
+    return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ${list} hast du nicht genannt. ${whole} ${yes}\n\nSchreib ${list} hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesem Host.`;
   }
   if (unchecked) return pv`${head} This conversation contains content from outside, and lynox could not check whether you named ${list}. ${whole} ${yes}`;
-  return pv`${head} This conversation contains content from outside, and you haven't named ${list}. ${whole} ${yes}\n\nWrite ${list} here in the chat, and lynox won't ask about this host again in this conversation.${connected ? pv`\n\n${list} belongs to a saved connection. Ask lynox in a new conversation to save that connection again; after that, lynox won't ask when it reads from there.` : ''}`;
+  return pv`${head} This conversation contains content from outside, and you haven't named ${list}. ${whole} ${yes}\n\nWrite ${list} here in the chat, and lynox won't ask about this host again in this conversation.`;
 }
 
 /**

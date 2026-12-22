@@ -471,9 +471,12 @@ export type StreamEvent =
   | { type: 'cost_warning';  snapshot: CostSnapshot;               agent: string }
   | { type: 'continuation';  iteration: number; max: number;       agent: string }
 
+  // `pipelineId` names one run of a workflow, not the workflow: two runs of a turn can name their
+  // steps alike. The cost estimate before a run carries none. `elapsed` is in seconds: how long the
+  // run (or the step) has been going, set where the event is not sent at its start.
   | { type: 'pipeline_start'; pipelineId: string; name: string;
-      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; agent: string }
-  | { type: 'pipeline_progress'; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
+      steps: Array<{ id: string; task: string; inputFrom?: string[] | undefined }>; elapsed?: number | undefined; agent: string }
+  | { type: 'pipeline_progress'; pipelineId?: string | undefined; stepId: string; status: 'started' | 'completed' | 'skipped' | 'failed';
       detail?: string | undefined; durationMs?: number | undefined; elapsed?: number | undefined;
       summary?: string | undefined; agent: string }
   | { type: 'context_pressure'; droppedMessages: number; usagePercent: number; agent: string }

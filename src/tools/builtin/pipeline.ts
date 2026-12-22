@@ -293,6 +293,8 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
   const handler = pipelineStreamHandler;
   if (!handler) return {};
 
+  // One id per run: what tells the events of two runs apart that go on at the same time.
+  const pipelineId = randomUUID();
   const HEARTBEAT_INTERVAL = 15_000;
   const heartbeats = new Map<string, { timer: ReturnType<typeof setInterval>; startedAt: number }>();
 
@@ -301,7 +303,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     const timer = setInterval(() => {
       const elapsed = Math.round((Date.now() - startedAt) / 1000);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'started',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'started',
         detail: `running`, elapsed, agent: 'pipeline',
       });
     }, HEARTBEAT_INTERVAL);
@@ -321,7 +323,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
       if (!manifest) return;
       void handler({
         type: 'pipeline_start',
-        pipelineId: manifest.name,
+        pipelineId,
         name: manifest.name,
         steps: manifest.agents.map(a => ({
           id: a.id,
@@ -336,7 +338,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     },
     onStepStart: (stepId: string, agentName: string) => {
       void handler({
-        type: 'pipeline_progress', stepId, status: 'started',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'started',
         detail: agentName, agent: 'pipeline',
       });
       startHeartbeat(stepId);
@@ -344,7 +346,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     onStepComplete: (output: AgentOutput) => {
       stopHeartbeat(output.stepId);
       void handler({
-        type: 'pipeline_progress', stepId: output.stepId, status: 'completed',
+        type: 'pipeline_progress', pipelineId, stepId: output.stepId, status: 'completed',
         durationMs: output.durationMs,
         // Per-step summary for the live checklist (R1) — a one-line condensation
         // of the step's output. Replaces the inline narration the removed
@@ -353,18 +355,24 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
         agent: 'pipeline',
       });
     },
+    // A retry takes this step from the run before it: done, though nothing ran.
+    onStepRetrySkipped: (stepId: string) => {
+      void handler({ type: 'pipeline_progress', pipelineId, stepId, status: 'completed', agent: 'pipeline' });
+    },
     onStepSkipped: (stepId: string, reason: string) => {
       stopHeartbeat(stepId);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'skipped',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'skipped',
         detail: reason, agent: 'pipeline',
       });
     },
     onError: (stepId: string, error: Error) => {
+      const startedAt = heartbeats.get(stepId)?.startedAt;
       stopHeartbeat(stepId);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'failed',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'failed',
         detail: error.message, agent: 'pipeline',
+        ...(startedAt !== undefined ? { durationMs: Date.now() - startedAt } : {}),
       });
     },
   };
