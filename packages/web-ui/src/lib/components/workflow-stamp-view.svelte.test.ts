@@ -831,6 +831,9 @@ describe('the stamp part names settings, and shows no stored value', () => {
 				expect(hostLines()).toHaveLength(2);
 				await click(q('stamp-confirm'));
 				expect(posts('/api/workflows/wf-1/confirm').map((c) => c.body)).toEqual([{ expect: 'd1' }]);
+				// The stamp held before: the notice says the sites were confirmed, not that plans can run it now.
+				expect(target.textContent).toContain('Seiten bestätigt. Läuft der Workflow geplant, liest er jetzt ohne Rückfrage von ihnen.');
+				expect(target.textContent).not.toContain('Pläne können diesen Workflow jetzt ausführen.');
 			});
 
 			it('says every scheduled run fails when it was written after outside content, for one site', async () => {

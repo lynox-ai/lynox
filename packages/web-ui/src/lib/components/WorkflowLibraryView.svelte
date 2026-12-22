@@ -619,7 +619,9 @@
 			// likely to have such plans.
 			const once = stillOffLine(body?.stillOff);
 			stampOnceLine = once ? tf(once.key, { n: String(once.n) }) : '';
-			notice = t('workflow_library.stamp.stamped');
+			// Over a stamp that held when the preview was shown, the confirm moved only its sites (a
+			// stamp that broke since is refused above as changed): say that, not that plans can run it now.
+			notice = t(shown.stampedAt !== null ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
 			const listed = await loadWorkflows();
 			// Another view opened meanwhile is the one on screen now, and the dialog stays shut. The
 			// cards are hidden while a list loads, but a rename or delete answered meanwhile reloads

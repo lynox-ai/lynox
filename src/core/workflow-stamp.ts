@@ -198,11 +198,28 @@ export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): stri
     if (typeof s?.task === 'string') texts.push(s.task);
     leaves(s?.input_template);
   }
-  // Each whitespace-separated token that holds a placeholder goes whole: an address with a part
-  // filled in at run time names no host the owner saw, not even the rest of it. Found by the
-  // runtime's own reader (`placeholders`), in time linear in the text: step text has no length cap,
-  // and the library reads this on every load.
-  const text = texts.join('\n').split(/\s+/).filter((token) => placeholders(token).length === 0).join(' ');
+  // Each placeholder goes with the whole run of text around it up to the next whitespace on either
+  // side: an address with a part filled in at run time names no host the owner saw, not even the
+  // rest of it, and a placeholder with spaces inside its braces (`{{ params.path }}`, which the
+  // runtime fills too) takes its address with it. Found by the runtime's own reader
+  // (`placeholders`) on the whole text, in time linear in it: step text has no length cap, and the
+  // library reads this on every load. Each character is scanned at most twice: the walks stop at
+  // the end of the last dropped run.
+  const joined = texts.join('\n');
+  const kept: string[] = [];
+  let at = 0;
+  for (const p of placeholders(joined)) {
+    if (p.end <= at) continue;
+    let from = p.start;
+    while (from > at && !/\s/u.test(joined[from - 1]!)) from--;
+    let to = p.end;
+    while (to < joined.length && !/\s/u.test(joined[to]!)) to++;
+    if (from > at) kept.push(joined.slice(at, from));
+    kept.push(' ');
+    at = to;
+  }
+  kept.push(joined.slice(at));
+  const text = kept.join('');
   const addresses = text.match(WEB_ADDRESS) ?? [];
   return [...targetsInText(addresses.join('\n')).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }

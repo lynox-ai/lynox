@@ -3870,6 +3870,8 @@ const translations: Record<string, Record<Locale, string>> = {
 	'workflow_library.stamp.timeout': { de: 'Zeitlimit', en: 'Time limit' },
 	'workflow_library.stamp.intro': { de: 'Das läuft, wenn ein Plan diesen Workflow ausführt.', en: 'This is what runs when a plan runs this workflow.' },
 	'workflow_library.stamp.stamped': { de: 'Schritte bestätigt. Pläne können diesen Workflow jetzt ausführen.', en: 'Steps confirmed. Plans can now run this workflow.' },
+	// A confirm over a stamp that already held: what changed is the sites it lists.
+	'workflow_library.stamp.sites_confirmed': { de: 'Seiten bestätigt. Läuft der Workflow geplant, liest er jetzt ohne Rückfrage von ihnen.', en: 'Sites confirmed. When this workflow runs on a schedule, it now reads from them without asking.' },
 	'workflow_library.takeover.button': { de: 'Workflow übernehmen', en: 'Take over workflow' },
 	'workflow_library.takeover.note': { de: '{person} hat diesen Workflow angelegt oder zuletzt geändert, und der Zugang dieser Person ist beendet. Er läuft erst wieder, wenn du ihn übernimmst.', en: '{person} created or last changed this workflow, and their access has ended. It runs again only once you take it over.' },
 	'workflow_library.takeover.note_unnamed': { de: 'Eine Person mit Zugang hat diesen Workflow angelegt oder zuletzt geändert, und ihr Zugang ist beendet. Er läuft erst wieder, wenn du ihn übernimmst.', en: 'Someone with access created or last changed this workflow, and their access has ended. It runs again only once you take it over.' },
