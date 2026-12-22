@@ -4068,9 +4068,9 @@ export const httpRequestTool: ToolEntry<HttpRequestInput> = {
       // can parse where the one the model wrote does not.
       named.every((m) => contractGrants('http_request', { ...input, body: repairedBody?.body ?? input.body, method: m }, contract));
     // The one place where a grant lets an unattended write through, so the one place that
-    // marks the call with it (`noteGrantLift`). A contract that names no accepted grant
-    // (handed in through `AgentConfig` by an embedder or a test) leaves no mark: the write
-    // still passes on the contract, only the record has nothing to name.
+    // marks the call with it (`noteGrantLift`). A contract nobody accepted grants no write
+    // (`contractGrants`), so it never gets here; an approved bulk run's contract does, and
+    // names no workflow grant, so it leaves no mark.
     const liftedBy = contractGrantsWrite ? grantIdOf(contract) : undefined;
     if (liftedBy !== undefined) noteGrantLift({ grantId: liftedBy, entry: 'v1' });
     const approvalHost = normalizeApprovalHost(new URL(input.url).hostname);

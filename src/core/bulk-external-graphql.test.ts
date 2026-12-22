@@ -78,14 +78,14 @@ describe('graphqlRead — the request', () => {
 
   it('sends nothing for a body the contract did not mint, or under a contract without the grant', async () => {
     expect((await client().graphqlRead(ENDPOINT, { form: 'shopify_product_read', gid: 'gid://shopify/Product/202' })).kind).toBe('not_granted');
-    const plain: CapabilityContract = { ...base, httpMethods: ['POST'], pathPatterns: ['/admin/api/2026-10/graphql.json'] };
+    const plain = approvedRunContract({ ...base, httpMethods: ['POST'], pathPatterns: ['/admin/api/2026-10/graphql.json'] });
     expect((await client({ contract: plain }).graphqlRead(ENDPOINT, R1)).kind).toBe('not_granted');
     expect(sent).toHaveLength(0);
   });
 
   it('goes to a GraphQL endpoint only: an ordinary contract that grants POST elsewhere lets no read by', async () => {
     const other = `https://${HOST}/admin/api/2026-10/products/1.json`;
-    const plain: CapabilityContract = { ...base, httpMethods: ['GET', 'POST'], pathPatterns: ['/admin/api/2026-10/products/1.json'] };
+    const plain = approvedRunContract({ ...base, httpMethods: ['GET', 'POST'], pathPatterns: ['/admin/api/2026-10/products/1.json'] });
     expect((await client({ contract: plain }).graphqlRead(other, R1)).kind).toBe('not_granted');
     expect(sent).toHaveLength(0);
   });

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import { brandOf, followsReviewedRules, inheritBrand, issueEngineReadBrand } from './contract-proof.js';
-import { withListQuery, withShopifyApply, withShopifyCatalogRead, withShopifyRead, type ListQueryConstraints, type ShopifyApplyPhase, type ShopifyReadPhase } from './permission-guard.js';
+import { contractGrants, isDangerous, withListQuery, withShopifyApply, withShopifyCatalogRead, withShopifyRead, type ListQueryConstraints, type ShopifyApplyPhase, type ShopifyReadPhase } from './permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { acceptedWorkflowContract, approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
@@ -78,6 +78,50 @@ describe('withListQuery: a list page, on a reviewed contract only', () => {
 
   it('refuses the catalog\'s contract', () => {
     expect(() => withListQuery(withShopifyCatalogRead(HOST, 0), QUERY)).toThrow(LIST_REFUSAL);
+  });
+});
+
+describe('contractGrants: a write rests on a person\'s acceptance', () => {
+  const REPORTS: CapabilityContract = {
+    version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST', 'PUT', 'PATCH'],
+    hostPatterns: ['api.example.com'], pathPatterns: ['/v1/reports'], paramConstraints: {},
+  };
+  const WRITES = ['POST', 'PUT', 'PATCH'];
+  const call = (method: string) => ({ url: 'https://api.example.com/v1/reports', method });
+  const grants = (method: string, contract: CapabilityContract): boolean => contractGrants('http_request', call(method), contract);
+
+  it.each([
+    ['an accepted workflow\'s contract', () => acceptedWorkflowContract(REPORTS)],
+    ['an approved run\'s contract', () => approvedRunContract(REPORTS)],
+  ])('grants a write and a read on %s', (_label, contract) => {
+    for (const method of ['GET', ...WRITES]) expect(grants(method, contract()), method).toBe(true);
+  });
+
+  it.each([
+    ['the same contract with nothing but its field saying reviewed', () => REPORTS],
+    ['a spread copy of an accepted workflow\'s contract', () => ({ ...acceptedWorkflowContract(REPORTS) })],
+    ['a spread copy of an approved run\'s contract', () => ({ ...approvedRunContract(REPORTS) })],
+    ['an approved run\'s contract after JSON', () => JSON.parse(JSON.stringify(approvedRunContract(REPORTS))) as CapabilityContract],
+    // Branded as a run's reads with its write verbs left in, which the ledger never does: the
+    // method list would grant the write, so the brand's kind is the only thing that refuses it.
+    ['a contract branded as a run\'s reads, though it lists the write', () => issueEngineReadBrand(REPORTS, 'run-w')],
+  ])('refuses every write and still grants the read on %s', (_label, contract) => {
+    for (const method of WRITES) expect(grants(method, contract()), method).toBe(false);
+    expect(grants('GET', contract())).toBe(true);
+  });
+
+  it('refuses the write on a run\'s read contract as the ledger hands it out', () => {
+    for (const method of WRITES) expect(grants(method, engineReadContract(REPORTS)), method).toBe(false);
+    expect(grants('GET', engineReadContract(REPORTS))).toBe(true);
+  });
+
+  it('lifts the danger check of an unattended write for an accepted contract only', () => {
+    const danger = (contract: CapabilityContract): string | null =>
+      isDangerous('http_request', call('POST'), 'autonomous', undefined, undefined, contract);
+    expect(danger(acceptedWorkflowContract(REPORTS))).toBeNull();
+    expect(danger(approvedRunContract(REPORTS))).toBeNull();
+    expect(danger(REPORTS)).toContain('write operation');
+    expect(danger({ ...acceptedWorkflowContract(REPORTS) })).toContain('write operation');
   });
 });
 
