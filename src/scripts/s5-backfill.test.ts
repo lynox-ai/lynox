@@ -8,12 +8,12 @@ describe('s5-backfill parseArgs', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('defaults: dry-run, no json, pageSize 500, no data-dir override, encryption required', () => {
-    expect(parseArgs([])).toEqual({ apply: false, json: false, pageSize: 500, dataDir: null, allowPlaintext: false });
+    expect(parseArgs([])).toEqual({ apply: false, json: false, pageSize: 500, dataDir: null, allowPlaintext: false, edgesOnly: false });
   });
 
   it('parses every flag', () => {
-    expect(parseArgs(['--apply', '--json', '--allow-plaintext', '--page-size=50', '--data-dir=/srv/.lynox']))
-      .toEqual({ apply: true, json: true, pageSize: 50, dataDir: '/srv/.lynox', allowPlaintext: true });
+    expect(parseArgs(['--apply', '--json', '--allow-plaintext', '--page-size=50', '--data-dir=/srv/.lynox', '--edges-only']))
+      .toEqual({ apply: true, json: true, pageSize: 50, dataDir: '/srv/.lynox', allowPlaintext: true, edgesOnly: true });
   });
 
   it('falls back to pageSize 500 on a non-numeric or zero --page-size', () => {
@@ -26,6 +26,13 @@ describe('s5-backfill parseArgs', () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     parseArgs(['--nope']);
+    expect(exit).toHaveBeenCalledWith(2);
+  });
+
+  it('exits 2 on --edges-only without --apply', () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    parseArgs(['--edges-only']);
     expect(exit).toHaveBeenCalledWith(2);
   });
 

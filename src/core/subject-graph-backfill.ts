@@ -53,6 +53,21 @@ export interface BackfillCounts {
   supersedesMapped: number;    // supersession provenance edges replayed
 }
 
+/**
+ * What {@link SubjectGraphBackfill.repairEdgeProvenance} did. Ids and counts only: the run prints
+ * them, and a name or a description would be a person's data in a log.
+ */
+export interface EdgeProvenanceCounts {
+  relationsRead: number; // legacy relations with a description and an origin or a source
+  originsSet: number;    // edges that gained their origin
+  sourcesSet: number;    // edges that gained their source
+  unresolved: number;    // relations with an end that has no subject here (missing, ambiguous) or a self-loop: skipped
+  unresolvedRelationIds: string[]; // the first 20 of those, legacy relation ids
+}
+
+/** How many unresolved relation ids {@link EdgeProvenanceCounts} lists. */
+const UNRESOLVED_IDS_SHOWN = 20;
+
 export class SubjectGraphBackfill {
   private readonly subjects: SubjectStore;
   private readonly relationships: RelationshipStore;
@@ -166,6 +181,87 @@ export class SubjectGraphBackfill {
     })();
 
     return counts;
+  }
+
+  /**
+   * The edge-only repair: give edges that already exist the origin and the source of
+   * their legacy relation, and write nothing else. A full {@link run} on an instance whose graph has
+   * lived on since its first backfill does much more: pass 1 creates a subject for every legacy
+   * entity the graph lacks, pass 3 links every memory again and rebuilds the co-occurrences (seen on
+   * a real-shaped graph). Here a subject is only looked up, with the read half
+   * of the same rule (`resolveForCreate`, the deterministic engagement id). A relation with an end
+   * that resolves to no subject is counted, its id listed, and skipped; no subject, link, memory,
+   * co-occurrence, alias or edge is created. The writes are the two guarded updates pass 2 and
+   * pass 4 make: an origin only on a sourceless edge without one that holds exactly the relation's
+   * non-empty description, a source only where that memory exists and the edge holds the row's
+   * origin. One transaction.
+   */
+  repairEdgeProvenance(opts?: { pageSize?: number | undefined }): EdgeProvenanceCounts {
+    const pageSize = Math.max(1, opts?.pageSize ?? 500);
+    const counts: EdgeProvenanceCounts = { relationsRead: 0, originsSet: 0, sourcesSet: 0, unresolved: 0, unresolvedRelationIds: [] };
+    const entityToSubject = new Map<string, string>();
+
+    this.engineDb.getDb().transaction(() => {
+      for (let offset = 0; ; offset += pageSize) {
+        const batch = this.memoryDb.listAllEntities({ limit: pageSize, offset });
+        for (const e of batch) {
+          const subjectId = this._lookUpEntity(e);
+          if (subjectId !== null) entityToSubject.set(e.id, subjectId);
+        }
+        if (batch.length < pageSize) break;
+      }
+      const ends = (r: { from_entity_id: string; to_entity_id: string }): [string, string] | null => {
+        const from = entityToSubject.get(r.from_entity_id);
+        const to = entityToSubject.get(r.to_entity_id);
+        return from && to && from !== to ? [from, to] : null;
+      };
+
+      // Origins first, over every row, as pass 2 does; then sources, as pass 4 does.
+      for (let offset = 0; ; offset += pageSize) {
+        const batch = this.memoryDb.listAllRelations({ limit: pageSize, offset });
+        for (const r of batch) {
+          const origin = r.origin_memory_id ?? r.source_memory_id ?? null;
+          if (origin === null || r.description === '') continue;
+          counts.relationsRead++;
+          const pair = ends(r);
+          if (pair === null) {
+            counts.unresolved++;
+            if (counts.unresolvedRelationIds.length < UNRESOLVED_IDS_SHOWN) counts.unresolvedRelationIds.push(r.id);
+            continue;
+          }
+          if (this.relationships.setOriginOfSourcelessEdge(pair[0], r.relation_type, pair[1], r.description, origin)) counts.originsSet++;
+        }
+        if (batch.length < pageSize) break;
+      }
+      for (let offset = 0; ; offset += pageSize) {
+        const batch = this.memoryDb.listAllRelations({ limit: pageSize, offset });
+        for (const r of batch) {
+          if (r.source_memory_id === null || r.description === '') continue;
+          const pair = ends(r);
+          if (pair === null) continue;
+          const origin = r.origin_memory_id ?? r.source_memory_id;
+          if (this.relationships.setSourceOfSourcelessEdge(pair[0], r.relation_type, pair[1], r.description, r.source_memory_id, origin)) counts.sourcesSet++;
+        }
+        if (batch.length < pageSize) break;
+      }
+    })();
+
+    return counts;
+  }
+
+  /**
+   * The subject a legacy entity maps to, if it exists: {@link _mapEntity} without its writes. No
+   * subject is created and no alias is folded in; an ambiguous name maps to nothing.
+   */
+  private _lookUpEntity(e: EntityRow): string | null {
+    const kind = entityTypeToSubjectKind(e.entity_type);
+    if (!kind) return null;
+    if (kind === 'engagement') {
+      const id = ENGAGEMENT_ID_PREFIX + e.id;
+      return this.subjects.getSubject(id) ? id : null;
+    }
+    const r = this.subjects.resolveForCreate({ kind, name: e.canonical_name });
+    return r.ambiguous ? null : r.row?.id ?? null;
   }
 
   /**
