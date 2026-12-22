@@ -454,7 +454,7 @@ export function reviewedContractShapeError(contract: CapabilityContract, steps: 
     // The dispatch rule reads the path for a query the same way (`isReviewableUrl`), so a grant
     // accepted here for such a path would never grant a request.
     if (urlQueryStrings(`https://${host}${path}`).length > 1) {
-      return `the address of ${place} reads as carrying a query, and a grant does not cover a query. Name the path without an encoded question mark.`;
+      return `${place} contains an encoded question mark (such as %3F). A grant does not cover a query, and the address would read as one. Name the path without it, or run the request from the chat, where lynox asks before it sends it.`;
     }
   }
   return paramsShapeError(contract, steps);
