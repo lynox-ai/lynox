@@ -1757,10 +1757,10 @@ export const DELTA_RANGE = /^(?:clean|filed privately) on ([0-9a-f]{7,40})\.\.([
  * it is not in this checkout at all. With the suffix, then, `<from>` is not looked up as an
  * ancestor; it is the author's word, and the proof is delta-check's. What this check still
  * computes is the END of the range, exactly as without the suffix. Two refusals stay: a `<from>`
- * this checkout has that IS an ancestor of `<to>` (an ordinary range, so drop the suffix), and an
- * empty range. Every passing rewrite prints a `::notice::`, so the merger cannot miss that the
- * ancestry was not checked here. Without the suffix nothing changes: a typo in `<from>` is still
- * refused.
+ * this checkout has that is in the history of `<to>` or of the head (an ordinary range, or a
+ * commit a base merge brought in: nothing was rewritten, so drop the suffix), and an empty
+ * range. Every passing rewrite prints a `::notice::`, so the merger cannot miss that the ancestry
+ * was not checked here. Without the suffix nothing changes: a typo in `<from>` is still refused.
  */
 export const DELTA_REWRITE_SUFFIX = ' (rewrite)';
 /** The notice a passing `(rewrite)` range prints. */
