@@ -148,10 +148,14 @@ function queuedMail(origin: { runId?: string; rootRunId?: string; threadId?: str
   return rawMail(id, JSON.stringify({ source: 'run', triggerId: null, ...origin }), status, claimedAt);
 }
 
+/** When a queued mail lapses: far past any real clock, because the queue's own calls here
+ *  (`store.decide`, `store.claim`) read the real time, not the test's `now`. */
+const NEVER_LAPSES = '9999-12-31T00:00:00.000Z';
+
 function rawMail(id: string, originJson: string, status = 'pending', claimedAt: string | null = null): string {
   engine.getDb().prepare(`INSERT INTO approval_entries (id, kind, payload_json, origin_json, dedup_key, checksum, binding, status, created_at, expires_at, claimed_at)
-    VALUES (?, 'mail_send', ?, ?, ?, 'c', 'keyed', ?, '2026-12-15T08:00:00.000Z', '2026-12-22T08:00:00.000Z', ?)`)
-    .run(id, JSON.stringify({ to: ['kunde@example.invalid'], subject: MAIL, body: MAIL }), originJson, `dk-${id}`, status, claimedAt);
+    VALUES (?, 'mail_send', ?, ?, ?, 'c', 'keyed', ?, '2026-12-15T08:00:00.000Z', ?, ?)`)
+    .run(id, JSON.stringify({ to: ['kunde@example.invalid'], subject: MAIL, body: MAIL }), originJson, `dk-${id}`, status, NEVER_LAPSES, claimedAt);
   return id;
 }
 
