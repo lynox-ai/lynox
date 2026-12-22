@@ -2,7 +2,7 @@
 	import { consentAnswer, consentTakesText } from '../contract/prompt.js';
 	import { ANSWERED_RUNNING_KEY, ANSWERED_STATE_KEY, answeredState, type AnsweredState, type RunningState } from '../utils/answered-state.js';
 	import { getLinkPolicy } from '../stores/chat.svelte.js';
-	import { UNCHECKED_WORDS } from '../stores/link-policy.js';
+	import { uncheckedWordsIn } from '../stores/link-policy.js';
 	import { isAccessEnded } from '../stores/session.svelte.js';
 	import { insertChecked } from '../utils/allowed-targets.js';
 	import { consentButtons, isToolConsent } from '../utils/consent-buttons.js';
@@ -145,7 +145,7 @@
 	import OnboardingBasics from './OnboardingBasics.svelte';
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ProviderResetLine from './ProviderResetLine.svelte';
-	import { t, tf, tIn, tfIn, getLocale } from '../i18n.svelte.js';
+	import { t, tf, tIn, tfIn, getLocale, type Locale } from '../i18n.svelte.js';
 	import { tierName } from '../utils/tier-words.js';
 	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
 	import { speakHttpFailureText, transcribeFailureText } from './voice-failure.js';
@@ -2491,7 +2491,7 @@
      that cause. Rendered only when the engine supplied an origin: a prompt from
      the main agent has its cause in the message directly above, and a redundant
      "asked by" line there would be noise. -->
-{#snippet promptOrigin(origin: PromptOrigin | undefined)}
+{#snippet promptOrigin(origin: PromptOrigin | undefined, lang: Locale)}
 	{#if origin && (origin.workflowName || origin.stepId || origin.subagent)}
 		<!-- Workflow and step are SEPARATE elements with a real separator element
 		     between them, not one joined string. Both names come from a manifest
@@ -2522,7 +2522,7 @@
 						<path stroke-linecap="round" stroke-linejoin="round" d="M12 4a4 4 0 100 8 4 4 0 000-8zM4 20a8 8 0 0116 0" />
 					</svg>
 					<span class="min-w-0 [overflow-wrap:anywhere]">
-						<span>{t('chat.prompt_origin_subagent')}</span>
+						<span>{tIn(lang, 'chat.prompt_origin_subagent')}</span>
 						{#if origin.subagentName}<span class="mx-1" aria-hidden="true">·</span><span>{origin.subagentName}</span>{/if}
 					</span>
 				</div>
@@ -2536,9 +2536,9 @@
 						<path stroke-linecap="round" stroke-linejoin="round" d="M4 6h6a2 2 0 012 2v8a2 2 0 002 2h4m0 0l-3-3m3 3l-3 3M4 6V4m0 2v2" />
 					</svg>
 					<span class="min-w-0 [overflow-wrap:anywhere]">
-						{#if origin.workflowName}<span>{tf('chat.prompt_origin_workflow', { name: origin.workflowName })}</span>{/if}
+						{#if origin.workflowName}<span>{tfIn(lang, 'chat.prompt_origin_workflow', { name: origin.workflowName })}</span>{/if}
 						{#if origin.workflowName && origin.stepId}<span class="mx-1" aria-hidden="true">·</span>{/if}
-						{#if origin.stepId}<span>{tf('chat.prompt_origin_step', { id: origin.stepId })}</span>{/if}
+						{#if origin.stepId}<span>{tfIn(lang, 'chat.prompt_origin_step', { id: origin.stepId })}</span>{/if}
 					</span>
 				</div>
 				{#if origin.stepTask}
@@ -3670,7 +3670,7 @@
 				     A `??` fallback would hand a v2 tabs prompt the provenance of a
 				     permission prompt that merely happens to still be pending —
 				     naming the wrong asker is worse than naming none. -->
-				{@render promptOrigin(batchMode === 'v2' ? pendingTabsPrompt?.origin : pendingPermission?.origin)}
+				{@render promptOrigin(batchMode === 'v2' ? pendingTabsPrompt?.origin : pendingPermission?.origin, getLocale())}
 				{#each batchQuestions as q, i}
 					{#if batchFocusIdx === i}
 						<!-- Focused question: expanded -->
@@ -3811,7 +3811,7 @@
 		{@const isPermissionGuard = pendingPermission.consent === 'guard'}
 		{@const isDeepConsent = pendingPermission.consent === 'deep'}
 		<!-- A tool's own confirmation (mail, Google, memory, plan): its question is markdown, its
-		     buttons send keys and show them in the page's words. -->
+		     buttons send keys and show them in the words of the language it is worded in (`cardLang`). -->
 		{@const toolConsent = isToolConsent(pendingPermission.consent) ? pendingPermission.consent : undefined}
 		{@const visibleOptions = (isPermissionGuard || isDeepConsent) ? [] : opts.filter(o => o !== '\x00')}
 		<!-- The engine's own confirmation: with little height the card shrinks, not its buttons. Only
@@ -3822,7 +3822,7 @@
 		{@const shrinks = (isPermissionGuard || isDeepConsent) && !promptTooLow}
 		<div data-pending-prompt data-prompt-kind="permission" tabindex="-1" class="flex {shrinks ? 'min-h-0' : ''} flex-col border-t border-border bg-bg-subtle px-4 py-3">
 			<div class="flex {shrinks ? 'min-h-0' : ''} w-full flex-col max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-2">
-				{@render promptOrigin(pendingPermission.origin)}
+				{@render promptOrigin(pendingPermission.origin, cardLang)}
 				<div data-prompt-question-row class="flex {shrinks ? 'min-h-0' : ''} items-stretch gap-2">
 					{#if isPermissionGuard || isDeepConsent}
 						{@const split = splitPromptHead(pendingPermission.question, pendingPermission.segments)}
@@ -3841,7 +3841,7 @@
 						     under it say how many lines, as the engine's own confirmation does. -->
 						<div class="flex flex-1 min-w-0 flex-col">
 						<div class="relative flex min-w-0 flex-col">
-						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed {questionOpen ? '' : 'max-h-64 overflow-y-auto scrollbar-thin'} [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: UNCHECKED_WORDS }}>
+						<div data-prompt-question data-prompt-markdown onscroll={measureQuestion} class="flex-1 min-w-0 text-sm text-text-muted leading-relaxed {questionOpen ? '' : 'max-h-64 overflow-y-auto scrollbar-thin'} [overflow-wrap:anywhere] [&_strong]:text-text [&_blockquote]:border-l-2 [&_blockquote]:border-accent/30 [&_blockquote]:pl-3 [&_blockquote]:my-2 [&_blockquote]:text-text [&_p]:my-1 [&_pre]:max-w-full [&_pre]:[white-space:break-spaces] [&_table]:w-full [&_table]:table-fixed [&_tr]:border-b [&_tr]:border-border [&_th]:text-left [&_th]:align-top [&_th]:px-1 [&_th]:py-0.5 [&_td]:align-top [&_td]:px-1 [&_td]:py-0.5" use:insertChecked={{ html: pendingPermission.segments ? renderPromptSegments(pendingPermission.segments) : renderPromptMarkdown(pendingPermission.question), links: getLinkPolicy(), words: uncheckedWordsIn(cardLang) }}>
 							<!-- Filled by insertChecked: renderPromptSegments/renderPromptMarkdown (utils/prompt-markdown.ts), its links checked on the inserted nodes. -->
 						</div>
 						{#if questionBelow > 0}
@@ -3935,7 +3935,7 @@
 	{#if pendingSecret}
 		<div data-pending-prompt data-prompt-kind="secret" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-3">
-				{@render promptOrigin(pendingSecret.origin)}
+				{@render promptOrigin(pendingSecret.origin, getLocale())}
 				<!-- Product copy: the agent must never own this slot. -->
 				<div class="flex items-center gap-2">
 					<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-warning shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
@@ -4011,7 +4011,7 @@
 	{#if pendingMailConnect}
 		<div data-pending-prompt data-prompt-kind="mail" tabindex="-1" class="border-t border-border bg-bg-subtle px-4 py-3">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-3">
-				{@render promptOrigin(pendingMailConnect.origin)}
+				{@render promptOrigin(pendingMailConnect.origin, getLocale())}
 				<div class="flex items-center gap-2">
 					<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-accent shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
 					<span class="text-sm font-medium text-text">{t('chat.mail_connect_title')}</span>

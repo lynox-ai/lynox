@@ -40,7 +40,8 @@ export interface AbortScope {
 export interface AgentConfig {
   name:             string;
   /** The instance's configured language (`config.language`), from which the agent's
-   *  confirmation dialogs take theirs (`noticeLanguage`). */
+   *  confirmation dialogs take theirs (`noticeLanguage`) when the run has no page language
+   *  (`runLanguage`, which comes first). */
   language?:        string | undefined;
   /** The page language of the run this agent works in (`IAgent.runLanguage`). Absent: none. */
   runLanguage?:     'de' | 'en' | undefined;

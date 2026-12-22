@@ -105,7 +105,8 @@ export interface PromptMeta extends PromptOrigin {
   consentAction?: ConsentAction | undefined;
   /**
    * The language a consent's text is worded in. Set by the asking agent (`Agent.promptUser`) from
-   * its `dialogLanguage`, and stored with the consent marker, so the page draws the card's
+   * its `dialogLanguage` (the run's page language, else the instance's), or by Session itself for
+   * the content-flag guard, which asks before the agent carries the run's language; stored with the consent marker, so the page draws the card's
    * buttons and its other words in the same language, also after a reload. Words only.
    */
   consentLanguage?: 'de' | 'en' | undefined;

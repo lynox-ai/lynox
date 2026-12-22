@@ -211,6 +211,22 @@ describe('an open card keeps its language', () => {
 		expect(i18n.tIn('de', 'chat.deny')).not.toBe(i18n.tIn('en', 'chat.deny'));
 	});
 
+	it('the line that says who asks speaks it too', async () => {
+		await ask('en', { options: ['allow', 'deny'], consent: 'guard', consentLanguage: 'de', subagent: true, subagent_name: 'helper', workflow_name: 'Report', step_id: 's1' });
+		const card = target.querySelector<HTMLElement>('[data-prompt-kind="permission"]');
+		const text = card?.textContent ?? '';
+		expect(text).toContain(i18n.tIn('de', 'chat.prompt_origin_subagent'));
+		expect(text).toContain(i18n.tfIn('de', 'chat.prompt_origin_workflow', { name: 'Report' }));
+		expect(text).toContain(i18n.tfIn('de', 'chat.prompt_origin_step', { id: 's1' }));
+		expect(text).not.toContain(i18n.tIn('en', 'chat.prompt_origin_subagent'));
+	});
+
+	it('a link in its text that is not checked reads in its language', async () => {
+		await ask('en', { question: 'Mail senden mit [Angebot](https://unknown.example/a)?', options: ['send', 'cancel'], consent: 'send', consentLanguage: 'de' });
+		const question = target.querySelector<HTMLElement>('[data-prompt-kind="permission"] [data-prompt-question]');
+		expect(question?.textContent).toContain(i18n.tfIn('de', 'markdown.link_unchecked', { text: 'Angebot', address: 'unknown.example/a' }));
+	});
+
 	it('a card from an engine that does not say its language uses the page\'s, as before', async () => {
 		await ask('en', { options: ['send', 'cancel'], consent: 'send' });
 		expect(cardButtons()).toEqual([i18n.tIn('en', 'chat.consent.send'), i18n.tIn('en', 'chat.consent_cancel')]);
