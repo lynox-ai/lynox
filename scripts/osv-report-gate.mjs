@@ -101,6 +101,16 @@ export const ACCEPTED = [
       'css-select, htmlparser2 or linkedom, and no shipped source imports them. The fix is domutils 4.1.0, ' +
       'which css-select 5 and 6 do not take; to be lifted when they move to it, or decided again by the expiry.',
   },
+  {
+    id: 'GHSA-67qx-9g9r-35qr',
+    package: 'domutils',
+    versions: ['3.2.2'],
+    expires: '2027-01-19',
+    reason:
+      'Same package, paths and fix as GHSA-42h4-gpjh-8xhf above: reached only through linkedom in the web ' +
+      'UI tests and astro -> svgo in the static docs build, neither of which the npm package or the image ' +
+      'carries. The fix is domutils 4.1.0, which css-select 5 and 6 do not take; lifted or decided again with it.',
+  },
 ];
 
 /**
