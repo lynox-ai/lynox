@@ -26,7 +26,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { claimExcerpts, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
+import { claimExcerpts, fieldUnsourced, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, unsourcedPlaces, type FieldPlaces, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -1845,7 +1845,7 @@ export function unsourcedHash(runId: string, seq: number, ids: readonly string[]
 /** A target's list of claims without a source as the page shows it: each with the words the text
  *  shows for it, claims a text shows as the same words (a word of two stems) in one entry. Every
  *  claim of {@link claimIdsOf} is in it: one the text shows no words for stands as its key. */
-export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown, htmlFields: readonly string[] = []): { ids: string[]; excerpt: string }[] {
+export function unsourcedListOf(found: readonly FieldPlaces[], after: unknown, htmlFields: readonly string[] = []): { ids: string[]; excerpt: string }[] {
   const out: { ids: string[]; excerpt: string }[] = [];
   const at = new Map<string, number>();
   const listed = new Set<string>();
@@ -1857,9 +1857,9 @@ export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown
   };
   for (const f of found) {
     const value = f.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[f.field] : undefined;
-    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims, readsAsText(f.field, value, htmlFields))) add(e.id, e.excerpt);
+    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.places, readsAsText(f.field, value, htmlFields))) add(e.id, e.excerpt);
   }
-  for (const id of claimIdsOf(found)) add(id, id);
+  for (const id of claimIdsOf(found.map(fieldUnsourced))) add(id, id);
   return out;
 }
 
@@ -2802,15 +2802,16 @@ export class BulkLedger {
       // Marked also on a target the owner took out (the page greys it), so a row on screen showed its
       // marks whether or not it is written; the approval's sentence counts only those still written.
       // Only for a run that writes the plan: an undo writes back the before-image it read.
-      const found = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
-        ? targetUnsourced(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+      const places = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
+        ? unsourcedPlaces(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+      const found = places.map(fieldUnsourced);
       // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
       // the page: the row is stamped seen only with the claim underlined.
       const shownDiff = widenToPlaces(diff, after, found);
       // The marks drawn in the text are a help only: what the approval counts is the list.
       const unsourced = found.length > 0 ? inChangedLines(found, after, shownDiff, htmlFields) : [];
       const claimIds = claimIdsOf(found);
-      const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(found, after, htmlFields) : [];
+      const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(places, after, htmlFields) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
         changedFields: pending ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
