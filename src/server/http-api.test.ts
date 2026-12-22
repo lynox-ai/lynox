@@ -4463,6 +4463,23 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // The web UI says the language of its page; the run's questions to the person are put in it.
+    // Only a language the engine has words for is passed on; anything else, or nothing, is none.
+    it('passes on the page language only when it is one the engine has words for', async () => {
+      repayRateWindow();
+      const cases: Array<[unknown, 'de' | 'en' | undefined]> = [['de', 'de'], ['en', 'en'], [undefined, undefined], ['fr', undefined], ['DE', undefined], [1, undefined]];
+      for (const [said, passed] of cases) {
+        mockSessionRun.mockClear();
+        mockSessionRun.mockResolvedValueOnce('ok');
+        const body: Record<string, unknown> = { task: 'write it' };
+        if (said !== undefined) body['page_language'] = said;
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify(body) });
+        expect(res.status).toBe(200);
+        const options = mockSessionRun.mock.calls[0]?.[1] as { pageLanguage?: unknown } | undefined;
+        expect(options?.pageLanguage, `said ${JSON.stringify(said)}`).toBe(passed);
+      }
+    });
+
     it('an answer to a question the restart closed hears that the run is gone; one that timed out hears that', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'lynox-reply-closed-'));
       const history = new RunHistory(join(dir, 'history.db'));
@@ -4621,6 +4638,13 @@ describe('LynoxHTTPApi', () => {
         store.insertQuestion({ blocked: false, attended: true }, 's-google', 'Delete event e1', ['confirm', 'cancel'], false, undefined, undefined, undefined, undefined, 'google', 'delete');
         const google = await payBack(async () => (await jsonFetch('/api/sessions/s-google/pending-prompt')).json()) as { consent?: string; consentAction?: string };
         expect(google).toMatchObject({ consent: 'google', consentAction: 'delete' });
+        // and with no language: it was stored without one, and the page then uses its own.
+        expect((google as { consentLanguage?: string }).consentLanguage).toBeUndefined();
+        // A consent stored with the language it is worded in comes back with it, so a reload or a
+        // switch of the page's language draws its buttons in that language.
+        store.insertQuestion({ blocked: false, attended: true }, 's-lang', 'Mail senden?', ['send', 'cancel'], false, undefined, undefined, undefined, undefined, 'send', undefined, 'de');
+        const lang = await payBack(async () => (await jsonFetch('/api/sessions/s-lang/pending-prompt')).json()) as { consent?: string; consentLanguage?: string };
+        expect(lang).toMatchObject({ consent: 'send', consentLanguage: 'de' });
         store.insertAskUser('s-before', '⚠ Command: x', ['Allow', 'Deny', '\x00']);
         const before = await jsonFetch('/api/sessions/s-before/pending-prompt');
         expect((await before.json() as { consent?: string }).consent).toBeUndefined();

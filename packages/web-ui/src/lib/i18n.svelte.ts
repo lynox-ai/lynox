@@ -4952,3 +4952,14 @@ export function t(key: string): string {
 export function tf(key: string, vars: Record<string, string>): string {
 	return fillTemplate(t(key), vars);
 }
+
+/** `t` in a given language instead of the page's: for words that belong to something worded in
+ *  that language, such as the buttons of a confirmation the engine put in it (`consentLanguage`). */
+export function tIn(locale: Locale, key: string): string {
+	return translations[key]?.[locale] ?? key;
+}
+
+/** `tf` in a given language, as {@link tIn}. */
+export function tfIn(locale: Locale, key: string, vars: Record<string, string>): string {
+	return fillTemplate(tIn(locale, key), vars);
+}

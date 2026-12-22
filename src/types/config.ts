@@ -42,6 +42,8 @@ export interface AgentConfig {
   /** The instance's configured language (`config.language`), from which the agent's
    *  confirmation dialogs take theirs (`noticeLanguage`). */
   language?:        string | undefined;
+  /** The page language of the run this agent works in (`IAgent.runLanguage`). Absent: none. */
+  runLanguage?:     'de' | 'en' | undefined;
   model:            string;
   systemPrompt?:    string | undefined;
   tools?:           ToolEntry[] | undefined;

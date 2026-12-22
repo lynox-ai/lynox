@@ -145,7 +145,7 @@
 	import OnboardingBasics from './OnboardingBasics.svelte';
 	import { canChooseModel, isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
 	import ProviderResetLine from './ProviderResetLine.svelte';
-	import { t, tf, getLocale } from '../i18n.svelte.js';
+	import { t, tf, tIn, tfIn, getLocale } from '../i18n.svelte.js';
 	import { tierName } from '../utils/tier-words.js';
 	import { budgetNoteLines, splitAtLink, type BudgetNoteRef } from '../utils/budget-note.js';
 	import { speakHttpFailureText, transcribeFailureText } from './voice-failure.js';
@@ -750,7 +750,6 @@
 	 *  longer scrolls on its own. A box that scrolled moved the tool and the act out of sight with
 	 *  nothing to say they were there; a taller card makes the prompt stack scroll as a page. */
 	let questionOpen = $state(false);
-	const questionBelowLabel = $derived(questionBelow === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(questionBelow) }));
 	function questionBox(): HTMLElement | null {
 		return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-pending-prompt] [data-prompt-markdown]');
 	}
@@ -1457,7 +1456,7 @@
 	 */
 	function denyFromBar(promptId: string): void {
 		if (inBatchMode || pendingPermission?.consent !== 'guard' || pendingPermission.promptId !== promptId) return;
-		answerPrompt('deny', t('chat.deny'));
+		answerPrompt('deny', ct('chat.deny'));
 	}
 
 	/** Toggle an option in/out of the multi-select working set. */
@@ -1810,6 +1809,13 @@
 	});
 	const queueLength = $derived(getQueueLength());
 	const pendingPermission = $derived(getPendingPermission());
+	/** The language of the open confirmation's card: the one the engine worded it in, so its buttons
+	 *  and its other words match its text, also after a reload or a switch of the page's language.
+	 *  Any other question, and a confirmation from an engine that does not say: the page's. */
+	const cardLang = $derived(pendingPermission?.consent !== undefined && pendingPermission.consentLanguage !== undefined ? pendingPermission.consentLanguage : getLocale());
+	const ct = (key: string): string => tIn(cardLang, key);
+	const ctf = (key: string, vars: Record<string, string>): string => tfIn(cardLang, key, vars);
+	const questionBelowLabel = $derived(questionBelow === 1 ? ct('common.read_more_lines_one') : ctf('common.read_more_lines', { n: String(questionBelow) }));
 	const pendingTabsPrompt = $derived(getPendingTabsPrompt());
 	const pendingSecret = $derived(getPendingSecretPrompt());
 
@@ -3820,7 +3826,7 @@
 				<div data-prompt-question-row class="flex {shrinks ? 'min-h-0' : ''} items-stretch gap-2">
 					{#if isPermissionGuard || isDeepConsent}
 						{@const split = splitPromptHead(pendingPermission.question, pendingPermission.segments)}
-						<PromptQuestionField head={split.head} lines={split.lines} bind:tooLow={promptTooLow} />
+						<PromptQuestionField head={split.head} lines={split.lines} bind:tooLow={promptTooLow} locale={cardLang} />
 					{:else}
 						<!-- renderPromptMarkdown, NOT MarkdownRenderer: the chat renderer
 						     keeps DOMPurify's defaults, which permit `div`, `style` and
@@ -3853,7 +3859,7 @@
 						<!-- Only when it matters (under an hour), in words; no aria-live, so a screen reader is
 						     not told every tick. -->
 						{#if promptExpiryShown}
-							<span class="text-[11px] tabular-nums {promptExpiryShown.key === 'chat.prompt_expires_s' ? 'text-warning' : 'text-text-subtle'}" data-prompt-expiry>{tf(promptExpiryShown.key, { n: String(promptExpiryShown.n) })}</span>
+							<span class="text-[11px] tabular-nums {promptExpiryShown.key === 'chat.prompt_expires_s' ? 'text-warning' : 'text-text-subtle'}" data-prompt-expiry>{ctf(promptExpiryShown.key, { n: String(promptExpiryShown.n) })}</span>
 						{/if}
 						{#if !isPermissionGuard && !isDeepConsent && !toolConsent}
 							<button onclick={() => answerPrompt('__dismissed__')} class="p-1.5 rounded text-text-subtle hover:text-text hover:bg-bg-muted transition-colors" aria-label={t('chat.dismiss')}>
@@ -3865,27 +3871,27 @@
 
 				{#if isDeepConsent}
 					<div class="flex flex-wrap gap-2">
-						<button onclick={() => answerPrompt('deep', t('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{t('chat.consent_allow_deep')}</button>
-						<button onclick={() => answerPrompt('balanced', t('chat.consent_run_balanced'))} class="rounded-[var(--radius-sm)] bg-accent/15 border border-accent/30 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/25 transition-opacity">{t('chat.consent_run_balanced')}</button>
-						<button onclick={() => answerPrompt('cancel', t('chat.consent_cancel'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{t('chat.consent_cancel')}</button>
+						<button onclick={() => answerPrompt('deep', ct('chat.consent_allow_deep'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.consent_allow_deep')}</button>
+						<button onclick={() => answerPrompt('balanced', ct('chat.consent_run_balanced'))} class="rounded-[var(--radius-sm)] bg-accent/15 border border-accent/30 px-3 py-1.5 text-sm text-accent-text hover:bg-accent/25 transition-opacity">{ct('chat.consent_run_balanced')}</button>
+						<button onclick={() => answerPrompt('cancel', ct('chat.consent_cancel'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.consent_cancel')}</button>
 					</div>
 				{:else if isPermissionGuard}
 					<div class="flex flex-wrap gap-2">
-						<button onclick={() => answerPrompt('allow', t('chat.allow'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{t('chat.allow')}</button>
-						<button onclick={() => answerPrompt('deny', t('chat.deny'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{t('chat.deny')}</button>
+						<button onclick={() => answerPrompt('allow', ct('chat.allow'))} class="rounded-[var(--radius-sm)] bg-success/15 border border-success/30 px-3 py-1.5 text-sm text-success hover:bg-success/25 transition-opacity">{ct('chat.allow')}</button>
+						<button onclick={() => answerPrompt('deny', ct('chat.deny'))} class="rounded-[var(--radius-sm)] bg-danger/15 border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/25 transition-opacity">{ct('chat.deny')}</button>
 					</div>
 				{:else if toolConsent}
 					<div class="flex flex-wrap gap-2" data-consent-buttons={toolConsent}>
 						{#each consentButtons(toolConsent, pendingPermission.consentAction) as button (button.key)}
 							<button
 								data-consent-key={button.key}
-								onclick={() => answerPrompt(button.key, t(button.label))}
+								onclick={() => answerPrompt(button.key, ct(button.label))}
 								class="rounded-[var(--radius-sm)] border px-3 py-1.5 text-sm transition-opacity {button.tone === 'danger' ? 'bg-danger/15 border-danger/30 text-danger hover:bg-danger/25' : button.tone === 'primary' ? 'bg-accent/15 border-accent/30 text-accent-text hover:bg-accent/25' : 'border-border bg-bg text-text-muted hover:text-text'}"
-							>{t(button.label)}</button>
+							>{ct(button.label)}</button>
 						{/each}
 					</div>
 					{#if toolConsent === 'plan'}
-						<p class="text-xs text-text-subtle" data-consent-hint>{t('chat.consent.plan_hint')}</p>
+						<p class="text-xs text-text-subtle" data-consent-hint>{ct('chat.consent.plan_hint')}</p>
 					{/if}
 				{:else if pendingPermission.multiSelect && visibleOptions.length > 0}
 					<!-- Multi-select: toggle several, then Send. -->

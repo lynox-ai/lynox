@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { t, tf } from '../i18n.svelte.js';
+	import { getLocale, tIn, tfIn, type Locale } from '../i18n.svelte.js';
 	import { prefersReducedMotion, scrollBehaviorForMotion } from '../utils/pipeline-status.js';
 	import { linesBelow, promptFieldTooLow } from '../utils/prompt-head.js';
 	import { VALUE_BOX_CLASS, VALUE_MARK_CLASS, VALUE_PIECE_CLASS, VALUE_TAIL_CLASS, boxedTails, pieceParts, valueBoxRuns, type BoxedSegment, type TailedSegment } from '../utils/value-box.js';
@@ -13,9 +13,12 @@
 		lines: BoxedSegment[][];
 		/** Set when there is no room for about four lines: the card then keeps its height. */
 		tooLow?: boolean;
+		/** The language of the confirmation this field shows; its own words follow it. Absent: the page's. */
+		locale?: Locale | undefined;
 	}
 
-	let { head, lines, tooLow = $bindable(false) }: Props = $props();
+	let { head, lines, tooLow = $bindable(false), locale }: Props = $props();
+	const lang = $derived(locale ?? getLocale());
 
 	/** Ends a line of the field that is not the last, so a copy keeps the break (see the markup). */
 	const LINE_END = '\n';
@@ -25,7 +28,7 @@
 	/** Lines of the value not wholly in view below the field's edge. */
 	let below = $state(0);
 
-	const label = $derived(below === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(below) }));
+	const label = $derived(below === 1 ? tIn(lang, 'common.read_more_lines_one') : tfIn(lang, 'common.read_more_lines', { n: String(below) }));
 
 	function measure(): void {
 		const el = field;

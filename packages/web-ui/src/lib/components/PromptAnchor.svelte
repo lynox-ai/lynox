@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { t } from '../i18n.svelte.js';
+	import { getLocale, tIn } from '../i18n.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
 	import { askedSentence } from '../utils/answered-line.js';
 	import { barPieces, promptBarSegments } from '../utils/prompt-bar.js';
@@ -18,6 +18,11 @@
 	}
 
 	let { prompt, promptCount, runStartedAt, onDeny }: Props = $props();
+
+	// The bar speaks the language of the confirmation it stands for, as its card does; any other
+	// question, the page's.
+	const lang = $derived(prompt.consentLanguage ?? getLocale());
+	const t = (key: string): string => tIn(lang, key);
 
 	/** The value box of the card, in the bar's row: past the room its piece has, it ends in its own …
 	 *  inside its border. */

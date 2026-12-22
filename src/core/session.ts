@@ -289,6 +289,11 @@ export interface RunOptions {
    *  write (`AgentConfig.changesetReviewedAfterRun`). Anything but `true` means nobody was
    *  shown to read it, so the checks stay. For this run only; the next run says it again. */
   showsChangesetReview?: boolean | undefined;
+  /** The language of the page the person who started this run reads (the Web UI's chat sends
+   *  its own). The run's questions to that person are put in it (`IAgent.runLanguage`); the
+   *  engine's notices and what the model reads are not. Absent: the instance's language. For
+   *  this run only; the next run says it again. */
+  pageLanguage?: NoticeLanguage | undefined;
   /** The run group this run reports in (see `run-group.ts`). Absent: the run's own id. The
    *  HTTP layer passes one when a document uploaded with the turn is archived alongside it, so
    *  the archive's spend and the run's share a group. Ignored on an internal run, which keeps
@@ -662,6 +667,8 @@ export class Session {
   private _agentChangeset: ChangesetManager | null = null;
   /** `RunOptions.showsChangesetReview` of the latest user run, set as each one starts. */
   private _runShowsReview = false;
+  /** `RunOptions.pageLanguage` of the latest user run, set as each one starts. */
+  private _runPageLanguage: NoticeLanguage | undefined;
   private _profileOverride: import('../types/index.js').ModelProfile | null = null;
   /**
    * The user's background-task model for this session (WorkerLoop runs only), set
@@ -1266,6 +1273,9 @@ export class Session {
     // Before anything that could rebuild the agent below, like the principal: every rebuild
     // of this run marks its agent by what this run's client said, never by an earlier run.
     if (runOptions?.internal !== true) this._runShowsReview = runOptions?.showsChangesetReview === true;
+    // The page language the same way: a run started without one (an API call, a later run of
+    // another client) asks in the instance's language, never in an earlier run's.
+    if (runOptions?.internal !== true) this._runPageLanguage = runOptions?.pageLanguage;
     // The chat client's key of this turn's message: only a turn a person sent carries one.
     const runClientKey = runOptions?.internal === true ? undefined : runOptions?.clientKey;
 
@@ -1470,13 +1480,15 @@ export class Session {
         return msg;
       }
       if (inputCheck.action === 'flag' && this.agent.promptUser) {
-        const language = noticeLanguage(this.engine.config.language);
+        // A question to the person who sent the message: in the language of their page.
+        const language = this._runPageLanguage ?? noticeLanguage(this.engine.config.language);
         let answer: string;
         try {
           answer = await this.agent.promptUser(
             CONTENT_FLAG_DIALOG[language].question(contentFlagFound(language, inputCheck.reason)),
             consentOptions('guard'),
-            consentMeta('guard'),
+            // Before this run's language is on the agent (below): the card says which it is in.
+            consentMeta('guard', { consentLanguage: language }),
           );
         } catch (err: unknown) {
           // A prompt path that cannot reach anyone (an HTTP engine without its prompt store)
@@ -1724,6 +1736,8 @@ export class Session {
     this.agent.ownerKnown = this._runOwnerKnown();
     this.agent.sendOrigin = this._runSendOrigin;
     this.agent.confirmedReadHosts = this._runConfirmedReadHosts;
+    // The language of this run's questions to a person, on the agent that will send.
+    this.agent.runLanguage = this._runPageLanguage;
 
     const usageBefore = { ...this.usage };
 
@@ -3632,6 +3646,8 @@ export class Session {
       abortScope: this.agent?.abortScope,
       name: 'lynox',
       language: this.engine.config.language,
+      // A rebuild in the middle of a run keeps that run's page language.
+      runLanguage: this._runPageLanguage,
       model,
       // A background slot on another endpoint pins the pair the same way a profile does.
       modelPinnedByProfile: this._profileOverride !== null || (this._backgroundSlot !== null && slotCfg.crossProviderSlot),
