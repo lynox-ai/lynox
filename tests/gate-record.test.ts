@@ -3180,9 +3180,19 @@ describe('gate-record — `delta:` names the range its round covered', () => {
     it('an old head that IS an ancestor is refused: nothing was rewritten, drop the suffix', () => {
       const e = rw(A, H);
       expect(e).toHaveLength(1);
-      expect(e[0]).toContain(`\`delta: clean on ${A}..${H} (rewrite)\`: \`${A}\` is an ancestor of \`${H}\`, so nothing was rewritten`);
+      expect(e[0]).toContain(`\`delta: clean on ${A}..${H} (rewrite)\`: \`${A}\` is in this head's history, so nothing was rewritten`);
       expect(e[0]).toContain(`write \`delta: clean on ${A}..${H}\``);
       expect(rw(A, H, graph(), H, 'filed privately')[0]).toContain(`write \`delta: filed privately on ${A}..${H}\``);
+    });
+
+    it('a start that is no ancestor of `<to>` but is in the head\'s history is refused too', () => {
+      // `<to>` = B, then a base merge H; `<from>` = H itself, or anything only the merge brought in.
+      const g = graph({ isAncestor: (a: string, b: string) => !(a === H && b === B) && !(a === A && b === B), firstParents: () => [{ sha: H, parents: [B, T] }] });
+      expect(rw(H, B, g)[0]).toContain("is in this head's history, so nothing was rewritten");
+      expect(rw(A, B, g)[0]).toContain("is in this head's history, so nothing was rewritten");
+      // The same start outside the head's history passes.
+      const out = graph({ isAncestor: (a: string) => a !== A, firstParents: () => [{ sha: H, parents: [B, T] }] });
+      expect(rw(A, B, out)).toEqual([]);
     });
 
     it('an empty range and an unrelatable start are refused as before', () => {
@@ -3235,9 +3245,22 @@ describe('gate-record — `delta:` names the range its round covered', () => {
       }
     });
 
-    it('the form error names the suffix', () => {
-      expect(ev('clean', () => []).errors?.join('\n')).toContain('appends `(rewrite)` to the line');
+    it('the form error without the suffix is unchanged: it does not mention it', () => {
+      expect(ev('clean', () => []).errors?.join('\n')).not.toContain('rewrite');
       expect(DELTA_REWRITE_SUFFIX).toBe(' (rewrite)');
+    });
+
+    it('a passing rewrite range on a record that fails elsewhere prints no notice', () => {
+      // Fails inside the record: `ux:` missing.
+      const inRecord = evaluate({ body: record({ delta: 'clean on e91555e4..abc1234d (rewrite)' }), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: { predates: false, check: () => [] } });
+      expect(inRecord.ok).toBe(false);
+      expect(inRecord.notices).toBeUndefined();
+      // Fails in the public-repo pass after the record: the title names a register row.
+      const ok = { body: body('clean on e91555e4..abc1234d (rewrite)'), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: { predates: false, check: () => [] } };
+      expect(evaluate(ok).notices).toEqual([DELTA_REWRITE_NOTICE]);
+      const titled = evaluate({ ...ok, title: `Fix ${['DEF', 'example-row'].join('-')} the thing`, visibility: 'public' });
+      expect(titled.ok).toBe(false);
+      expect(titled.notices).toBeUndefined();
     });
   });
 

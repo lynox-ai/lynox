@@ -1133,8 +1133,10 @@ export function evaluate(input) {
     ...(verdict.errors ? { errors: verdict.errors.map(withoutRegisterIds) } : {}),
   };
   if (extra.length === 0) return { ...masked, ...(warnings.length ? { warnings } : {}) };
+  const failing = { ...masked };
+  delete failing.notices;
   return {
-    ...masked,
+    ...failing,
     ...(warnings.length ? { warnings } : {}),
     ok: false,
     errors: [
@@ -1608,7 +1610,6 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
           'where `35644af2` is `head:`. `clean` means the round found nothing. `filed privately` means its',
           'findings were all filed as register rows: no count and no row here, since a public body',
           'carries neither. A merge of the base branch after the round may follow `<to>`.',
-          `A branch rewritten to take a leaked term out appends \`${DELTA_REWRITE_SUFFIX.trim()}\` to the line.`,
         );
       } else {
         const rangeErrors = delta.check(range[1], range[2], f.delta.startsWith('filed') ? 'filed privately' : 'clean', rewrite);
@@ -1693,8 +1694,9 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
     ...(aaOwed.unjudged ? [`agent-awareness: not judged — ${aaOwed.unjudged}`] : []),
     ...agentAwarenessWarnings(f['agent-awareness'], aaOwed),
   ];
-  const withExtras = { ...(aaWarnings.length ? { warnings: aaWarnings } : {}), ...(notices.length ? { notices } : {}) };
-  return errors.length ? { ok: false, errors, ...withExtras } : { ok: true, notes, ...withExtras };
+  const withAa = aaWarnings.length ? { warnings: aaWarnings } : {};
+  // A notice describes a PASSING record; on a failing one it would only stand above the errors.
+  return errors.length ? { ok: false, errors, ...withAa } : { ok: true, notes, ...withAa, ...(notices.length ? { notices } : {}) };
 }
 
 /** The PR body and title from a GitHub event payload file; empty strings where absent. */
@@ -1947,7 +1949,8 @@ export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean', rew
   if (f !== null) {
     try {
       const ancestor = git.isAncestor(f, t);
-      if (rewrite && ancestor) return [`${line}: \`${from}\` is an ancestor of \`${to}\`, so nothing was rewritten. Drop \`${DELTA_REWRITE_SUFFIX.trim()}\` and write \`delta: ${word} on ${from}..${to}\`.`];
+      // A rewritten-away head is in neither history: not of `<to>`, and not of the head either.
+      if (rewrite && (ancestor || git.isAncestor(f, h))) return [`${line}: \`${from}\` is in this head's history, so nothing was rewritten. Drop \`${DELTA_REWRITE_SUFFIX.trim()}\` and write \`delta: ${word} on ${from}..${to}\`.`];
       if (!rewrite && !ancestor) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
     } catch (e) { return cannot(`git could not relate \`${from}\` and \`${to}\``, e); }
   }
