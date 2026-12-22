@@ -1,5 +1,5 @@
 import { realpathSync, existsSync } from 'node:fs';
-import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, writeMethodShown } from '../core/outbound-write.js';
+import { bodyMayWriteGraphql, bodyOverrideUnread, effectiveWriteMethod, graphqlWrite, isGraphqlEndpoint, isReadMethod, urlMayWriteGraphql, urlQueryStrings, writeMethodShown } from '../core/outbound-write.js';
 import { isShopifyAdminHost } from '../core/shopify-host.js';
 import { isShopifyStoreHostName, shopifyCatalogListBody, shopifyGraphqlEndpoint, shopifyListBody, shopifyMediaListBody, shopifyMetafieldDefinitionReadBody, shopifyMetafieldKeyOf, shopifyMetafieldReadBody, shopifyTranslationReadBodies, shopifyTargetReadBody, shopifyWriteRequest, type ShopifyListFilters, type ShopifySingleDocumentWriteForm, type ShopifyWrite, type ShopifyWriteForm } from '../core/shopify-graphql.js';
 import { DATA_DIR_INVENTORY } from '../core/data-dir-inventory.js';
@@ -942,6 +942,11 @@ export function isReviewableUrl(parsed: URL, raw: string): boolean {
   // bare one that `URL` normalised away does too.
   if (raw.includes('?')) return false;
   if (raw.includes('#')) return false;
+  // And on every query a server may read from the path: a proxy that decodes a `%3F` there and
+  // splits the URL again hands the rest on as a query string the person was not shown either
+  // (`urlQueryStrings`, the reading the override check uses). Any second one refuses, an empty
+  // one and a path too costly to read included.
+  if (urlQueryStrings(raw).length > 1) return false;
   return true;
 }
 
