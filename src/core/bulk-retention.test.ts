@@ -30,7 +30,7 @@ const readContract: CapabilityContract = {
   hostPatterns: [HOST], pathPatterns: ['/wp-json/wc/v3/products'], paramConstraints: {},
 };
 /** The target columns that hold content; each is NULL on an emptied target. */
-const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] as const;
+const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] as const;
 
 let dir: string;
 let engineDb: EngineDb;

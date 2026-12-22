@@ -1188,6 +1188,9 @@ export function connectionTokenAllowed(
   return !apiStore.knownProfiles().some((p) => connectionWaits(p, ends) && grantTokenNames(p).has(name));
 }
 
+/** The vault name of the Google Cloud project a Vertex client is built for (`Engine._recreateClient`). An identifier, no secret. */
+export const VERTEX_PROJECT_ID_NAME = 'GCP_PROJECT_ID';
+
 /**
  * The engine's resolve guard (`Engine.resolveGuard`), set as soon as the secret store exists.
  *
@@ -1202,6 +1205,9 @@ export function connectionTokenAllowed(
  *   connection that is, and whether its mandate ended, cannot be told until the entry is repaired
  *   or removed. The environment's names and the platform's slots are exempt from this, so one
  *   unreadable entry that may hold every name does not take the provider keys with it.
+ * - {@link VERTEX_PROJECT_ID_NAME}, once the API store is up: it names a project and opens nothing,
+ *   and without it no Vertex model answers on a start without engine.db or beside such an entry.
+ *   {@link connectionTokenAllowed} still covers it, as an environment name.
  */
 export function resolveGuardAllows(
   state: {
@@ -1214,8 +1220,10 @@ export function resolveGuardAllows(
 ): boolean {
   const own = state.fromEnvironment(name) || isProtectedSecretWrite(name);
   const apiStore = state.apiStore;
-  if (!state.profilesKnown || apiStore === null) return own;
-  if (!own && apiStore.unreadableHolds(name)) return false;
+  if (apiStore === null) return own;
+  const known = own || name === VERTEX_PROJECT_ID_NAME;
+  if (!state.profilesKnown) return known;
+  if (!known && apiStore.unreadableHolds(name)) return false;
   return connectionTokenAllowed({ knownProfiles: () => [...apiStore.knownProfiles(), ...apiStore.waitingProfiles()] }, state.ends, name);
 }
 

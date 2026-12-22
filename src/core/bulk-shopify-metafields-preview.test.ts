@@ -163,7 +163,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
 let minted: (ShopifyReadPhase | 'none')[];
 const workerClientFor = (run: BulkRunForPreview, _listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   return client(shopifyRead === undefined ? stored : withShopifyRead(stored, HOST, shopifyRead));
 };
@@ -352,8 +352,8 @@ describe('applying a metafield run, and taking it back', () => {
   const apply = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
     ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION, asked_scope: ['read_products', 'write_products'], granted_scope: ['read_products', 'write_products'] }),
     writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      const stored = ledger.approvedRunContract(rr.id);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
       return granted === null ? null : client(granted);
     })),
   });

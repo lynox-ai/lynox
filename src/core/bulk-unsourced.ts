@@ -10,10 +10,14 @@
 // Words are read the same way, from a fixed list of claim stems (`bulk-claim-words.ts`): a material,
 // an origin, a seal, a quality or sustainability claim the new text makes and nothing read carries
 // in any of the stem's forms. A colour or a name is not on the list.
+//
+// Words and units are also read by their plain letters (an accent the list does not have dropped, a
+// Cyrillic or Greek letter taken for the Latin one it looks like). Such a claim only adds marks: a read that states it the same
+// way carries it, and it never carries one the new text states outright.
 
 import { createHash } from 'node:crypto';
 import { DecodingMode, HtmlEntityDecoder, replaceCodePoint } from 'entities/decode';
-import { CLAIM_UNIT, claimWordsIn, stemSpanIn, ZERO_WIDTH } from './bulk-claim-words.js';
+import { CLAIM_UNIT, claimWordsIn, isLookalike, plainLetters, stemSpanIn, ZERO_WIDTH } from './bulk-claim-words.js';
 import { UNIT_WORDS } from './bulk-translation-checks.js';
 import { printCodePoint } from './hidden-chars.js';
 
@@ -79,8 +83,9 @@ const NUMBER_RE = new RegExp(
  *  grouping apostrophe dropped, the unit in its compared form (`""` for none). */
 export interface NumberToken { value: string; unit: string }
 
-/** Where a token stands in a text, by UTF-16 offset, end excluded. */
-export interface TokenAt extends NumberToken { start: number; end: number }
+/** Where a token stands in a text, by UTF-16 offset, end excluded. `plain`: it stands there only by
+ *  the text's plain letters (`plainLetters`). */
+export interface TokenAt extends NumberToken { start: number; end: number; plain?: true }
 
 /** The most characters a number's value is kept in as it stands ({@link fold}). */
 export const VALUE_MAX = 32;
@@ -112,10 +117,41 @@ function unitsFolded(text: string): { folded: string; from: number[]; to: number
   return { folded, from, to };
 }
 
-/** The numbers and measures `text` holds, in order, where they stand. */
+/** `text` with each letter as its plain Latin ones where it has them ({@link plainLetters}) and no
+ *  accents, each kept unit with its raw place; every other character as it stands. */
+function unitsPlain(text: string): { folded: string; from: number[]; to: number[] } {
+  let folded = '';
+  const from: number[] = [];
+  const to: number[] = [];
+  let i = 0;
+  for (const c of text) {
+    if (c <= '\x7f') { folded += c; from.push(i); to.push(++i); continue; }
+    const p = /^\p{L}$/u.test(c) ? plainLetters(c) : c;
+    const r = /^\p{Mn}$/u.test(c) ? '' : /^[A-Za-z]+$/.test(p) ? p : c;
+    folded += r;
+    for (let k = 0; k < r.length; k++) { from.push(i); to.push(i + c.length); }
+    i += c.length;
+  }
+  return { folded, from, to };
+}
+
+/** The numbers and measures `text` holds, in order, where they stand; then the measures it holds
+ *  only by its plain letters ("500 ml" with a Cyrillic letter). */
 export function numbersIn(text: string): TokenAt[] {
+  const own = unitsFolded(text);
+  const out = numbersOf(own);
+  if (!/[^\x00-\x7f]/.test(text)) return out;
+  const plain = unitsPlain(text);
+  if (plain.folded === own.folded) return out;
+  // Measures only, and only past the unit the text as it stands has: the plain letters may also spoil
+  // one ("365 Stück") or read another in its place (the capital mu of a microgram as an em).
+  const measured = new Map(out.filter((t) => t.unit !== '').map((t) => [t.start, t.end]));
+  for (const t of numbersOf(plain)) if (t.unit !== '' && t.end > (measured.get(t.start) ?? 0)) out.push({ ...t, plain: true });
+  return out;
+}
+
+function numbersOf({ folded, from, to }: { folded: string; from: number[]; to: number[] }): TokenAt[] {
   const out: TokenAt[] = [];
-  const { folded, from, to } = unitsFolded(text);
   for (const m of folded.matchAll(NUMBER_RE)) {
     const unit = m[2] === undefined ? '' : UNIT_FORM.get(m[2].toLowerCase()) ?? '';
     out.push({ value: fold(m[1]!), unit, start: from[m.index]!, end: to[m.index + m[0].length - 1]! });
@@ -126,6 +162,20 @@ export function numbersIn(text: string): TokenAt[] {
 /** The key a token is kept and compared by: `value|unit`. */
 export function tokenKey(t: NumberToken): string {
   return `${t.value}|${t.unit}`;
+}
+
+/** What a source's key ends with where the read states the claim only by its plain letters. */
+const PLAIN = '#p';
+
+/** The key a source keeps a token by: one stated only by plain letters apart, so it carries a claim
+ *  stated the same way and no other. */
+function sourceKey(t: TokenAt): string {
+  return t.plain ? `${tokenKey(t)}${PLAIN}` : tokenKey(t);
+}
+
+/** The values a source of keys holds, those stated only by plain letters left out. */
+function valuesOf(keys: Iterable<string>): Set<string> {
+  return new Set([...keys].filter((k) => !k.endsWith(PLAIN)).map((k) => k.slice(0, k.indexOf('|'))));
 }
 
 /** The numbers, measures and claim words `text` holds, by where they stand. A claim word is kept
@@ -187,12 +237,22 @@ function readingsOf(text: string, html: boolean, alsoText: boolean): Reading[] {
  *  where it is written. A hidden character reads as {@link readAs} reads it; every other
  *  character as it stands. */
 function placesIn(text: string, reading: Reading): TokenAt[] {
-  const shown = reading === 'text' ? null : shownOf(text, reading);
-  const read = readable(shown?.shown ?? text);
-  return claimsIn(read.read).map((t) => {
-    const [a, b] = read.place(t.start, t.end);
-    return shown === null ? { ...t, start: a, end: b } : { ...t, start: shown.from[a]!, end: shown.to[b - 1]! };
-  });
+  return readIn(text, reading).tokens.map(({ t }) => t);
+}
+
+/** One reading of a text: the text it shows, and its tokens at their raw places, each with its span
+ *  in the shown text (`at`). */
+function readIn(text: string, reading: Reading): { shown: string; tokens: { t: TokenAt; at: [number, number] }[] } {
+  const page = reading === 'text' ? null : shownOf(text, reading);
+  const shown = page?.shown ?? text;
+  const read = readable(shown);
+  return {
+    shown,
+    tokens: claimsIn(read.read).map((t) => {
+      const [a, b] = read.place(t.start, t.end);
+      return { t: page === null ? { ...t, start: a, end: b } : { ...t, start: page.from[a]!, end: page.to[b - 1]! }, at: [a, b] };
+    }),
+  };
 }
 
 /** Hidden characters (`hidden-chars.ts`: default-ignorable, control and format characters, the line
@@ -321,30 +381,52 @@ function shownOf(text: string, reading: Exclude<Reading, 'text'>): { shown: stri
 export const CLAIM_EXCERPT_MAX = 120;
 
 /**
- * Each of `ids` (claim keys, {@link tokenKey}) with the words the text shows for it, at its first
- * place: markup read as the page shows it, blanks folded to one, at most {@link CLAIM_EXCERPT_MAX}
+ * Each claim of `places` ({@link unsourcedPlaces}) with the words the text shows for it, at the first
+ * place it is marked for: a claim may also stand where a read carries it, and those words are not the
+ * new ones. Markup read as the page shows it, blanks folded to one, at most {@link CLAIM_EXCERPT_MAX}
  * characters: a long claim word keeps the form that names its stem whole, a number its start and end.
  * Digits a reader may take for others (`５００`, `٥٠٠`) carry the number the claim was read as.
- * An id the text does not hold is left out.
+ * A claim the text does not hold at its place is left out.
  */
-export function claimExcerpts(text: string, html: boolean, ids: readonly string[], alsoText = false): { id: string; excerpt: string }[] {
-  const want = new Set(ids);
+export function claimExcerpts(text: string, html: boolean, places: readonly TokenAt[], alsoText = false): { id: string; excerpt: string }[] {
+  const want = new Map<string, string>();
+  for (const t of places) if (!want.has(tokenKey(t))) want.set(tokenKey(t), placeKey(t));
   const out: { id: string; excerpt: string }[] = [];
-  // Each claim in the first reading that holds it ({@link readingsOf}), in the words that reading shows.
+  // Each claim in the first reading that holds it at its place ({@link readingsOf}), in the words that
+  // reading shows.
   for (const reading of readingsOf(text, html, alsoText)) {
-    const shown = reading === 'text' ? text : shownOf(text, reading).shown;
-    const read = readable(shown);
-    for (const t of claimsIn(read.read)) {
+    if (want.size === 0) break;
+    const { shown, tokens } = readIn(text, reading);
+    for (const { t, at } of tokens) {
       const id = tokenKey(t);
-      if (!want.has(id)) continue;
+      if (want.get(id) !== placeKey(t)) continue;
       want.delete(id);
-      const raw = shown.slice(...read.place(t.start, t.end));
+      const raw = shown.slice(...at);
       let excerpt = t.unit === CLAIM_UNIT ? wordExcerpt(raw, t.value) : bounded(raw.replace(/[\t\n\v\f\r\p{Zs}]+/gu, ' ').replace(/^ | $/g, ''));
       if (t.unit !== CLAIM_UNIT && /[^\P{Nd}0-9]/u.test(excerpt)) excerpt = `${excerpt} (${id.replace('|', ' ').trim()})`;
-      out.push({ id, excerpt: printed(excerpt) });
+      out.push({ id, excerpt: `${printed(excerpt)}${t.plain && outOfPlace(raw, shown, at) ? lookalikesOf(raw) : ''}` });
     }
   }
   return out;
+}
+
+/** Where a token stands, as one key. */
+function placeKey(t: TokenAt): string {
+  return `${String(t.start)}:${String(t.end)}`;
+}
+
+const LATIN_LETTER = /\p{Script=Latin}/u;
+/** A letter of another script; one of no script (the micro sign) is neither. */
+const FOREIGN_LETTER = /[^\P{L}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
+
+/** Whether the letters of a claim that only look Latin do not belong where they stand: the claim mixes
+ *  them with Latin ones, or stands wholly in another script in a text whose other letters are all
+ *  Latin. Text written in that script (`40 см` in a Russian one, or alone) names them right. */
+function outOfPlace(raw: string, shown: string, at: readonly [number, number]): boolean {
+  if (LATIN_LETTER.test(raw)) return true;
+  const before = shown.slice(0, at[0]);
+  const after = shown.slice(at[1]);
+  return !FOREIGN_LETTER.test(before) && !FOREIGN_LETTER.test(after) && (LATIN_LETTER.test(before) || LATIN_LETTER.test(after));
 }
 
 /** The most hidden characters an excerpt prints ({@link printed}). */
@@ -362,6 +444,17 @@ function printed(excerpt: string): string {
     if (!hidden || n <= EXCERPT_HIDDEN_MAX) out += printCodePoint(c, hidden);
   }
   return n > EXCERPT_HIDDEN_MAX ? `${out} (+${String(n - EXCERPT_HIDDEN_MAX)})` : out;
+}
+
+/** The most look-alike letters an excerpt names ({@link lookalikesOf}). */
+const EXCERPT_LOOKALIKES_MAX = 3;
+
+/** The letters of a claim that only look like Latin ones, each once as its code point, as a hidden
+ *  character is printed ({@link printed}): the reader cannot see them in the words. */
+function lookalikesOf(raw: string): string {
+  const cs = [...new Set(raw)].filter(isLookalike);
+  if (cs.length === 0) return '';
+  return ` ${cs.slice(0, EXCERPT_LOOKALIKES_MAX).map((c) => printCodePoint(c, true)).join(' ')}${cs.length > EXCERPT_LOOKALIKES_MAX ? ` (+${String(cs.length - EXCERPT_LOOKALIKES_MAX)})` : ''}`;
 }
 
 /** A text past {@link CLAIM_EXCERPT_MAX}, kept at its start and its end (a number's unit stays). */
@@ -395,7 +488,7 @@ function wordExcerpt(word: string, id: string): string {
 /** The keys a read carries: markup read once, every tag as one blank ({@link placesIn}). Reading it
  *  joined as well would let a read carry a word the page shows apart. */
 function readOnce(text: string, html: boolean): Set<string> {
-  return new Set(placesIn(text, html ? 'markup' : 'text').map(tokenKey));
+  return new Set(placesIn(text, html ? 'markup' : 'text').map(sourceKey));
 }
 
 /** Words that name a measure in a field's name, as shops and APIs name such fields. A number without
@@ -482,8 +575,8 @@ export function sourceTokensOf(read: unknown): string[] {
 /** Whether a source of keys carries a token: the same value and unit; the value read bare in a field
  *  that names a measure (a "40" in `height` stands behind "40 cm"); or, for a token without a unit,
  *  the same value read anywhere. */
-function carried(t: NumberToken, source: ReadonlySet<string>, values: ReadonlySet<string>): boolean {
-  if (source.has(tokenKey(t)) || source.has(`${t.value}|${MEASURE_UNIT}`)) return true;
+function carried(t: TokenAt, source: ReadonlySet<string>, values: ReadonlySet<string>): boolean {
+  if (source.has(tokenKey(t)) || source.has(sourceKey(t)) || source.has(`${t.value}|${MEASURE_UNIT}`)) return true;
   return t.unit === '' && values.has(t.value);
 }
 
@@ -515,6 +608,27 @@ export interface FieldUnsourced {
   claims: string[];
 }
 
+/** One changed text field's tokens read nowhere, each at its place, in the order they stand. */
+export interface FieldPlaces {
+  field: string;
+  places: TokenAt[];
+}
+
+/** The places of a field ({@link unsourcedPlaces}) as the page and the count take them. */
+export function fieldUnsourced({ field, places }: FieldPlaces): FieldUnsourced {
+  const claims = [...new Set(places.map(tokenKey))];
+  // A word that names two stems stands twice at one place: one place, marked once.
+  const placed = places.filter((t, i) => i === 0 || placeKey(t) !== placeKey(places[i - 1]!)).slice(0, UNSOURCED_SPANS_MAX);
+  const spans = placed.map((t): [number, number] => [t.start, t.end]);
+  const words = placed.filter((t) => t.unit === CLAIM_UNIT).map((t): [number, number] => [t.start, t.end]);
+  return { field, spans, ...(words.length > 0 ? { words } : {}), claims: claims.sort() };
+}
+
+/** {@link unsourcedPlaces} as the page and the count take them. */
+export function targetUnsourced(prior: unknown, after: unknown, source: readonly string[] | null, htmlFields: readonly string[] = []): FieldUnsourced[] {
+  return unsourcedPlaces(prior, after, source, htmlFields).map(fieldUnsourced);
+}
+
 /**
  * Per changed text field of a target's after-state, the numbers and measures it states that
  * neither its before-image nor the target's read (`source`, from {@link sourceTokensOf}; null when
@@ -523,7 +637,7 @@ export interface FieldUnsourced {
  * statement about the product. `field` is `''` for a target whose value is one text. `htmlFields`:
  * the run's HTML fields, read as markup.
  */
-export function targetUnsourced(prior: unknown, after: unknown, source: readonly string[] | null, htmlFields: readonly string[] = []): FieldUnsourced[] {
+export function unsourcedPlaces(prior: unknown, after: unknown, source: readonly string[] | null, htmlFields: readonly string[] = []): FieldPlaces[] {
   const known = new Set(source ?? []);
   // Every field of the before-image is a source for every field of the after-state: a size the old
   // description named may move into the new title.
@@ -533,7 +647,7 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
     if (typeof v !== 'string') continue;
     for (const k of sourceKeysOf(v, isHtml(f, v, htmlFields), namesMeasure(f) && !namesPicture(f))) known.add(k);
   }
-  const values = new Set([...known].map((k) => k.slice(0, k.indexOf('|'))));
+  const values = valuesOf(known);
   // A reading the marks add on the new side ({@link readingsOf}) is compared with the same reading of
   // the before-image too, so a word a tag splits in both, or a reference left as it was, states
   // nothing new. The read side's own reading stays the one it is checked against in every reading.
@@ -545,9 +659,9 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
       // line they read as the first reading does, so they carry nothing more than the page shows.
       if (reading === 'text' && !readsAsText(f, v, htmlFields)) continue;
       const measure = namesMeasure(f) && !namesPicture(f);
-      for (const t of placesIn(v, reading)) more.add(measure && t.unit === '' ? `${tokenKey(t)}${MEASURE_UNIT}` : tokenKey(t));
+      for (const t of placesIn(v, reading)) more.add(measure && t.unit === '' ? `${tokenKey(t)}${MEASURE_UNIT}` : sourceKey(t));
     }
-    return { known: more, values: new Set([...more].map((k) => k.slice(0, k.indexOf('|')))) };
+    return { known: more, values: valuesOf(more) };
   };
   // The text reading of a value read as markup is an added reading; of a plain value, the only one.
   const base = { known, values };
@@ -558,7 +672,7 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
     if (s === undefined) { s = extra(reading); added.set(reading, s); }
     return s;
   };
-  const one = (field: string, before: unknown, next: unknown): FieldUnsourced[] => {
+  const one = (field: string, before: unknown, next: unknown): FieldPlaces[] => {
     if (typeof next !== 'string' || next === before || !/\p{L}/u.test(next)) return [];
     // A number as the page shows it, at its place: one in an attribute is no part of the text, and
     // one written as references is marked over them.
@@ -567,7 +681,7 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
     const html = isHtml(field, next, htmlFields);
     const alsoText = readsAsText(field, next, htmlFields);
     const seen = new Set<string>();
-    const found = readingsOf(next, html, alsoText).flatMap((reading) => {
+    const all = readingsOf(next, html, alsoText).flatMap((reading) => {
       const from = sourceFor(reading, alsoText);
       return placesIn(next, reading).filter((t) => {
         if ((source === null && t.unit === CLAIM_UNIT) || carried(t, from.known, from.values)) return false;
@@ -575,13 +689,11 @@ export function targetUnsourced(prior: unknown, after: unknown, source: readonly
         return !seen.has(k) && (seen.add(k), true);
       });
     }).sort((a, b) => a.start - b.start || a.end - b.end);
-    if (found.length === 0) return [];
-    const claims = [...new Set(found.map(tokenKey))];
-    // A word that names two stems stands twice at one place: one place, marked once.
-    const placed = found.filter((t, i) => i === 0 || t.start !== found[i - 1]!.start || t.end !== found[i - 1]!.end).slice(0, UNSOURCED_SPANS_MAX);
-    const spans = placed.map((t): [number, number] => [t.start, t.end]);
-    const words = placed.filter((t) => t.unit === CLAIM_UNIT).map((t): [number, number] => [t.start, t.end]);
-    return [{ field, spans, ...(words.length > 0 ? { words } : {}), claims: claims.sort() }];
+    // A measure read by its plain letters stands for the same number read bare at its place.
+    const at = (t: TokenAt): string => `${t.value}@${String(t.start)}`;
+    const measured = new Set(all.filter((t) => t.plain && t.unit !== CLAIM_UNIT).map(at));
+    const found = all.filter((t) => t.unit !== '' || !measured.has(at(t)));
+    return found.length === 0 ? [] : [{ field, places: found }];
   };
   if (after === null || typeof after !== 'object' || Array.isArray(after)) return one('', prior, after);
   const was = prior !== null && typeof prior === 'object' && !Array.isArray(prior) ? prior as Record<string, unknown> : {};

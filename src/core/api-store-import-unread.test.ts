@@ -24,7 +24,7 @@ vi.mock('./config.js', async (importOriginal) => ({
   getLynoxDir: () => lynoxDir,
 }));
 
-import { ApiStore, purgeRecordedTokens, type ApiProfile } from './api-store.js';
+import { ApiStore, mapFlatImportState, purgeRecordedTokens, type ApiProfile } from './api-store.js';
 import { tokenFingerprint } from './oauth-refresh-failure.js';
 import type { SecretStoreLike } from '../types/index.js';
 import { ConnectionStore } from './connection-store.js';
@@ -37,11 +37,12 @@ const IS_ROOT = process.getuid?.() === 0;
 const dirs: string[] = [];
 const engines: EngineDb[] = [];
 let cs: ConnectionStore;
+let engine: EngineDb;
 
 beforeEach(() => {
   lynoxDir = mkdtempSync(join(tmpdir(), 'lynox-import-unread-'));
   dirs.push(lynoxDir);
-  const engine = new EngineDb(join(lynoxDir, 'engine.db'), '');
+  engine = new EngineDb(join(lynoxDir, 'engine.db'), '');
   engines.push(engine);
   cs = new ConnectionStore(engine);
   vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -71,15 +72,16 @@ const apisDir = (): string => {
   return d;
 };
 const put = (dir: string, p: ApiProfile): void => writeFileSync(join(dir, `${p.id}.json`), JSON.stringify(p));
-/** A start on engine.db, in the engine's order: import, load from connections, then wire the store. */
+/** A start on engine.db, in the engine's order: map the state, import, load from connections, then wire the store. */
 const start = (dir: string): ApiStore => {
   const store = new ApiStore();
-  store.importFromDirectoryIfNeeded(dir, cs);
+  store.importFromDirectoryIfNeeded(dir, cs, mapFlatImportState(lynoxDir, dir, engine));
   store.loadFromConnections(cs);
   store.setConnectionStore(cs);
   return store;
 };
-const imported = (dir: string): boolean => existsSync(join(dir, '.imported-to-connections'));
+/** Whether engine.db records the import done. */
+const imported = (): boolean => cs.flatImportState() === 'done';
 const rowIds = (): string[] => cs.getByKind('api').map((r) => r.id).sort();
 
 const OWNER: RequestPrincipal = { kind: 'owner' } as RequestPrincipal;
@@ -94,13 +96,13 @@ const del = (store: ApiStore, id: string): Promise<string> =>
   } as never) as Promise<string>;
 
 describe('a profile file the import cannot read holds every name, and the import waits', () => {
-  it('a link to nothing: nothing is imported, no sentinel, and every name is held', () => {
+  it('a link to nothing: nothing is imported, the import is not recorded done, and every name is held', () => {
     const dir = apisDir();
     symlinkSync(join(dir, 'gone.json'), join(dir, 'shop.json'));
     put(dir, bearer('good', 'GOOD_KEY'));
     const store = start(dir);
     expect(rowIds()).toEqual([]);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(true);
   });
 
@@ -110,7 +112,7 @@ describe('a profile file the import cannot read holds every name, and the import
     put(dir, bearer('good', 'GOOD_KEY'));
     const store = start(dir);
     expect(rowIds()).toEqual([]);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(true);
   });
 
@@ -121,7 +123,7 @@ describe('a profile file the import cannot read holds every name, and the import
     put(dir, bearer('good', 'GOOD_KEY'));
     const store = start(dir);
     expect(rowIds()).toEqual([]);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(true);
   });
 
@@ -141,7 +143,7 @@ describe('a profile file the import cannot read holds every name, and the import
     put(dir, bearer('good', 'GOOD_KEY'));
     const store = start(dir);
     expect(rowIds()).toEqual(['good']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(store.get('good')).toBeDefined();
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(false);
   });
@@ -167,7 +169,7 @@ describe('a profile file the import read but cannot take holds the import, and t
     put(dir, bearer('good', 'GOOD_KEY'));
     const store = start(dir);
     expect(rowIds()).toEqual([]);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
     expect(store.importWaitsOn()).toEqual([{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }]);
     const out = await list(store);
     expect(out).toContain('No API profiles registered.');
@@ -186,7 +188,7 @@ describe('a profile file the import read but cannot take holds the import, and t
     put(dir, bearer('shop', 'SHOP_KEY'));
     const next = start(dir);
     expect(rowIds()).toEqual(['good', 'shop']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(existsSync(join(dir, '.import-pending'))).toBe(false);
     expect(next.importWaitsOn()).toEqual([]);
     const out = await list(next);
@@ -206,7 +208,7 @@ describe('a profile file the import read but cannot take holds the import, and t
     expect(await list(store)).not.toContain('not imported yet');
     start(dir);
     expect(rowIds()).toEqual(['good']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
   });
 
   it('a profile saved while it waits is listed beside the notice, and does not end the import', async () => {
@@ -219,7 +221,7 @@ describe('a profile file the import read but cannot take holds the import, and t
     expect(out).toContain('Registered APIs (1):');
     expect(out).toContain('- file "shop.json" has an id that is not valid; delete id "shop"');
     const next = start(dir);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
     expect(next.importWaitsOn().map((w) => w.file)).toEqual(['shop.json']);
   });
 
@@ -248,7 +250,7 @@ describe('a profile file the import read but cannot take holds the import, and t
     writeFileSync(join(dir, 'c.json'), '[]');
     const store = start(dir);
     expect(store.importWaitsOn().map((w) => [w.file, w.reason])).toEqual([['a.json', 'not_a_profile'], ['b.json', 'not_a_profile'], ['c.json', 'not_a_profile']]);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
   });
 
   // What the import prints about a file that does not parse names the file and the fault, not the
@@ -326,7 +328,7 @@ describe('a profile file the import read but cannot take holds the import, and t
     cs.upsert({ id: 'old', kind: 'api', name: 'old', subjectId: null, direction: 'outbound', configJson: JSON.stringify({ base_url: 'https://old.example/v1', description: 'old', auth: { type: 'none' } }), vaultKeys: [], status: 'active' });
     writeFileSync(join(dir, 'shop.json'), '{"id": "shop"');
     const store = start(dir);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(store.importWaitsOn()).toEqual([]);
     expect(await list(store)).not.toContain('not imported yet');
   });
@@ -344,7 +346,7 @@ describe('the ways out', () => {
 
     const next = start(dir);
     expect(rowIds()).toEqual(['good']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(existsSync(join(dir, '.import-pending'))).toBe(false);
     expect(next.get('good')).toBeDefined();
   });
@@ -358,7 +360,7 @@ describe('the ways out', () => {
     chmodSync(join(dir, 'shop.json'), 0o600);
     const next = start(dir);
     expect(rowIds()).toEqual(['good', 'shop']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(next.get('shop')).toBeDefined();
     expect(next.unreadableHolds('ANY_NAME_AT_ALL')).toBe(false);
   });
@@ -374,12 +376,12 @@ describe('the ways out', () => {
 
     // The next start, still unread: still waiting.
     start(dir);
-    expect(imported(dir)).toBe(false);
+    expect(imported()).toBe(false);
 
     chmodSync(join(dir, 'shop.json'), 0o600);
     const next = start(dir);
     expect(rowIds()).toEqual(['good', 'public', 'shop']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(next.get('good')).toBeDefined();
     expect(next.get('shop')).toBeDefined();
     expect(next.get('public')).toBeDefined();
@@ -402,7 +404,7 @@ describe('the ways out', () => {
     const next = start(dir);
     expect(rowIds()).toEqual(['good']);
     expect(next.get('good')?.description).toBe('saved meanwhile');
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
   });
 
   it('control: a delete removes only an unread FILE as a file; a row it could not read leaves the backup file of its id alone', () => {
@@ -414,14 +416,14 @@ describe('the ways out', () => {
     const store = start(dir);
     expect(store.unreadableSourceOf('x')).toBe('connection "x"');
     // The row goes another way before the delete.
-    cs.remove('x', 'api');
-    expect(store.remove('x', dir)).toBe(false);
+    engine.getDb().prepare("DELETE FROM connections WHERE id = 'x'").run();
+    expect(store.remove('x', dir, { record: 'closing' })).toBe(false);
     expect(existsSync(join(dir, 'x.json'))).toBe(true);
   });
 
   it('control: an install whose rows were there before any file went unread ends the import as before, and nothing is held or brought back', () => {
     const dir = apisDir();
-    // The cutover happened, the sentinel did not land; one backup file is now a link to nothing,
+    // The cutover happened and its rows stand, with no import state recorded; one backup file is now a link to nothing,
     // and the profile of another backup file was deleted after the cutover.
     put(dir, bearer('live', 'LIVE_KEY'));
     put(dir, bearer('gone', 'GONE_KEY'));
@@ -432,7 +434,7 @@ describe('the ways out', () => {
     const store = start(dir);
     expect(store.get('live')).toBeDefined();
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(false);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
     expect(existsSync(join(dir, '.import-pending'))).toBe(false);
     start(dir);
     expect(rowIds()).toEqual(['live']);
@@ -448,7 +450,7 @@ describe('the ways out', () => {
     symlinkSync(join(dir, 'gone.json'), join(dir, 'bb.json'));
     const store = start(dir);
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(true);
-    expect(store.remove('bb', dir)).toBe(true);
+    expect(store.remove('bb', dir, { record: 'closing' })).toBe(true);
     expect(rowIds()).toEqual([]);
     expect(store.unreadableHolds('ANY_NAME_AT_ALL')).toBe(true);
     expect(store.save(bearer('rep', 'REP_KEY'), dir).ok).toBe(false);
@@ -462,7 +464,7 @@ describe('the ways out', () => {
     expect(seed.save(open('public'), dir).ok).toBe(true);
     start(dir);
     expect(rowIds()).toEqual(['public']);
-    expect(imported(dir)).toBe(true);
+    expect(imported()).toBe(true);
   });
 });
 

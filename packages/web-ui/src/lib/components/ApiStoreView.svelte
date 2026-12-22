@@ -104,17 +104,30 @@
 			&& !viewLinks(revocationView(p.oauth_grant, notices.get(p.id), now));
 	}
 
-	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`).
-	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id'; deleteId: string | null; }
+	// A file the import of the earlier profiles waits on (`ApiStore.importWaitsOn`), or, with the
+	// reason `not_imported`, one it will not take in (`ApiStore.importNotImported`).
+	interface ImportWait { file: string; reason: 'unread' | 'malformed' | 'not_a_profile' | 'invalid_id' | 'not_imported'; deleteId: string | null; }
 	const WAIT_REASON: Record<ImportWait['reason'], string> = {
 		unread: 'apis.import_waiting_unread',
 		malformed: 'apis.import_waiting_malformed',
 		not_a_profile: 'apis.import_waiting_not_a_profile',
 		invalid_id: 'apis.import_waiting_invalid_id',
+		not_imported: 'apis.import_not_imported',
 	};
 
 	let profiles = $state<ApiProfile[]>([]);
 	let importWaiting = $state<ImportWait[]>([]);
+	// The engine could not check at its start whether files wait at all; sent to the owner only.
+	let importUndetermined = $state(false);
+	// What the owner can do about it, by the way out the instance has; nothing until that is known.
+	const undeterminedWayOut = $derived({ loading: null, failed: 'apis.import_undetermined_failed', managed: 'apis.import_undetermined_managed', self: 'apis.import_undetermined_self' }[managedWayOut()]);
+	// Apart from the files the import waits on: nothing in lynox removes these yet, so no line
+	// offers a delete.
+	const importLost = $derived(importWaiting.filter((w) => w.reason === 'not_imported'));
+	const importWaitingOn = $derived(importWaiting.filter((w) => w.reason !== 'not_imported'));
+	// One of the notices above the list stands for the owner: connections may be stored that are not
+	// in the list, so an empty one does not mean none was set up.
+	const ownerImportNotice = $derived(isOwnerSession() && (importUndetermined || importWaiting.length > 0));
 	let loading = $state(true);
 	let expanded = $state<string | null>(null);
 	let deleting = $state<string | null>(null);
@@ -155,15 +168,21 @@
 		}
 	}
 
+	/** Reads the list and what the engine says about its import. Throws, with the page as it was, when there is no answer. */
+	async function readProfiles(): Promise<void> {
+		const res = await fetch(`${getApiBase()}/api-profiles`);
+		ensureOk(res);
+		const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[]; importUndetermined?: boolean };
+		profiles = data.profiles;
+		importWaiting = data.importWaiting ?? [];
+		importUndetermined = data.importUndetermined === true;
+	}
+
 	async function loadProfiles() {
 		loading = true;
 		error = '';
 		try {
-			const res = await fetch(`${getApiBase()}/api-profiles`);
-			ensureOk(res);
-			const data = (await res.json()) as { profiles: ApiProfile[]; importWaiting?: ImportWait[] };
-			profiles = data.profiles;
-			importWaiting = data.importWaiting ?? [];
+			await readProfiles();
 		} catch (e) {
 			error = loadFailedText(e);
 		}
@@ -185,11 +204,16 @@
 		try {
 			const res = await fetch(`${getApiBase()}/api-profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' });
 			if (!res.ok) {
-				// An engine that started without engine.db refuses every delete, and a store connection is
+				// An engine that started without engine.db refuses every delete, a start that could not look into
+				// the profile directory that of a connection with a stored token, and a store connection is
 				// not deleted here; each says so with a code.
 				const body = (await res.json().catch(() => null)) as { code?: unknown } | null;
 				error = t(body?.code === 'engine_less' ? 'apis.delete_engine_less'
+					: body?.code === 'import_undetermined' ? 'apis.delete_undetermined'
 					: body?.code === 'store_erasure_support' ? storeDeleteRefusalKey(managedWayOut()) : 'apis.delete_failed');
+				// The engine started again since this page read its list: read it once more, so the notice
+				// that says what to do stands beside the refusal, which stays whatever comes of the read.
+				if (body?.code === 'import_undetermined') await readProfiles().catch(() => undefined);
 				deleting = null;
 				return;
 			}
@@ -241,6 +265,12 @@
 	{#if error}
 		<div class="rounded-[var(--radius-md)] bg-danger/10 border border-danger/20 px-4 py-3 text-sm text-danger mb-4">{error}</div>
 	{/if}
+	{#if importUndetermined && isOwnerSession()}
+		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-undetermined">
+			<p>{t('apis.import_undetermined')}</p>
+			{#if undeterminedWayOut !== null}<p>{t(undeterminedWayOut)}</p>{/if}
+		</div>
+	{/if}
 	{#if left.length > 0}
 		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-delete-left">
 			{#each left as line}<p>{line}</p>{/each}
@@ -248,12 +278,24 @@
 	{/if}
 
 	<!-- Repairing or deleting the waiting files is the owner's; only the owner's session is asked to. -->
-	{#if importWaiting.length > 0 && isOwnerSession()}
+	{#if importWaitingOn.length > 0 && isOwnerSession()}
 		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-waiting">
 			<p>{t('apis.import_waiting')}</p>
 			<ul class="list-disc pl-5 space-y-1">
-				{#each importWaiting as w (w.file)}
+				{#each importWaitingOn as w (w.file)}
 					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason] ?? 'apis.import_waiting_not_a_profile')}. {w.deleteId === null ? t('apis.import_waiting_by_hand') : tf('apis.import_waiting_delete', { id: w.deleteId })}</li>
+				{/each}
+			</ul>
+		</div>
+	{/if}
+
+	<!-- Files the import will not take in: the owner's to know; no line offers a delete. -->
+	{#if importLost.length > 0 && isOwnerSession()}
+		<div class="rounded-[var(--radius-md)] border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning mb-4 space-y-1" role="status" data-testid="api-import-lost">
+			<p>{t('apis.import_lost')}</p>
+			<ul class="list-disc pl-5 space-y-1">
+				{#each importLost as w (w.file)}
+					<li><span class="font-mono">{w.file}</span> {t(WAIT_REASON[w.reason])}</li>
 				{/each}
 			</ul>
 		</div>
@@ -262,7 +304,7 @@
 	{#if loading}
 		<p class="text-text-subtle text-sm">{t('common.loading')}</p>
 	{:else if profiles.length === 0}
-		<p class="text-text-subtle text-sm">{t('apis.no_profiles')}</p>
+		{#if !ownerImportNotice}<p class="text-text-subtle text-sm">{t('apis.no_profiles')}</p>{/if}
 	{:else}
 		<div class="space-y-2">
 			{#each profiles as profile}
