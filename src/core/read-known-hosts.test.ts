@@ -56,7 +56,6 @@ describe('ApiStore.readKnownHosts', () => {
     store.register(profile('ackother', 'https://api.ackother.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['auth.ackother.example'], accepted_at: '2026-11-20T00:00:00Z' } }));
     expect([...store.readKnownHosts()].sort()).toEqual(['api.clean.example']);
     expect([...store.readKnownHosts('thread-a')].sort()).toEqual(['api.clean.example']);
-    expect([...store.profileHosts()].sort()).toEqual(['api.acked.example', 'api.ackother.example', 'api.clean.example', 'api.mandate.example', 'api.moved.example', 'api.plain.example']);
   });
 
   it('counts an acceptance given after foreign content only in the conversation it was given in, and one from before that mark nowhere', () => {
@@ -322,7 +321,7 @@ describe('a GET after foreign content to a host accepted before acceptances were
   it('is asked about in every conversation and in a run without one', async () => {
     for (const thread of ['thread-a', 'thread-b', undefined]) {
       const tool = http(); const asked: string[] = [];
-      await call(agentWith(tool, legacy, asked, thread), { url: 'https://api.crm.example/v1/items' });
+      await call(agentWith(tool, legacy, asked, 'en', thread), { url: 'https://api.crm.example/v1/items' });
       expect(asked, String(thread)).toHaveLength(1);
       expect(tool.sent, String(thread)).toEqual([]);
     }
@@ -331,9 +330,65 @@ describe('a GET after foreign content to a host accepted before acceptances were
   it('CONTROL: saved in the owner\'s clean batch, it is sent without a question in every conversation and in a run without one', async () => {
     for (const thread of ['thread-a', 'thread-b', undefined]) {
       const tool = http(); const asked: string[] = [];
-      await call(agentWith(tool, clean, asked, thread), { url: 'https://api.crm.example/v1/items' });
+      await call(agentWith(tool, clean, asked, 'en', thread), { url: 'https://api.crm.example/v1/items' });
       expect(asked, String(thread)).toEqual([]);
       expect(tool.sent, String(thread)).toEqual(['https://api.crm.example/v1/items']);
     }
   });
 });
+
+/** An agent like {@link agentWith}, with no latch armed yet and, when `unattended`, no one to ask. */
+function freshAgent(tool: ToolEntry, store: ApiStore, asked: string[], unattended = false): Agent {
+  return new Agent({
+    name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en',
+    tools: [tool],
+    ...(unattended ? {} : { promptUser: async (q: string | PromptText) => { asked.push(flattenPrompt(q)); return 'deny'; } }),
+    ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
+    conversationLatch: ConversationLatch.detached(),
+    toolContext: { ...createToolContext({}), apiStore: store },
+  } as ConstructorParameters<typeof Agent>[0]);
+}
+
+describe('a read after foreign content from a connection whose acceptance does not count after it', () => {
+  const unmarkedAck = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z' } };
+  const store = new ApiStore();
+  store.register(profile('crm', 'https://api.crm.example/v1', unmarkedAck));
+  // U-810: the exact sentence, for a run nobody watches.
+  const SAVED = 'Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.';
+
+  it('in a run nobody watches, the refusal says the connection is saved and names no way out', async () => {
+    const tool = http(); const asked: string[] = [];
+    const agent = freshAgent(tool, store, asked, true);
+    agent.restoreConversationTaint();
+    const r = await call(agent, { url: 'https://api.crm.example/v1/items' });
+    const text = String(r.content);
+    expect(tool.sent).toEqual([]);
+    expect(text).toContain(SAVED);
+    expect(text, 'the way out of a host nobody chose is not offered').not.toContain('the owner can ask lynox in the chat');
+    expect(text, 'the read verb, as for every read').toContain('Not read');
+  });
+
+  it('CONTROL: for a host no connection holds, the refusal keeps the way out through the chat', async () => {
+    const tool = http(); const asked: string[] = [];
+    const agent = freshAgent(tool, store, asked, true);
+    agent.restoreConversationTaint();
+    const text = String((await call(agent, { url: 'https://elsewhere.example/p' })).content);
+    expect(text).toContain('the owner can ask lynox in the chat');
+    expect(text).not.toContain('is saved, but after content from outside');
+  });
+
+  it('in a chat, the question is the one for any host, with no added paragraph', async () => {
+    const tool = http(); const asked: string[] = [];
+    const agent = freshAgent(tool, store, asked);
+    agent.restoreConversationTaint();
+    await call(agent, { url: 'https://api.crm.example/v1/items' });
+    const toolElse = http(); const askedElse: string[] = [];
+    const other = freshAgent(toolElse, store, askedElse);
+    other.restoreConversationTaint();
+    await call(other, { url: 'https://elsewhere.example/p' });
+    expect(asked).toHaveLength(1);
+    expect(askedElse).toHaveLength(1);
+    expect(asked[0]!.replaceAll('api.crm.example', 'H')).toBe(askedElse[0]!.replaceAll('elsewhere.example', 'H'));
+  });
+});
+

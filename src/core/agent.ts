@@ -5696,6 +5696,18 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
+  /** Whether every refused host of a read belongs to a connection the owner saved that does not count
+   *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. */
+  private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): boolean {
+    if (!asRead || hosts.length === 0) return false;
+    try {
+      const store = this.toolContext?.apiStore;
+      return !!store && hosts.every((h) => store.savedButNotKnown(h, this.currentThreadId));
+    } catch {
+      return false;
+    }
+  }
+
   /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
    *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
@@ -5878,7 +5890,7 @@ export class Agent implements IAgent {
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
       try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun));
+      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.

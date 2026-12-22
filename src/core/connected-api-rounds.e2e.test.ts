@@ -10,8 +10,9 @@ import type { PromptText } from '../types/index.js';
 
 /**
  * An ordinary report reads a connected API over several rounds: the orders, then the customers.
- * Every round arrives, in a scheduled run and in a chat, for a connection the owner accepted at
- * its save; a host nobody accepted is still held. Through a real engine, API store, task manager,
+ * The connection was accepted at its save, but that acceptance carries no mark this version can
+ * check, so after the first answer (outside content) a later round is held: refused in a scheduled
+ * run, asked about in a chat. The way out is the owner allowing the connection for all runs. Through a real engine, API store, task manager,
  * worker loop, session and `http_request` with its gates, under the `guarded` policy; the model
  * stream and the network below the pinned transport are stubbed, so nothing leaves the test.
  */
@@ -135,44 +136,35 @@ describe('a report that reads a connected API over several rounds', { timeout: 6
     return history.getTrigger('daily-report')?.last_run_result;
   }
 
-  it('a scheduled run: both rounds arrive, and a host nobody accepted is refused afterwards', async () => {
+  it('a scheduled run: the first round arrives, a later one is refused, and the owner learns of it', async () => {
     const engine = await engineWith(connection());
-    mockProcess.mockResolvedValueOnce(round(ORDERS)).mockResolvedValueOnce(round(CUSTOMERS, INVOICES)).mockResolvedValueOnce(round(OTHER)).mockResolvedValue(endTurn('Report written.'));
+    mockProcess.mockResolvedValueOnce(round(ORDERS)).mockResolvedValueOnce(round(CUSTOMERS, INVOICES)).mockResolvedValue(endTurn('Report written.'));
     const result = await runReport(engine);
-    expect(sent.slice().sort()).toEqual([ORDERS, CUSTOMERS, INVOICES].sort());
-    expect(sent[0]).toBe(ORDERS);
-    expect(mockProcess, 'positive control: the model made every round').toHaveBeenCalledTimes(4);
-    expect(result, 'the owner learns of the refused host').toContain('collect.other.example');
-    expect(result, 'and of no other').not.toContain(HOST);
+    expect(mockProcess, 'positive control: the model made the later round').toHaveBeenCalledTimes(3);
+    expect(sent).toEqual([ORDERS]);
+    expect(result, 'the owner learns of the refused host').toContain(HOST);
   });
 
-  it('a chat: the later rounds arrive without a question, in this turn and the next, and a host nobody accepted is asked about', async () => {
+  it('a chat: a later round is asked about, with the question for any host', async () => {
     const engine = await engineWith(connection());
     const asked: string[] = [];
     const { flattenPrompt } = await import('./prompt-value.js');
     const session = engine.createSession({ promptUser: async (q: string | PromptText) => { asked.push(flattenPrompt(q)); return 'deny'; } });
     mockProcess.mockResolvedValueOnce(round(ORDERS)).mockResolvedValueOnce(round(CUSTOMERS)).mockResolvedValueOnce(endTurn('Done.'));
     await session.run('Write the report from the CRM', { typedText: 'Write the report from the CRM' });
-    expect(sent).toEqual([ORDERS, CUSTOMERS]);
-    mockProcess.mockResolvedValueOnce(round(INVOICES)).mockResolvedValueOnce(endTurn('Done.'));
-    await session.run('Now the invoices', { typedText: 'Now the invoices' });
-    expect(sent).toEqual([ORDERS, CUSTOMERS, INVOICES]);
-    expect(asked, 'no question about the connected API').toEqual([]);
-
-    mockProcess.mockResolvedValueOnce(round(OTHER)).mockResolvedValueOnce(endTurn('Done.'));
-    await session.run('Go on', { typedText: 'Go on' });
-    expect(asked, 'the other host is asked about').toHaveLength(1);
-    expect(asked[0]).toContain('collect.other.example');
-    expect(sent).toEqual([ORDERS, CUSTOMERS, INVOICES]);
+    expect(sent).toEqual([ORDERS]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(HOST);
   });
 
   // A stored acceptance may carry a field another build wrote. The connection is read, kept and
   // used like any other.
-  it('an acceptance stored with a field this version does not know is read back unchanged, and both rounds arrive', async () => {
+  it('an acceptance stored with a field this version does not know is read back unchanged, and the connection is used like any other', async () => {
     const engine = await engineWith(connection({ added_by_another_build: 'x' }));
     mockProcess.mockResolvedValueOnce(round(ORDERS)).mockResolvedValueOnce(round(CUSTOMERS)).mockResolvedValue(endTurn('Report written.'));
     const result = await runReport(engine);
-    expect(sent).toEqual([ORDERS, CUSTOMERS]);
-    expect(result).toBe('Report written.');
+    expect((engine.getApiStore()?.get('crm')?.custom_endpoint_ack as Record<string, unknown> | undefined)?.['added_by_another_build']).toBe('x');
+    expect(sent).toEqual([ORDERS]);
+    expect(result).toContain(HOST);
   });
 });

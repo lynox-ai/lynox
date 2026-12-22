@@ -3938,6 +3938,30 @@ export class ApiStore {
     return hosts;
   }
 
+  /**
+   * The connection whose read host is exactly `host` and that the owner accepted for that host, by an
+   * acceptance at any save (whichever conversation it was given in) or by the clean stamp: its id, or
+   * null. A profile a mandate wrote never. Whether a read of it counts is {@link readKnownHosts}.
+   */
+  ownAnswerConnection(host: string): string | null {
+    for (const profile of this.profiles.values()) {
+      if (profileReadHost(profile) !== host || isMandateAuthored(profile)) continue;
+      const ack = profile.custom_endpoint_ack;
+      const accepted = ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host);
+      if (accepted || profile.owner_clean_host === host) return profile.id;
+    }
+    return null;
+  }
+
+  /**
+   * Whether `host` belongs to a connection the owner chose ({@link ownAnswerConnection}) that does not
+   * count for a read after foreign content in `thread` ({@link readKnownHosts}): its acceptance has no
+   * mark this version can check, or one from another conversation. The refusal says so.
+   */
+  savedButNotKnown(host: string, thread?: string): boolean {
+    return this.ownAnswerConnection(host) !== null && !this.readKnownHosts(thread).has(host);
+  }
+
   getAcceptedEgressHosts(): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {
