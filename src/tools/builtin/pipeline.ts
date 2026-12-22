@@ -400,7 +400,28 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   // so the caller gets none of them.
   const erasedStop = state.error === WORKFLOW_ERASED_MID_RUN_ERROR || state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR;
 
-  for (const [, output] of state.outputs) {
+  // The steps as the run recorded them, so the list, its sums and the run's own row agree: a failed
+  // step's record carries what it really took and cost (its `outputs` entry under `continue` carries
+  // none), and a step that ended the run under `on_failure: stop` has a record but no `outputs`
+  // entry, so it is listed from the record. One entry per step id; the records of one id add up.
+  const failedById = new Map<string, AgentOutput>();
+  for (const r of state.failedSteps ?? []) {
+    const seen = failedById.get(r.stepId);
+    failedById.set(r.stepId, seen === undefined ? r : {
+      ...seen,
+      durationMs: seen.durationMs + r.durationMs, tokensIn: seen.tokensIn + r.tokensIn,
+      tokensOut: seen.tokensOut + r.tokensOut, costUsd: seen.costUsd + r.costUsd,
+    });
+  }
+  const listed: AgentOutput[] = [];
+  for (const [id, o] of state.outputs) {
+    const r = o.error !== undefined ? failedById.get(id) : undefined;
+    listed.push(r === undefined ? o : { ...o, durationMs: r.durationMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: r.costUsd });
+  }
+  const inOutputs = new Set(listed.map(o => o.stepId));
+  for (const [id, r] of failedById) if (!inOutputs.has(id)) listed.push(r);
+
+  for (const output of listed) {
     steps.push({
       stepId: asStepId(output.stepId),
       result: erasedStop ? '' : truncateResult(output.result, resultLimit),
@@ -424,11 +445,11 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   // becomes lynox's own account of why the run ended.
   const reportedBy = reportedErrorStep(state);
   const reportedEnd = reportedBy !== undefined;
-  // Under `on_failure: stop` the runner ends on the reporting step without an entry in `outputs`,
-  // so the steps above never name it: the run says it once, in the same fixed sentence, and the
-  // run's error (the reason) stays out (U-192 1b). A step already named above is not named twice.
+  // The reporting step is named on its own entry above, from its record. Only a run with no record
+  // of it (a state built without the runner) names it here, once, in the same fixed sentence, and
+  // the run's error (the reason) stays out (U-192 1b). A step already named above is not named twice.
   const runLevelNotice = reportedBy !== undefined
-    && ![...state.outputs.values()].some(o => o.stepId === reportedBy && o.reportedFailure === true)
+    && !listed.some(o => o.stepId === reportedBy && o.reportedFailure === true)
     ? reportedFailureForCaller(asStepId(reportedBy)) : undefined;
   const result: PipelineResult = {
     pipelineId: state.runId,

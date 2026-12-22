@@ -1443,12 +1443,18 @@ async function executeStep(
     // WITHOUT adding the step to state.outputs (the batch writer's blind spot).
     // Covers every caught mode (stop/continue/gate) exactly once here —
     // carrying its REAL cost, which a gate-rejected step has already incurred.
+    const failedRecord: AgentOutput = {
+      stepId: step.id, result: '', startedAt: stepStart, completedAt: new Date().toISOString(),
+      durationMs: stepDurationMs, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd,
+      skipped: false, error: error.message,
+      ...(err instanceof StepReportedFailureError ? { reportedFailure: true as const } : {}),
+    };
+    // The same record, with or without a run history, for the result the caller reads
+    // (`formatResult`): under stop the step never enters `outputs`, and under continue its entry
+    // there carries no spend, yet it ran and was paid for.
+    (state.failedSteps ??= []).push(failedRecord);
     if (stepRows && options.runHistory) {
-      recordStepRow(options.runHistory, state.runId, step, {
-        stepId: step.id, result: '', startedAt: stepStart, completedAt: new Date().toISOString(),
-        durationMs: stepDurationMs, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd,
-        skipped: false, error: error.message,
-      }, stepRows, stepModelTier);
+      recordStepRow(options.runHistory, state.runId, step, failedRecord, stepRows, stepModelTier);
     }
 
     // A step that failed while the owner's stop is out ended because of it (its agent was

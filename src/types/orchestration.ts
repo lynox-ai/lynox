@@ -98,6 +98,11 @@ export interface RunState {
    *  (`failedOnlyOnRefusedReads`). Kept apart from the errors: a step can report this very sentence, and
    *  under `on_failure: stop` `outputs` holds no failed step and `error` only the first. */
   onlyRefusedReads?: boolean | undefined;
+  /** Every step that failed, as the run recorded it (`pipeline_step_results`): with its real duration
+   *  and spend, and whether it reported the failure itself. Kept apart from `outputs`, which is what
+   *  later steps read: under `on_failure: stop` a failed step never enters it, and under `continue`
+   *  its entry there carries no spend. Read by the result the caller gets (`formatResult`). */
+  failedSteps?: AgentOutput[] | undefined;
 }
 
 export interface RunHooks {
