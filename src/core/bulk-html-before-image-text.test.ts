@@ -72,9 +72,12 @@ describe('a text that holds a select, as the source of a translation or the byte
     expect(back(`<p>x</p>${SELECT}${IMG}`, `<p>x</p>${IMG}`)).toMatchObject({ ok: false, reason: 'new_img' });
   });
 
-  it('still holds for what a read-back keeping the select carries', () => {
+  it('holds for a read-back the store only laid out, and for nothing else that keeps the select', () => {
     const sent = `<p>x</p>${SELECT}<p>y</p>`;
-    expect(back(sent, `<p>x</p>\n${SELECT}\n<p>y</p>`)).toEqual({ ok: true });
+    expect(back(sent, `<p>x</p>\n${SELECT}\n  <p>y</p>`)).toEqual({ ok: true });
+    // The select kept, moved or reduced to a string: the bytes no longer tell how the page reads them.
+    expect(back(`<p>x</p>${SELECT}${IMG}`, `<p>x</p>${IMG}${SELECT}`)).toMatchObject({ ok: false });
+    expect(back(`<p>x</p>${SELECT}${IMG}`, `<p title="<select">x</p>${IMG}`)).toMatchObject({ ok: false });
   });
 
   it('CONTROL: without the select both hold', () => {
