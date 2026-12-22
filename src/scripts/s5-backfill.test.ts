@@ -1,8 +1,13 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { parseArgs, shouldRefusePlaintextPii } from './s5-backfill.js';
+import { main, parseArgs, shouldRefusePlaintextPii } from './s5-backfill.js';
+import { SecretVault } from '../core/secret-vault.js';
+import { setDataDir } from '../core/config.js';
+import { _resetVaultKeySource } from '../core/vault-key-source.js';
+
+const KEY = 'vault-key-s5-edges-0000000000000000000';
 
 describe('s5-backfill parseArgs', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -65,5 +70,50 @@ describe('s5-backfill shouldRefusePlaintextPii (PII at-rest gate)', () => {
   });
   it('allows when --allow-plaintext overrides the refusal', () => {
     expect(shouldRefusePlaintextPii(tmp(true), false, true)).toBe(false);
+  });
+});
+
+describe('s5-backfill main — --edges-only takes the edge repair, not the full run', () => {
+  let dir: string;
+  let argv: string[];
+  let out: string[];
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-s5-edges-'));
+    argv = process.argv;
+    out = [];
+    vi.stubEnv('LYNOX_BILLING_TIER', '');
+    vi.stubEnv('LYNOX_MANAGED_MODE', '');
+    vi.stubEnv('LYNOX_VAULT_KEY', KEY);
+    vi.spyOn(process.stdout, 'write').mockImplementation((s: string | Uint8Array) => { out.push(String(s)); return true; });
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const v = new SecretVault({ path: join(dir, 'vault.db'), masterKey: KEY });
+    v.set('PROBE', 'x');
+    v.close();
+  });
+  afterEach(() => {
+    process.argv = argv;
+    process.exitCode = undefined;
+    setDataDir(null);
+    _resetVaultKeySource();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function run(extra: string[]): Record<string, unknown> {
+    process.argv = ['node', 's5-backfill', '--apply', '--json', `--data-dir=${dir}`, ...extra];
+    main();
+    return JSON.parse(out.join('')) as Record<string, unknown>;
+  }
+
+  it('reports the edge repair\'s counts with --edges-only', () => {
+    expect(run(['--edges-only'])).toEqual({
+      mode: 'apply-edges-only',
+      repaired: { relationsRead: 0, originsSet: 0, sourcesSet: 0, unresolved: 0, unresolvedRelationIds: [] },
+    });
+  });
+
+  it('runs the full backfill without it', () => {
+    expect(run([])).toMatchObject({ mode: 'apply' });
   });
 });

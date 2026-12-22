@@ -168,4 +168,45 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
     w.legacy.close();
     w.engine.close();
   });
+
+  it('counts a project without its engagement subject here as unresolved, and creates none', () => {
+    const w = world();
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    const project = w.legacy.createEntity({ canonicalName: 'Relaunch', entityType: 'project', scopeType: 'global', scopeId: 'g' });
+    const m = w.legacy.createMemory({ text: 'Acme runs the relaunch', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(acme, project, 'runs', 'lead', m);
+    const before = w.engine.getDb().prepare('SELECT count(*) n FROM subjects').get();
+    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(counts.unresolved).toBe(2);
+    expect(w.engine.getDb().prepare('SELECT count(*) n FROM subjects').get()).toEqual(before);
+    w.legacy.close();
+    w.engine.close();
+  });
+
+  it('counts a relation whose two ends are one subject here as unresolved', () => {
+    const w = world();
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    // "ACME" resolves to the same subject as "Acme": the relation would be a self-loop.
+    const shout = w.legacy.createEntity({ canonicalName: 'ACME', entityType: 'organization', scopeType: 'global', scopeId: 'g' });
+    const m = w.legacy.createMemory({ text: 'Acme is ACME', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(acme, shout, 'same_as', 'spelling', m);
+    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(counts.unresolved).toBe(2);
+    w.legacy.close();
+    w.engine.close();
+  });
+
+  it('does not count a relation without a description: it can give no edge an origin', () => {
+    const w = world();
+    const [alice, acme] = ['Alice', 'Acme'].map(n => w.legacy.listAllEntities().find(e => e.canonical_name === n)!.id);
+    const m = w.legacy.createMemory({ text: 'Alice and Acme', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(alice!, acme!, 'knows', '', m);
+    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(counts.relationsRead).toBe(2);
+    w.legacy.close();
+    w.engine.close();
+  });
 });
