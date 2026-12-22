@@ -28,7 +28,7 @@ import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfLis
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { claimExcerpts, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
@@ -980,8 +980,16 @@ const MARKUP_KEY_UNKNOWN = 'unknown';
 const MARKUP_VALUE_ANY = '*';
 
 /** What an emptied marked target keeps of the values its store kept ({@link MARKUP_VALUE_DIGEST}):
- *  `all` where they could not be read, so any value counts as marked, as it did before. */
-interface MarkupValues { fp: string; all?: true; fields?: Record<string, string> }
+ *  `all` where they could not be read, so any value counts as marked, as it did before. `pv` is the
+ *  parser the digests were taken with ({@link MARKUP_PARSER_DIGESTS}). */
+interface MarkupValues { fp: string; pv?: number; all?: true; fields?: Record<string, string> }
+/**
+ * The parser the value digests are taken with: a digest is of a value's tree, and another parser
+ * reads some values to another tree (parse5 8.1.1 against 8.0.1: foreign content, a few misnested
+ * formatting elements), so a digest taken with the older one may no longer match the value it was
+ * taken of. Digests without it count as `all`: every value of the field is marked. Fail-closed.
+ */
+const MARKUP_PARSER_DIGESTS = 2;
 
 /** The answer to an act on an emptied run, and its page's sentence in English. */
 export const BULK_PURGED_REFUSAL = 'This run did nothing for 90 days, so lynox cleared its contents: the values before and after, the targets and the rule. What the run wrote stays where it is. It can no longer be taken back or continued.';
@@ -4014,6 +4022,44 @@ export class BulkLedger {
   }
 
   /**
+   * Whether a run halts before it writes because its values were previewed under the older HTML
+   * parser (`MARKUP_PARSER_RULE_VERSION`, bulk-html.ts, or no version kept): checked against the
+   * trees of another parser, they are not values this engine checked. Only a value of an HTML field
+   * the run still has to write counts. A run that is not a Shopify run is checked only when
+   * previewed or judged, so any such value holds it. A Shopify run is checked again before each
+   * write (`mintsHtml`), so only a value that is not the canonical form this parser writes holds it
+   * (an attribute value with `<` or `>`, which the serialiser now writes as references): sent as
+   * stored, it would leave in other bytes than the check read. An undo restores the store's own
+   * bytes and is not held back.
+   */
+  heldUnderOlderParser(runId: string): boolean {
+    const run = this.runRow(runId);
+    if (run === undefined || run.kind === 'undo') return false;
+    if (run.markup_rule_version !== null && run.markup_rule_version >= MARKUP_PARSER_RULE_VERSION) return false;
+    let fields: readonly string[];
+    // A list form that cannot be told: held, the stricter answer.
+    try { fields = this.htmlFieldsOf(runId); } catch { return true; }
+    if (fields.length === 0) return false;
+    const host = externalHostOf(run.target_system);
+    const checkedAgain = host !== null && isShopifyStoreHostName(host);
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT before, after_planned FROM bulk_targets WHERE run_id = ? AND ${WRITING_SQL} AND ${RESUMABLE_SQL} = 1`,
+    ).all(runId) as { before: string | null; after_planned: string | null }[];
+    return rows.some((r) => {
+      if (r.after_planned === null) return false;
+      const after = this.parsedObject(r.after_planned);
+      if (after === undefined) return false;
+      const image = r.before === null ? undefined : this.parsedImage(r.before);
+      const was = image !== undefined && !image.absent && isPlainRecord(image.value) ? image.value : {};
+      return fields.some((f) => {
+        const v = after[f];
+        if (typeof v !== 'string' || v === was[f]) return false;
+        return !checkedAgain || !withinReadingBounds(v) || canonicalHtml(v) !== v;
+      });
+    });
+  }
+
+  /**
    * The fields of a run whose values are HTML (PRD shopify-preset §21.2 item 2): those of the list
    * form its family was planned from — for an undo, and an undo of an undo, the run the family
    * started from (`source_run_id`, upward). A product of a Shopify run holds its description as
@@ -5212,7 +5258,7 @@ export class BulkLedger {
         if (fields.some((f) => typeof now[f] === 'string')) return { appliedAt: r.applied_at };
         continue;
       }
-      if (values.all === true) return { appliedAt: r.applied_at };
+      if (values.all === true || values.pv !== MARKUP_PARSER_DIGESTS) return { appliedAt: r.applied_at };
       for (const [f, kept] of Object.entries(values.fields ?? {})) {
         const v = now[f];
         if (typeof v !== 'string') continue;
@@ -5250,6 +5296,7 @@ export class BulkLedger {
     if (marked.length === 0) return null;
     return {
       fp,
+      pv: MARKUP_PARSER_DIGESTS,
       fields: Object.fromEntries(marked.map((f) => [f, withinReadingBounds(held[f] as string)
         ? this.engineDb.keyedHash([MARKUP_VALUE_DIGEST, f, htmlLayoutForm(held[f] as string)]) : MARKUP_VALUE_ANY])),
     };

@@ -553,10 +553,19 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * closed. What the version buys is the cause: a value the current rule refuses in a run previewed
  * under an older one halts the run as `markupRuleChanged`, not as `contract`.
  * That check before a write runs for a Shopify run only: a WooCommerce run's values are checked
- * when they are previewed or judged, so one previewed under an older rule is written as approved.
+ * when they are previewed or judged, so one previewed under an older rule is written as approved,
+ * unless it was read with an older parser ({@link MARKUP_PARSER_RULE_VERSION}).
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 4;
+export const MARKUP_RULE_VERSION = 5;
+
+/**
+ * The first rule version whose values were read with the HTML parser this engine holds (parse5
+ * 8.1.1). A run previewed under an earlier one was checked against the trees of another parser:
+ * where no check runs again before a write, its values halt the run (`heldUnderOlderParser`,
+ * bulk-ledger.ts).
+ */
+export const MARKUP_PARSER_RULE_VERSION = 5;
 
 /**
  * The serialised form of a value, or `null` where it lies beyond the reading bounds

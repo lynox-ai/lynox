@@ -17,15 +17,15 @@ const timed = <T>(f: () => T): [T, number] => {
   return [out, performance.now() - start];
 };
 
-/** 100 attributes, the last one apart, so no two nested elements compare equal to the end. */
+/** 100 attributes, the last one apart, so no two nested elements are alike. */
 const attrs = (last: number): string => Array.from({ length: 99 }, (_, i) => `a${i}=1`).join(' ') + ` z${last}=1`;
-/** `nest` formatting elements open above one another, then `flat` more each compared with all of them. */
+/** `nest` formatting elements open above one another, then `flat` more, each of 100 attributes. */
 const comparedForm = (nest: number, flat: number): string =>
   Array.from({ length: nest }, (_, i) => `<b ${attrs(i)}>`).join('') + 'x' + `<b ${attrs(0)}></b>`.repeat(flat) + '</b>'.repeat(nest);
-/** One formatting element under `depth` blocks, and `runs` runs of text each searching for it. */
+/** One formatting element under `depth` blocks, and `runs` runs of text each looking it up. */
 const searchedForm = (depth: number, runs: number): string =>
   '<b>' + '<div>'.repeat(depth) + 'a '.repeat(runs) + '</div>'.repeat(depth) + '</b>';
-/** Formatting elements never closed, each with a long attribute, each compared with all before it. */
+/** Formatting elements never closed, each with a long attribute. */
 const unclosedForm = (n: number): string =>
   Array.from({ length: n }, (_, i) => '<b a="' + 'x'.repeat(190) + String(i).padStart(4, '0') + '">').join('');
 
@@ -34,48 +34,54 @@ describe('the parser the steps are counted on', () => {
     // The list of walks above parseCounted is read off this version. Another one may walk where
     // nothing counts: list its walks again, then change this version.
     const own = JSON.parse(readFileSync(new URL('../../node_modules/parse5/package.json', import.meta.url), 'utf8')) as { version: string };
-    expect(own.version).toBe('8.0.1');
+    expect(own.version).toBe('8.1.1');
   });
 });
 
 describe('the steps the parser may spend', () => {
+  // The steps a value spends: the least bound it is read within. Each charge below is set between
+  // what the value spends with that walk charged and without it.
+  const steps = (value: string): number => {
+    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    let lo = 0;
+    let hi = 1;
+    while (!withinReadingBounds(value, { parseSteps: hi })) hi *= 2;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (withinReadingBounds(value, { parseSteps: mid })) hi = mid; else lo = mid;
+    }
+    return hi;
+  };
+
   it('are a fixed bound', () => {
     expect(MARKUP_MAX_PARSE_STEPS).toBe(20_000_000);
   });
 
-  it('end the comparison of formatting elements, as measured at 730 KB (1.3 s per parse before)', () => {
+  // The parser keys a new formatting element once, where the one before compared it with every
+  // entry of its list: values that list made too costly to read are read now, in a tenth of the bound.
+  it('read formatting elements of many attributes, as measured at 730 KB (1.3 s per parse with the parser before)', () => {
     const value = comparedForm(250, 975);
     expect(Buffer.byteLength(value)).toBe(730_491);
-    const [tree, ms] = timed(() => readWithinBounds(value));
-    expect(tree).toBeNull();
-    expect(ms).toBeLessThan(3000);
-    // Without the step bound the same value is within every other bound.
-    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    expect(withinReadingBounds(value, { parseSteps: MARKUP_MAX_PARSE_STEPS / 10 })).toBe(true);
   }, 60_000);
 
-  it('end the comparison of formatting elements just under the byte bound', () => {
+  it('read formatting elements of many attributes just under the byte bound', () => {
     const value = comparedForm(350, 1350);
     expect(Buffer.byteLength(value)).toBeLessThan(MARKUP_MAX_BYTES);
-    const [tree, ms] = timed(() => readWithinBounds(value));
-    expect(tree).toBeNull();
-    expect(ms).toBeLessThan(3000);
-    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    expect(withinReadingBounds(value, { parseSteps: MARKUP_MAX_PARSE_STEPS / 10 })).toBe(true);
   }, 60_000);
 
-  it('end the comparison of unclosed formatting elements before their depth is read', () => {
+  it('end unclosed formatting elements at their depth, not at their steps', () => {
     const value = unclosedForm(4_999);
     expect(Buffer.byteLength(value)).toBeLessThan(MARKUP_MAX_BYTES);
-    // The depth would refuse it after the parse; the steps refuse it during.
-    expect(withinReadingBounds(value, { depth: Number.POSITIVE_INFINITY })).toBe(false);
-    expect(withinReadingBounds(value, { depth: Number.POSITIVE_INFINITY, parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    expect(withinReadingBounds(value)).toBe(false);
+    expect(withinReadingBounds(value, { depth: Number.POSITIVE_INFINITY })).toBe(true);
   }, 60_000);
 
-  it('end the search of the open elements for a formatting element under deep blocks', () => {
+  it('read runs of text under a formatting element and deep blocks at one step each', () => {
+    // On a stack that deep the parser finds an open formatting element by an index.
     const value = searchedForm(500, 250_000);
-    const [tree, ms] = timed(() => readWithinBounds(value));
-    expect(tree).toBeNull();
-    expect(ms).toBeLessThan(3000);
-    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+    expect(withinReadingBounds(value, { parseSteps: 1_000_000 })).toBe(true);
   }, 60_000);
 
   it('count each kind on its own, at a bound set small', () => {
@@ -86,22 +92,11 @@ describe('the steps the parser may spend', () => {
     expect(withinReadingBounds('<div>'.repeat(20) + 'a '.repeat(10_000), { parseSteps: 300 })).toBe(true);
   });
 
-  it('count the search of a parent\'s children for the node the parser inserts before', () => {
-    // Text the parser moves out of a table goes before the table, among many siblings.
-    const fostered = '<!>'.repeat(2_000) + '<table>' + 'a '.repeat(1_000) + 'a';
-    expect(withinReadingBounds(fostered, { parseSteps: 200_000 })).toBe(false);
-    expect(withinReadingBounds(fostered, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
-    // An element moved out of a table, the same.
-    const element = '<!>'.repeat(2_000) + '<table>' + '<i></i>'.repeat(1_000);
-    expect(withinReadingBounds(element, { parseSteps: 200_000 })).toBe(false);
-    expect(withinReadingBounds(element, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
-  });
-
-  it('count each child the parser moves out of a block it closes early', () => {
-    // A misnested end tag moves every child of the block into a new element, one at a time.
-    const value = '<b><div>' + '<i></i>'.repeat(1_500) + '</b>';
-    expect(withinReadingBounds(value, { parseSteps: 200_000 })).toBe(false);
-    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
+  it('charge a node the parser moves out of a table without the siblings before it', () => {
+    // It goes before the table, its parent's last child, which is looked at first.
+    for (const moved of ['a '.repeat(1_000) + 'a', '<i></i>'.repeat(1_000)]) {
+      expect(steps('<!>'.repeat(2_000) + '<table>' + moved) - steps('<table>' + moved)).toBeLessThan(100);
+    }
   });
 
   it('count the walk of the open elements each tag starts', () => {
@@ -114,55 +109,64 @@ describe('the steps the parser may spend', () => {
     expect(withinReadingBounds(starts, { parseSteps: 500_000 })).toBe(true);
   });
 
-  // Each walk of the formatting list, at a bound set between what the value spends with that walk
-  // charged and without it (measured: each bound sits about halfway). A marker opens with each
-  // `object`, so the list grows by one per tag and a walk of it costs the tags before it.
-  const steps = (value: string): number => {
-    expect(withinReadingBounds(value, { parseSteps: Number.POSITIVE_INFINITY })).toBe(true);
-    let lo = 0;
-    let hi = 1;
-    while (!withinReadingBounds(value, { parseSteps: hi })) hi *= 2;
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (withinReadingBounds(value, { parseSteps: mid })) hi = mid; else lo = mid;
-    }
-    return hi;
-  };
+  // A marker opens with each `object`.
   const n = 400;
   const markers = '<object>'.repeat(n);
   const added = (tail: string): number => steps(markers + tail) - steps(markers);
 
-  it('count the list at each marker it opens', () => {
-    // n² / 2 for the walks of the open elements per tag, as much again for the markers.
-    expect(steps(markers)).toBeGreaterThan(0.75 * n * n);
+  it('count the walks of the open elements each tag starts, also under markers', () => {
+    // n² / 2 for the walks per tag; the markers themselves cost a constant each.
+    expect(steps(markers)).toBeGreaterThan(0.45 * n * n);
+    expect(added('</object>'.repeat(n))).toBeGreaterThan(0.45 * n * n);
   });
 
-  it('count the list where it clears to its last marker', () => {
-    expect(added('</object>'.repeat(n))).toBeGreaterThan(0.75 * n * n);
+  it('charge keying a formatting element at its attribute text', () => {
+    const keyed = (length: number): number => steps(`<b title="${'x'.repeat(length)}"></b>`.repeat(100));
+    const extra = keyed(1_000) - keyed(0);
+    expect(extra).toBeGreaterThanOrEqual(100 * 1_000);
+    expect(extra).toBeLessThan(100 * 1_000 + 1_000);
   });
 
-  it('count the list where an end tag looks for its formatting element', () => {
-    // Each `</b>` reads the list back to its last marker, and walks the open elements.
-    expect(added('</b>'.repeat(n))).toBeGreaterThan(1.5 * n * n);
+  it('count each child the parser moves out of a block it closes early, once', () => {
+    // A misnested end tag moves every child of the block into a new element.
+    const before = '<b><div>' + '<i></i>'.repeat(1_500);
+    const moved = steps(before + '</b>') - steps(before);
+    expect(moved).toBeGreaterThanOrEqual(1_500);
+    expect(moved).toBeLessThan(2_000);
   });
 
-  it('count the list where a formatting element is closed and removed from it', () => {
-    // Per `<b></b>`: two tags, pushed, looked up and removed, each the length of the list.
-    expect(added('<b></b>'.repeat(n))).toBeGreaterThan(4.5 * n * n);
+  it('count each step the adoption agency takes through the open elements', () => {
+    // A `</b>` with no block above it walks up through the 300 elements before it gives up.
+    const before = '<b>' + '<span>'.repeat(300);
+    expect(steps(before + '</b>') - steps(before)).toBeGreaterThan(550);
   });
 
-  it('count the list where the adoption agency looks up each element it passes', () => {
-    // Each misnested `</b>` passes the `i` between it and the block, and looks it up in the list.
-    expect(added('<b><i><div>x</b></div></i>'.repeat(200))).toBeGreaterThan(1_250_000);
+  it('count the open elements above where the parser removes one from their middle', () => {
+    // The adoption agency removes the 50 `span`s between the `b` and the block; each removal walks
+    // the elements above it.
+    const tail = (above: string): string => '<div>'.repeat(100) + '<b>' + '<span>'.repeat(50) + '<div>' + above + 'x';
+    const removed = (above: string): number => steps(tail(above) + '</b>') - steps(tail(above));
+    expect(removed('')).toBeLessThan(4_000);
+    expect(removed('<i>'.repeat(300))).toBeGreaterThan(30_000);
+  });
+
+  it('count the free slots a search of the open elements reads', () => {
+    // Each round leaves 20 slots free where the adoption agency removed the `span`s; the search for
+    // the `form` reads them all.
+    const free = (round: string): number => {
+      const before = '<form>' + '<div>'.repeat(70) + round.repeat(100);
+      return steps(before + '</form>') - steps(before);
+    };
+    expect(free('<a>' + '<span>'.repeat(20) + '<div></a>') - free('<a><div></a>')).toBeGreaterThanOrEqual(2_000);
   });
 
   it('count a search of the open elements that does not find the element, through all of them', () => {
     // Each `</p>` closes the `b`s in it, which stay on the formatting list (up to three alike). The
-    // next `<b>` and the text after it each reopen them, after searching all the open elements for
-    // each one and not finding it: about six such searches per repetition.
+    // next `<b>` and the text after it each reopen them, after looking each one up among the open
+    // elements and not finding it: about six such searches per repetition. On a stack this deep the
+    // parser answers from an index; it is charged as the search through all of them.
     const blocks = '<div>'.repeat(n);
     const reopened = steps(blocks + '<p><b></p><p>x</p>'.repeat(n)) - steps(blocks);
-    // Measured: 1,768,767 with the full search charged, 809,976 with one step for it.
     expect(reopened).toBeGreaterThan(1_300_000);
   });
 
@@ -218,8 +222,9 @@ describe('the names and keywords the parser reads again', () => {
     expect(ms).toBeLessThan(3000);
   }, 60_000);
 
-  it('end the comparison of foreign names at the name length with every end tag, as measured at 516 ms', () => {
-    // Names within the bound: each end tag in foreign content is charged its walk at the name length.
+  it('end the comparison of foreign names at the name length with every end tag, as measured at 516 ms with the parser before', () => {
+    // Names within the bound: each end tag in foreign content is charged its walk at the name length,
+    // on a stack the parser indexes too.
     const value = '<svg>' + ('<' + 'a'.repeat(MARKUP_MAX_NAME_LENGTH - 1) + '\u0142>').repeat(510) + '</y>'.repeat(4489);
     const [within, ms] = timed(() => withinReadingBounds(value));
     expect(within).toBe(false);
