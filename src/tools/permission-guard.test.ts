@@ -4220,9 +4220,10 @@ describe('reviewed grant — a path that decodes to a query', () => {
     expect(at(method, 'https://h.example/v1/items%20x', wide)).toBe(true);
   });
 
-  // Every contract that grants a write carries the engine's proof of acceptance, and that proof
-  // puts it under the reviewed rules: the path rule holds for each kind of proof.
-  it('grants a write only on a contract under the reviewed rules: without the proof none, with either proof the path rule holds', () => {
+  // A write needs the engine's proof of acceptance, and each issuer hands that proof out only on a
+  // reviewed contract (bulk-ledger-contract.test.ts, workflow-grant.test.ts): the path rule holds
+  // for each kind of proof.
+  it('grants a write only with the proof of acceptance: without it none, with either proof the path rule holds', () => {
     expect(at('POST', 'https://h.example/v1/items', fields)).toBe(false);
     expect(at('POST', 'https://h.example/v1/items', { ...fields, origin: 'reviewed' })).toBe(false);
     for (const proven of [approvedRunContract({ ...fields, origin: 'reviewed' }), acceptedWorkflowContract({ ...fields, origin: 'reviewed' })]) {

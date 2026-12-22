@@ -942,10 +942,10 @@ export function isReviewableUrl(parsed: URL, raw: string): boolean {
   // bare one that `URL` normalised away does too.
   if (raw.includes('?')) return false;
   if (raw.includes('#')) return false;
-  // And on every query a server may read from the path: a proxy that decodes a `%3F` there and
-  // splits the URL again hands the rest on as a query string the person was not shown either
-  // (`urlQueryStrings`, the reading the override check uses). Any second one refuses, an empty
-  // one and a path too costly to read included.
+  // And on every query string the shared reading finds in the path (`urlQueryStrings`, the one
+  // the override check uses): a proxy that decodes a `%3F` there and splits the URL again hands
+  // the rest on as a query string the person was not shown either. Any second one refuses, an
+  // empty one and a path too costly to read included.
   if (urlQueryStrings(raw).length > 1) return false;
   return true;
 }

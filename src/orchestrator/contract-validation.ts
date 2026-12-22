@@ -3,7 +3,7 @@ import { isLiteralCalendarId, isLiteralDocumentId } from '../core/send-target.js
 import type { InlinePipelineStep } from '../types/pipeline.js';
 import { isOverbroadHostPattern } from '../core/glob.js';
 import { isMailProviderTarget } from '../core/bulk-mail-targets.js';
-import { isGraphqlEndpoint } from '../core/outbound-write.js';
+import { isGraphqlEndpoint, urlQueryStrings } from '../core/outbound-write.js';
 import { isReviewedHeaderName } from '../tools/permission-guard.js';
 import { headerListForNote } from '../core/write-notes.js';
 import { shownParamName } from './workflow-params.js';
@@ -450,6 +450,11 @@ export function reviewedContractShapeError(contract: CapabilityContract, steps: 
     }
     if (isGraphqlEndpoint(`https://${host}${path}`)) {
       return `the address of ${place} is a GraphQL endpoint, where a read and every mutation are the same ${writes[0]!}, and a grant does not cover it. Run it from the chat, where lynox asks before each mutation.`;
+    }
+    // The dispatch rule reads the path for a query the same way (`isReviewableUrl`), so a grant
+    // accepted here for such a path would never grant a request.
+    if (urlQueryStrings(`https://${host}${path}`).length > 1) {
+      return `the address of ${place} reads as carrying a query, and a grant does not cover a query. Name the path without an encoded question mark.`;
     }
   }
   return paramsShapeError(contract, steps);
