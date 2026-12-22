@@ -8,8 +8,8 @@ import { signProfileOAuthState } from '../core/oauth-state-cookie.js';
 
 /**
  * A REAL boot without engine.db (as in `boot-store-owner-field.test.ts`: a directory where the file
- * belongs, which SQLite cannot open). Such an engine reads its API profiles from the flat files in
- * `apis/`, which the next boot with engine.db does not read. The settings page's delete, the OAuth
+ * belongs, which SQLite cannot open). Such an engine loads no API profile: the flat files in `apis/`
+ * are from before the move to engine.db and are not read. The settings page's delete, the OAuth
  * start and the OAuth callback refuse with the plain reason before anything is written
  * or sent; the boot's own wiring sets that, which a unit test of the store cannot see.
  */
@@ -99,7 +99,7 @@ async function providerCalls(run: () => Promise<void>): Promise<string[]> {
 
 // Each test boots a real engine, which takes seconds under a loaded box.
 describe('an engine without engine.db refuses a change to an API profile', { timeout: 60_000 }, () => {
-  it('refuses the settings delete with the reason; the file and the profile stay', async () => {
+  it('refuses the settings delete with the reason; the file stays, and no profile is loaded from it', async () => {
     const { base, file } = await boot(true);
     const cookie = await ownerCookie();
     const before = readFileSync(file, 'utf8');
@@ -107,8 +107,9 @@ describe('an engine without engine.db refuses a change to an API profile', { tim
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: REMOVE, code: 'engine_less' });
     expect(readFileSync(file, 'utf8')).toBe(before);
+    // The boot without engine.db reads nothing from apis/.
     const list = await fetch(`${base}/api/api-profiles`, { headers: { cookie } });
-    expect(await list.text()).toContain('books-api');
+    expect(await list.text()).not.toContain('books-api');
   });
 
   it('answers a delete of an id it does not have the same way', async () => {
