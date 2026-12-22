@@ -18,7 +18,7 @@ describe('task_create failureOf', () => {
     'Error: Task manager not available.',
     'Invalid scope: "x". Format: "type:name".',
     'Unauthorized scope: "client:acme".',
-    'Watching that address is not possible: it is not a public https address.',
+    'Error: watch_url not watched: the address is not a public https address. No watch was created.',
   ])('an answer that created nothing is a failure: %s', (answer) => {
     expect(taskCreateFailure(answer)).toBe('not created: the task was refused');
   });
@@ -33,15 +33,24 @@ describe('task_create failureOf', () => {
     expect(taskCreateFailure(answer)).toBeNull();
   });
 
-  it('every created answer the handler writes begins with one of the listed beginnings', () => {
-    // A new kind of task with an answer of its own must add its beginning, or it reads as refused.
-    const src = readFileSync(fileURLToPath(new URL('./task.js', import.meta.url)).replace(/\.js$/, '.ts'), 'utf8');
-    const start = src.indexOf('export const taskCreateTool');
-    const end = src.indexOf('export const taskUpdateTool');
-    const created = [...src.slice(start, end).matchAll(/return `([A-Z][a-z]+(?: [a-z]+)*(?: created| for)?[^$`]*?)(?:\$\{|`)/g)]
-      .map((m) => m[1]!)
-      .filter((s) => !s.startsWith('Error') && !s.startsWith('Invalid') && !s.startsWith('Unauthorized'));
-    expect(created.length).toBe(TASK_CREATED_BEGINNINGS.length);
-    for (const c of created) expect(TASK_CREATED_BEGINNINGS.some((b) => b.startsWith(c) || c.startsWith(b))).toBe(true);
+  it('every return of the handler is a known refusal, a listed beginning, or a known way to one', () => {
+    // A new path that returns any other way fails here and has to be classed: a creation adds its
+    // beginning to TASK_CREATED_BEGINNINGS, or its answer reaches the model as refused.
+    const src = readFileSync(fileURLToPath(new URL('./task.ts', import.meta.url)), 'utf8');
+    const body = src.slice(src.indexOf('handler: async (input: TaskCreateInput'), src.indexOf('failureOf: taskCreateFailure'));
+    const returns = [...body.matchAll(/\breturn\s+([^;]*);/g)].map((m) => m[1]!.trim());
+    const REFUSAL = /^[`']Error: |^`Invalid scope: |^`Unauthorized scope: /;
+    // Values that are refusals built elsewhere (`detectEmbeddedParams`, `watchRefusal`, both `Error: …`),
+    // the write wrapper that returns its callback's answer, and the authorship check's booleans.
+    const KNOWN = new Set(['embeddedErr', 'refused', 'true']);
+    const created: string[] = [];
+    const unknown: string[] = [];
+    for (const r of returns) {
+      if (REFUSAL.test(r) || KNOWN.has(r) || r.startsWith('withInstanceWrite(') || r.startsWith('agent.toolContext.runHistory?.getWorkflowAuthorship(')) continue;
+      const beginning = TASK_CREATED_BEGINNINGS.find((b) => r.startsWith(`\`${b}`));
+      if (beginning !== undefined) created.push(beginning); else unknown.push(r.slice(0, 80));
+    }
+    expect(unknown).toEqual([]);
+    expect([...created].sort()).toEqual([...TASK_CREATED_BEGINNINGS].sort());
   });
 });
