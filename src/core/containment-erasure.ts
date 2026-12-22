@@ -142,6 +142,7 @@ export const E6_MAX_ATTEMPTS = 12;
  * question that names the erasure is approved as binding text; while off, a store connection is
  * not removed at all, and the owner is told to ask lynox support.
  */
+// Before it goes on: an open erasure holds back the fresh backup, so the newest local backup can outlive its 30 days (`backup-age-sweep.ts`).
 let containmentErasure = false;
 
 export function containmentErasureEnabled(): boolean {
@@ -1246,13 +1247,18 @@ export function storeErasureRestoreRefusal(provisioned: boolean = isProvisionedI
  * a file that exists but cannot be read counts as holding one.
  */
 export function erasureOpenInFile(path: string): boolean {
-  if (!existsSync(path)) return false;
+  return erasureMarkInFile(path) !== 'none';
+}
+
+/** The same with an open mark and an unreadable file told apart, for a caller that names the cause. */
+export function erasureMarkInFile(path: string): 'open' | 'none' | 'unreadable' {
+  if (!existsSync(path)) return 'none';
   let db: Database.Database | null = null;
   try {
     db = new BetterSqlite3(path, { readonly: true, fileMustExist: true });
-    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined;
+    return db.prepare('SELECT 1 FROM containment_erasures WHERE released_at IS NULL LIMIT 1').get() !== undefined ? 'open' : 'none';
   } catch (err) {
-    return !(err instanceof Error && err.message === 'no such table: containment_erasures');
+    return err instanceof Error && err.message === 'no such table: containment_erasures' ? 'none' : 'unreadable';
   } finally {
     try { db?.close(); } catch { /* read-only handle */ }
   }
