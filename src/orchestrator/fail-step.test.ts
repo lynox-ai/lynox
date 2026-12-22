@@ -695,6 +695,38 @@ describe('the run result lists a failed step from its record', { timeout: 60_000
     expect(json).not.toContain('secret name');
   });
 
+  it('a sub-run that stopped for its makers\' access reads the sentence for the model, though the run ended on another step\'s failure', () => {
+    // Two steps side by side under stop: `fetch` failed first and its error is the run's; the nested
+    // `outer` then stopped for a maker's access, with the stored text written for the person.
+    const failed = (stepId: string, error: string, extra: Partial<AgentOutput> = {}): AgentOutput => ({
+      stepId, result: '', startedAt: '', completedAt: '', durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false, error, ...extra,
+    });
+    const state: RunState = {
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {}, error: 'HTTP 500 from the shop',
+      outputs: new Map<string, AgentOutput>(),
+      failedSteps: [
+        failed('fetch', 'HTTP 500 from the shop'),
+        failed('outer', `Nested pipeline "outer" failed: ${WORKFLOW_ENDED_MID_RUN_ERROR}`, { endedForMakers: WORKFLOW_ENDED_MID_RUN_ERROR }),
+      ],
+    };
+    const json = formatResult(state, 'm');
+    const parsed = JSON.parse(json) as Parsed & { endedBecause?: string };
+    expect(parsed.steps.map(s => [s.stepId, s.error])).toEqual([['fetch', 'HTTP 500 from the shop'], ['outer', WORKFLOW_ENDED_MID_RUN]]);
+    expect(parsed.endedBecause).toBeUndefined();
+    expect(json).not.toContain(WORKFLOW_ENDED_MID_RUN_ERROR);
+  });
+
+  it('under a stop for its makers\' access, a sibling listed from its record carries no error text either', () => {
+    const state: RunState = {
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {}, error: WORKFLOW_ENDED_MID_RUN_ERROR,
+      outputs: new Map<string, AgentOutput>(),
+      failedSteps: [{ stepId: 'fetch', result: '', startedAt: '', completedAt: '', durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false, error: 'HTTP 500 from the shop' }],
+    };
+    const parsed = JSON.parse(formatResult(state, 'm')) as Parsed & { endedBecause?: string };
+    expect(parsed.steps.map(s => [s.stepId, s.error])).toEqual([['fetch', undefined]]);
+    expect(parsed.endedBecause).toBe(WORKFLOW_ENDED_MID_RUN);
+  });
+
   it('a step that ended the run is listed where its end puts it among the others', () => {
     const at = (stepId: string, completedAt: string, error?: string): AgentOutput => ({
       stepId, result: error === undefined ? 'ok' : '', startedAt: '', completedAt, durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false,

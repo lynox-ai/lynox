@@ -76,6 +76,10 @@ export interface AgentOutput {
   error?: string | undefined;
   /** `error` is the reason the step's own agent reported (`StepReportedFailureError`): model text. */
   reportedFailure?: true | undefined;
+  /** The step was a sub-run that stopped for its makers' access (`NestedRunEndedError`): the sub-run's
+   *  stored error, which `error` quotes. That text is written for the person, so a result for the
+   *  model shows the sentence written for it instead (`formatResult`). Set on a failed step's record. */
+  endedForMakers?: string | undefined;
 }
 
 export interface RunState {

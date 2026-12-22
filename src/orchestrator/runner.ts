@@ -1448,6 +1448,7 @@ async function executeStep(
       durationMs: stepDurationMs, tokensIn: stepTokensIn, tokensOut: stepTokensOut, costUsd,
       skipped: false, error: error.message,
       ...(err instanceof StepReportedFailureError ? { reportedFailure: true as const } : {}),
+      ...(err instanceof NestedRunEndedError ? { endedForMakers: err.runError } : {}),
     };
     // The same record, with or without a run history, for the result the caller reads
     // (`formatResult`): under stop the step never enters `outputs`, and under continue its entry

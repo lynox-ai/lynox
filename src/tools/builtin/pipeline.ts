@@ -378,6 +378,14 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
   };
 }
 
+/** The sentence the model reads for a stop for the makers' access (`isAuthorStop`), by its stored error. */
+function endedSentence(error: string): string {
+  return error === WORKFLOW_ENDED_MID_RUN_ERROR ? WORKFLOW_ENDED_MID_RUN
+    : error === WORKFLOW_END_CHECK_FAILED_ERROR ? WORKFLOW_END_CHECK_FAILED
+    : error === WORKFLOW_ERASED_MID_RUN_ERROR ? WORKFLOW_ERASED_MID_RUN
+    : WORKFLOW_ERASED_CHECK_FAILED;
+}
+
 /** @internal exported for tests: the run's result as the calling model reads it. */
 export function formatResult(state: RunState, name: string, resultLimit?: number, stepOrder?: readonly string[]): string {
   // The name and the step ids are names, which take none of the places real text puts a character
@@ -419,10 +427,17 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
     listed.splice(after === -1 ? listed.length : after, 0, r);
     fromRecord.add(r);
   }
-  // A step listed from its record under a stop for its makers' access failed with that stop's stored
-  // error, the text written for the person (`NestedRunEndedError`); the model reads why in
-  // `endedBecause` alone (1184), so the entry carries no error text.
+  // Under a stop for its makers' access the model reads why in `endedBecause` alone (1184): a step
+  // listed from its record then carries no error text, since it failed with that stop or after it.
   const authorStop = isAuthorStop(state.error);
+  // A sub-run that stopped for its makers' access failed with the stored error written for the person
+  // (`NestedRunEndedError`), whatever the run's own cause: its entry reads the sentence written for
+  // the model instead, unless `endedBecause` already says it.
+  const stepError = (output: AgentOutput): string | undefined => {
+    if (erasedStop || (authorStop && fromRecord.has(output))) return undefined;
+    if (output.endedForMakers !== undefined) return authorStop ? undefined : endedSentence(output.endedForMakers);
+    return output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error;
+  };
 
   for (const output of listed) {
     steps.push({
@@ -438,7 +453,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
       // fixed sentence instead, as one level up in a nested run (`spawnPipeline`), and where the
       // reason is: diagnose_workflow_run shows it, quoted (U-192).
       // The step id inside it is a name too: escaped like the `stepId` field (`asName`).
-      error: erasedStop || (authorStop && fromRecord.has(output)) ? undefined : output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
+      error: stepError(output),
     });
     totalDuration += output.durationMs;
     totalCost += output.costUsd;
@@ -464,11 +479,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
     // A fixed sentence, never stored text: the model is told why the run stopped, so it does not
     // retry it or report a step's failure (1100). The stored error is the short one; only here
     // does the model read what to tell the user (1184).
-    ...(reportedEnd ? {}
-      : state.error === WORKFLOW_ENDED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ENDED_MID_RUN }
-      : state.error === WORKFLOW_END_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_END_CHECK_FAILED }
-      : state.error === WORKFLOW_ERASED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ERASED_MID_RUN }
-      : state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_ERASED_CHECK_FAILED } : {}),
+    ...(reportedEnd || !isAuthorStop(state.error) ? {} : { endedBecause: endedSentence(state.error) }),
     ...(runLevelNotice !== undefined ? { reportedFailure: runLevelNotice } : {}),
   };
 

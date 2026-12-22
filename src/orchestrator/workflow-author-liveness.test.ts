@@ -536,6 +536,8 @@ describe('a sub-run stops before its next step when a maker\'s access ends durin
     expect(out.steps.map(s => s.stepId)).toEqual(['outer']);
     expect(out.steps[0]!.error).toBeUndefined();
     expect(out.endedBecause).toBe(WORKFLOW_ENDED_MID_RUN);
+    // The runner marks the record, so the entry reads the sentence for the model whatever the run's cause.
+    expect(state.failedSteps?.map(r => r.endedForMakers)).toEqual([WORKFLOW_ENDED_MID_RUN_ERROR]);
     expect(json).not.toContain(WORKFLOW_ENDED_MID_RUN_ERROR);
   });
 
