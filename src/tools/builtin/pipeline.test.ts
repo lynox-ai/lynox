@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pinnedModelOfConfig } from '../../core/profile-pair.js';
-import type { RunState, AgentOutput, Manifest } from '../../types/orchestration.js';
+import type { RunState, AgentOutput, Manifest, RunHooks } from '../../types/orchestration.js';
 import type { ToolEntry, LynoxUserConfig, InlinePipelineStep, PlannedPipeline } from '../../types/index.js';
 import { withinSurface } from '../resolve-tools.js';
 
@@ -2274,6 +2274,59 @@ describe('runSavedWorkflow', () => {
 });
 
 // --- Per-step summary plumb (A2/U1/R1) ---
+describe('the progress events of a run', () => {
+  it('carry one id per run, so two runs with the same name and steps stay apart', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const agent = makePipelineAgent();
+    agent.toolContext.streamHandler = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    mockRunManifest.mockReset(); // an answer an earlier test queued would run in place of this one
+    mockRunManifest.mockImplementation(async (_m: unknown, _c: unknown, options: { hooks: RunHooks }) => {
+      const { hooks } = options;
+      hooks.onRunStart?.();
+      hooks.onStepStart?.('s1', 'agent');
+      hooks.onStepComplete?.(makeRunState().outputs.get('step-1')!);
+      hooks.onStepSkipped?.('s1', 'why');
+      hooks.onStepRetrySkipped?.('s1');
+      hooks.onError?.('s1', new Error('x'));
+      return makeRunState();
+    });
+    const input = { name: 'same', steps: [makeStep('s1', 'do it')] };
+    await Promise.all([runWorkflowTool.handler(input, agent), runWorkflowTool.handler(input, agent)]);
+    const starts = events.filter((e) => e['type'] === 'pipeline_start').map((e) => e['pipelineId']);
+    expect(starts).toHaveLength(2);
+    expect(new Set(starts).size).toBe(2);
+    for (const id of starts) {
+      expect(events.filter((e) => e['type'] === 'pipeline_progress' && e['pipelineId'] === id).map((e) => e['status']))
+        .toEqual(['started', 'completed', 'skipped', 'completed', 'failed']);
+    }
+    expect(events.filter((e) => e['type'] === 'pipeline_progress' && e['pipelineId'] === undefined).map((e) => e['stepId']))
+      .toEqual(['cost-estimate', 'cost-estimate']);
+    mockRunManifest.mockReset();
+  });
+
+  it('say how long a step ran that failed', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const agent = makePipelineAgent();
+    agent.toolContext.streamHandler = (e) => { events.push(e as unknown as Record<string, unknown>); };
+    mockRunManifest.mockReset();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      mockRunManifest.mockImplementation(async (_m: unknown, _c: unknown, { hooks }: { hooks: RunHooks }) => {
+        hooks.onRunStart?.();
+        hooks.onStepStart?.('s1', 'agent');
+        vi.advanceTimersByTime(4000);
+        hooks.onError?.('s1', new Error('x'));
+        return makeRunState();
+      });
+      await runWorkflowTool.handler({ name: 'fails', steps: [makeStep('s1', 'do it')] }, agent);
+    } finally {
+      vi.useRealTimers();
+      mockRunManifest.mockReset();
+    }
+    expect(events.filter((e) => e['status'] === 'failed').map((e) => [e['stepId'], e['durationMs']])).toEqual([['s1', 4000]]);
+  });
+});
+
 describe('_summarizeStepOutput', () => {
   it('takes the first non-empty line and collapses whitespace', () => {
     expect(_summarizeStepOutput('  Fetched 12 records\n\nmore detail'))

@@ -2176,7 +2176,16 @@ const MIGRATIONS: string[] = [
      PRIMARY KEY (erasure_id, workflow_id)
    ) WITHOUT ROWID;
    CREATE INDEX IF NOT EXISTS idx_erased_workflows_workflow ON erased_workflows (workflow_id);`,
-  // v108: where the one-shot import of the API profile files from before the move to engine.db
+  // v108: the fields of a judged bulk target that kept their value although the verdict did not
+  // keep the target, each with why, as a JSON list of `{field, reason}` in the order of the rule's
+  // schema (`foundOverBefore`, bulk-judge.ts): the judge left the field out, or a literal field's
+  // value was not found in the context, nowhere or only in a text the check does not read. Field
+  // names of the rule and fixed reasons, no value, encrypted as `refusal_detail` is. Written with
+  // the verdict, emptied with the run's other content; NULL on every existing row and wherever no
+  // field was left so.
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (108);
+   ALTER TABLE bulk_targets ADD COLUMN unwritten_fields TEXT;`,
+  // v109: where the one-shot import of the API profile files from before the move to engine.db
   // stands (`api_flat_import`, one row), kept here instead of as marker files in the profile
   // directory, and the ids of the API connections that were removed (`api_removed_ids`), so that a
   // file left from before the move is not imported under one of them. No state row is written: the
@@ -2184,7 +2193,7 @@ const MIGRATIONS: string[] = [
   // from the owner's removal records of API connections whose row is gone: only those records
   // come from a removal of the row; a provider's record does not, and a connection set up again
   // under the same id is live, not removed. `left_count`/`left_code` stay at their defaults here.
-  `INSERT OR IGNORE INTO schema_version (version) VALUES (108);
+  `INSERT OR IGNORE INTO schema_version (version) VALUES (109);
    CREATE TABLE IF NOT EXISTS api_flat_import (
      id INTEGER PRIMARY KEY CHECK (id = 1),
      state TEXT NOT NULL CHECK (state IN ('open','done','lost')),

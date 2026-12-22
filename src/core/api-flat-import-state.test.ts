@@ -1000,7 +1000,7 @@ describe('the removed ids are seeded from the removal records of the API connect
   const before = (records: readonly Rec[], live: readonly string[]): void => {
     openDb();
     const db = engine.getDb();
-    db.exec('DROP TABLE api_flat_import; DROP TABLE api_removed_ids; DELETE FROM schema_version WHERE version >= 108;');
+    db.exec('DROP TABLE api_flat_import; DROP TABLE api_removed_ids; DELETE FROM schema_version WHERE version >= 109;');
     for (const id of live) {
       cs.upsert({ id, kind: 'api', name: id, subjectId: null, direction: 'outbound', configJson: JSON.stringify({ base_url: `https://${id}.example`, description: id, auth: { type: 'none' } }), vaultKeys: [], status: 'active' });
     }

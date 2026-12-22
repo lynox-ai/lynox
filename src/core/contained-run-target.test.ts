@@ -90,7 +90,7 @@ describe('the host record (v98)', () => {
     const raw = new Database(path);
     raw.exec(`ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; DROP TRIGGER contained_store_host_not_while_erasing; DROP TRIGGER contained_store_host_written_once; DROP TABLE contained_store_host;
       ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat;
-      DELETE FROM schema_version WHERE version >= 98;`);
+      ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; DELETE FROM schema_version WHERE version >= 98;`);
     const insertRun = raw.prepare(`INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic) VALUES (?, NULL, 'h', ?, 'none', 'planned', 0, 0)`);
     insertRun.run('r-http', `http:${ACME}`);
     insertRun.run('r-ws', 'workspace');
@@ -132,7 +132,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
     const path = join(dir, 'v103.db');
     new EngineDb(path, '').close();
     const raw = new Database(path);
-    raw.exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DELETE FROM schema_version WHERE version >= 104;');
+    raw.exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; DELETE FROM schema_version WHERE version >= 104;');
     seed(raw);
     raw.close();
     return new EngineDb(path, '');
@@ -272,7 +272,7 @@ describe('a run keeps its store host only where it read or wrote its target thro
       backfilled(raw, 'r-beside', 'shop-v');
       raw.prepare("INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, deadline) VALUES ('e1', 'api', 'shop-y', 'owner_remove', 'marked', 0, 'running', 'now', 'later')").run();
     });
-    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(108);
+    expect((e.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number }).v).toBe(109);
     expect(hostsIn(e, 'bulk_run', 'r-other')).toEqual([ACME]);
     expect(runTargetLock(e.getDb(), 'r-other', `http:${ACME}`)).toEqual({ kind: 'refused', cause: 'erasing' });
     // Another connection in the same database is judged all the same.

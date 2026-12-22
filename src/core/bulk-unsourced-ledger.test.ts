@@ -238,10 +238,21 @@ describe('a target that is one text', () => {
     const before = 'Kanne\nAlt.';
     const after = 'Kanne\nNur &#53; l.';
     const diff = diffTarget({ absent: false, value: before }, after);
-    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    // An HTML field: read as markup only.
+    const shown = inChangedLines(targetUnsourced(before, after, [], ['']), after, diff, ['']);
     expect(shown).toEqual([{ field: '', spans: [[4, 11]], claims: ['5|l'] }]);
     if (diff.kind !== 'text') throw new Error('text');
     expect(diff.added.join('\n').slice(4, 11)).toBe('&#53; l');
+  });
+
+  it('keeps a claim in a changed line that only the plain text of a field held as markup shows', () => {
+    const before = 'Becher\nAlt.';
+    const after = 'Becher\nNeu <Bio>.';
+    const diff = diffTarget({ absent: false, value: before }, after);
+    const shown = inChangedLines(targetUnsourced(before, after, []), after, diff);
+    expect(shown).toEqual([{ field: '', spans: [[5, 8]], words: [[5, 8]], claims: ['organic|#w'] }]);
+    const found = targetUnsourced(before, after, []);
+    expect(unsourcedListOf(found, after)).toEqual([{ ids: ['organic|#w'], excerpt: 'Bio' }]);
   });
 
   it('keeps the whole count of a field whose places were cut at the most it names', () => {

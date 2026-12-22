@@ -1630,7 +1630,9 @@ export function isWordPressShapedKey(key: string): boolean {
  * - fields: every query string a server may read ({@link urlQueryStrings}, {@link queryReadings}),
  *   each body reading as JSON (its own keys), as a
  *   form and as multipart; a form, query or part name only where it is plain, and every field
- *   where one is not ({@link fieldNameRead}): how PHP renames a name is not rebuilt here;
+ *   where one is not ({@link fieldNameRead}): how PHP renames a name is not rebuilt here; every
+ *   field, and a route not read, for a body whose headers declare a content encoding or a charset
+ *   it is not read in;
  * - unclear, with its reason: where the request may reach WordPress, a path that does not
  *   normalize cleanly, or holds a character a query parser splits on once WordPress rewrites the
  *   path into `rest_route=` (`&`, `=`, `+`, `;`, a line break), a `rest_route` whose value is not a
@@ -1708,7 +1710,13 @@ export function readWriteRequest(url: string, body: BodyReadings | undefined, he
     return known === null || known.includes('application/x-www-form-urlencoded');
   });
   const phpReadsParts = aliased || declaredMultipart;
+  const declaredUnread = encodedBody({ ...headers }) || foreignCharset(types.join(', ').toLowerCase());
   for (const text of body === undefined ? [] : typeof body === 'string' ? [body] : body) {
+    // A body is read here as UTF-8 text, as sent. One whose headers declare a content encoding
+    // other than identity, or a charset it is not read in ({@link foreignCharset}), may be read by
+    // its server as other text, with other fields: every field of the table counts, and a route
+    // it names is not read. It is still read as written below; that only adds fields.
+    if (text !== '' && declaredUnread) { everyField = true; routeUnread = true; }
     // The form and multipart readings cost time in the size of the body; a body over the bound is
     // read only as JSON, and only when it is declared as JSON alone. Otherwise it is not read.
     const large = text.length > GATE_READ_MAX_BYTES || sentBytes(text) > GATE_READ_MAX_BYTES;

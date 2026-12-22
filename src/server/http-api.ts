@@ -7509,9 +7509,9 @@ export class LynoxHTTPApi {
       // above, the annotation is precision only — the payload goes into
       // JSON.stringify, so a field projection here still typechecks. What
       // holds it is the replay test asserting an error arrives with its flag.
-      const write = (seq: number, event: EmittedStreamEvent): void => {
+      const write = (seq: number | null, event: EmittedStreamEvent): void => {
         if (res.writableEnded) return;
-        res.write(`id: ${seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        res.write(`${seq === null ? '' : `id: ${seq}\n`}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
       };
 
       // Heartbeat keeps proxies from idling the connection closed (mirrors /run).
@@ -7519,10 +7519,13 @@ export class LynoxHTTPApi {
         if (!res.writableEnded) res.write(`event: heartbeat\ndata: ${JSON.stringify({ sentAt: Date.now() })}\n\n`);
       }, 10_000);
 
-      // 1) Replay everything newer than `since` (catch up to the live tail).
+      // 1) The state of the run's workflows, then everything else newer than `since` (catch up to
+      //    the live tail). The state has no `id:`: it is no position in the stream to resume from.
       //    No `await` between replay and subscribe → atomic w.r.t. the event
       //    loop, so no appended event can slip through the gap.
-      for (const e of buffer.replaySince(since)) write(e.seq, e.event);
+      const attach = buffer.attachSince(since);
+      for (const event of attach.pipelines) write(null, event);
+      for (const e of attach.events) write(e.seq, e.event);
 
       // 2) Subscribe for the live tail. onEnd fires when the run completes →
       //    emit a terminal `done` (the full result lives in the persisted

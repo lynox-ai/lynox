@@ -5692,20 +5692,10 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
-   *  read is then asked about. */
+  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts(this.currentThreadId) ?? new Set();
-    } catch {
-      return new Set();
-    }
-  }
-
-  /** {@link ApiStore.profileHosts}, or none when no store can answer. */
-  private _profileHosts(): ReadonlySet<string> {
-    try {
-      return this.toolContext?.apiStore?.profileHosts() ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
     } catch {
       return new Set();
     }
@@ -5895,11 +5885,8 @@ export class Agent implements IAgent {
     const lang = this._noticeLanguage();
     // Blocked: a reader who does not watch this run refuses it before anything is stored or parked
     // (`PromptStore.insertQuestion`), and the call is refused here.
-    // A host a stored profile names but that does not count for reads: the question says how it would.
-    const profileHosts = asRead ? this._profileHosts() : new Set<string>();
-    const connected = shownTargets.filter((h) => profileHosts.has(h));
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
-      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, connected, lookupFailed);
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed);
     const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
     // Only the guard's own key allows; every other answer refuses (`decideConsent`).
