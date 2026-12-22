@@ -76,6 +76,10 @@ export interface AgentOutput {
   error?: string | undefined;
   /** `error` is the reason the step's own agent reported (`StepReportedFailureError`): model text. */
   reportedFailure?: true | undefined;
+  /** The step was a sub-run that stopped for its makers' access (`NestedRunEndedError`): the sub-run's
+   *  stored error, which `error` quotes. That text is written for the person, so a result for the
+   *  model shows the sentence written for it instead (`formatResult`). Set on a failed step's record. */
+  endedForMakers?: string | undefined;
 }
 
 export interface RunState {
@@ -98,6 +102,11 @@ export interface RunState {
    *  (`failedOnlyOnRefusedReads`). Kept apart from the errors: a step can report this very sentence, and
    *  under `on_failure: stop` `outputs` holds no failed step and `error` only the first. */
   onlyRefusedReads?: boolean | undefined;
+  /** Every step that failed, as the run recorded it (`pipeline_step_results`): with its real duration
+   *  and spend, and whether it reported the failure itself. Kept apart from `outputs`, which is what
+   *  later steps read: under `on_failure: stop` a failed step never enters it, and under `continue`
+   *  its entry there carries no spend. Read by the result the caller gets (`formatResult`). */
+  failedSteps?: AgentOutput[] | undefined;
 }
 
 export interface RunHooks {

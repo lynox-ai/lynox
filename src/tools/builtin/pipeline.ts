@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { validateManifest, maxStepsFor, parallelStepCapFor } from '../../orchestrator/validate.js';
 import { runManifest, retryManifest, buildRunCtx } from '../../orchestrator/runner.js';
 import { isFilingResult } from '../../core/approval-filing.js';
-import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR, callerWorkflowRunAs, erasedRefusal, savedWorkflowSource } from '../../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR, callerWorkflowRunAs, erasedRefusal, isAuthorStop, savedWorkflowSource } from '../../orchestrator/run-source.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from '../../orchestrator/result-truncate.js';
 import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
@@ -378,6 +378,14 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
   };
 }
 
+/** The sentence the model reads for a stop for the makers' access (`isAuthorStop`), by its stored error. */
+function endedSentence(error: string): string {
+  return error === WORKFLOW_ENDED_MID_RUN_ERROR ? WORKFLOW_ENDED_MID_RUN
+    : error === WORKFLOW_END_CHECK_FAILED_ERROR ? WORKFLOW_END_CHECK_FAILED
+    : error === WORKFLOW_ERASED_MID_RUN_ERROR ? WORKFLOW_ERASED_MID_RUN
+    : WORKFLOW_ERASED_CHECK_FAILED;
+}
+
 /** @internal exported for tests: the run's result as the calling model reads it. */
 export function formatResult(state: RunState, name: string, resultLimit?: number, stepOrder?: readonly string[]): string {
   // The name and the step ids are names, which take none of the places real text puts a character
@@ -400,7 +408,40 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   // so the caller gets none of them.
   const erasedStop = state.error === WORKFLOW_ERASED_MID_RUN_ERROR || state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR;
 
-  for (const [, output] of state.outputs) {
+  // The steps as the run recorded them, so the list, its sums and the run's own row agree: a failed
+  // step's record carries what it really took and cost (its `outputs` entry under `continue` carries
+  // none), and a step that ended the run under `on_failure: stop` has a record but no `outputs`
+  // entry, so it is listed from the record, in the place its end puts it among the others.
+  const failedById = new Map<string, AgentOutput>();
+  for (const r of state.failedSteps ?? []) failedById.set(r.stepId, r);
+  const listed: AgentOutput[] = [];
+  for (const [id, o] of state.outputs) {
+    const r = o.error !== undefined ? failedById.get(id) : undefined;
+    listed.push(r === undefined ? o : { ...o, durationMs: r.durationMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: r.costUsd });
+  }
+  const inOutputs = new Set(listed.map(o => o.stepId));
+  const fromRecord = new Set<AgentOutput>();
+  for (const [id, r] of failedById) {
+    if (inOutputs.has(id)) continue;
+    const after = listed.findIndex(o => o.completedAt > r.completedAt);
+    listed.splice(after === -1 ? listed.length : after, 0, r);
+    fromRecord.add(r);
+  }
+  // Under a stop for its makers' access the model reads why in `endedBecause` alone (1184): a step
+  // listed from its record then carries no error text, since it failed with that stop or after it.
+  // A step's reported reason is model text and may copy the stored error word for word: then it is
+  // the step's report, never a stop for its makers' access (as `endedBecause` below reads it).
+  const authorStop = reportedErrorStep(state) === undefined && isAuthorStop(state.error);
+  // A sub-run that stopped for its makers' access failed with the stored error written for the person
+  // (`NestedRunEndedError`), whatever the run's own cause: its entry reads the sentence written for
+  // the model instead, unless `endedBecause` already says it.
+  const stepError = (output: AgentOutput): string | undefined => {
+    if (erasedStop || (authorStop && fromRecord.has(output))) return undefined;
+    if (output.endedForMakers !== undefined) return authorStop ? undefined : endedSentence(output.endedForMakers);
+    return output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error;
+  };
+
+  for (const output of listed) {
     steps.push({
       stepId: asStepId(output.stepId),
       result: erasedStop ? '' : truncateResult(output.result, resultLimit),
@@ -414,7 +455,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
       // fixed sentence instead, as one level up in a nested run (`spawnPipeline`), and where the
       // reason is: diagnose_workflow_run shows it, quoted (U-192).
       // The step id inside it is a name too: escaped like the `stepId` field (`asName`).
-      error: erasedStop ? undefined : output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
+      error: stepError(output),
     });
     totalDuration += output.durationMs;
     totalCost += output.costUsd;
@@ -424,11 +465,11 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   // becomes lynox's own account of why the run ended.
   const reportedBy = reportedErrorStep(state);
   const reportedEnd = reportedBy !== undefined;
-  // Under `on_failure: stop` the runner ends on the reporting step without an entry in `outputs`,
-  // so the steps above never name it: the run says it once, in the same fixed sentence, and the
-  // run's error (the reason) stays out (U-192 1b). A step already named above is not named twice.
+  // The reporting step is named on its own entry above, from its record. Only a run with no record
+  // of it (a state built without the runner) names it here, once, in the same fixed sentence, and
+  // the run's error (the reason) stays out (U-192 1b). A step already named above is not named twice.
   const runLevelNotice = reportedBy !== undefined
-    && ![...state.outputs.values()].some(o => o.stepId === reportedBy && o.reportedFailure === true)
+    && !listed.some(o => o.stepId === reportedBy && o.reportedFailure === true)
     ? reportedFailureForCaller(asStepId(reportedBy)) : undefined;
   const result: PipelineResult = {
     pipelineId: state.runId,
@@ -440,11 +481,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
     // A fixed sentence, never stored text: the model is told why the run stopped, so it does not
     // retry it or report a step's failure (1100). The stored error is the short one; only here
     // does the model read what to tell the user (1184).
-    ...(reportedEnd ? {}
-      : state.error === WORKFLOW_ENDED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ENDED_MID_RUN }
-      : state.error === WORKFLOW_END_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_END_CHECK_FAILED }
-      : state.error === WORKFLOW_ERASED_MID_RUN_ERROR ? { endedBecause: WORKFLOW_ERASED_MID_RUN }
-      : state.error === WORKFLOW_ERASED_CHECK_FAILED_ERROR ? { endedBecause: WORKFLOW_ERASED_CHECK_FAILED } : {}),
+    ...(reportedEnd || !isAuthorStop(state.error) ? {} : { endedBecause: endedSentence(state.error) }),
     ...(runLevelNotice !== undefined ? { reportedFailure: runLevelNotice } : {}),
   };
 
