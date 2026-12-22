@@ -143,7 +143,7 @@ When enabled, a file write is **backed up and then applied at once** — it is n
 ```
 
 `backup_schedule` is **accepted and ignored** — it used to stand in this example beside the keys that
-work, with no hint that nothing reads it. Automatic backups are a trigger, not a config key.
+work, with no hint that nothing reads it. A self-hosted instance has no schedule for backups today.
 
 See [Backups](/features/backup/) for details.
 
