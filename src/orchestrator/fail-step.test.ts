@@ -727,6 +727,17 @@ describe('the run result lists a failed step from its record', { timeout: 60_000
     expect(parsed.endedBecause).toBe(WORKFLOW_ENDED_MID_RUN);
   });
 
+  it('a reported reason that copies a stored access-stop error word for word keeps the step\'s fixed sentence', async () => {
+    mockProcess.mockResolvedValueOnce(done).mockResolvedValueOnce(callsFailStep(WORKFLOW_ENDED_MID_RUN_ERROR));
+    const manifest: Manifest = { ...manifestOf(read), agents: [read, fetch] };
+    const state = await runManifest(manifest, config, { source: { kind: 'adhoc' as const }, parentTools: [tool('http_request')] });
+    expect(state.error).toBe(WORKFLOW_ENDED_MID_RUN_ERROR);
+    expect(state.errorReportedBy?.stepId).toBe('fetch');
+    const parsed = JSON.parse(formatResult(state, 'm')) as Parsed & { endedBecause?: string };
+    expect(parsed.steps.map(s => [s.stepId, s.error])).toEqual([['read', undefined], ['fetch', SENTENCE]]);
+    expect(parsed.endedBecause).toBeUndefined();
+  });
+
   it('a step that ended the run is listed where its end puts it among the others', () => {
     const at = (stepId: string, completedAt: string, error?: string): AgentOutput => ({
       stepId, result: error === undefined ? 'ok' : '', startedAt: '', completedAt, durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false,

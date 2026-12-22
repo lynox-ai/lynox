@@ -429,7 +429,9 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   }
   // Under a stop for its makers' access the model reads why in `endedBecause` alone (1184): a step
   // listed from its record then carries no error text, since it failed with that stop or after it.
-  const authorStop = isAuthorStop(state.error);
+  // A step's reported reason is model text and may copy the stored error word for word: then it is
+  // the step's report, never a stop for its makers' access (as `endedBecause` below reads it).
+  const authorStop = reportedErrorStep(state) === undefined && isAuthorStop(state.error);
   // A sub-run that stopped for its makers' access failed with the stored error written for the person
   // (`NestedRunEndedError`), whatever the run's own cause: its entry reads the sentence written for
   // the model instead, unless `endedBecause` already says it.
