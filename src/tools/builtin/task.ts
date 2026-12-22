@@ -336,6 +336,9 @@ export const VALUE_NOTICES: ReadonlySet<keyof WorkerNotices> = new Set<keyof Wor
   'waitingForOthers', 'resetToday', 'resetTomorrow', 'resetOn', 'sinceOn',
   // A run held by a locked tier: it names the tier.
   'slotLocked',
+  // A workflow that was refused a page: said in its report and push, never stored as a result. The
+  // first puts in nothing, the second the run and the workflow.
+  'workflowReadRefused', 'workflowReadRefusedReply',
 ]);
 
 /**
@@ -730,7 +733,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         scope: { type: 'string', description: 'Scope as "type:id" (e.g., "client:acme"). Default: current project scope.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Tags for categorization' },
         parent_task_id: { type: 'string', description: 'Parent task ID for subtasks' },
-        schedule: { type: 'string', description: 'Cron schedule for recurring tasks. Standard cron (e.g. \'0 8 * * *\' for daily at 8am) or shorthand (\'30m\', \'1h\', \'6h\', \'1d\'). For a one-shot future task use run_at instead.' },
+        schedule: { type: 'string', description: 'Cron schedule for recurring tasks, read in UTC (e.g. \'0 7 * * *\' runs daily at 07:00 UTC: 8am Europe/Zurich in winter, 9am in summer), or shorthand (\'30m\', \'1h\', \'6h\', \'1d\'). The user names hours in their LOCAL clock: convert by the offset in the `[Now: …; user local …]` marker before writing, and say that the local hour moves by one with daylight saving time. The next run in the answer is UTC as well. For a one-shot future task use run_at instead.' },
         watch_url: { type: 'string', description: 'URL to monitor for changes. Creates a watch task that checks periodically.' },
         watch_interval_minutes: { type: 'number', minimum: 5, description: 'How often to check the watched URL (in minutes). Default: 60. Minimum: 5.' },
         workflow_id: { type: 'string', description: 'ID of a stored workflow to execute on this schedule.' },
@@ -1012,7 +1015,30 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       return `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
   },
+  // An answer that did not create the task reaches the model as an error result, so a refused
+  // schedule is not read past and reported as running.
+  failureOf: taskCreateFailure,
+  failureIsError: true,
 };
+
+/**
+ * How each answer of task_create that created something begins, one per kind of task. The refusals
+ * have many forms (`Error: …`, a scope or address refused in its own words), the creations these
+ * few, so the creations are the list: a new kind of task adds its beginning here, or its answer
+ * reads as refused.
+ */
+export const TASK_CREATED_BEGINNINGS = [
+  'Workflow task created: ',
+  'Scheduled task created: ',
+  'Watch task created: ',
+  'Task scheduled for ',
+  'Created: ',
+] as const;
+
+/** The ledger reason for a task_create answer that created nothing, or null when it created one. */
+export function taskCreateFailure(answer: string): string | null {
+  return TASK_CREATED_BEGINNINGS.some((b) => answer.startsWith(b)) ? null : 'not created: the task was refused';
+}
 
 export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
   undo: 'restorable',
@@ -1032,7 +1058,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         description: { type: 'string', description: 'New description' },
         tags: { type: 'array', items: { type: 'string' }, description: 'New tags (replaces existing)' },
         run_at: { type: 'string', description: 'Reschedule a one-shot task to a new ISO 8601 datetime, ALWAYS in UTC with a `Z` suffix (e.g. "2026-04-25T07:00:00Z"). User phrasings like "verschiebe auf 9am" / "in 10 minuten" reference the user\'s LOCAL clock — convert via the `[Now: …; user local …]` marker before writing. Empty string un-schedules (keeps task open). Mutually exclusive with `schedule`.' },
-        schedule: { type: 'string', description: 'Reschedule a recurring task to a new cron (\'0 8 * * *\') or shorthand (\'30m\', \'1h\', \'1d\'). Empty string clears recurrence. Mutually exclusive with `run_at`. Recomputes the next run automatically.' },
+        schedule: { type: 'string', description: 'Reschedule a recurring task to a new cron, read in UTC (\'0 7 * * *\' is 07:00 UTC; convert the user\'s local hour via the `[Now: …; user local …]` marker), or shorthand (\'30m\', \'1h\', \'1d\'). Empty string clears recurrence. Mutually exclusive with `run_at`. Recomputes the next run automatically.' },
       },
       required: ['task_id'],
     },

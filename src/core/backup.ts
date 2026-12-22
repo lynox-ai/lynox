@@ -22,14 +22,16 @@ import { OMITTED_SIDECAR, restoreRefusal } from './sidecar-refusals.js';
 import { erasureOpenInFile, storeErasureRestoreRefusal } from './containment-erasure.js';
 import { RESTORE_STAMPED_REFUSAL, STAMP_HOLDING_DBS, stampedDataInDbBytes, type StampHoldingDb } from './stamped-presence.js';
 import { isErrorTextReducedForProcess, processErrorText } from './error-egress.js';
+import { oneLineForLog } from './profile-value-shape.js';
 
 /**
  * `: <reason>` for a log line about a failed backup or upload, or nothing while the process
  * reduces error text (an exact connection is held). The reason can quote a workspace file name
- * and, for an upload, Google's answer.
+ * and, for an upload, Google's answer, so it is put on one line: a file name with a line break in
+ * it does not write a log line of its own.
  */
 export function backupFailureDetail(reason: string | undefined, fallback: string): string {
-  return isErrorTextReducedForProcess() ? '' : `: ${reason ?? fallback}`;
+  return isErrorTextReducedForProcess() ? '' : `: ${oneLineForLog(reason ?? fallback, 1000)}`;
 }
 
 /**

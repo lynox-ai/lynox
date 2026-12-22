@@ -88,18 +88,6 @@ export const ACCEPTED = [
       'a major upgrade, planned before the expiry. Extended from 2026-12-15 to 2027-01-15: kit 3 removes ' +
       'modules and options the web UI uses, so the upgrade is a rebuild that lands after 2026-12-28.',
   },
-  {
-    id: 'GHSA-wp8c-jm64-5g84',
-    package: 'parse5',
-    versions: ['8.0.1'],
-    expires: '2027-01-15',
-    reason:
-      'Uncaught exception on a string that is not well-formed UTF-16. src/core/html-tree.ts is the ' +
-      'only file that holds a parser: readWithinBounds refuses such a value, and its one way into the ' +
-      'parser (feed) hands over well-formed text only. tests/osv-accepted-premise.test.ts checks both. The fix is parse5 8.1.1, ' +
-      'which rebuilds the tree builder the step bound of that file is written against, so the upgrade ' +
-      'is planned before the expiry.',
-  },
 ];
 
 /**

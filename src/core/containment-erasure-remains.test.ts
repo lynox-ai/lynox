@@ -519,6 +519,17 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
+  it('(h) the stored cause of a run that was refused a page on the shop is cleared; one that names another shop stays', async () => {
+    const cause = (host: string): string => JSON.stringify({ kind: 'read_refused', hosts: ['a.example.com', host] });
+    const insert = db().prepare("INSERT INTO triggers (id, title, last_run_status, last_run_cause) VALUES (?, 'weekly report', 'failed', ?)");
+    insert.run('plan-read-x', cause(X_HOST));
+    insert.run('plan-read-y', cause(Y_HOST));
+    await eraseX();
+    const stored = (id: string): unknown => (db().prepare('SELECT last_run_cause AS c FROM triggers WHERE id = ?').get(id) as { c: string | null }).c;
+    expect(stored('plan-read-x')).toBeNull();
+    expect(stored('plan-read-y')).toBe(cause(Y_HOST));
+  });
+
   it('(h) a kept plan whose title, description and cause name the shop: the host is replaced in its text, its cause cleared, its stamp taken off, and it is switched off; the other shop\'s plans stay as they were', async () => {
     await eraseX();
     expect(db().prepare("SELECT confirmed_at, confirmed_by, confirmed_hosts, stamp_connections, text_by, text_by_mandate_id, consent_reminded_at FROM triggers WHERE id = 'plan-text-x'").get())
@@ -755,6 +766,33 @@ describe('what the store has not stored yet', () => {
     expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
     expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
     expect(othersSnapshot()).toEqual(before);
+  });
+});
+
+describe('a start that could not look for profile files', () => {
+  it('the step writes nothing and the run stays pending there; a start that could look clears every place', async () => {
+    let waits = 1;
+    const id = await begin(erasureWith(undefined, undefined, () => storeWithImport(() => waits, () => [])));
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 1 });
+    waits = 0;
+    const places = placesSnapshot();
+    /** The store of a new start, as the boot wires it. */
+    const started = (state: 'unknown' | null): ApiStore => {
+      const next = new ApiStore();
+      const cs = new ConnectionStore(engine);
+      next.importFromDirectoryIfNeeded(join(dir, 'apis'), cs, state);
+      next.loadFromConnections(cs);
+      next.setConnectionStore(cs);
+      return next;
+    };
+    const blind = started('unknown');
+    await erasureWith(undefined, undefined, () => blind).resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'running', phase: 'profile_removed', attempts: 2, released_at: null });
+    expect(placesSnapshot()).toEqual(places);
+    const seeing = started(null);
+    await erasureWith(undefined, undefined, () => seeing).resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'done', phase: 'done' });
+    expect(sweep(X_HOST)).toEqual(SWEEPS.map(() => 0));
   });
 });
 

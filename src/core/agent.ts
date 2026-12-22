@@ -5882,6 +5882,12 @@ export class Agent implements IAgent {
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
     if (this.principal.kind !== 'owner') {
+      // Nobody watches a run that has no one to ask: the page it goes on without is told in its
+      // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
+      // In a chat the person reads the refusal themselves.
+      if (noun === 'page' && !this.promptUser) {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
+      }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));
     }
@@ -6525,12 +6531,15 @@ export class Agent implements IAgent {
       // `failureOf`: the same soft failure as a thrown one, read from the answer it returned. The
       // answer stays what the model reads. A reader that throws decides nothing: the call has
       // already happened, and the worst it leaves is the ✓ it would have had without the reader.
+      // A tool that asks for it (`failureIsError`) has that answer reach the model as an error too.
+      let failedAsError = false;
       if (softFailureReason === null && tool.failureOf !== undefined) {
         try {
           softFailureReason = tool.failureOf(result);
         } catch {
           softFailureReason = null;
         }
+        failedAsError = softFailureReason !== null && tool.failureIsError === true;
       }
       // A write inside the instance was refused for want of its row: the handler may have turned
       // the throw into a result of its own, which must not read as if the entry were made.
@@ -6665,7 +6674,7 @@ export class Agent implements IAgent {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: sanitizedResult,
-        ...(held !== undefined ? { is_error: true } : {}),
+        ...(held !== undefined || failedAsError ? { is_error: true } : {}),
       };
     } catch (err: unknown) {
       // Reached with the trail still open only when the handler never started (it threw while

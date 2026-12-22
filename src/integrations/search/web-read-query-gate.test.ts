@@ -445,7 +445,7 @@ describe('a read where the sources of named targets could not be read', () => {
     const agent = taintedAgentOf({ tools: [tool], promptUser: ask.fn, ownerKnown: { known: () => 'unreadable' } });
     await read(agent, 'https://docs.example.ch/guide');
     expect(ask.asked).toHaveLength(1);
-    expect(ask.asked[0]).toContain('lynox could not check whether you named "docs.example.ch"');
+    expect(ask.asked[0]).toContain('lynox could not check whether you named this host');
     expect(ask.asked[0]).not.toContain("you haven't named");
     expect(tool.reads).toEqual([]);
   });

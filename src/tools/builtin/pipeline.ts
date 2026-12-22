@@ -9,7 +9,7 @@ import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHEC
 import { DEFAULT_RESULT_BYTES, truncateResult } from '../../orchestrator/result-truncate.js';
 import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
-import { reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
+import { failedOnlyOnRefusedReads, reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
 import type { RunHistory } from '../../core/run-history.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
 import { getSessionCostCeiling } from '../../core/session-budget.js';
@@ -732,6 +732,8 @@ export interface RunSavedWorkflowResult {
   /** The sends its steps refused because a target was not one the owner named, for the run's
    *  result: a run with no calling conversation has nobody else to tell. */
   originRefusals?: import('../../core/origin-notices.js').OriginRefusal[] | undefined;
+  /** Pages its steps were refused are all the run failed on (`failedOnlyOnRefusedReads`). */
+  readsRefusedOnly?: true | undefined;
   /** The step whose reported failure (`fail_step`) is `error`: `error` is then the model's text,
    *  and a sink that may not carry it (the escalation thread) names the step instead. A
    *  `stepErrors` entry with `reported` is the same for that entry. */
@@ -1116,6 +1118,7 @@ export async function runSavedWorkflow(
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    headlessTaint.failOnRefusedRead = true;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
     // lists is written under `run:<id>`, exactly as a conversation writes under its thread. What
@@ -1176,6 +1179,7 @@ export async function runSavedWorkflow(
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
+      ...(failedOnlyOnRefusedReads(state) ? { readsRefusedOnly: true as const } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
       ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),

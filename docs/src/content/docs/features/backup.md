@@ -1,11 +1,11 @@
 ---
 title: Backups
-description: Automatic and manual backups for your lynox data.
+description: Back up and restore your lynox data.
 sidebar:
   order: 4
 ---
 
-lynox can back up your data automatically — encrypted with a vault key it generates on first run, and optionally uploaded to Google Drive.
+lynox can back up your data — encrypted with a vault key it generates on first run, and optionally uploaded to Google Drive.
 
 ## What's Backed Up
 
@@ -29,8 +29,12 @@ Go to Settings → Backups → **Create Backup**.
 ### Via API
 
 ```bash
-curl -X POST http://localhost:3000/api/backups
+curl -X POST -H @<file> http://localhost:3000/api/backups
 ```
+
+`<file>` holds one line, `Authorization: Bearer <your access token>`, and only you can read it
+(`chmod 600`). That keeps the token out of the shell history, the crontab and the process list. The
+access token is the one you log in with; an instance without one needs no header.
 
 ## Scheduled Backups
 
@@ -46,10 +50,18 @@ either. It is kept in the schema rather than deleted because the schema is stric
 it rejects is discarded **whole**: dropping the key would cost everyone who has it their entire
 config file, so retiring it properly needs a migration that strips it, not a one-line deletion.
 
-Automatic backups run as a **trigger** with the `backup` effect and a cron schedule. You create one
-by asking the agent in chat; Automation Hub → Triggers lists them, and "New trigger" opens a chat
-for it. (The Hub's **Tasks** tab is your to-do list, not agent triggers, and Settings has no Tasks
-page.)
+A self-hosted instance has no schedule for backups today. lynox makes one by itself when it first
+starts on a new version, after the database migrations have run, so it is not a way back to the
+version before. For regular backups, call `POST /api/backups` from a scheduler of your own, such as
+cron:
+
+```bash
+curl -fsS -o /dev/null -X POST -H @<file> http://localhost:3000/api/backups
+```
+
+`<file>` is the one from above. With `-f` the command ends with an error when the backup fails. Check
+the lynox log then. Make sure your scheduler tells you about a failed command. After the first run,
+check that the new backup is listed under Settings → Backups.
 
 The other keys below do work:
 
@@ -62,7 +74,7 @@ The other keys below do work:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `backup_retention_days` | 30 | Auto-delete backups older than this. On lynox hosting, at most 30 days: a longer or switched-off retention counts as 30, and the newest backup always stays |
+| `backup_retention_days` | 30 | Delete backups older than this. A self-hosted instance does so when it first starts on a new version, and keeps the backups of the version before at least until the next change of version. Delete a backup folder by hand if it must go sooner. On lynox hosting, at most 30 days: a longer or switched-off retention counts as 30, and the newest backup always stays |
 | `backup_encrypt` | on when `LYNOX_VAULT_KEY` is non-empty | Encrypt backups with your vault key |
 | `backup_dir` | `<data dir>/backups/` (`~/.lynox/backups/` by default) | Where to store backup files |
 | `backup_gdrive` | `false` | Upload backups to Google Drive — see below |
@@ -100,7 +112,7 @@ skipped, with a line on stderr saying so.
 **When a change takes effect** depends on how you make it:
 
 - Through **`PUT /api/config`**, immediately and in both directions. There is no control for this
-  setting in Settings — the Backups page covers schedule, encryption and retention only.
+  setting in Settings — the Backups page covers encryption and retention only.
 - By **editing `~/.lynox/config.json` by hand**, at the **next restart**, or earlier if something
   else happens to call `PUT /api/config` (that route re-reads the whole file, so an unrelated save
   from the Backups page picks up your edit too).

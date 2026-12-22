@@ -33,11 +33,12 @@ const toolUse = (name: string, id: string) => ({
 type Ev = Extract<StreamEvent, { type: 'tool_result' }>;
 interface Rec { isError?: boolean; outputJson?: string }
 
-function toolAnswering(answer: string, failureOf?: ToolEntry['failureOf']): ToolEntry {
+function toolAnswering(answer: string, failureOf?: ToolEntry['failureOf'], failureIsError?: true): ToolEntry {
   return {
     definition: { name: 'probe_tool', description: 'answers a fixed string', input_schema: { type: 'object', properties: {} } },
     handler: async () => answer,
     ...(failureOf !== undefined ? { failureOf } : {}),
+    ...(failureIsError !== undefined ? { failureIsError } : {}),
   } as ToolEntry;
 }
 
@@ -93,5 +94,28 @@ describe('failureOf', () => {
     expect(events[0]!.isError).toBeUndefined();
     expect(events[0]!.softFailure).toBeUndefined();
     expect(recs[0]).toEqual(expect.objectContaining({ isError: false }));
+  });
+
+  describe('failureIsError', () => {
+    it('a reason reaches the model as an error result with the same text; ledger and event as a soft failure', async () => {
+      const answer = 'Error: the schedule was not created.';
+      const { events, recs, modelSaw } = await run(toolAnswering(answer, (a) => (a.startsWith('Error:') ? 'refused' : null), true));
+      expect(JSON.parse(modelSaw)).toEqual([{ type: 'tool_result', tool_use_id: 'tu-1', content: answer, is_error: true }]);
+      expect(events[0]!.result).toBe(answer);
+      expect(events[0]!.softFailure).toBe(true);
+      expect(events[0]!.isError).toBeUndefined();
+      expect(recs[0]).toEqual(expect.objectContaining({ isError: true }));
+    });
+
+    it('control: a done call of the same tool carries no is_error', async () => {
+      const { modelSaw, recs } = await run(toolAnswering('Created: t1', (a) => (a.startsWith('Error:') ? 'refused' : null), true));
+      expect(modelSaw).not.toContain('"is_error"');
+      expect(recs[0]).toEqual(expect.objectContaining({ isError: false }));
+    });
+
+    it('control: a reader that throws leaves the answer without is_error', async () => {
+      const { modelSaw } = await run(toolAnswering('Error: x', () => { throw new Error('reader broke'); }, true));
+      expect(modelSaw).not.toContain('"is_error"');
+    });
   });
 });

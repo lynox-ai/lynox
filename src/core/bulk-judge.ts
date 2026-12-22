@@ -807,6 +807,7 @@ const TRANSLATION_REASON: Readonly<Record<TranslationRefusal, BulkInvalidReason>
   new_script: 'translation_new_mark',
   foreign_character: 'translation_foreign_char',
   new_number: 'translation_new_number',
+  price: 'translation_price',
   seo_markup: 'translation_markup',
   too_long: 'translation_too_long',
   length_out_of_band: 'translation_length',

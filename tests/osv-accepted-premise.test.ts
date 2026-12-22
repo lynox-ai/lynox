@@ -96,15 +96,20 @@ const lock = (path: string): LockDoc => parseYaml(readFileSync(join(ROOT, path),
 const PREMISES: Record<string, () => string[]> = {
   // Advisory scope: only apps that enable the experimental remote functions and use form, query or command.
   'GHSA-3r8g-jcqq-3p5j': () => remoteFunctionUse(tree()),
-  // Advisory scope: a parse of a string that is not well-formed UTF-16. The one module that parses
-  // refuses such a value or hands it over as well-formed text; and no other shipped package brings the
-  // parser along.
-  'GHSA-wp8c-jm64-5g84': () => [
-    ...unguardedParserUse(tree()),
-    ...illFormedRead(htmlTree.withinReadingBounds),
-    ...runtimeReach(lock('pnpm-lock.yaml'), 'parse5', SHIPPED).filter((p) => p !== '. > parse5'),
-  ],
 };
+
+/** No longer an acceptance's premise, but the step count of html-tree.ts rests on it: one module
+ *  holds the parser, its one way in hands over well-formed text, and no other shipped package brings
+ *  the parser along. */
+describe('the HTML parser keeps one guarded way in', () => {
+  it('holds in this tree', () => {
+    expect([
+      ...unguardedParserUse(tree()),
+      ...illFormedRead(htmlTree.withinReadingBounds),
+      ...runtimeReach(lock('pnpm-lock.yaml'), 'parse5', SHIPPED).filter((p) => p !== '. > parse5'),
+    ]).toEqual([]);
+  });
+});
 
 describe('the premise of each accepted OSV finding holds in this tree', () => {
   it('every accepted entry has a premise check', () => {
