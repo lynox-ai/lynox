@@ -78,7 +78,16 @@ export type BulkChange = 'update' | 'create' | 'delete' | 'unchanged' | 'invalid
 export interface BulkHeads {
 	deselected: number; invalid: number; unchanged: number; takenBack: number; written: number;
 	conflict: number; unclear: number; failed: number; settled: number; open: number;
+	/** Judged and unchanged although a field was left unwritten for a reason of its own
+	 *  ({@link BulkTarget.unwritten}); counted apart from `unchanged`. Absent from an older engine. */
+	noNewValue?: number | undefined;
 }
+
+/** Why a field of a judged target kept its value although the verdict did not keep the target:
+ *  the judge proposed none, its value was found nowhere in the product data, or only in a text the
+ *  check does not read (formatted text, a compound field). */
+export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread';
+export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread'];
 
 export interface BulkRun {
 	id: string;
@@ -123,7 +132,7 @@ export interface BulkRun {
 	costUsd: number;
 	costCapUsd: number | null;
 	/** `judged`: targets with a verdict, a refused one included; absent on an older engine. */
-	judge: { tier: string; unjudged: number; judged?: number | undefined } | null;
+	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined } | null;
 	/** The form a list run reads, as stored (detail only). */
 	listForm?: string | null | undefined;
 	/** A judged run whose rule decides an HTML field (detail only). */
@@ -1258,6 +1267,9 @@ export interface BulkTarget {
 	/** Beside `titleShared` only: the product's handle (a WooCommerce product's slug) as the same read answered. */
 	handle?: string | undefined;
 	sentUnchanged?: string[] | undefined;
+	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
+	 *  Absent where there is none, on a refused target and from an older engine. */
+	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -2313,6 +2325,7 @@ export function bulkHeadParts(run: Pick<BulkRunDetailData, 'kind' | 'phase' | 'h
 	const parts: [key: string, n: number, always: boolean][] = [
 		['bulk.heads.deselected', heads.deselected, false],
 		['bulk.heads.invalid', heads.invalid, false],
+		['bulk.heads.no_new_value', heads.noNewValue ?? 0, false],
 		['bulk.heads.unchanged', heads.unchanged, false],
 		[undo ? 'bulk.heads.undone' : 'bulk.heads.written', heads.written, true],
 		[undo ? 'bulk.heads.restored' : 'bulk.heads.undone', heads.takenBack, false],
@@ -2333,6 +2346,20 @@ export function bulkHeadParts(run: Pick<BulkRunDetailData, 'kind' | 'phase' | 'h
  *  waits longer each time — twice as long, at least as long as Retry-After says, at most
  *  `BULK_FOLLOW_BACKOFF_MAX_MS` — and never turns the page into an error. */
 export const BULK_FOLLOW_MS = 5000;
+
+/** Whether the page shows `target` among the changes rather than fold it with the unchanged ones:
+ *  every change, and an unchanged target that left a field unwritten for a reason of its own, so
+ *  the owner sees why lynox wrote nothing there (U-785). */
+export function bulkShownAsChange(target: Pick<BulkTarget, 'change' | 'unwritten'>): boolean {
+	return target.change !== 'unchanged' || (target.unwritten?.length ?? 0) > 0;
+}
+
+/** The i18n key of the reason a field was left unwritten (U-785); an unknown reason reads as not
+ *  found. A table run's target is a row: a value not found is said of the row's data, not of a product. */
+export function bulkUnwrittenReasonKey(reason: string, dataStore = false): string {
+	const known = (BULK_UNWRITTEN_REASONS as readonly string[]).includes(reason) ? reason : 'not_found';
+	return `bulk.preview.unwritten.${known === 'not_found' && dataStore ? 'not_found_row' : known}`;
+}
 export const BULK_FOLLOW_MAX_MS = 10 * 60 * 1000;
 export const BULK_FOLLOW_BACKOFF_MAX_MS = 60_000;
 

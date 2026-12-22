@@ -57,7 +57,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
     lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm
     listNote listStartChecksum managed managed_broker massSend matcherKind maxTargets max_per_spawn_cents max_retries
-    memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier
+    memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier noNewValue
     model_tier_source multiSelect notifyOnUnsnooze occurredAt open openai_model_id origin outcome owner_switches_on
     parameters parent_run_id parent_task_id partial passUnclear path paused pending pendingCount perHour per_spawn_cents
     perMinute period phase pinned pipeline_run_id primary_subject_id priority probeBlock probeConfirmed probeOwn
