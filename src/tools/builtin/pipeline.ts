@@ -1730,10 +1730,11 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     seedFromAuthor(runTaint, heldTakenIn(planned) ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
     // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
     // the copy whose stamp was asked above, only while it holds there, only when this run changes
-    // none of its steps, and only for a run for the owner. A mandate's session running the owner's
-    // workflow runs under the mandate, and a stamped host would be known to it before the check
-    // that refuses a mandate's read (`Agent._ownerKnownVerdict`).
-    if (isOwnerPrincipal(runAs) && !input.modifications?.length) {
+    // none of its steps, only for a run nobody watches (the preview says the list holds for a run on
+    // a schedule; a chat's run asks as before), and only for a run for the owner. A mandate's session
+    // running the owner's workflow runs under the mandate, and a stamped host would be known to it
+    // before the check that refuses a mandate's read (`Agent._ownerKnownVerdict`).
+    if (deps.autonomy === 'autonomous' && isOwnerPrincipal(runAs) && !input.modifications?.length) {
       const stamped = deps.runHistory?.workflowStampedReadHosts(planned);
       if (stamped !== undefined) runTaint.confirmedReadHosts = stamped;
     }

@@ -47,10 +47,16 @@ describe('the hosts a workflow\'s stamp lists', () => {
   describe('which hosts the steps name', () => {
     it('reads each step\'s task and the text of its literal call, as exact tokens, sorted and once', () => {
       expect(workflowStepHosts(workflow([
-        { id: 's1', task: 'Read https://Shop.Example.com./prices and www.gold.example' },
-        { id: 's2', task: 'compare', tool: 'http_request', input_template: { url: 'https://api.rates.example/v1', headers: { note: ['see data.example'] } } },
+        { id: 's1', task: 'Read https://Shop.Example.com./prices and http://www.gold.example' },
+        { id: 's2', task: 'compare', tool: 'http_request', input_template: { url: 'https://api.rates.example/v1', headers: { note: ['see https://data.example/x'] } } },
         { id: 's3', task: 'again https://shop.example.com/other' },
       ]))).toEqual(['api.rates.example', 'data.example', 'shop.example.com', 'www.gold.example']);
+    });
+
+    it('takes only web addresses: a file name or a bare name in a step is no site', () => {
+      expect(workflowStepHosts(workflow([
+        { id: 's1', task: 'Save the summary to report.pdf and notes.md, read data.csv and www.gold.example' },
+      ]))).toEqual([]);
     });
 
     it('names no host a parameter fills in at run time, and no subdomain of a named one', () => {
@@ -58,6 +64,8 @@ describe('the hosts a workflow\'s stamp lists', () => {
         { id: 's1', task: 'Read {{params.url}}' },
         { id: 's2', task: 'x', tool: 'http_request', input_template: { url: '{{params.url}}' } },
         { id: 's3', task: 'Read https://{{params.shop.example}}/feed' },
+        { id: 's4', task: 'Read https://{{params.tenant}}.myshopify.com/products.json' },
+        { id: 's5', task: 'Read https://shop.example.com/{{params.path}}/feed.json' },
       ]))).toEqual([]);
       expect(workflowStepHosts(workflow([{ id: 's1', task: 'Read https://example.com/' }]))).toEqual(['example.com']);
     });
@@ -65,16 +73,16 @@ describe('the hosts a workflow\'s stamp lists', () => {
     it('takes a name written in Unicode letters as the token a read compares, and shows both', () => {
       const wf = workflow([{ id: 's1', task: 'Read https://bücher.example/neu' }]);
       expect(workflowStepHosts(wf)).toEqual(['xn--bcher-kva.example']);
-      expect(workflowStampHostsShown(wf, 'none')).toEqual([{ host: 'xn--bcher-kva.example', unicode: 'bücher.example', afterTaint: false }]);
-      expect(workflowStampHostsShown(workflow([{ id: 's1', task: 'Read https://plain.example/' }]), 'conversation'))
+      expect(workflowStampHostsShown(wf, false)).toEqual([{ host: 'xn--bcher-kva.example', unicode: 'bücher.example', afterTaint: false }]);
+      expect(workflowStampHostsShown(workflow([{ id: 's1', task: 'Read https://plain.example/' }]), true))
         .toEqual([{ host: 'plain.example', afterTaint: true }]);
     });
   });
 
   describe('what the preview sends back', () => {
     it('holds the hosts with their mark beside the digest and who answers, each told apart', () => {
-      const hosts = workflowStampHostsShown(workflow([{ id: 's1', task: 'https://a.example' }]), 'none');
-      const marked = workflowStampHostsShown(workflow([{ id: 's1', task: 'https://a.example' }]), 'marker');
+      const hosts = workflowStampHostsShown(workflow([{ id: 's1', task: 'https://a.example' }]), false);
+      const marked = workflowStampHostsShown(workflow([{ id: 's1', task: 'https://a.example' }]), true);
       const asks = { count: 1, name: 'ida@example.invalid' };
       const read = workflowStampExpected(workflowStampExpect('d1', asks, hosts));
       expect(read.steps).toBe('d1');

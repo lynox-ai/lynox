@@ -8,7 +8,7 @@ import { LynoxHTTPApi } from './http-api.js';
 import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
 import type { RequestPrincipal } from '../core/request-principal.js';
-import { confirmOutcome, parseStampPreview } from '../../packages/web-ui/src/lib/utils/workflow-stamp.js';
+import { confirmOutcome, parseStampPreview, sitesUnconfirmedLine } from '../../packages/web-ui/src/lib/utils/workflow-stamp.js';
 
 /**
  * The hosts a workflow's steps name, as the owner's stamp of its steps carries them, through a real
@@ -19,6 +19,9 @@ import { confirmOutcome, parseStampPreview } from '../../packages/web-ui/src/lib
  * - A mark that moved between the preview and the confirm refuses the confirm.
  * - Steps changed under the stamp: the run gets none (and is refused for the stamp anyway).
  * - A schedule that runs for a mandate gets none, the owner's stamp notwithstanding.
+ * - An owner's workflow stamped without a list (a schedule stamps so) says on its card how many
+ *   sites it names unlisted, never which; the same preview then lists them on the stamp it keeps.
+ * - A workflow saved before the outside-content mark existed is shown as written after it.
  *
  * Only the step execution is replaced (`runManifest`), below the runner's own stamp check: what it
  * receives is what the steps would have got.
@@ -198,6 +201,63 @@ describe('the hosts an owner\'s stamp of a workflow carries (real engine)', () =
     const tid = schedule(wf, 'owner');
     await tickOnce(tid);
     expect(ran.hosts).toEqual([]);
+  }, 120_000);
+
+  const card = async (wf: string): Promise<Record<string, unknown>> => {
+    const listed = await ask('GET', '/api/workflows/library');
+    expect(listed.status).toBe(200);
+    const found = (listed.json['workflows'] as Array<Record<string, unknown>>).find((w) => w['id'] === wf);
+    if (found === undefined) throw new Error(`fixture: ${wf} not listed`);
+    return found;
+  };
+  // The stamp a schedule gives: the one write the planning route makes, without a list.
+  const stampAsScheduled = (wf: string): void => {
+    const history = engine.getRunHistory()!;
+    const planned = history.getWorkflowExact(wf)!;
+    expect(history.setWorkflowConfirmedAt(wf, '2026-12-01T08:00:00.000Z', history.workflowStampDigest(planned) ?? undefined)).toBe(true);
+  };
+
+  it('an owner\'s workflow stamped by its schedule says how many sites it names unlisted, and the preview lists them on the stamp it keeps', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, TASK, null);
+    // Never stamped: the stamp itself is what it waits for, not the sites.
+    expect((await card(wf))['sitesUnconfirmed']).toBeUndefined();
+    stampAsScheduled(wf);
+    const before = await card(wf);
+    expect(before['sitesUnconfirmed']).toEqual({ count: 2, afterOutside: false });
+    // The field names no site: the preview does.
+    expect(Object.keys(before['sitesUnconfirmed'] as object).sort()).toEqual(['afterOutside', 'count']);
+    expect(sitesUnconfirmedLine(before, 'owner')).toEqual({ key: 'workflow_library.sites_unconfirmed_many', n: 2 });
+    const shown = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    expect(shown.json['stampedAt']).toBe('2026-12-01T08:00:00.000Z');
+    expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: shown.json['expect'] })).status).toBe(200);
+    expect(stampedList(wf)).toEqual(['shop.example.com', 'xn--bcher-kva.example']);
+    expect(engine.getRunHistory()!.getWorkflowExact(wf)!.confirmedAt).toBe('2026-12-01T08:00:00.000Z');
+    expect((await card(wf))['sitesUnconfirmed']).toBeUndefined();
+    // A step that names one more site: only that one is counted.
+    await save(wf, `${TASK} and https://third.example/x`, null, 'none', true);
+    stampAsScheduled(wf);
+    expect((await card(wf))['sitesUnconfirmed']).toEqual({ count: 3, afterOutside: false });
+  }, 120_000);
+
+  it('the card says when every run starts as having read outside content, and a mandate\'s card says nothing', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Read https://shop.example.com/prices', null, 'conversation');
+    stampAsScheduled(wf);
+    const marked = await card(wf);
+    expect(marked['sitesUnconfirmed']).toEqual({ count: 1, afterOutside: true });
+    expect(sitesUnconfirmedLine(marked, 'owner')).toEqual({ key: 'workflow_library.sites_unconfirmed_outside_one', n: 1 });
+    expect(sitesUnconfirmedLine(marked, 'mandate')).toBeNull();
+  }, 120_000);
+
+  it('a workflow saved before the outside-content mark existed is shown as written after outside content', async () => {
+    const wf = `wf-${randomBytes(4).toString('hex')}`;
+    await save(wf, 'Read https://shop.example.com/prices', null);
+    engine.getEngineDb()!.getDb().prepare('UPDATE workflows SET created_untrusted = NULL WHERE id = ?').run(wf);
+    const shown = await ask('GET', `/api/workflows/${wf}/stamp-preview`);
+    expect(shown.json['hosts']).toEqual([{ host: 'shop.example.com', afterTaint: true }]);
+    expect((await ask('POST', `/api/workflows/${wf}/confirm`, { expect: shown.json['expect'] })).status).toBe(200);
+    expect(stampedList(wf)).toEqual(['shop.example.com']);
   }, 120_000);
 
   it('a schedule that runs for a mandate gets none, though the owner stamped the steps', async () => {

@@ -785,8 +785,8 @@ describe('the stamp part names settings, and shows no stored value', () => {
 
 		it('lists each by the name a read is compared by, with its Unicode form beside it, and no warning when written by a person', async () => {
 			await openStamp(twoSteps('d1', undefined, { hosts: HOSTS }));
-			expect(q('stamp-hosts')?.textContent).toContain('Läuft er geplant, liest er ohne Rückfrage von diesen Seiten:');
-			expect(hostLines()).toEqual(['shop.example.com', 'xn--bcher-kva.example · in Unicode-Schrift: bücher.example']);
+			expect(q('stamp-hosts')?.textContent).toContain('Läuft dieser Workflow geplant, liest er ohne Rückfrage von diesen Seiten:');
+			expect(hostLines()).toEqual(['shop.example.com', 'xn--bcher-kva.example · mit Sonderzeichen: bücher.example']);
 			expect(q('stamp-hosts-after-taint')).toBeNull();
 		});
 
@@ -811,9 +811,46 @@ describe('the stamp part names settings, and shows no stored value', () => {
 			});
 			await click(q('stamp-review'));
 			await click(q('stamp-confirm'));
-			expect(q('stamp-line')?.textContent?.trim()).toBe('Die Seiten, von denen dieser Workflow ohne Rückfrage liest, haben sich geändert, seit du ihn geöffnet hast. Unten steht jetzt der neue Stand. Prüf ihn und bestätige noch einmal.');
+			expect(q('stamp-line')?.textContent?.trim()).toBe('Die Seiten, von denen dieser Workflow geplant ohne Rückfrage liest, haben sich geändert, seit du ihn geöffnet hast. Unten steht jetzt der neue Stand. Prüf ihn und bestätige noch einmal.');
 			expect(q('stamp-settings')?.hasAttribute('data-stamp-changed')).toBe(true);
 			expect(q('stamp-hosts-after-taint')).not.toBeNull();
+		});
+
+		describe('on the card of a stamped workflow that names sites its stamp does not list', () => {
+			const STAMPED = { ...WF, awaitsStamp: false, confirmedAt: '2026-12-01T08:00:00.000Z' };
+
+			it('says how many, opens the same preview, and its confirm sends what that preview showed', async () => {
+				await open('owner', { ...STAMPED, sitesUnconfirmed: { count: 2, afterOutside: false } }, {
+					'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: { ...twoSteps('d1', undefined, { hosts: HOSTS }), stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
+					'POST /workflows/wf-1/confirm': [{ status: 200, body: { stampedAt: '2026-12-01T08:00:00.000Z', awaitsStamp: false } }],
+				});
+				expect(q('sites-unconfirmed')?.textContent?.trim()).toBe('Dieser Workflow nennt 2\u00a0Seiten, die du noch nicht bestätigt hast. Läuft er geplant und hat vorher fremde Inhalte gelesen, scheitert das Lesen von diesen Seiten, bis du sie bestätigst.');
+				expect(q('stamp-review')).toBeNull();
+				expect(q('stamp-badge')).toBeNull();
+				await click(q('sites-review'));
+				expect(hostLines()).toHaveLength(2);
+				await click(q('stamp-confirm'));
+				expect(posts('/api/workflows/wf-1/confirm').map((c) => c.body)).toEqual([{ expect: 'd1' }]);
+			});
+
+			it('says every scheduled run fails when it was written after outside content, for one site', async () => {
+				await open('owner', { ...STAMPED, sitesUnconfirmed: { count: 1, afterOutside: true } });
+				expect(q('sites-unconfirmed')?.textContent?.trim()).toBe('Dieser Workflow nennt eine Seite, die du noch nicht bestätigt hast. Er entstand, nachdem fremde Inhalte gelesen worden waren. Darum scheitert in jedem geplanten Lauf das Lesen von dieser Seite, bis du sie bestätigst.');
+			});
+
+			it('shows nothing without such sites, to a mandate, or for an answer that is not a count', async () => {
+				for (const [viewer, wf] of [
+					['owner', STAMPED],
+					['mandate', { ...STAMPED, sitesUnconfirmed: { count: 2, afterOutside: false } }],
+					['owner', { ...STAMPED, sitesUnconfirmed: { count: 0, afterOutside: false } }],
+					['owner', { ...STAMPED, sitesUnconfirmed: { count: '2', afterOutside: false } }],
+				] as const) {
+					await open(viewer, wf);
+					expect([q('sites-unconfirmed'), q('sites-review')]).toEqual([null, null]);
+					if (component) { unmount(component); component = undefined; }
+					target.innerHTML = '';
+				}
+			});
 		});
 	});
 

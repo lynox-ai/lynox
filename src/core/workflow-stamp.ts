@@ -176,12 +176,16 @@ export function workflowStampRefusal(engine: WorkflowStampSource, planned: Plann
 }
 
 /**
- * The hosts a workflow's steps name, as its stamp preview shows the steps: each host in a step's
- * task and in the text values of its literal call (`input_template`), as the exact token a read is
- * compared by, sorted. A host a parameter fills in at run time is not in the text and is never
- * named. Only steps the stamp digest covers are read, so a list taken from a definition holds as
- * long as its stamp does.
+ * The hosts a workflow's steps name, as its stamp preview shows the steps: the host of each web
+ * address (`http://` or `https://`) in a step's task and in the text values of its literal call
+ * (`input_template`), as the exact token a read is compared by, sorted. A bare name is not taken:
+ * in a step's text `report.pdf` is a file far more often than a site. An address a parameter fills
+ * in at run time (`{{params.url}}`, or one that holds a placeholder anywhere) is dropped whole, so
+ * no part of it is read as a host. Only steps the stamp digest covers are read, so a list taken
+ * from a definition holds as long as its stamp does.
  */
+const WEB_ADDRESS = /\bhttps?:\/\/[^\s<>"'`]+/giu;
+
 export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): string[] {
   const texts: string[] = [];
   const leaves = (v: unknown): void => {
@@ -193,9 +197,11 @@ export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): stri
     if (typeof s?.task === 'string') texts.push(s.task);
     leaves(s?.input_template);
   }
-  // A placeholder (`{{params.url}}`) is filled in at run time: its words are no host the owner saw.
-  const text = texts.join('\n').replace(/\{\{[^{}]*\}\}/g, ' ');
-  return [...targetsInText(text).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // Each whitespace-separated token that holds a placeholder goes whole: an address with a part
+  // filled in at run time names no host the owner saw, not even the rest of it.
+  const text = texts.join('\n').replace(/\S*\{\{[^{}]*\}\}\S*/g, ' ');
+  const addresses = text.match(WEB_ADDRESS) ?? [];
+  return [...targetsInText(addresses.join('\n')).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** The hosts the stamp a definition carries lists (only the owner's confirm from the preview

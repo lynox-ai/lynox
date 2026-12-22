@@ -12,7 +12,7 @@ import type { RunHistory } from './run-history.js';
 import type { InlinePipelineStep, PipelineMode, PlannedPipeline, TriggerRecord } from '../types/index.js';
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { targetsInText } from './owner-known-targets.js';
-import { storedUntrustedCause, type UntrustedCause } from './untrusted-signals.js';
+import { storedUntrustedCause } from './untrusted-signals.js';
 import { workflowStepHosts } from './workflow-stamp.js';
 
 /**
@@ -178,10 +178,11 @@ export interface WorkflowStampHost {
 }
 
 /** The hosts the owner's stamp of `planned` would let its runs read from without asking
- *  (`workflowStepHosts`), with their mark. `takenIn`: what the chats that wrote it had read
- *  (`RunHistory.workflowTakenIn`). */
-export function workflowStampHostsShown(planned: Pick<PlannedPipeline, 'steps'>, takenIn: UntrustedCause): WorkflowStampHost[] {
-  const afterTaint = takenIn !== 'none';
+ *  (`workflowStepHosts`), with their mark. `readsForeign`: its text may have come from outside
+ *  content (`RunHistory.workflowReadsForeign`), which counts a row saved before the mark existed,
+ *  whose origin nothing records. */
+export function workflowStampHostsShown(planned: Pick<PlannedPipeline, 'steps'>, readsForeign: boolean): WorkflowStampHost[] {
+  const afterTaint = readsForeign;
   return workflowStepHosts(planned).map((host) => {
     const unicode = domainToUnicode(host);
     return unicode !== '' && unicode !== host ? { host, unicode, afterTaint } : { host, afterTaint };

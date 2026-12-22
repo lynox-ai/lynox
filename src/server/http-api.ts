@@ -43,7 +43,7 @@ import { accessTokenKey, isFileWait, isMandateAuthored, lapsedSlots, mayConnectA
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowHostsTag, workflowStampExpect, workflowStampExpected, workflowStampHostsShown, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
-import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
+import { newPlanRefusalKind, workflowAwaitsStampResult, workflowStepHosts, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
@@ -10594,7 +10594,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; chat_unreadable?: true }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean }; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -10704,6 +10704,18 @@ export class LynoxHTTPApi {
           // owner stamped its steps as they are (`workflow-stamp.ts`): the same state the run and
           // the trigger list read, so every surface that points here finds the stamp to give.
           awaitsStamp: history.workflowStampState({ ...(parsed as object), id: row.id } as PlannedPipeline) === 'awaits_owner_stamp',
+          // The owner's own way to the stamp of a workflow whose stamp holds but does not list every
+          // site its steps name (a schedule stamps without a list): how many, and whether every run
+          // starts as having read outside content (`seedFromAuthor`). No site's name: the preview,
+          // whose confirm alone lists them, shows those.
+          ...(() => {
+            if (!ownerViews) return {};
+            const planned = { ...(parsed as object), id: row.id } as PlannedPipeline;
+            if (history.workflowStampState(planned) !== 'holds') return {};
+            const listed = history.workflowStampedReadHosts(planned);
+            const count = workflowStepHosts(planned).filter((h) => listed?.has(h) !== true).length;
+            return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none' } };
+          })(),
           ...(() => {
             if (!ownerViews) return refusal === null ? {} : { schedule_refusal: refusal };
             const runAs = workflowRunsAs(authorshipOrNone(() => history.getWorkflowAuthorship(row.id)));
@@ -11245,7 +11257,7 @@ export class LynoxHTTPApi {
       const asks = await this.#workflowAsksShown(planned);
       // The hosts its steps name, which the stamp lets its runs read from without asking; with
       // their mark, held by `expect` as well.
-      const hosts = workflowStampHostsShown(planned, history.workflowTakenIn(planned.id));
+      const hosts = workflowStampHostsShown(planned, history.workflowReadsForeign(planned.id));
       jsonResponse(res, 200, {
         expect: workflowStampExpect(expect, asks, hosts),
         stampedAt: state === 'holds' ? planned.confirmedAt ?? null : null,
@@ -11287,7 +11299,7 @@ export class LynoxHTTPApi {
       }
       // The hosts the stamp will list, with their mark, as the preview showed them. The list itself
       // follows from the steps; the mark (written after outside content) does not, so it moves alone.
-      if (workflowHostsTag(workflowStampHostsShown(planned, history.workflowTakenIn(id))) !== shown.hosts) {
+      if (workflowHostsTag(workflowStampHostsShown(planned, history.workflowReadsForeign(id))) !== shown.hosts) {
         if (history.workflowStampDigest(planned) !== shown.steps) {
           errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
           return;

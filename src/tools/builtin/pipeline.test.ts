@@ -3877,32 +3877,43 @@ describe('a stored workflow run from a chat reads its own stamped hosts', () => 
     seed();
   });
 
-  it('the owner\'s run gets the list the stamp holds, read off the copy it runs', async () => {
+  it('the owner\'s run nobody watches gets the list the stamp holds, read off the copy it runs', async () => {
     const stamped = vi.fn(() => HOSTS);
-    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true))).not.toMatch(/^Error/);
     expect(hostsOfRun()).toBe(HOSTS);
     expect(stamped).toHaveBeenCalledWith(expect.objectContaining({ id: WF }));
+  });
+
+  it('a run in a chat the owner watches gets none: the preview says the list holds on a schedule', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(hostsOfRun()).toBeUndefined();
+    expect(stamped).not.toHaveBeenCalled();
   });
 
   it('a run for a mandate gets none, and the list is not even read', async () => {
     const stamped = vi.fn(() => HOSTS);
     // The owner's chat runs a mandate's workflow: it runs as that mandate.
-    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, madeByA, stamped))).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, madeByA, stamped, true))).not.toMatch(/^Error/);
     // A mandate's own chat runs it.
-    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, madeByA, stamped))).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(A, madeByA, stamped, true))).not.toMatch(/^Error/);
     expect([hostsOfRun(0), hostsOfRun(1)]).toEqual([undefined, undefined]);
     expect(stamped).not.toHaveBeenCalled();
   });
 
   it('a run that changes a step gets none: the list was stamped beside other words', async () => {
     const stamped = vi.fn(() => HOSTS);
-    const agent = agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped);
-    expect(await runWorkflowTool.handler({ workflow_id: WF, modifications: [{ step_id: 'one', action: 'update_task', value: 'Read https://elsewhere.example/' }] }, agent)).not.toMatch(/^Error/);
+    // Unattended, a change is refused before anything runs; in a chat it runs without the list.
+    const change = { workflow_id: WF, modifications: [{ step_id: 'one', action: 'update_task', value: 'Read https://elsewhere.example/' }] };
+    expect(await runWorkflowTool.handler(change, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true))).toMatch(/^Error/);
+    expect(await runWorkflowTool.handler(change, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(mockRunManifest).toHaveBeenCalledTimes(1);
     expect(hostsOfRun()).toBeUndefined();
+    expect(stamped).not.toHaveBeenCalled();
   });
 
   it('the caller\'s own stamped hosts do not go into the run', async () => {
-    const agent = agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, vi.fn(() => undefined));
+    const agent = agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, vi.fn(() => undefined), true);
     (agent as unknown as Record<string, unknown>)['confirmedReadHosts'] = new Set(['schedule.example']);
     expect(await runWorkflowTool.handler({ workflow_id: WF }, agent)).not.toMatch(/^Error/);
     expect(hostsOfRun()).toBeUndefined();
