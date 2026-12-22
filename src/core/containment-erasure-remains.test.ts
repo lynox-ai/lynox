@@ -515,6 +515,17 @@ describe('a completed erasure leaves the shop\'s host in none of the places engi
     expect(othersSnapshot()).toEqual(before);
   });
 
+  it('(h) the stored cause of a run that was refused a page on the shop is cleared; one that names another shop stays', async () => {
+    const cause = (host: string): string => JSON.stringify({ kind: 'read_refused', hosts: ['a.example.com', host] });
+    const insert = db().prepare("INSERT INTO triggers (id, title, last_run_status, last_run_cause) VALUES (?, 'weekly report', 'failed', ?)");
+    insert.run('plan-read-x', cause(X_HOST));
+    insert.run('plan-read-y', cause(Y_HOST));
+    await eraseX();
+    const stored = (id: string): unknown => (db().prepare('SELECT last_run_cause AS c FROM triggers WHERE id = ?').get(id) as { c: string | null }).c;
+    expect(stored('plan-read-x')).toBeNull();
+    expect(stored('plan-read-y')).toBe(cause(Y_HOST));
+  });
+
   it('(h) a kept plan whose title, description and cause name the shop: the host is replaced in its text, its cause cleared, its stamp taken off, and it is switched off; the other shop\'s plans stay as they were', async () => {
     await eraseX();
     expect(db().prepare("SELECT confirmed_at, confirmed_by, confirmed_hosts, stamp_connections, text_by, text_by_mandate_id, consent_reminded_at FROM triggers WHERE id = 'plan-text-x'").get())

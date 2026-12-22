@@ -244,7 +244,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   // model's summary of what it last found. Why a watch is held names the page's host. A workflow plan: the workflow's id, and the parameter values bound to it.
   'GET /api/triggers': {
     title: 'task', description: 'task', 'triggers.bulk_run_id': 'state', 'triggers.bulk_host': 'host',
-    'triggers.watch_config': ['host', 'task', 'result'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host',
+    'triggers.watch_config': ['host', 'task', 'result'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host', 'triggers.blocked_reason.hosts': 'host',
     'triggers.pipeline_id': 'state', 'triggers.pipeline_params': 'values',
   },
   'GET /api/artifacts': { title: 'artifact', description: 'artifact', artifacts: 'state' },
