@@ -177,22 +177,44 @@ export function domPackagesPremise({ root, files: shipped, docs, dockerfile }: {
  *  lands, into a store only the production install fills. */
 const WEB_UI_LINKS = 'COPY --from=build-webui /app/packages/web-ui/node_modules/ /app/web-ui/node_modules/';
 
+/** What the image takes from a stage that installs dev dependencies: build output and manifests,
+ *  and {@link WEB_UI_LINKS}. Anything else from such a stage could carry its store along. */
+const BUILD_STAGE_COPIES = new Set([
+  'COPY --from=build-engine /app/dist/ /app/dist/',
+  'COPY --from=build-engine /app/package.json /app/package.json',
+  'COPY --from=build-webui /app/packages/web-ui/build/ /app/web-ui/',
+  WEB_UI_LINKS,
+  'COPY --from=build-webui /app/packages/web-ui/package.json /app/web-ui/package.json',
+]);
+
 /**
- * How the image could carry dev dependencies: a stage that installs them (the web UI build does)
- * handing over a dependency store, or the stage whose store the image takes no longer installing
- * production dependencies only. Each cross-stage copy of `node_modules` or `.pnpm` must come from
- * `deps`, apart from {@link WEB_UI_LINKS}, and `deps` must install with `--prod`.
+ * How the image could carry dev dependencies: a stage that installs them handing over more than
+ * its build output, or the stage whose store the image takes no longer installing production
+ * dependencies only. A stage installs dev dependencies when it runs `pnpm install` without
+ * `--prod`; every copy from such a stage must be one of {@link BUILD_STAGE_COPIES}, every copy of
+ * `node_modules` or `.pnpm` from any other stage must come from `deps`, and `deps` must install
+ * with `--prod`.
  */
 export function imageStores(dockerfile: string): string[] {
   const found: string[] = [];
-  const lines = dockerfile.replace(/\\\n/g, ' ').split('\n').map((l) => l.trim().replace(/\s+/g, ' '));
-  for (const line of lines) {
-    if (!/^COPY\b/i.test(line) || !/node_modules|\.pnpm/.test(line)) continue;
-    if (line === WEB_UI_LINKS || /^COPY --from=deps\s/.test(line)) continue;
-    found.push(`Dockerfile: ${line}`);
+  const joined = dockerfile.replace(/\\\n/g, ' ');
+  const devStages = new Set<string>();
+  let depsProd = false;
+  for (const section of joined.split(/^FROM\s/m).slice(1)) {
+    const name = /\sAS\s+(\S+)/i.exec(section.split('\n')[0]!)?.[1];
+    if (name === undefined) continue;
+    const installs = [...section.matchAll(/pnpm install[^\n]*/g)].map((m) => m[0]);
+    if (installs.some((i) => !/--prod\b/.test(i))) devStages.add(name);
+    if (name === 'deps') depsProd = installs.length > 0 && installs.every((i) => /--prod\b/.test(i));
   }
-  const deps = dockerfile.split(/^FROM\s/m).find((s) => /\sAS deps\s*$/m.test(s.split('\n')[0]!));
-  if (deps === undefined || !/pnpm install[^\n]*--prod\b/.test(deps)) found.push('Dockerfile: the deps stage does not install production dependencies only');
+  for (const line of joined.split('\n').map((l) => l.trim().replace(/\s+/g, ' '))) {
+    if (!/^COPY\b/i.test(line)) continue;
+    const from = /--from=(\S+)/.exec(line)?.[1];
+    if (from !== undefined && devStages.has(from)) {
+      if (!BUILD_STAGE_COPIES.has(line)) found.push(`Dockerfile: ${line}`);
+    } else if (/node_modules|\.pnpm/.test(line) && from !== 'deps') found.push(`Dockerfile: ${line}`);
+  }
+  if (!depsProd) found.push('Dockerfile: the deps stage does not install production dependencies only');
   return found;
 }
 
@@ -320,7 +342,10 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     expect(dockerfile).toContain(WEB_UI_LINKS);
     expect(run({ dockerfile: `${dockerfile}\nCOPY --from=build-webui /app/node_modules/ /app/node_modules/` })).toEqual(['Dockerfile: COPY --from=build-webui /app/node_modules/ /app/node_modules/']);
     expect(run({ dockerfile: dockerfile.replace(WEB_UI_LINKS, 'COPY --from=build-webui /app/node_modules/.pnpm/ /node_modules/.pnpm/') })).toHaveLength(1);
-    expect(run({ dockerfile: dockerfile.replace(/(pnpm install --frozen-lockfile) --prod/, '$1') })).toEqual(['Dockerfile: the deps stage does not install production dependencies only']);
+    expect(run({ dockerfile: dockerfile.replace(/(pnpm install --frozen-lockfile) --prod/, '$1') })).toContain('Dockerfile: the deps stage does not install production dependencies only');
+    // A broad copy from a stage that installs dev dependencies, whatever it names.
+    expect(run({ dockerfile: `${dockerfile}\nCOPY --from=build-engine /app/ /app/engine/` })).toEqual(['Dockerfile: COPY --from=build-engine /app/ /app/engine/']);
+    expect(run({ dockerfile: `${dockerfile}\nCOPY --from=build-webui /app/packages/ /app/packages/` })).toEqual(['Dockerfile: COPY --from=build-webui /app/packages/ /app/packages/']);
   });
 
   it('the walk reaches the web-ui source and its svelte config', () => {
