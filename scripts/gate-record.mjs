@@ -1150,6 +1150,8 @@ export function evaluate(input) {
 function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux = null, delta = null, securityModel = null, agentAwareness = null }) {
   const errors = [];
   const notes = [];
+  // `::notice::` lines: fixed sentences the merger must see on a passing record, never errors.
+  const notices = [];
 
   if (author && /\[bot\]$/.test(author)) {
     return { ok: true, notes: [`author ${author} is a bot — dependency PRs merge through their own workflow`] };
@@ -1597,7 +1599,8 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
     // Since the range rule, "it ran at the head" is computed, not described (see `deltaRangeErrors`).
     // `delta` is null only where no caller handed it in; `main` always does.
     if (delta && !delta.predates) {
-      const range = DELTA_RANGE.exec(f.delta ?? '');
+      const rewrite = (f.delta ?? '').endsWith(DELTA_REWRITE_SUFFIX);
+      const range = DELTA_RANGE.exec(rewrite ? f.delta.slice(0, -DELTA_REWRITE_SUFFIX.length) : (f.delta ?? ''));
       if (!range) {
         errors.push(
           `\`delta:\` must read \`clean on <from>..<to>\` or \`filed privately on <from>..<to>\` (got \`${f.delta ?? '<missing>'}\`):`,
@@ -1605,9 +1608,12 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
           'where `35644af2` is `head:`. `clean` means the round found nothing. `filed privately` means its',
           'findings were all filed as register rows: no count and no row here, since a public body',
           'carries neither. A merge of the base branch after the round may follow `<to>`.',
+          `A branch rewritten to take a leaked term out appends \`${DELTA_REWRITE_SUFFIX.trim()}\` to the line.`,
         );
       } else {
-        errors.push(...delta.check(range[1], range[2], f.delta.startsWith('filed') ? 'filed privately' : 'clean'));
+        const rangeErrors = delta.check(range[1], range[2], f.delta.startsWith('filed') ? 'filed privately' : 'clean', rewrite);
+        errors.push(...rangeErrors);
+        if (rewrite && rangeErrors.length === 0) notices.push(DELTA_REWRITE_NOTICE);
       }
     } else if (f.delta !== 'clean') {
       errors.push(
@@ -1687,8 +1693,8 @@ function evaluateRecord({ body, head, files, author, visibility = 'unknown', ux 
     ...(aaOwed.unjudged ? [`agent-awareness: not judged — ${aaOwed.unjudged}`] : []),
     ...agentAwarenessWarnings(f['agent-awareness'], aaOwed),
   ];
-  const withAa = aaWarnings.length ? { warnings: aaWarnings } : {};
-  return errors.length ? { ok: false, errors, ...withAa } : { ok: true, notes, ...withAa };
+  const withExtras = { ...(aaWarnings.length ? { warnings: aaWarnings } : {}), ...(notices.length ? { notices } : {}) };
+  return errors.length ? { ok: false, errors, ...withExtras } : { ok: true, notes, ...withExtras };
 }
 
 /** The PR body and title from a GitHub event payload file; empty strings where absent. */
@@ -1736,6 +1742,27 @@ export const DELTA_LINE_MARK = 'export function ' + 'deltaRangeErrors(';
  * which checks them; that request is not this body and this check does not read it.
  */
 export const DELTA_RANGE = /^(?:clean|filed privately) on ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40})$/;
+/**
+ * ⭐ A REWRITTEN BRANCH: `delta: clean on <old head>..<new head> (rewrite)`.
+ *
+ * The leak rule fixes a term in an unpushed branch by rewriting the commits that added it, never by
+ * a fix on top. After that every round names the old commits, and the new head descends from none
+ * of them, so the range above refuses (`<from>` is not an ancestor of `<to>`). The operator's
+ * delta-check proves such a rewrite locally (`--rewrite-of <old head>`: same fork point, the same
+ * commits paired by message and author, text-only diffs, and one round on the old..new diff).
+ *
+ * This check CANNOT repeat that proof: the old head carries the leaked term and is never pushed, so
+ * it is not in this checkout at all. With the suffix, then, `<from>` is not looked up as an
+ * ancestor; it is the author's word, and the proof is delta-check's. What this check still
+ * computes is the END of the range, exactly as without the suffix. Two refusals stay: a `<from>`
+ * this checkout has that IS an ancestor of `<to>` (an ordinary range, so drop the suffix), and an
+ * empty range. Every passing rewrite prints a `::notice::`, so the merger cannot miss that the
+ * ancestry was not checked here. Without the suffix nothing changes: a typo in `<from>` is still
+ * refused.
+ */
+export const DELTA_REWRITE_SUFFIX = ' (rewrite)';
+/** The notice a passing `(rewrite)` range prints. */
+export const DELTA_REWRITE_NOTICE = 'delta range is a rewrite; the ancestry of its start was not checked here, the proof is the local `lx delta-check --rewrite-of <old head>`';
 
 /**
  * ⭐ EQUIVALENT MUTANTS.
@@ -1893,9 +1920,10 @@ export function deltaPredates({ base, read }) {
  * `shallow()`, `full(rev)` (a full commit id, or a throw), `isAncestor(a, b)`,
  * `firstParents(a, b)` (the commits of `a..b` along the first parent, newest first, each
  * `{ sha, parents }`) and `cleanMerge(sha, parents)`. Any throw is "cannot be checked".
+ * `rewrite`: the line carried `DELTA_REWRITE_SUFFIX`; see there for what is not checked then.
  */
-export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean' }) {
-  const line = `\`delta: ${word} on ${from}..${to}\``;
+export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean', rewrite = false }) {
+  const line = `\`delta: ${word} on ${from}..${to}${rewrite ? DELTA_REWRITE_SUFFIX : ''}\``;
   const cannot = (what, e) => [
     `${line} cannot be checked: ${what}${e === undefined ? '' : ` (${e instanceof Error ? e.message.split('\n')[0] : String(e)})`}.`,
     'A range this check cannot read is not a covered one.',
@@ -1909,12 +1937,20 @@ export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean' }) {
     h = git.full(head);
   } catch (e) { return cannot('the head is not a commit this checkout has', e); }
   const gone = 'After a rebase or a force-push the old commits are gone: run the delta round on the new commits and name that range.';
-  try { f = git.full(from); } catch (e) { return [...cannot(`\`${from}\` is not a commit this checkout has`, e), gone]; }
+  try { f = git.full(from); } catch (e) {
+    // A rewrite's old head is normally absent here (never pushed): absent is expected, not a refusal.
+    if (!rewrite) return [...cannot(`\`${from}\` is not a commit this checkout has`, e), gone];
+    f = null;
+  }
   try { t = git.full(to); } catch (e) { return [...cannot(`\`${to}\` is not a commit this checkout has`, e), gone]; }
   if (f === t) return [`${line} is an empty range: a round over no commits covered nothing.`];
-  try {
-    if (!git.isAncestor(f, t)) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
-  } catch (e) { return cannot(`git could not relate \`${from}\` and \`${to}\``, e); }
+  if (f !== null) {
+    try {
+      const ancestor = git.isAncestor(f, t);
+      if (rewrite && ancestor) return [`${line}: \`${from}\` is an ancestor of \`${to}\`, so nothing was rewritten. Drop \`${DELTA_REWRITE_SUFFIX.trim()}\` and write \`delta: ${word} on ${from}..${to}\`.`];
+      if (!rewrite && !ancestor) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
+    } catch (e) { return cannot(`git could not relate \`${from}\` and \`${to}\``, e); }
+  }
   let chain;
   try {
     if (!git.isAncestor(t, h)) return [`${line} ends at a commit that is not in this head's history. ${redo(h)}`];
@@ -2106,7 +2142,7 @@ function main() {
   const agentAwareness = agentAwarenessOwed({ files, base: args.base || '', head: args.head || '', read: gitRead });
   const delta = {
     predates: deltaPredates({ base: args.base || '', read: gitRead }),
-    check: (from, to, word) => deltaRangeErrors({ from, to, word, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
+    check: (from, to, word, rewrite) => deltaRangeErrors({ from, to, word, rewrite, head: args.head || '', tip: args['base-tip'] || '', git: gitGraph() }),
   };
   const securityModel = { predates: securityModelPredates({ base: args.base || '', read: gitRead }) };
   const verdict = evaluate({ body, title, commits, head: args.head ?? '', files, author: args.author ?? '', visibility, ux, delta, securityModel, agentAwareness });
@@ -2115,6 +2151,7 @@ function main() {
   // workflow command of its own.
   for (const n of verdict.notes ?? []) logLines(n);
   for (const w of verdict.warnings ?? []) console.log(`::warning::${MARK}: ${commandText(w)}`);
+  for (const n of verdict.notices ?? []) console.log(`::notice::${MARK}: ${commandText(n)}`);
   if (verdict.ok) {
     console.log(`${MARK}: ok`);
     return;

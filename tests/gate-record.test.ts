@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 // @ts-expect-error — plain ESM CLI, no type declarations by design.
-import { evaluate, extractRecord, requiredGates, isQuotedPath, SECURITY_PATHS, LEGAL_APPROVERS, approvedVerdict, signOffErrors, registerIdLines, withoutRegisterIds, readEventPr, openWorkWarnings, parseCommits, roundResultErrors, repoVisibility, openFiledCount, REVIEW_FORMAT, proseOpenCountLines, uxOwed, uxErrors, uxJsonKeyChanges, uxConfirmBlocks, UX_SELF_PATH, UX_LINE_MARK, deltaRangeErrors, deltaPredates, DELTA_LINE_MARK, DELTA_RANGE, securityModelPredates, securityModelErrors, SECURITY_MODEL_MARK, SECURITY_MODELS, SECURITY_LINE_MAX, wrongRunErrors, OTHER_REPO_MARKER, agentAwarenessOwed, agentAwarenessWarnings, commandText, logLines } from '../scripts/gate-record.mjs';
+import { evaluate, extractRecord, requiredGates, isQuotedPath, SECURITY_PATHS, LEGAL_APPROVERS, approvedVerdict, signOffErrors, registerIdLines, withoutRegisterIds, readEventPr, openWorkWarnings, parseCommits, roundResultErrors, repoVisibility, openFiledCount, REVIEW_FORMAT, proseOpenCountLines, uxOwed, uxErrors, uxJsonKeyChanges, uxConfirmBlocks, UX_SELF_PATH, UX_LINE_MARK, deltaRangeErrors, deltaPredates, DELTA_LINE_MARK, DELTA_RANGE, DELTA_REWRITE_SUFFIX, DELTA_REWRITE_NOTICE, securityModelPredates, securityModelErrors, SECURITY_MODEL_MARK, SECURITY_MODELS, SECURITY_LINE_MAX, wrongRunErrors, OTHER_REPO_MARKER, agentAwarenessOwed, agentAwarenessWarnings, commandText, logLines } from '../scripts/gate-record.mjs';
 
 const HEAD = 'abc1234def5678901234567890abcdef12345678';
 
@@ -3162,6 +3162,85 @@ describe('gate-record — `delta:` names the range its round covered', () => {
     expect(errs(A, B, graph({ firstParents: () => [{ sha: H, parents: [B, T, A] }] }))[0]).toContain('merges 2 branches at once');
   });
 
+  describe('a rewritten branch: `(rewrite)`', () => {
+    const rw = (from: string, to: string, g = graph(), head: string = H, word = 'clean') =>
+      deltaRangeErrors({ from, to, head, tip: T, git: g, word, rewrite: true });
+
+    it('an old head this checkout lacks passes, where the plain range refuses it', () => {
+      expect(rw('deadbee', H)).toEqual([]);
+      expect(errs('deadbee', H)[0]).toContain('`deadbee` is not a commit this checkout has');
+    });
+
+    it('an old head this checkout has but that is no ancestor passes, where the plain range refuses it', () => {
+      const g = graph({ isAncestor: (a: string) => a !== A });
+      expect(rw(A, H, g)).toEqual([]);
+      expect(errs(A, H, g)[0]).toContain('is not an ancestor of');
+    });
+
+    it('an old head that IS an ancestor is refused: nothing was rewritten, drop the suffix', () => {
+      const e = rw(A, H);
+      expect(e).toHaveLength(1);
+      expect(e[0]).toContain(`\`delta: clean on ${A}..${H} (rewrite)\`: \`${A}\` is an ancestor of \`${H}\`, so nothing was rewritten`);
+      expect(e[0]).toContain(`write \`delta: clean on ${A}..${H}\``);
+      expect(rw(A, H, graph(), H, 'filed privately')[0]).toContain(`write \`delta: filed privately on ${A}..${H}\``);
+    });
+
+    it('an empty range and an unrelatable start are refused as before', () => {
+      expect(rw(A, A)[0]).toContain(`\`delta: clean on ${A}..${A} (rewrite)\` is an empty range`);
+      expect(rw(A, H, graph({ isAncestor: () => { throw new Error('boom'); } }))[0]).toContain('could not relate');
+    });
+
+    it('the end of the range is still computed: a missing `<to>`, a `<to>` off the head, a commit after it', () => {
+      expect(rw('deadbee', 'feedbee')[0]).toContain('`feedbee` is not a commit this checkout has');
+      expect(rw('deadbee', B, graph({ isAncestor: (a: string) => a !== B }))[0]).toContain("ends at a commit that is not in this head's history");
+      expect(rw('deadbee', B, graph({ firstParents: () => [{ sha: H, parents: [B] }] }))[0]).toContain('comes after the delta range and changes this branch');
+      // What it cannot read it still refuses.
+      expect(rw('deadbee', H, graph({ shallow: () => true }))[0]).toContain('shallow');
+      expect(rw('deadbee', H, graph(), '')[0]).toContain('no `--head`');
+    });
+
+    const body = (delta: string) => record({ ux: 'reviewed U-001', delta });
+    const ev = (delta: string, check: (f: string, t: string, w?: string, r?: boolean) => string[]) =>
+      evaluate({ body: body(delta), head: HEAD, files: CODE, ux: { line: true, review: false, why: [] }, delta: { predates: false, check } });
+
+    it('evaluate reads the suffix, hands `rewrite` to the check, and prints a notice only on a passing rewrite', () => {
+      const seen: unknown[][] = [];
+      const pass = (f: string, t: string, w?: string, r?: boolean) => { seen.push([f, t, w, r]); return []; };
+      const ok = ev('clean on e91555e4..abc1234d (rewrite)', pass);
+      expect(ok.ok, (ok.errors ?? []).join('\n')).toBe(true);
+      expect(ok.notices).toEqual([DELTA_REWRITE_NOTICE]);
+      const filed = ev('filed privately on e91555e4..abc1234d (rewrite)', pass);
+      expect(filed.notices).toEqual([DELTA_REWRITE_NOTICE]);
+      const plain = ev('clean on e91555e4..abc1234d', pass);
+      expect(plain.ok).toBe(true);
+      expect(plain.notices).toBeUndefined();
+      expect(seen).toEqual([
+        ['e91555e4', 'abc1234d', 'clean', true],
+        ['e91555e4', 'abc1234d', 'filed privately', true],
+        ['e91555e4', 'abc1234d', 'clean', false],
+      ]);
+      const red = ev('clean on e91555e4..abc1234d (rewrite)', () => ['nope']);
+      expect(red.ok).toBe(false);
+      expect(red.errors).toContain('nope');
+      expect(red.notices).toBeUndefined();
+    });
+
+    it('only the exact suffix counts; every other spelling is the old form error', () => {
+      for (const v of ['clean on e91555e4..abc1234d (Rewrite)', 'clean on e91555e4..abc1234d  (rewrite)', 'clean on e91555e4..abc1234d(rewrite)',
+        'clean on e91555e4..abc1234d (rewritten)', 'clean (rewrite)', 'clean on e91555e4..abc1234d (rewrite) (rewrite)',
+        'clean on e91555e4..abc1234d [rewrite]', '(rewrite)']) {
+        const r = ev(v, () => []);
+        expect(r.ok, v).toBe(false);
+        expect(r.errors?.join('\n'), v).toContain('must read `clean on <from>..<to>`');
+      }
+    });
+
+    it('the form error names the suffix', () => {
+      expect(ev('clean', () => []).errors?.join('\n')).toContain('appends `(rewrite)` to the line');
+      expect(DELTA_REWRITE_SUFFIX).toBe(' (rewrite)');
+    });
+  });
+
   it('evaluate holds a branch under the rule to the range, and hands the range to the check', () => {
     const seen: string[][] = [];
     const strict = { predates: false, check: (f: string, t: string, w?: string) => { seen.push(w === 'clean' ? [f, t] : [f, t, String(w)]); return []; } };
@@ -3268,6 +3347,38 @@ describe('gate-record — `delta:` names the range its round covered', () => {
         const bare = run(r, r.b2, 'clean');
         expect(bare.status, bare.stdout).toBe(1);
         expect(bare.stdout).toContain('must read `clean on <from>..<to>`');
+      } finally { cleanup(r); }
+    });
+
+    it('a rewritten branch passes with `(rewrite)` and prints a notice; without it, it is refused', () => {
+      const r = repo();
+      try {
+        // The rewrite: the same two commits again from the fork point, the text of the first changed.
+        const head = (() => {
+          r.g('checkout', '-q', '-b', 'rewritten', r.m0);
+          r.put('src/x.ts', 'a\nB\n');
+          r.g('commit', '-q', '-m', 'b1');
+          r.put('src/x.ts', 'a\nB\nc\n');
+          r.g('commit', '-q', '-m', 'b2');
+          return r.g('rev-parse', 'HEAD');
+        })();
+        // The old head is in this checkout (the author's backup branch) and no ancestor of the new.
+        const kept = run(r, head, `${range(r.b2, head)} (rewrite)`);
+        expect(kept.status, kept.stdout).toBe(0);
+        expect(kept.stdout).toContain(`::notice::gate-record: ${commandText(DELTA_REWRITE_NOTICE)}`);
+        // The old head was never pushed: CI does not have it at all.
+        const absent = run(r, head, `clean on ${'f'.repeat(12)}..${head.slice(0, 10)} (rewrite)`);
+        expect(absent.status, absent.stdout).toBe(0);
+        expect(absent.stdout).toContain('::notice::');
+        const plain = run(r, head, range(r.b2, head));
+        expect(plain.status, plain.stdout).toBe(1);
+        expect(plain.stdout).toContain('is not an ancestor of');
+        expect(plain.stdout).not.toContain('::notice::');
+        // A range that is no rewrite does not get to wear the suffix.
+        const fake = run(r, r.b2, `${range(r.b1, r.b2)} (rewrite)`);
+        expect(fake.status, fake.stdout).toBe(1);
+        expect(fake.stdout).toContain('nothing was rewritten');
+        expect(fake.stdout).not.toContain('::notice::');
       } finally { cleanup(r); }
     });
 
