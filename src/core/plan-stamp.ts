@@ -497,7 +497,7 @@ export const UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL =
   'Not scheduled: lynox could not read who set up this workflow, so only the owner may schedule it. '
   + 'Ask the owner to schedule it, or describe in chat what it should do and ask lynox to write a new workflow for it; a newly written workflow is yours.';
 export const UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL =
-  'Not scheduled: lynox could not read this saved workflow, so a task for it could not run. '
+  'Not scheduled: lynox could not read this saved workflow, so a task for it cannot run. '
   + 'Describe in chat what the task should do and ask lynox to write a new workflow for it.';
 export const MISSING_WORKFLOW_SCHEDULE_REFUSAL =
   'Not scheduled: lynox found no saved workflow with this id. Check the id against the saved workflows, '

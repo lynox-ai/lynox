@@ -1247,7 +1247,7 @@ describe('Task Tools', () => {
         .toMatch(/^Error: workflow wf-garbled: Not scheduled: lynox could not read who set up this workflow/);
       // The owner may schedule any workflow, so the owner hears that it cannot run, not who may plan it.
       expect(await taskCreateTool.handler({ title: 'Garbled', assignee: 'lynox', workflow_id: 'wf-garbled', schedule: '0 9 * * 1' }, makeAgent()))
-        .toMatch(/^Error: workflow wf-garbled: Not scheduled: lynox could not read this saved workflow, so a task for it could not run\./);
+        .toMatch(/^Error: workflow wf-garbled: Not scheduled: lynox could not read this saved workflow, so a task for it cannot run\./);
       expect(tm.listTriggers({}).some((x) => x.title === 'Garbled')).toBe(false);
     });
 
