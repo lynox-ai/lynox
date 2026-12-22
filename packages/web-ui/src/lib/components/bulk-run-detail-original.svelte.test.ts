@@ -117,6 +117,18 @@ describe('a translation run\'s values', () => {
 		expect(text('bulk-values-head')).toBe('Original, neue und bisherige Übersetzung');
 	});
 
+	it('shows under each field of a target that field\'s original, whatever order the originals come in', async () => {
+		waiting({
+			...translated(1, 'tr_title', null, 'Ancien titre', 'Huile d’olive'),
+			diff: { kind: 'fields', fields: [{ field: 'tr_title', before: 'Ancien titre', after: 'Huile d’olive' }, { field: 'tr_body_html', before: null, after: '<p>Huile</p>' }] },
+			originals: [{ field: 'tr_body_html', text: 'Kaltgepresstes Öl', locale: 'de' }, { field: 'tr_title', text: 'Olivenöl kalt gepresst', locale: 'de' }],
+		} as BulkTarget);
+		await render();
+		expect([...target.querySelectorAll('[data-testid="bulk-translated"]')].map((c) => (c.children[0]?.textContent ?? '').replace(/\s+/g, ' ').trim())).toEqual([
+			'Original (Deutsch) Olivenöl kalt gepresst', 'Original (Deutsch) Kaltgepresstes Öl',
+		]);
+	});
+
 	it('names them in English, and says where there is no previous translation', async () => {
 		setLocale('en');
 		waiting(translated(1, 'tr_title', { text: 'Olivenöl', locale: 'de' }, null, 'Huile d’olive'));
