@@ -8002,7 +8002,7 @@ describe('the connection a call went through is stamped by the resolver, not the
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createMockResponse({ body: 'ok' })));
       const before = (await stampOf({ url: 'https://api.shop.example/v1/orders' }))?.grantId;
       expect(before).toEqual(expect.any(String));
-      expect(store.remove('shop')).toBeTruthy();
+      expect(store.remove('shop', undefined, { record: 'closing' })).toBeTruthy();
       store.save(profile('shop'));
       const after = (await stampOf({ url: 'https://api.shop.example/v1/orders' }))?.grantId;
       expect(after).toEqual(expect.any(String));

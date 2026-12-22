@@ -20,14 +20,14 @@ import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnre
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { storedUntrustedCause } from './untrusted-signals.js';
-import { originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
+import { isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
@@ -60,6 +60,7 @@ import { runTaskPrompt, RUN_TASK_ANSWERED, RUN_TASK_ANSWER_PREAMBLE } from './ru
 import type { PersistentBudgetReservation, TriggerRecord, TriggerEffect, PromptText, PromptMeta, BulkWriteEffect, BulkTriggerEffect } from '../types/index.js';
 import { admittedTriggerTier, WATCH_OVERRIDE_REFUSAL, watchPolicyRefusal, type RunCause } from './task-manager.js';
 import { storedNotRunCause } from './not-run-cause.js';
+import { readRefusedCause, type ReadRefusedReason } from './read-refused-cause.js';
 import { readAddressWrites } from './outbound-write.js';
 import { flattenPrompt, offBoxPrompt, promptSegments } from './prompt-value.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
@@ -73,7 +74,7 @@ import { WallClockBudget } from '../server/wall-clock-budget.js';
 import type { AbortScope } from '../types/config.js';
 import { lockedTierSlots } from './config.js';
 import { WORKFLOW_STOPPED_ERROR, WORKFLOW_QUESTION_THREAD_DELETED_ERROR } from '../orchestrator/workflow-stop.js';
-import { WORKFLOW_ENDED_MID_RUN_ERROR } from '../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN_ERROR, workflowRunsAs } from '../orchestrator/run-source.js';
 import { runStepIds, stepRunNames, storedStepOrder } from '../orchestrator/step-id.js';
 import { failedRunBody } from './escalation-failure.js';
 import { asksOnlyViaAskUser } from '../orchestrator/human-in-the-loop.js';
@@ -241,7 +242,7 @@ const EVENT_VALUES_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** What the owner is told of an event that was not run, or whose run did not complete: lynox's own sentences. */
 // The stored English sentences live with their German ones (`worker-notices.ts`); exported here as before.
 export {
-  EVENT_HOLD_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_OUTCOME_UNKNOWN,
+  EVENT_HOLD_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
   WEBHOOK_ASKS_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, resumedRunNotContained,
 };
 export const EVENT_RUN_FAILED = EVENT_RUN_FAILED_EN;
@@ -280,7 +281,7 @@ export function outcomeOfRun(entry: Pick<ActiveTask, 'event'>): EventOutcome {
 }
 
 /** A failed event's reasons that are lynox's own sentences, and so may be said (in the owner's language). */
-export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
+export const OWN_FAILURE_REASONS: ReadonlySet<string> = new Set([EVENT_VALUES_UNREADABLE, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_STOPPED, WEBHOOK_ASKS_RESULT, ACCESS_ENDED_RESULT]);
 /** A failed event's reasons the owner hears of from the paused plan's notice (`plan-pause.ts`), once. */
 const TOLD_BY_PAUSE: ReadonlySet<string> = new Set([PLAN_ENDED_RESULT, ACCESS_ENDED_PAUSED_RESULT]);
 /**
@@ -848,6 +849,9 @@ function consentInquiryOptions(kind: ConsentKind, language: 'de' | 'en', action?
 
 /** The refusal notice of a run that ended by throwing, carried from the run to where the failure is recorded. */
 const ORIGIN_NOTICE_OF_ERROR = new WeakMap<object, string>();
+/** The error of a workflow run that threw after a step was refused a page, with that cause: recorded
+ *  with it and not tried again, since the retry would meet the same refusal and repeat the rest. */
+const READ_REFUSED_OF_ERROR = new WeakMap<object, ReadRefusedReason>();
 
 export class WorkerLoop {
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -3021,7 +3025,9 @@ export class WorkerLoop {
       // A watch that could not read its page failed for a cause lynox told: stored with the run, so
       // the trigger list can say it (`blocked_reason`). Any other error stores none.
       const runCause: RunCause | undefined = status === 'failed' && err instanceof WatchFetchFailure ? { kind: 'watch_fetch', cause: err.watchCause } : undefined;
-      const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry, runCause === undefined ? undefined : { cause: runCause });
+      const readRefused = status === 'failed' && typeof err === 'object' && err !== null ? READ_REFUSED_OF_ERROR.get(err) : undefined;
+      const { retry: willRetry, displaced } = this.#recordRun(taskManager, task.id, recordedError, status, entry,
+        readRefused !== undefined ? { cause: readRefused, noRetry: true } : runCause === undefined ? undefined : { cause: runCause });
       if (displaced) this.#logDisplaced(task, err);
 
       // If the task was parked on a human it was interrupted while waiting.
@@ -3241,7 +3247,7 @@ export class WorkerLoop {
     const dataStore = this.engine.getDataStore();
     // Built only for an external run: a local run needs none of the stores it reads.
     const external = ledger.getRunForApply(task.bulk_run_id)?.targetSystem.startsWith('http:') === true;
-    const clientFor = external ? await this.bulkClientFactory() : (): null => null;
+    const clientFor = external ? await this.bulkClientFactory('write', ledger) : (): null => null;
     const { namedTarget, newCorrelationId } = await import('./audit-log.js');
     const { externalHostOf } = await import('./bulk-ledger.js');
     const trailTools = { namedTarget, newCorrelationId, externalHostOf };
@@ -3325,7 +3331,7 @@ export class WorkerLoop {
     let outcome: Awaited<ReturnType<typeof import('./bulk-preview.js').runBulkPreview>>;
     try {
       const { runBulkPreview } = await import('./bulk-preview.js');
-      const clientFor = await this.bulkClientFactory();
+      const clientFor = await this.bulkClientFactory('read', ledger);
       const apiStore = this.engine.getApiStore();
       const run = ledger.getRunForPreview(task.bulk_run_id);
       const host = run ? externalHostOf(run.targetSystem) : null;
@@ -3450,7 +3456,7 @@ export class WorkerLoop {
       const { checkPersistentBudget } = await import('./session-budget.js');
       const { getActiveProvider } = await import('./llm-client.js');
       const { detectSecretInContent } = await import('../tools/builtin/http.js');
-      const clientFor = await this.bulkClientFactory();
+      const clientFor = await this.bulkClientFactory('read', ledger);
       const apiStore = this.engine.getApiStore();
       const secretStore = this.engine.getSecretStore();
       const dataStore = this.engine.getDataStore();
@@ -3541,13 +3547,20 @@ export class WorkerLoop {
   }
 
   /**
-   * How an external bulk run reaches its host: the run's own contract, the engine's
-   * network policy and profile store, and the credential attach `http_request` uses.
-   * Null when the contract is unreadable or the stores are missing — the run then halts
-   * as unavailable rather than sending anything.
+   * How an external bulk run reaches its host: the run's own contract as the ledger hands it out,
+   * the engine's network policy and profile store, and the credential attach `http_request` uses.
+   * `mode` says which contract: `read` for a preview, a judge's reads and a list page (the stored
+   * contract with its write verb taken out), `write` for an apply or an undo (the stored contract
+   * of an approved run whose checksum still holds). A preview and a write go through the same
+   * phase-less client otherwise, so the mode is the caller's, never read off the arguments.
+   * Null when the contract is unreadable, not approved, or the stores are missing — the run then
+   * halts as unavailable rather than sending anything.
    */
-  private async bulkClientFactory(): Promise<(run: Pick<import('./bulk-ledger.js').BulkRunForPreview, 'id' | 'targetSystem' | 'contractJson' | 'delegatedPlanner'>, listQuery?: import('../tools/permission-guard.js').ListQueryConstraints, shopifyRead?: import('../tools/permission-guard.js').ShopifyReadPhase, shopifyApply?: import('../tools/permission-guard.js').ShopifyApplyPhase) => import('./bulk-external.js').ExternalClient | null> {
-    const { externalClient, parseBulkContract } = await import('./bulk-external.js');
+  private async bulkClientFactory(
+    mode: 'read' | 'write',
+    ledger: Pick<import('./bulk-ledger.js').BulkLedger, 'runReadContract' | 'approvedRunContract'>,
+  ): Promise<(run: Pick<import('./bulk-ledger.js').BulkRunForPreview, 'id' | 'targetSystem' | 'contractJson' | 'delegatedPlanner'>, listQuery?: import('../tools/permission-guard.js').ListQueryConstraints, shopifyRead?: import('../tools/permission-guard.js').ShopifyReadPhase, shopifyApply?: import('../tools/permission-guard.js').ShopifyApplyPhase) => import('./bulk-external.js').ExternalClient | null> {
+    const { externalClient } = await import('./bulk-external.js');
     const { httpTarget, outwardReadRecorder } = await import('./audit-log.js');
     const { bulkRunContract } = await import('./bulk-external-writer.js');
     const { attachStoredCredential, connectedAccountProfiles, detectSecretInContent, isWriteMethod } = await import('../tools/builtin/http.js');
@@ -3557,14 +3570,16 @@ export class WorkerLoop {
     const toolContext = this.engine.getToolContext();
     const auditLog = this.engine.getAuditLog();
     return (run, listQuery, shopifyRead, shopifyApply) => {
-      const stored = parseBulkContract(run.contractJson);
-      if (!stored || !apiStore || !secretStore) return null;
-      // A list page's query is granted only on a copy made here, in memory, from the stored
+      // Read from the run's row by the ledger, never parsed here: only the ledger's copy carries
+      // the brand the grants below ask for (`contract-proof.ts`).
+      const handed = mode === 'write' ? ledger.approvedRunContract(run.id) : ledger.runReadContract(run.id);
+      if (!handed || !apiStore || !secretStore) return null;
+      // A list page's query is granted only on a copy made here, in memory, from the run's
       // read contract: the stored contract itself never carries it (`withListQuery`). A Shopify
       // run's reads likewise, by the exact bodies the engine sends (`withShopifyRead`), from
       // what the preview took from this run's ledger rows. The two copies are never combined:
       // each drops the other's grant.
-      const contract = bulkRunContract(stored, run.targetSystem, { listQuery, shopifyRead, shopifyApply });
+      const contract = bulkRunContract(handed, run.targetSystem, { listQuery, shopifyRead, shopifyApply }, run.id);
       if (contract === null) return null;
       return externalClient({
         contract,
@@ -4781,6 +4796,8 @@ export class WorkerLoop {
       const failure = result.fixedError !== undefined ? new FixedTextError(message, result.fixedError) : new Error(message);
       // A send a step refused before the run failed is said before the error, as for a task run.
       this.#carryOriginNotice(failure, task, () => result.originRefusals ?? []);
+      const threwAfter = readRefusedCause(result.originRefusals);
+      if (threwAfter !== null) READ_REFUSED_OF_ERROR.set(failure, threwAfter);
       throw failure;
     }
 
@@ -4792,15 +4809,23 @@ export class WorkerLoop {
     // also when the run ended for it (a question it could not ask), so the end names the cause.
     // The report for a reader: the origin lines name the plan, or leave its name out (`null`,
     // `resultNamed`).
-    const reportNamed = (name: string | null): { lines: string[]; report: string } => {
-      const originNotice = this.#originRefusedNotice(task, result.originRefusals ?? [], name);
+    const reportNamed = (name: string | null, refusals: readonly OriginRefusal[] = result.originRefusals ?? []): { lines: string[]; report: string } => {
+      const originNotice = this.#originRefusedNotice(task, refusals, name);
       const lines = [...(originNotice !== null ? originNotice.split('\n') : []), ...(result.grantNote !== undefined ? [result.grantNote] : []), ...(result.writeNotes ?? [])];
       return { lines, report: lines.length > 0 ? `\n${lines.map((l) => `\u2022 ${l}`).join('\n')}` : '' };
     };
-    const { lines: grantLines, report: grantReport } = reportNamed(task.title);
-    const success = result.status === 'completed';
+    const { report: grantReport } = reportNamed(task.title);
+    // A page the run was refused is named in its stored result and in the Triggers view, and in no
+    // sentence that leaves for a device, a webhook's report or the owner's next chat turn: its host
+    // can come from outside content.
+    const { lines: grantLines } = reportNamed(task.title, (result.originRefusals ?? []).filter((r) => !isRefusedRead(r)));
+    // A run that went on without a page it was refused did not do its work, whatever its status: under
+    // `on_failure: continue` it completes with the failed step.
+    const readRefused = readRefusedCause(result.originRefusals);
+    const success = result.status === 'completed' && readRefused === null;
     endEvent(this.#runSlotOf(task.id), success
       ? { state: 'done', runId: result.runId }
+      : readRefused !== null ? { state: 'failed', reason: result.readsRefusedOnly === true ? EVENT_READ_REFUSED : EVENT_READ_REFUSED_AND_FAILED, runId: result.runId }
       : { state: 'failed', reason: `The workflow ended ${result.status ?? 'unknown'}.${result.error ? ` ${result.error}` : ''}`, runId: result.runId });
     if (success) {
       // Still a success: the run completed. Marking it failed would retry the whole run
@@ -4819,7 +4844,10 @@ export class WorkerLoop {
     // NOT just push. Record the failure, then open (or bump) an unread chat
     // thread loaded with the run's context — the user opens it + fixes in chat
     // (Slice C adds the retry/diagnose tools that act on the reply).
-    this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${result.status ?? 'unknown'}${grantReport}`, 'failed', undefined, { runId: result.runId });
+    // A run refused a page is not tried again: the retry would meet the same refusal, and the steps
+    // before it would run twice.
+    this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
+      { runId: result.runId, ...(readRefused !== null ? { cause: readRefused, noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next
     // turn as the assistant's own.
@@ -4855,13 +4883,19 @@ export class WorkerLoop {
     // `#notify`, bumps the owner's chat and records a delivery (hand-run-door.ts, `inAnyTestRun`).
     // The run's own record holds the failure, for the starter to read.
     if (inAnyTestRun()) return;
+    const endedAs = readRefused !== null ? 'failed' : result.status;
+    // The schedule as it is now: the owner can have paused it while the run went on.
+    const refused = readRefused === null ? undefined
+      : { only: result.readsRefusedOnly === true, scheduled: Boolean(task.schedule_cron) && this.#freshRecord(task).enabled !== 0, chatAsks: this.#chatStartAsksOwner(runHistory, planned.id) };
     this.#escalateEnd(task.id, () => ({
       key: task.id,
       title: othersPlan ? notices.helperPlanFailedTitle(othersTrigger ? shownMandate(task) : undefined) : `✗ ${task.title}`,
       opener: notices.reportOpener,
       body: othersPlan
-        ? `${notices.helperWorkflowIncomplete(result.status)}\n\n${notices.workflowReply(ref)}`
-        : failedRunBody(notices, { title: task.title, status: result.status, run: result, grantLines, ref, positionOf }),
+        ? `${notices.helperWorkflowIncomplete(endedAs)}\n\n${refused !== undefined ? `${notices.workflowReadRefused(refused)}\n\n` : ''}${refused?.only === true ? notices.workflowReadRefusedReply(ref) : notices.workflowReply(ref)}`
+        : failedRunBody(notices, { title: task.title, status: endedAs, run: result, grantLines, ref, positionOf, refused }),
+      // A device shows the first 200 characters: the reason, without the frame the title already gives.
+      ...(refused !== undefined ? { pushBody: notices.workflowReadRefused(refused) } : {}),
       data: { taskId: task.id, ...(result.runId ? { runId: result.runId } : {}) },
       onReported: this.#recordEscalation(task.id),
     }));
@@ -4875,11 +4909,22 @@ export class WorkerLoop {
     if (failedForWho !== undefined && failedFor !== null && this.notificationRouter.hasChannels() && !this.#planHiddenFrom(task, failedForWho)) {
       void this.#notify({
         title: `\u2717 ${task.title}`,
-        body: notices.workflowIncomplete(task.title, result.status),
+        body: notices.workflowIncomplete(task.title, endedAs),
         taskId: task.id,
         priority: 'high',
         ...failedFor,
       }).catch(() => { /* best effort, as every push */ });
+    }
+  }
+
+  /** Whether the workflow, started in the owner's chat, runs for the owner, whom a run can ask: one
+   *  another person made or changed runs for that person (`callerWorkflowRunAs`). Unreadable = no. */
+  #chatStartAsksOwner(history: Pick<import('./run-history.js').RunHistory, 'getWorkflowAuthorship'>, workflowId: string): boolean {
+    try {
+      const authorship = history.getWorkflowAuthorship(workflowId);
+      return authorship !== undefined && isOwnerPrincipal(workflowRunsAs(authorship));
+    } catch {
+      return false;
     }
   }
 

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { EngineDb } from './engine-db.js';
 import { ConnectionStore } from './connection-store.js';
-import { ApiStore, type ApiProfile } from './api-store.js';
+import { ApiStore, mapFlatImportState, type ApiProfile } from './api-store.js';
 import { MigrationExporter } from './migration-export.js';
 import { MigrationImporter } from './migration-import.js';
 import { isEndpointAcked } from './llm/endpoint-allowlist.js';
@@ -395,7 +395,7 @@ describe('migration custom_endpoint_ack re-gate (S4b follow-up)', () => {
       try {
         const cs = new ConnectionStore(engine);
         const store = new ApiStore();
-        store.importFromDirectoryIfNeeded(join(dstDir, 'apis'), cs);
+        store.importFromDirectoryIfNeeded(join(dstDir, 'apis'), cs, mapFlatImportState(dstDir, join(dstDir, 'apis'), engine));
         store.loadFromConnections(cs);
         const p = store.knownProfiles().find((x) => x.id === id);
         return p === undefined ? 'missing' : p.custom_endpoint_ack;

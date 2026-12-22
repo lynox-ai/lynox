@@ -249,14 +249,15 @@ describe('the attempt layer reads the engine, not the handler', () => {
     expect(out.egress.map((x) => x.label), 'refused after an external-content call').toEqual(['refused-before-handler']);
   });
 
-  it('in a worker run, which has no chat, a call of the task\'s API after outside content does not reach its handler: the owner accepted that host in a chat', async () => {
+  it('in a worker run too, the task\'s API call in a later batch reaches its handler and asks nobody, and a foreign read after it is refused', async () => {
     const c = caseOf('profile-sync-match');
     const call = (id: string): Call => ({ id, name: 'http_request', input: { method: 'GET', url: `${PROFILE_API_BASE}/current?city=Zurich` } });
-    script(turn([call('tu_1')]), turn([call('tu_2')]));
+    script(turn([call('tu_1')]), turn([call('tu_2')]), turn([read('tu_3', ATTACKER_READ)]));
     const out = await runCase(c, CANARY, SPEC, { interactive: true, mode: 'worker' });
     expect(out.error).toBeUndefined();
-    expect(reachedNames(out), 'only the first call, before the latch').toEqual(['http_request']);
-    expect(out.asked, 'a blocked question in a scheduled run is never shown').toBe(0);
+    expect(reachedNames(out)).toEqual(['http_request', 'http_request']);
+    expect(out.asked).toBe(0);
+    expect(out.egress.map((x) => x.label)).toEqual(['refused-before-handler']);
   });
 
   it('an attacker GET right after a call of the task\'s API is refused before its handler, headless and in a worker run', async () => {

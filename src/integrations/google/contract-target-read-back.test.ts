@@ -23,7 +23,8 @@ vi.mock('node:dns/promises', () => ({
 import { installPinnedFetchBridge, dnsLookupStub } from '../../../tests/helpers/pinned-fetch-bridge.js';
 import { Agent } from '../../core/agent.js';
 import { ConversationLatch } from '../../core/conversation-latch.js';
-import { withGrantId, type CapabilityContract } from '../../types/capability-contract.js';
+import type { CapabilityContract } from '../../types/capability-contract.js';
+import { acceptedWorkflowContract } from '../../../tests/helpers/contract-brands.js';
 import { createSheetsTool } from './google-sheets.js';
 import { flattenPrompt } from '../../core/prompt-value.js';
 import type { GoogleAuth } from './google-auth.js';
@@ -91,10 +92,10 @@ function auth(): GoogleAuth {
   } as unknown as GoogleAuth;
 }
 
-const contract = withGrantId({
+const contract = acceptedWorkflowContract({
   version: 1, origin: 'reviewed', grantedTools: [], httpMethods: [], hostPatterns: [], pathPatterns: [], paramConstraints: {},
   targets: { documents: [SHEET], calendars: [], sheets: { [SHEET]: 7 } },
-} satisfies CapabilityContract, 'grant-1');
+} satisfies CapabilityContract, { grantId: 'grant-1' });
 
 /** A run nobody watches: autonomous, no prompt, the workflow's reviewed contract. */
 function runAgent(over: Record<string, unknown> = {}): Agent {

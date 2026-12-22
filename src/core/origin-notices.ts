@@ -167,6 +167,17 @@ export interface OriginRefusal {
   readonly targets: OriginTargets;
   readonly noun: TargetNoun;
   readonly origin: SendOrigin;
+  /** The run was for someone other than the owner, whom lynox does not ask: the notice of a page it
+   *  did not read offers no question in the chat (`namedRunNotice`). */
+  readonly asksNoOne?: true | undefined;
+}
+
+/**
+ * Whether a refusal is a page a run went on without: its address was read and is not one the owner
+ * named. An address that could not be read does not count: the model can correct it in the same step.
+ */
+export function isRefusedRead(refusal: OriginRefusal): boolean {
+  return refusal.noun === 'page' && !refusal.targets.unreadable;
 }
 
 /** Every character that reads as a quote mark: the initial and final quote punctuation of every
@@ -389,7 +400,7 @@ export function originAsk(tool: string, input: unknown, noun: TargetNoun, target
   const from = originFrom(origin, lang);
   const list = targetListText(targets, lang);
   const many = countOf(targets) > 1;
-  if (noun === 'page') return originReadAsk(targetListText(targets, lang, true), lang, unchecked, watchEveryMinutes(tool, input));
+  if (noun === 'page') return originReadAsk(targetListText(targets, lang, true), many, lang, unchecked, watchEveryMinutes(tool, input));
   if (isWriteNoun(noun)) return writeAsk(word, noun, list, from, many, lang);
   if (isItemNoun(noun)) return itemAsk(word, noun, targets, from, many, lang);
   const share = noun === 'shareRecipient';
@@ -498,23 +509,24 @@ export function watchEveryMinutes(tool: string, input: unknown): number | null {
  * How a read question opens, the sentence on what the host gets, and what its yes covers: one
  * read, or the checks of a watch (U-384). A watch the model creates runs only once the owner confirms
  * it under Automation → Triggers (`getDue` holds an unconfirmed `run_agent` row), so its question says
- * that the yes creates it and does not confirm it.
+ * that the yes creates it and does not confirm it. Only `head` names the host; `whole` points back to
+ * it, and `many` says whether it is one.
  */
-function readHead(list: PromptText, lang: NoticeLanguage, every: number | null): { head: PromptText; whole: PromptText; yes: PromptText } {
+function readHead(list: PromptText, many: boolean, lang: NoticeLanguage, every: number | null): { head: PromptText; whole: PromptText; yes: PromptText } {
   if (every === null) {
     return lang === 'de'
-      ? { head: pv`Seite auf ${list} lesen?`, whole: pv`${list} erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“.`, yes: askOnce(lang, 'page') }
-      : { head: pv`Read the page on ${list}?`, whole: pv`${list} then gets the whole address, including the path and everything after the "?".`, yes: askOnce(lang, 'page') };
+      ? { head: pv`Seite auf ${list} lesen?`, whole: promptFrame(`${many ? 'Sie erhalten' : 'Er erhält'} dabei die ganze Adresse, auch den Pfad und alles nach dem „?“.`), yes: askOnce(lang, 'page') }
+      : { head: pv`Read the page on ${list}?`, whole: promptFrame(`${many ? 'The hosts then get' : 'The host then gets'} the whole address, including the path and everything after the "?".`), yes: askOnce(lang, 'page') };
   }
   return lang === 'de'
     ? {
       head: pv`Seite auf ${list} beobachten? Wenn du die Beobachtung danach unter Automation → Trigger bestätigst, prüft lynox die Seite alle ${String(every)} Minuten selbst, bis du sie dort pausierst oder löschst.`,
-      whole: pv`${list} erhält bei jeder Prüfung die ganze Adresse, auch den Pfad und alles nach dem „?“.`,
+      whole: promptFrame(`${many ? 'Sie erhalten' : 'Er erhält'} bei jeder Prüfung die ganze Adresse, auch den Pfad und alles nach dem „?“.`),
       yes: promptFrame('Ein Ja legt die Beobachtung an, bestätigt ist sie damit noch nicht.'),
     }
     : {
       head: pv`Watch the page on ${list}? Once you confirm the watch under Automation → Triggers, lynox checks the page every ${String(every)} minutes on its own, until you pause or delete it there.`,
-      whole: pv`On every check, ${list} gets the whole address, including the path and everything after the "?".`,
+      whole: promptFrame(`On every check, ${many ? 'the hosts get' : 'the host gets'} the whole address, including the path and everything after the "?".`),
       yes: promptFrame('A yes creates the watch; it does not confirm it.'),
     };
 }
@@ -525,16 +537,18 @@ function readHead(list: PromptText, lang: NoticeLanguage, every: number | null):
  * rest of the conversation (`owner-known-targets.ts`), so lynox does not ask about it again. For a
  * watch (`every`) it says how often the page is read, and that the yes holds for every check.
  */
-function originReadAsk(list: PromptText, lang: NoticeLanguage, unchecked: boolean, every: number | null = null): PromptText {
+function originReadAsk(list: PromptText, many: boolean, lang: NoticeLanguage, unchecked: boolean, every: number | null = null): PromptText {
   // The condition lynox checks, not an origin it would have to know: the owner may have typed the
   // address themselves into a conversation with foreign content.
-  const { head, whole, yes } = readHead(list, lang, every);
+  const { head, whole, yes } = readHead(list, many, lang, every);
   if (lang === 'de') {
-    if (unchecked) return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ob du ${list} genannt hast, konnte lynox nicht prüfen. ${whole} ${yes}`;
-    return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ${list} hast du nicht genannt. ${whole} ${yes}\n\nSchreib ${list} hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesem Host.`;
+    const host = promptFrame(many ? 'diese Hosts' : 'diesen Host');
+    if (unchecked) return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ob du ${host} genannt hast, konnte lynox nicht prüfen. ${whole} ${yes}`;
+    return pv`${head} Im Gespräch steht Inhalt von ausserhalb, und ${host} hast du nicht genannt. ${whole} ${yes}\n\nSchreib ${list} hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach ${promptFrame(many ? 'diesen Hosts' : 'diesem Host')}.`;
   }
-  if (unchecked) return pv`${head} This conversation contains content from outside, and lynox could not check whether you named ${list}. ${whole} ${yes}`;
-  return pv`${head} This conversation contains content from outside, and you haven't named ${list}. ${whole} ${yes}\n\nWrite ${list} here in the chat, and lynox won't ask about this host again in this conversation.`;
+  const host = promptFrame(many ? 'these hosts' : 'this host');
+  if (unchecked) return pv`${head} This conversation contains content from outside, and lynox could not check whether you named ${host}. ${whole} ${yes}`;
+  return pv`${head} This conversation contains content from outside, and you haven't named ${host}. ${whole} ${yes}\n\nWrite ${list} here in the chat, and lynox won't ask about ${host} again in this conversation.`;
 }
 
 /**
@@ -544,7 +558,7 @@ function originReadAsk(list: PromptText, lang: NoticeLanguage, unchecked: boolea
  */
 export function originCarriedAsk(targets: OriginTargets, lang: NoticeLanguage, every: number | null = null): PromptText {
   const list = targetListText(targets, lang, true);
-  const { head, yes } = readHead(list, lang, every);
+  const { head, yes } = readHead(list, countOf(targets) > 1, lang, every);
   if (lang === 'de') {
     return pv`${head} In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“). Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. ${yes}`;
   }
@@ -1169,6 +1183,8 @@ function namedRunNotice(name: string | null, refusal: OriginRefusal, lang: Notic
       ['after that it sends again.', 'after that it reads the page again.']];
   let out = text;
   for (const [send, read] of pairs) if (send.length > 0) out = out.split(send).join(read);
+  // The third pair is the way out through the chat.
+  if (refusal.noun === 'page' && refusal.asksNoOne === true) out = out.split(` ${pairs[2]![1]}`).join('');
   return out;
 }
 

@@ -89,7 +89,7 @@ describe('the calls a contained chat may make', () => {
     let prev: string | undefined;
     beforeEach(() => { prev = process.env[FLAG]; delete process.env[FLAG]; });
     afterEach(() => { if (prev === undefined) delete process.env[FLAG]; else process.env[FLAG] = prev; });
-    const KEYWORD_TOOLS = ['keyword_card_propose', 'keyword_lookup'];
+    const KEYWORD_TOOLS = ['keyword_card_propose', 'keyword_expand', 'keyword_lookup'];
 
     it('are exactly these names, on neither the list that holds without the switch nor the tables list', () => {
       expect([...CONTAINED_KEYWORD_TOOLS].sort()).toEqual(KEYWORD_TOOLS);
@@ -118,7 +118,7 @@ describe('the calls a contained chat may make', () => {
           expect(containedCallRefusal(name, { card_id: 'c1' }), name).toBeNull();
           expect(containedCallRefusal(name, {}, true), `${name} plan-locked`).toBeNull();
         }
-        for (const name of ['keyword_card_decide', 'keyword_lookup_raw', 'Keyword_Lookup', 'mcp__x__keyword_lookup', 'keyword_card_propose ', 'dataforseo']) {
+        for (const name of ['keyword_card_decide', 'keyword_lookup_raw', 'keyword_expand_raw', 'Keyword_Lookup', 'mcp__x__keyword_lookup', 'keyword_card_propose ', 'dataforseo']) {
           expect(containedCallRefusal(name, {})?.reason, name).toBe('contained_call');
         }
         // A keyword search the model builds itself stays a request to another service.

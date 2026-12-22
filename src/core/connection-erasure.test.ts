@@ -25,6 +25,16 @@ import { bindingsAsMigrated } from '../../tests/helpers/vault-bindings.js';
 import { testAuditLog } from '../../tests/helpers/audit-log.js';
 
 /**
+ * A profile file imported back into connections, as the import did before engine.db kept the ids
+ * of removed connections, or as a restore of a backup from then brings the row: no removed id is
+ * on record there.
+ */
+function importBack(engine: EngineDb, apis: string, conn: ConnectionStore, store: ApiStore = new ApiStore()): number {
+  engine.getDb().prepare('DELETE FROM api_removed_ids').run();
+  return store.importFromDirectoryIfNeeded(apis, conn, 'open');
+}
+
+/**
  * The acceptance tests T1–T3 of PRD-SOURCE-CONNECTION revision 8 (R8-8), written before the
  * logic they check. Each answers one regression the last delta found in the repairs:
  *  - T1 (J1): a call in flight at the delete lands after the first pass and is still erased, and so
@@ -32,7 +42,6 @@ import { testAuditLog } from '../../tests/helpers/audit-log.js';
  *  - T2 (J2): a grant minted as `new` in the middle of a connection's life does not start an epoch;
  *  - T3 (J5): the fallback blanks every content column it names, and keeps the rows.
  */
-
 describe('T1 — a call in flight at the delete is erased, also when it lands after the store is done', () => {
   let dir: string;
   let db: EngineDb;
@@ -109,9 +118,11 @@ describe('T1 — a call in flight at the delete is erased, also when it lands af
     expect(stateOf('shop')).toBe('late');
   });
 
-  it('a removal without options writes no record at all', () => {
+  it('a removal without options throws, keeps the row and the profile, and writes no record', () => {
     store.save({ id: 'shop', name: 'shop', base_url: 'https://shop.example', description: 'd', auth: { type: 'bearer', vault_keys: ['SHOP_KEY'] } });
-    expect(store.remove('shop')).toBe(true);
+    expect(() => store.remove('shop')).toThrow(/record of its removal/);
+    expect(conn.get('shop')).toBeDefined();
+    expect(store.get('shop')).toBeDefined();
     expect((db.getDb().prepare('SELECT COUNT(*) AS n FROM connection_records').get() as { n: number }).n).toBe(0);
   });
 
@@ -167,7 +178,7 @@ describe('T1 — a call in flight at the delete is erased, also when it lands af
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(stored));
-    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn)).toBe(1);
+    expect(importBack(db, apis, conn)).toBe(1);
     const run = history.insertRun({ taskText: 't', modelTier: 'sonnet', modelId: 'm' });
     call(run, 'shop', grant, 0);
     history.updateRun(run, { status: 'completed' });
@@ -228,7 +239,7 @@ describe('T1 — a call in flight at the delete is erased, also when it lands af
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(stored));
-    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn)).toBe(1);
+    expect(importBack(db, apis, conn)).toBe(1);
     const run = history.insertRun({ taskText: 't', modelTier: 'sonnet', modelId: 'm' });
     call(run, 'shop', later, 0);
     history.updateRun(run, { status: 'completed' });
@@ -246,7 +257,7 @@ describe('T1 — a call in flight at the delete is erased, also when it lands af
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(stored));
-    new ApiStore().importFromDirectoryIfNeeded(apis, conn);
+    importBack(db, apis, conn);
     const told: string[] = [];
     const hook = (_r: unknown, state: string): void => { told.push(state); };
     const later = (days: number): Date => new Date(Date.now() + days * 24 * 3600 * 1000);
@@ -275,7 +286,7 @@ describe('T1 — a call in flight at the delete is erased, also when it lands af
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(stored));
-    new ApiStore().importFromDirectoryIfNeeded(apis, conn);
+    importBack(db, apis, conn);
     runConnectionErasureSweeps(db.getDb(), history.getDb(), new Date(Date.now() + 31 * 24 * 3600 * 1000));
     expect(stateOf('shop')).toBe('late');
   });
@@ -459,7 +470,7 @@ describe('T2 — the covered set is the connection\'s epoch, from the grant its 
   it('a connection that reuses the id of a removed one starts its own epoch', () => {
     store.save(profile('shop'));
     const old = grantOf('shop');
-    expect(store.remove('shop')).toBe(true);
+    expect(store.remove('shop', undefined, { record: 'closing' })).toBe(true);
     store.save(profile('shop'));
     const fresh = grantOf('shop');
 
@@ -480,7 +491,7 @@ describe('T2 — the covered set is the connection\'s epoch, from the grant its 
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(x1Profile));
     const booted = new ApiStore();
-    expect(booted.importFromDirectoryIfNeeded(apis, conn)).toBe(1);
+    expect(importBack(db, apis, conn, booted)).toBe(1);
     expect(JSON.parse(conn.get('shop')!.configJson).oauth_grant.grant_id).toBe(x1Later);
 
     expect(coveredGrantSet(db.getDb(), 'shop')).toBeNull();
@@ -516,7 +527,7 @@ describe('T2 — the covered set is the connection\'s epoch, from the grant its 
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(stored));
-    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn)).toBe(1);
+    expect(importBack(db, apis, conn)).toBe(1);
     expect(coveredGrantSet(db.getDb(), 'shop')).toBeNull();
   });
 
@@ -529,11 +540,13 @@ describe('T2 — the covered set is the connection\'s epoch, from the grant its 
     store.save(profile('shop'));
     store.save(profile('shop', 'OTHER_KEY'));
     const stored = store.get('shop')!;
-    expect(store.remove('shop')).toBe(true); // as before E2: no record
+    // As before E2: the row went without a record (and so without its removed id).
+    expect(db.getDb().prepare("DELETE FROM connections WHERE id = 'shop'").run().changes).toBe(1);
+    store.forgetAll();
     const apis = join(dir, 'apis');
     mkdirSync(apis);
     writeFileSync(join(apis, 'shop.json'), JSON.stringify(stored));
-    expect(new ApiStore().importFromDirectoryIfNeeded(apis, conn)).toBe(1);
+    expect(importBack(db, apis, conn)).toBe(1);
     expect(coveredGrantSet(db.getDb(), 'shop')).toBeNull();
   });
 });
@@ -848,7 +861,7 @@ describe('the migration that adds where an epoch starts', () => {
       const backfill = ledger.mint('shop', 'api', 'backfill');
       db.getDb().prepare("UPDATE connection_grants SET minted_at = '2026-03-01 00:00:05' WHERE grant_id = ?").run(backfill);
       db.getDb().prepare("UPDATE connections SET config_json = json_set(config_json, '$.oauth_grant.grant_id', ?) WHERE id = 'shop'").run(backfill);
-      db.getDb().exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; DROP INDEX IF EXISTS idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; ALTER TABLE inbound_events DROP COLUMN attempt_id; ALTER TABLE inbound_events DROP COLUMN reported_at; ALTER TABLE inbound_events DROP COLUMN unknown_reported_at; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; ALTER TABLE bulk_targets DROP COLUMN deselected_at; ALTER TABLE triggers DROP COLUMN paused_db_at; ALTER TABLE triggers DROP COLUMN covered_created_by; ALTER TABLE triggers DROP COLUMN covered_created_id; ALTER TABLE triggers DROP COLUMN covered_created_at; ALTER TABLE triggers DROP COLUMN covered_edited_by; ALTER TABLE triggers DROP COLUMN covered_edited_id; ALTER TABLE triggers DROP COLUMN covered_edited_at; ALTER TABLE triggers DROP COLUMN covered_at; ALTER TABLE workflows DROP COLUMN covered_created_by; ALTER TABLE workflows DROP COLUMN covered_created_id; ALTER TABLE workflows DROP COLUMN covered_created_at; ALTER TABLE workflows DROP COLUMN covered_edited_by; ALTER TABLE workflows DROP COLUMN covered_edited_id; ALTER TABLE workflows DROP COLUMN covered_edited_at; ALTER TABLE workflows DROP COLUMN covered_at; ALTER TABLE bulk_runs DROP COLUMN start_domains; ALTER TABLE triggers DROP COLUMN paused_at; ALTER TABLE triggers DROP COLUMN paused_due_at; ALTER TABLE triggers DROP COLUMN paused_for; ALTER TABLE triggers DROP COLUMN pause_noticed_at; DROP INDEX IF EXISTS idx_audit_log_plan_run; ALTER TABLE audit_log DROP COLUMN trail_form; ALTER TABLE audit_log DROP COLUMN plan_run; ALTER TABLE bulk_targets DROP COLUMN unknown_sends; ALTER TABLE bulk_runs DROP COLUMN list_last_id; ALTER TABLE triggers DROP COLUMN stamp_connections; DROP TABLE connection_records; ALTER TABLE connections DROP COLUMN first_grant_id; DELETE FROM schema_version WHERE version > 48; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
+      db.getDb().exec('ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json; DROP INDEX IF EXISTS idx_bulk_runs_planning_thread; ALTER TABLE bulk_runs DROP COLUMN planning_thread_id; DROP INDEX IF EXISTS idx_bulk_runs_created_by; DROP TABLE IF EXISTS planner_origin; ALTER TABLE bulk_runs DROP COLUMN target_collection_id; ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; ALTER TABLE bulk_targets DROP COLUMN target_handle; ALTER TABLE triggers DROP COLUMN confirmed_hosts; ALTER TABLE triggers DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_from_chat; ALTER TABLE workflows DROP COLUMN created_untrusted; ALTER TABLE bulk_targets DROP COLUMN unsourced_ack; ALTER TABLE bulk_targets DROP COLUMN source_numbers; ALTER TABLE bulk_runs DROP COLUMN metafield_types; ALTER TABLE bulk_runs DROP COLUMN purged_at; ALTER TABLE bulk_runs DROP COLUMN list_form; ALTER TABLE bulk_runs DROP COLUMN started_at; ALTER TABLE bulk_targets DROP COLUMN markup_key_hmac; ALTER TABLE bulk_targets DROP COLUMN markup_values; ALTER TABLE bulk_host_probes DROP COLUMN target_measured; ALTER TABLE audit_log DROP COLUMN target_named; ALTER TABLE triggers DROP COLUMN text_by_mandate_id; ALTER TABLE bulk_targets DROP COLUMN seen_at; ALTER TABLE bulk_runs DROP COLUMN first_approved_max; ALTER TABLE bulk_runs DROP COLUMN seen_confirmed_at; ALTER TABLE triggers DROP COLUMN text_by; ALTER TABLE bulk_runs DROP COLUMN markup_rule_version; ALTER TABLE bulk_runs DROP COLUMN stop_requested_at; ALTER TABLE bulk_runs DROP COLUMN planner_untrusted; ALTER TABLE bulk_runs DROP COLUMN planner_grants; ALTER TABLE bulk_targets DROP COLUMN before_grants; ALTER TABLE bulk_targets DROP COLUMN write_grants; ALTER TABLE triggers DROP COLUMN last_run_member_notes; ALTER TABLE bulk_runs DROP COLUMN phase_before_undo; DROP INDEX IF EXISTS idx_bulk_runs_superseded; ALTER TABLE bulk_runs DROP COLUMN superseded_by; ALTER TABLE triggers DROP COLUMN last_escalation_chat_kind; ALTER TABLE triggers DROP COLUMN last_escalation_thread_id; ALTER TABLE triggers DROP COLUMN last_escalation_case; ALTER TABLE bulk_targets DROP COLUMN refusal_detail; ALTER TABLE bulk_targets DROP COLUMN target_title; DROP INDEX IF EXISTS idx_rel_origin_memory; ALTER TABLE relationships DROP COLUMN origin_memory_id; ALTER TABLE triggers DROP COLUMN last_run_cause; DROP INDEX IF EXISTS idx_connections_trail_id; ALTER TABLE connections DROP COLUMN trail_id; ALTER TABLE inbound_events DROP COLUMN attempt_id; ALTER TABLE inbound_events DROP COLUMN reported_at; ALTER TABLE inbound_events DROP COLUMN unknown_reported_at; ALTER TABLE bulk_targets DROP COLUMN link_domain; ALTER TABLE bulk_targets DROP COLUMN context_secret_field; ALTER TABLE bulk_targets DROP COLUMN context; ALTER TABLE bulk_targets DROP COLUMN host_rewrote; ALTER TABLE bulk_targets DROP COLUMN shop_added_markup; ALTER TABLE bulk_targets DROP COLUMN deselected_at; ALTER TABLE triggers DROP COLUMN paused_db_at; ALTER TABLE triggers DROP COLUMN covered_created_by; ALTER TABLE triggers DROP COLUMN covered_created_id; ALTER TABLE triggers DROP COLUMN covered_created_at; ALTER TABLE triggers DROP COLUMN covered_edited_by; ALTER TABLE triggers DROP COLUMN covered_edited_id; ALTER TABLE triggers DROP COLUMN covered_edited_at; ALTER TABLE triggers DROP COLUMN covered_at; ALTER TABLE workflows DROP COLUMN covered_created_by; ALTER TABLE workflows DROP COLUMN covered_created_id; ALTER TABLE workflows DROP COLUMN covered_created_at; ALTER TABLE workflows DROP COLUMN covered_edited_by; ALTER TABLE workflows DROP COLUMN covered_edited_id; ALTER TABLE workflows DROP COLUMN covered_edited_at; ALTER TABLE workflows DROP COLUMN covered_at; ALTER TABLE bulk_runs DROP COLUMN start_domains; ALTER TABLE triggers DROP COLUMN paused_at; ALTER TABLE triggers DROP COLUMN paused_due_at; ALTER TABLE triggers DROP COLUMN paused_for; ALTER TABLE triggers DROP COLUMN pause_noticed_at; DROP INDEX IF EXISTS idx_audit_log_plan_run; ALTER TABLE audit_log DROP COLUMN trail_form; ALTER TABLE audit_log DROP COLUMN plan_run; ALTER TABLE bulk_targets DROP COLUMN unknown_sends; ALTER TABLE bulk_runs DROP COLUMN list_last_id; ALTER TABLE triggers DROP COLUMN stamp_connections; DROP TABLE connection_records; ALTER TABLE connections DROP COLUMN first_grant_id; DELETE FROM schema_version WHERE version > 48; DROP INDEX IF EXISTS idx_audit_log_poll_fold; DROP INDEX IF EXISTS idx_audit_log_ts; ALTER TABLE audit_log DROP COLUMN poll_last; ALTER TABLE audit_log DROP COLUMN poll_count;');
       db.close();
 
       const migrated = new EngineDb(path);

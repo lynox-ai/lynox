@@ -19,7 +19,7 @@ import { spawnViaAgent, spawnMock, spawnInline, spawnPipeline, undeclaredInlineS
 import { computePhases } from './graph.js';
 import { currentRunGroup, openRunGroup } from '../core/run-group.js';
 import type { Manifest, RunState, RunHooks, GateAdapter, AgentOutput, ManifestStep } from '../types/orchestration.js';
-import { GateRejectedError, GateExpiredError, GateSkippedError, StepReportedFailureError } from '../types/orchestration.js';
+import { GateRejectedError, GateExpiredError, GateSkippedError, StepReadRefusedError, StepReportedFailureError } from '../types/orchestration.js';
 import type { RunHistory } from '../core/run-history.js';
 import { PromptBudget, promptBudgetLimit } from './prompt-budget.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from './result-truncate.js';
@@ -1355,6 +1355,10 @@ async function executeStep(
     stepTokensOut = r.tokensOut;
     stepDurationMs = r.durationMs;
 
+    // The step went on without a page it was refused: it failed, whatever its agent answered. Ahead
+    // of the agent's own report, whose words can name the page.
+    if (r.readRefused === true) throw new StepReadRefusedError(step.id, r.reportedFailure !== undefined);
+
     // The step's agent reported that it could not complete its task (`fail_step`). Thrown here,
     // after its spend is stamped like a gate rejection's, so the catch records what it cost and
     // `on_failure` decides what follows — as for any step that failed.
@@ -1421,6 +1425,7 @@ async function executeStep(
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(String(err));
     options.hooks?.onError?.(step.id, error);
+    state.onlyRefusedReads = state.onlyRefusedReads !== false && error instanceof StepReadRefusedError && !error.alsoReported;
     // A2: finalize the step's progress row as failed (errorText is encrypted at
     // rest like response_text). The error also surfaces via state.error/outputs.
     if (stepRunId && options.runHistory) {

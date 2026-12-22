@@ -39,7 +39,7 @@ import { accountFromIdToken, accountFromStoreOrigin, accountTrailNote } from '..
 import { connectNoteFor, noteButton, noteLang, noteText, noteTitle, type ConnectNote, type NoteLang } from './connect-note.js';
 import type { StorePass } from '../core/store-pass.js';
 import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
-import { accessTokenKey, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
+import { accessTokenKey, isFileWait, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
 import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
@@ -692,13 +692,20 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
+ *  list does not name leaves with the plan's words. */
+const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
+  watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+};
+
 /**
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
  * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
  * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
- * watch the network policy holds keeps no reason either: that reason names the page's host.
+ * watch the network policy holds keeps no reason either, nor does a run that was refused a page: that
+ * reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
@@ -708,7 +715,7 @@ export function withoutChatWords<T extends { title: string; title_workflow?: str
   return {
     ...rest,
     title: '',
-    ...(blocked === undefined || blocked.kind === 'watch_allow_list' ? {} : { blocked_reason: blocked }),
+    ...(blocked === undefined || REASON_WITHOUT_HOST[blocked.kind] !== true ? {} : { blocked_reason: blocked }),
     ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };
@@ -16707,7 +16714,7 @@ export class LynoxHTTPApi {
       // As the reader may see them (`profileForReader`): without the grant's credential
       // fingerprints, which are the engine's bookkeeping, and without the provider account of a
       // connection somebody else made. `importWaiting`: the files the import of the earlier
-      // profiles waits on, for the owner to repair or delete. `reader_may_connect`: whether this
+      // profiles waits on, for the owner to repair or delete; empty for anyone else. `reader_may_connect`: whether this
       // reader's connect start goes through (`mayStartConnect`), so the page offers the link only there.
       // `store_access_ends`: a store whose access runs out within the hint's window, has run out, or
       // whose refresh ended, until it is connected again (`storeAccessEnd`): the host the engine
@@ -16751,7 +16758,12 @@ export class LynoxHTTPApi {
             ...(end === null ? {} : { store_access_ends: { host: end.host, ended: end.ended, ...(end.until === null ? {} : { at: new Date(end.until).toISOString() }) } }),
           };
         }),
-        importWaiting: store.importWaitsOn(),
+        // The files the import waits on, then those it will not take in (`not_imported`). The
+        // owner's alone: a file name can name a shop or a customer of a connection that is not in
+        // the list above, and only the owner can repair or delete the file.
+        // Whether this start could not check for such files at all, for the owner's page to say so.
+        ...(reader.kind === 'owner' && store.importWaitsOn().some((w) => !isFileWait(w)) ? { importUndetermined: true } : {}),
+        importWaiting: reader.kind === 'owner' ? [...store.importWaitsOn().filter(isFileWait), ...store.importNotImported()] : [],
       });
     }, READS);
 
@@ -16913,8 +16925,9 @@ export class LynoxHTTPApi {
       // back by the boot.
       const existing = store.storedProfile(params['id']!);
       // A delete that would have to leave a token behind removes nothing (see `deleteRefusal`).
-      const blocked = existing ? store.deleteRefusal(existing, engine.getSecretStore(), 'owner') : null;
-      if (blocked !== null) { errorResponse(res, 409, blocked); return; }
+      const blocked = existing ? store.deleteBlock(existing, engine.getSecretStore(), 'owner') : null;
+      // The code only for the directory the start could not look into: the page has a sentence for it.
+      if (blocked !== null) { errorResponse(res, 409, blocked.reason, blocked.directory ? 'import_undetermined' : undefined); return; }
       try {
         // The settings route erases nothing: it writes a closing record (PRD source-connection R8-2).
         const removed = store.remove(params['id']!, apisDir, { record: 'closing' });
@@ -16923,10 +16936,11 @@ export class LynoxHTTPApi {
         // The store refuses a remove without engine.db by throwing; asked above, so not reached.
         if (err instanceof SaveRefused) { errorResponse(res, 409, store.engineLessRefusal('remove', 'client') ?? err.reason, 'engine_less'); return; }
         if (err instanceof ApiProfileUnlinkError) {
-          // The in-memory side already happened; report the partial state
-          // so the operator sees a 500 instead of a misleading 404 + a
-          // silent file that would resurrect on next restart. The tokens
-          // stay, so a profile that resurrects comes back working.
+          // Thrown when a profile file could not be unlinked: on the flat-JSON
+          // path, or for a file the import waits on that has no row. Report the
+          // partial state so the operator sees a 500 instead of a misleading 404;
+          // the file is still there. The tokens stay, so a profile that comes
+          // back from it comes back working.
           errorResponse(res, 500, 'Profile removed from memory but on-disk delete failed; restart will resurrect it');
           return;
         }
