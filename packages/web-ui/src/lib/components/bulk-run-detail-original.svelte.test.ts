@@ -117,9 +117,12 @@ describe('a translation run\'s values', () => {
 		expect(text('bulk-values-head')).toBe('Original, neue und bisherige Übersetzung');
 	});
 
-	it('shows under each field of a target that field\'s original, whatever order the originals come in', async () => {
+	// The engine gives a translation target one text today, so one original; the page still looks each
+	// field's original up by its field, and a target that ever carries two keeps them apart.
+	it('looks each field\'s original up by its field, should a target ever carry two', async () => {
 		waiting({
 			...translated(1, 'tr_title', null, 'Ancien titre', 'Huile d’olive'),
+			key: 'gid://shopify/Product/1#fr',
 			diff: { kind: 'fields', fields: [{ field: 'tr_title', before: 'Ancien titre', after: 'Huile d’olive' }, { field: 'tr_body_html', before: null, after: '<p>Huile</p>' }] },
 			originals: [{ field: 'tr_body_html', text: 'Kaltgepresstes Öl', locale: 'de' }, { field: 'tr_title', text: 'Olivenöl kalt gepresst', locale: 'de' }],
 		} as BulkTarget);
