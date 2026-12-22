@@ -1947,12 +1947,14 @@ export function deltaRangeErrors({ from, to, head, tip, git, word = 'clean', rew
   try { t = git.full(to); } catch (e) { return [...cannot(`\`${to}\` is not a commit this checkout has`, e), gone]; }
   if (f === t) return [`${line} is an empty range: a round over no commits covered nothing.`];
   if (f !== null) {
+    // A rewritten-away head is not in the head's history. The head's history is the one question:
+    // a start in `<to>`'s history is in the head's too, because the end check below requires
+    // `<to>` there, and with `<to>` off the head that check refuses the range in its own words.
+    const other = rewrite ? 'the head' : `\`${to}\``;
     try {
-      const ancestor = git.isAncestor(f, t);
-      // A rewritten-away head is in neither history: not of `<to>`, and not of the head either.
-      if (rewrite && (ancestor || git.isAncestor(f, h))) return [`${line}: \`${from}\` is in this head's history, so nothing was rewritten. Drop \`${DELTA_REWRITE_SUFFIX.trim()}\` and write \`delta: ${word} on ${from}..${to}\`.`];
-      if (!rewrite && !ancestor) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
-    } catch (e) { return cannot(`git could not relate \`${from}\` and \`${to}\``, e); }
+      if (rewrite && git.isAncestor(f, h)) return [`${line}: \`${from}\` is in this head's history, so nothing was rewritten. Drop \`${DELTA_REWRITE_SUFFIX.trim()}\` and write \`delta: ${word} on ${from}..${to}\`.`];
+      if (!rewrite && !git.isAncestor(f, t)) return [`${line}: \`${from}\` is not an ancestor of \`${to}\`, so this is not a range of this branch. ${redo(h)}`];
+    } catch (e) { return cannot(`git could not relate \`${from}\` and ${other}`, e); }
   }
   let chain;
   try {

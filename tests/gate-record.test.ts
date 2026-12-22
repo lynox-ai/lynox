@@ -3197,7 +3197,17 @@ describe('gate-record — `delta:` names the range its round covered', () => {
 
     it('an empty range and an unrelatable start are refused as before', () => {
       expect(rw(A, A)[0]).toContain(`\`delta: clean on ${A}..${A} (rewrite)\` is an empty range`);
-      expect(rw(A, H, graph({ isAncestor: () => { throw new Error('boom'); } }))[0]).toContain('could not relate');
+      expect(rw(A, H, graph({ isAncestor: () => { throw new Error('boom'); } }))[0]).toContain(`could not relate \`${A}\` and the head`);
+      expect(errs(A, H, graph({ isAncestor: () => { throw new Error('boom'); } }))[0]).toContain(`could not relate \`${A}\` and \`${H}\``);
+    });
+
+    it('a start in the history of a `<to>` off the head gets the end-of-range refusal, not "nothing was rewritten"', () => {
+      // A is an ancestor of B, but neither A nor B is in the head's history.
+      const g = graph({ isAncestor: (a: string, b: string) => b !== H });
+      const e = rw(A, B, g);
+      expect(e).toHaveLength(1);
+      expect(e[0]).toContain("ends at a commit that is not in this head's history");
+      expect(e[0]).not.toContain('nothing was rewritten');
     });
 
     it('the end of the range is still computed: a missing `<to>`, a `<to>` off the head, a commit after it', () => {
