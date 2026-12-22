@@ -361,6 +361,22 @@ describe('ApiStore.savedButNotKnown', () => {
     store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: unmarked, owner_clean_host: 'api.crm.example' }));
     expect(store.savedButNotKnown('api.crm.example')).toBe(false);
   });
+  it('does not hold for an acceptance bound to a chat: lynox can check that mark', () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { ...unmarked, after_foreign_thread: 'thread-b' } }));
+    expect(store.savedButNotKnown('api.crm.example', 'thread-a')).toBe(false);
+  });
+  it('holds for an empty mark (a sub-agent\'s save), which counts in no conversation', () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { ...unmarked, after_foreign_thread: '' } }));
+    expect(store.readKnownHosts('').has('api.crm.example'), 'positive control: counts nowhere').toBe(false);
+    expect(store.savedButNotKnown('api.crm.example', 'thread-a')).toBe(true);
+  });
+  it('holds for a mark that is not text, which this version cannot check', () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { ...unmarked, after_foreign_thread: 7 } } as unknown as Partial<ApiProfile>));
+    expect(store.savedButNotKnown('api.crm.example', 'thread-a')).toBe(true);
+  });
   it('does not hold for a profile a mandate wrote', () => {
     const store = new ApiStore();
     store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: unmarked, created_by: 'mandate:helper@example.com' }));
