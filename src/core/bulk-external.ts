@@ -995,7 +995,15 @@ export function externalWriter(client: ExternalClient, opts: {
       if (back === 'foreign') return { result, actual: { value: after.value, estimated: true } };
       const digests = opts.digestsOf?.(key);
       const actual = digests === undefined ? { value: back, estimated: false } : { value: back, estimated: false, digests };
-      const kept = opts.readBack?.(value, back) ?? 'kept';
+      // The write went through, whatever this reading does: one that throws tells nothing of what the
+      // store holds, so it counts as markup added, as a value that cannot be read does. The target is
+      // recorded as written and the run halts for a person to look.
+      let kept: 'added' | 'rewritten' | 'kept';
+      try {
+        kept = opts.readBack?.(value, back) ?? 'kept';
+      } catch {
+        kept = 'added';
+      }
       if (kept === 'added') return { result, actual, hostAddedMarkup: true };
       return kept === 'rewritten' ? { result, actual, hostRewrote: true } : { result, actual };
     },

@@ -1,6 +1,22 @@
 # Changelog
 
-## 2.25.1 — 2026-12-22
+## 2.25.2 — 2026-12-22
+
+This release contains everything in 2.25.1 and 2.25.0. Both versions were tagged
+on 2026-12-21, but neither a container image nor an npm package was published
+for them: in each case a security advisory for a library, reviewed by GitHub
+that evening, stopped the release build.
+
+### Fixed
+
+- Bulk runs now refuse a product text they cannot read instead of failing on it.
+
+### Upgrade notes
+
+- Coming from 2.24.0 or earlier, read the upgrade notes of 2.25.0 below. 2.25.2
+  itself changes no schema and no setting.
+
+## 2.25.1 — 2026-12-21
 
 This release contains everything in 2.25.0. That version was tagged on
 2026-12-21, but neither a container image nor an npm package was published for
