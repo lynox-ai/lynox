@@ -238,7 +238,7 @@ describe('grant ledger', () => {
   it('a deleted connection\'s grants stay in the ledger and still name it', () => {
     store.save(profile('shop'));
     const g = grantOf('shop')!;
-    store.remove('shop');
+    store.remove('shop', undefined, { record: 'closing' });
     expect(conn.get('shop')).toBeUndefined();
     expect(ledger.get(g)).toMatchObject({ connection_id: 'shop' });
   });
@@ -286,7 +286,7 @@ describe('grant ledger', () => {
     it('replaces a grant the ledger records for another connection, also when no one else holds it', () => {
       store.save(profile('shop'));
       const g = grantOf('shop')!;
-      store.remove('shop');
+      store.remove('shop', undefined, { record: 'closing' });
       seed({ ...profile('other'), oauth_grant: { grant_id: g } });
       wire();
       expect(store.backfillGrants()).toBe(1);
@@ -358,7 +358,7 @@ describe('grant ledger', () => {
     conn = new ConnectionStore(db);
     ledger = new GrantLedger(db.getDb());
     const v = db.getDb().prepare('SELECT MAX(version) AS v FROM schema_version').get() as { v: number };
-    expect(v.v).toBe(108);
+    expect(v.v).toBe(109);
     expect(ledger.get(g)).toMatchObject({ connection_id: 'shop' });
   });
 });

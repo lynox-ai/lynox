@@ -3416,6 +3416,9 @@ describe('a run writes to a connected account only in a measured form', () => {
 });
 
 
+/** The ledger the worker's factory reads a run's contract from, here holding `stored` for every run. */
+const storedLedger = (stored: CapabilityContract) => ({ approvedRunContract: () => stored, runReadContract: () => stored });
+
 // The worker's own client, as a run gets it (`bulkClientFactory`): a profile on bexio's API that
 // does not go through the provider gets no credential for a write and keeps it for a read.
 describe('the worker attaches a run\'s credential by the method it sends', () => {
@@ -3437,11 +3440,12 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
         listNames: (): string[] => ['BEXIO_PAT'],
       };
       const engine = { getApiStore: () => store, getSecretStore: () => vault, getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(store) }), getAuditLog: () => null };
-      const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
       const target = 'https://api.bexio.com/products/0';
-      const c = factory({ id: 'r', contractJson: JSON.stringify(mintBulkContract('api.bexio.com', [target])), delegatedPlanner: null })!;
+      const stored = mintBulkContract('api.bexio.com', [target]);
+      const factory = await (WorkerLoop.prototype as unknown as {
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: object) => Promise<(contractJson: string | null) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', storedLedger(stored));
+      const c = factory({ id: 'r', contractJson: JSON.stringify(stored), delegatedPlanner: null })!;
       expect(await c.write(target, 'PATCH', { price: '15' })).toEqual({ kind: 'no_credential' });
       expect(s.requests).toEqual([]);
       expect((await c.get(target)).kind).not.toBe('no_credential');
@@ -3477,11 +3481,12 @@ describe('the worker attaches a run\'s credential by the method it sends', () =>
         listNames: (): string[] => ['SHOP_TOKEN'],
       };
       const engine = { getApiStore: () => store, getSecretStore: () => vault, getToolContext: () => ({ ...createToolContext({}), vaultNameBindings: bindingsAsMigrated(store) }), getAuditLog: () => null };
-      const factory = await (WorkerLoop.prototype as unknown as {
-        bulkClientFactory: (this: unknown) => Promise<(contractJson: string | null) => ExternalClient | null>;
-      }).bulkClientFactory.call({ engine });
       const target = `https://${HOST}./products/0`;
-      const c = factory({ id: 'r', contractJson: JSON.stringify(mintBulkContract(`${HOST}.`, [target])), delegatedPlanner: null })!;
+      const stored = mintBulkContract(`${HOST}.`, [target]);
+      const factory = await (WorkerLoop.prototype as unknown as {
+        bulkClientFactory: (this: unknown, mode: 'write', ledger: object) => Promise<(contractJson: string | null) => ExternalClient | null>;
+      }).bulkClientFactory.call({ engine }, 'write', storedLedger(stored));
+      const c = factory({ id: 'r', contractJson: JSON.stringify(stored), delegatedPlanner: null })!;
       const result = await c.write(target, 'PATCH', { price: '15' });
       if (refusedAsConnected) {
         expect(result).toEqual({ kind: 'not_granted' });

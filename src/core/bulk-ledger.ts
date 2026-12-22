@@ -26,7 +26,7 @@ import type { ExternalImage, ExternalPlanned } from './bulk-external.js';
 import { mergeConnections, type AttachedConnection } from './bulk-connection.js';
 import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfList, type BulkListSource, type BulkListSourceForm } from './bulk-list.js';
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
-import { claimExcerpts, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, type FieldUnsourced } from './bulk-unsourced.js';
+import { claimExcerpts, fieldUnsourced, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, unsourcedPlaces, type FieldPlaces, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
 import { MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
@@ -38,6 +38,8 @@ import { shopifyBulkReadEnabled, shopifyPairedAfter, shopifySeoEntityFields } fr
 import { isFeatureEnabled } from './features.js';
 import { BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSourceError } from './bulk-plan.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { issueApprovedRunBrand, issueEngineReadBrand, parseStoredContract } from '../tools/contract-proof.js';
+import { isReadMethod } from './outbound-write.js';
 import { isMeasuredShopifyWrite, isMeasuredWriteForm, writeFormOf } from './bulk-write-forms.js';
 import { contextFieldsOfListForm, judgesMetafieldsOfListForm, judgesTranslationOfListForm, judgeAfterBound, normalizeJudgeRule, type JudgeRule, type JudgeRuleSourceRefusal } from './bulk-judge-rule.js';
 import type { ModelTier } from '../types/index.js';
@@ -248,6 +250,8 @@ export type BulkInvalidReason =
   | 'translation_new_mark'
   /** a translation states a number its source does not, as often and with the same unit */
   | 'translation_new_number'
+  /** the text to translate or its translation names a price (`namesPrice`): left out, before a model is called where the text to translate does */
+  | 'translation_price'
   /** a translation holds a letter of another script, or a control or format character */
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */
@@ -1860,7 +1864,7 @@ export function unsourcedHash(runId: string, seq: number, ids: readonly string[]
 /** A target's list of claims without a source as the page shows it: each with the words the text
  *  shows for it, claims a text shows as the same words (a word of two stems) in one entry. Every
  *  claim of {@link claimIdsOf} is in it: one the text shows no words for stands as its key. */
-export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown, htmlFields: readonly string[] = []): { ids: string[]; excerpt: string }[] {
+export function unsourcedListOf(found: readonly FieldPlaces[], after: unknown, htmlFields: readonly string[] = []): { ids: string[]; excerpt: string }[] {
   const out: { ids: string[]; excerpt: string }[] = [];
   const at = new Map<string, number>();
   const listed = new Set<string>();
@@ -1872,9 +1876,9 @@ export function unsourcedListOf(found: readonly FieldUnsourced[], after: unknown
   };
   for (const f of found) {
     const value = f.field === '' ? after : after !== null && typeof after === 'object' ? (after as Record<string, unknown>)[f.field] : undefined;
-    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.claims, readsAsText(f.field, value, htmlFields))) add(e.id, e.excerpt);
+    if (typeof value === 'string') for (const e of claimExcerpts(value, isHtml(f.field, value, htmlFields), f.places, readsAsText(f.field, value, htmlFields))) add(e.id, e.excerpt);
   }
-  for (const id of claimIdsOf(found)) add(id, id);
+  for (const id of claimIdsOf(found.map(fieldUnsourced))) add(id, id);
   return out;
 }
 
@@ -2819,15 +2823,16 @@ export class BulkLedger {
       // Marked also on a target the owner took out (the page greys it), so a row on screen showed its
       // marks whether or not it is written; the approval's sentence counts only those still written.
       // Only for a run that writes the plan: an undo writes back the before-image it read.
-      const found = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
-        ? targetUnsourced(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+      const places = run?.kind === 'apply' && (r.change === 'update' || r.change === 'create') && after !== null
+        ? unsourcedPlaces(prior, shopifyClaimAfter(after, claimTypes), this.sourceNumbersOf(r.source_numbers), htmlFields) : [];
+      const found = places.map(fieldUnsourced);
       // A place reaching past the changed lines widens the lines shown, so its whole mark stands on
       // the page: the row is stamped seen only with the claim underlined.
       const shownDiff = widenToPlaces(diff, after, found);
       // The marks drawn in the text are a help only: what the approval counts is the list.
       const unsourced = found.length > 0 ? inChangedLines(found, after, shownDiff, htmlFields) : [];
       const claimIds = claimIdsOf(found);
-      const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(found, after, htmlFields) : [];
+      const unsourcedList = claimIds.length > 0 && claimIds.length <= UNSOURCED_CLAIMS_MAX ? unsourcedListOf(places, after, htmlFields) : [];
       return {
         seq: r.seq, key: this.engineDb.dec(r.target_key), change: r.change, undo: r.undo, before, after, diff: shownDiff,
         changedFields: pending ? null : diff.kind === 'none' ? 0 : diff.kind === 'text' ? 1 : diff.fields.length,
@@ -3336,6 +3341,57 @@ export class BulkLedger {
 
   private runRow(runId: string): RunRow | undefined {
     return this.engineDb.getDb().prepare('SELECT * FROM bulk_runs WHERE id = ?').get(runId) as RunRow | undefined;
+  }
+
+  // ── The run's contract as the worker is handed it ──────────────────────────
+
+  /** The runs this ledger already found approved, each as the approval checksum and the stored
+   *  contract it checked: a run's many clients do not decrypt its targets again, and a new
+   *  approval or a changed contract misses the entry and is checked afresh. */
+  private readonly verifiedApprovals = new Map<string, { readonly checksum: string; readonly contractJson: string }>();
+
+  /**
+   * The contract a run's reads are granted on: the one stored on its row, with every verb that
+   * writes taken out, branded as the engine's reads of this run (`contract-proof.ts`). A preview,
+   * a judge's reads and a list page read through it, before any approval and after it; nothing
+   * that writes is granted on it. Read from the row here, never handed in: a contract a caller
+   * built carries no brand. Null for a run without a readable contract, and for one that does not
+   * say it was reviewed: every run's contract is written so (`mintBulkContract`, `listReadContract`).
+   */
+  runReadContract(runId: string): CapabilityContract | null {
+    const stored = parseStoredContract(this.runRow(runId)?.contract_json ?? null);
+    if (stored === null || stored.origin !== 'reviewed') return null;
+    return issueEngineReadBrand({ ...stored, httpMethods: stored.httpMethods.filter((m) => isReadMethod(m.toUpperCase())) }, runId);
+  }
+
+  /**
+   * The contract a run writes under: the one stored on its row, branded as accepted by the person
+   * who approved this run. Only while the run is approved or writing (an apply's later passes and
+   * every resume run in `writing`), and only for a contract that says it was reviewed. The row and
+   * the checksum recomputed over it are read in one transaction, and the contract branded is the
+   * one parsed from that same read: it must equal the checksum the approval recorded, so a run
+   * whose plan, targets or contract changed between the approval and that check gets none. A run
+   * found approved is remembered with its checksum and contract; while both stay the same the
+   * targets are not decrypted again, and the apply recomputes the checksum over them itself before
+   * it writes (`bulk-apply.ts`). Null otherwise. The checksum binds only with a vault key, as the
+   * approval itself does ({@link BulkRunStatus.checksumBinding}).
+   */
+  approvedRunContract(runId: string): CapabilityContract | null {
+    const read = this.engineDb.getDb().transaction((): { contractJson: string; checksumHeld: boolean } | null => {
+      const run = this.runRow(runId);
+      if (!run || (run.phase !== 'approved' && run.phase !== 'writing') || run.approval_checksum === null || run.contract_json === null) return null;
+      const seen = this.verifiedApprovals.get(runId);
+      if (seen !== undefined && seen.checksum === run.approval_checksum && seen.contractJson === run.contract_json) {
+        return { contractJson: run.contract_json, checksumHeld: true };
+      }
+      const held = this.computeChecksum(runId) === run.approval_checksum;
+      if (held) this.verifiedApprovals.set(runId, { checksum: run.approval_checksum, contractJson: run.contract_json });
+      return { contractJson: run.contract_json, checksumHeld: held };
+    })();
+    if (read === null || !read.checksumHeld) return null;
+    const stored = parseStoredContract(read.contractJson);
+    if (stored === null || stored.origin !== 'reviewed') return null;
+    return issueApprovedRunBrand(stored, runId);
   }
 
   // ── Approval ────────────────────────────────────────────────────────────────

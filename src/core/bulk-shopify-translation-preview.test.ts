@@ -146,7 +146,7 @@ function client(contract: NonNullable<ReturnType<typeof parseBulkContract>>): Ex
 let minted: (ShopifyReadPhase | 'none')[];
 const workerClientFor = (run: BulkRunForPreview, _listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   return client(shopifyRead === undefined ? stored : withShopifyRead(stored, HOST, shopifyRead));
 };
@@ -357,8 +357,8 @@ describe('applying a translation run, and taking it back', () => {
   const apply = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
     ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION, asked_scope: ALL, granted_scope: ALL }),
     writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      const stored = ledger.approvedRunContract(rr.id);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
       return granted === null ? null : client(granted);
     })),
   });
@@ -533,20 +533,24 @@ describe('applying a translation run, and taking it back', () => {
 });
 
 describe('a judged translation run', () => {
-  const rule = normalizeJudgeRule(
-    { rule: 'Translate the title into French.', schema: { tr_title: { type: 'string', maxLength: 255 } }, context: TRANSLATION_CONTEXT_FIELDS },
+  const ruleFor = (field: 'tr_title' | 'tr_body_html') => normalizeJudgeRule(
+    { rule: 'Translate the text into French.', schema: { [field]: { type: 'string', maxLength: 255 } }, context: TRANSLATION_CONTEXT_FIELDS },
     { idField: 'id', contextFields: contextFieldsOfListForm(SHOPIFY_TRANSLATION_LIST_FORM), translation: true },
   );
 
+  const rule = ruleFor('tr_title');
+
   /** What each model call was sent, as its arguments' JSON. */
   let sent: string[];
-  /** Listed, read, and judged with a model that answers `title` for every target. */
-  async function judgedWith(title: string, opts: { before?: () => void } = {}): Promise<string> {
+  /** Listed, read, and judged with a model that answers `text` for every target. */
+  async function judgedWith(text: string, opts: { before?: () => void; field?: 'tr_title' | 'tr_body_html' } = {}): Promise<string> {
+    const field = opts.field ?? 'tr_title';
+    const judgeRule = ruleFor(field);
     fill();
     opts.before?.();
     sent = [];
-    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(rule), locale: 'fr' };
-    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: rule });
+    const src: BulkListSource = { form: SHOPIFY_TRANSLATION_LIST_FORM, path: '', filters: {}, idField: 'id', method: null, after: judgeTemplate(judgeRule), locale: 'fr' };
+    const out = ledger.recordExternalListPlan({ createdBy: 't', principal: OWNER_PRINCIPAL, host: HOST, source: src, readContract: listReadContract(HOST, src), judge: judgeRule });
     if (!out.ok) throw new Error(out.reason);
     const id = out.status.id;
     expect(ledger.resumePreview(id, Date.now(), { listChecksum: ledger.listStartChecksum(id)! }).ok).toBe(true);
@@ -555,7 +559,7 @@ describe('a judged translation run', () => {
     if (!started.ok) throw new Error(started.reason);
     const call = (async (...args: unknown[]) => {
       sent.push(JSON.stringify(args));
-      return { data: { keep: false, after: { tr_title: title } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' };
+      return { data: { keep: false, after: { [field]: text } }, inputTokens: 100, outputTokens: 10, costUsd: 0.01, modelId: 'claude-haiku-4-5' };
     }) as unknown as typeof callForStructuredJson;
     await runBulkJudge(id, {
       ledger,
@@ -571,6 +575,23 @@ describe('a judged translation run', () => {
     });
     return id;
   }
+  const denied = (): Response => new Response(JSON.stringify({ errors: [{ message: 'denied', extensions: { code: 'ACCESS_DENIED' } }] }), { status: 200 });
+
+  it.each([
+    ['the languages', 'shopLocales'],
+    ['the translations', 'translatableResource'],
+  ])('asks the judge nothing and halts where the store denies reading %s', async (_what, asked) => {
+    const id = await judgedWith('Huile', { before: () => { s.answer = (q: string) => (q.includes(asked) ? denied() : null); } });
+    expect(sent).toHaveLength(0);
+    expect(ledger.getStatus(id)?.haltReason).toBeTruthy();
+  });
+
+  it('asks the judge and does not halt in the preview where the store denies writing only', async () => {
+    const id = await judgedWith('Huile', { before: () => { s.answer = (q: string) => (q.startsWith('mutation') ? denied() : null); } });
+    expect(sent.length).toBeGreaterThan(0);
+    expect(ledger.getStatus(id)?.haltReason ?? null).toBeNull();
+  });
+
   const titles = (id: string) => decoded(id).filter((r) => r.key.endsWith('/title')).map((r) => [r.key, r.change, r.error]);
 
   it('takes a verdict that states nothing the text it translates does not', async () => {
@@ -600,6 +621,32 @@ describe('a judged translation run', () => {
     const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = 'a'.repeat(4001); } });
     expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_source_too_long']]);
     expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
+  it('sends nothing for a target whose German text names a price, and says why', async () => {
+    const id = await judgedWith('Huile', { before: () => { productOf(product(20)).content['title']!.value = 'Olivenseife CHF 9'; } });
+    expect(titles(id)).toEqual([[`${product(10)}#fr/title`, 'update', null], [`${product(20)}#fr/title`, 'invalid', 'translation_price']]);
+    expect(sent.filter((c) => c.includes('tr_title'))).toHaveLength(1);
+  });
+
+  it('reads the German description as a page shows it: a price split by its markup is left out before a model is asked', async () => {
+    const id = await judgedWith('<p>Huile</p>', {
+      field: 'tr_body_html',
+      before: () => {
+        // The store's digest of a description is its text's SHA-256, which the read checks.
+        const held = (value: string) => ({ value, digest: createHash('sha256').update(value).digest('hex') });
+        productOf(product(10)).content['body_html'] = held('<p>Öl</p>');
+        productOf(product(20)).content['body_html'] = held('<p>Nur 49.<b>–</b></p>');
+      },
+    });
+    const bodies = decoded(id).filter((r) => r.key.endsWith('/body_html')).map((r) => [r.key, r.change, r.error]);
+    expect(bodies).toEqual([[`${product(10)}#fr/body_html`, 'update', null], [`${product(20)}#fr/body_html`, 'invalid', 'translation_price']]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('leaves out a verdict that names a price the text it translates does not, for the same reason', async () => {
+    const id = await judgedWith('Huile, prix en CHF');
+    expect(titles(id).map((r) => r.slice(1))).toEqual([['invalid', 'translation_price'], ['invalid', 'translation_price']]);
   });
 
   it('names a German text within the characters whose context is too long by its context, not by the number', async () => {
@@ -640,8 +687,8 @@ describe('a translated description, from its preview to its undo', () => {
   const apply = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
     ledger, trailFor: () => null, shopifyGrantOf: () => ({ consent_version: SHOPIFY_CONSENT_VERSION, asked_scope: ALL, granted_scope: ALL }),
     writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-      const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+      const stored = ledger.approvedRunContract(rr.id);
+      const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
       return granted === null ? null : client(granted);
     })),
   });
@@ -723,6 +770,24 @@ describe('a translated description, from its preview to its undo', () => {
     store();
     const { id } = await previewed({ tr_body_html: FRENCH.replace('pressée à froid', 'pressée à froid en 2019') });
     expect(decoded(id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_new_number']]);
+  });
+
+  it('leaves out a description whose German text or whose translation names a price', async () => {
+    store(GERMAN.replace('</p>', ' Nur 9.–</p>'));
+    const inBoth = await previewed({ tr_body_html: FRENCH.replace('</p>', ' Seulement 9.–</p>') });
+    expect(decoded(inBoth.id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_price']]);
+    store();
+    const inOne = await previewed({ tr_body_html: FRENCH.replace('</p>', ' Prix en francs.</p>') });
+    expect(decoded(inOne.id).map((t) => [t.change, t.error])).toEqual([['invalid', 'translation_price']]);
+  });
+
+  it('takes a run back to a description that names a price: an undo states what the store held', async () => {
+    const priced = '<p>Ancienne huile, CHF 9.</p>';
+    store(GERMAN, priced);
+    const undo = plannedUndo(await written());
+    await apply(undo, 'bulk_undo');
+    expect(ledger.getStatus(undo)).toMatchObject({ applied: 1, failed: 0, conflicts: 0 });
+    expect(frenchBody()).toBe(priced);
   });
 
   it('writes the checked description against the digest of the German text, and reads it back as kept', async () => {

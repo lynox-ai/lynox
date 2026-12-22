@@ -62,6 +62,7 @@ const PINNED: Readonly<Record<string, string>> = {
   'tools/builtin/api-setup.ts|if (slots.some((name) => store.holds!(name))) return \'\';': 'view: existence of a token decides whether "not connected" is said',
   'core/api-store.ts|return secretStore?.resolve(k) ?? null;': 'delete purge: fingerprint compare',
   'core/api-store.ts|value = secretStore?.resolve(w.name) ?? null;': 'delete refusal: fingerprint compare',
+  "core/api-store.ts|return secretStore.fingerprint === undefined ? 'untold' : is(secretStore.fingerprint(w.name, tokenFingerprint) === w.fp);": 'delete refusal: fingerprint compare of a withheld name, a yes or no only',
   'core/engine.ts|read: (name, hash) => fingerprintStore.fingerprint(name, hash),': 'boot grant backfill: a digest into the grant record',
   // The store refresh (`store-token-refresh.ts`): `secretStore` is the view the attach read the
   // token through (`secretsForProfile`), handed on in the refresh context.

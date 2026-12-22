@@ -16,6 +16,8 @@ import { noteWorkflowWordsRead } from '../tools/builtin/private-thread.js';
 import { runCarryingWorkflowWords } from './plan-run-context.js';
 import { decideRunGrant, startedVia, type GrantDecision, type GrantRunOrigin } from './workflow-grant.js';
 import { workflowStampRefusal } from './workflow-stamp.js';
+import { grantIdOf } from '../types/capability-contract.js';
+import { issueWorkflowBrand } from '../tools/contract-proof.js';
 import type { PlannedPipeline } from '../types/pipeline.js';
 import type { SubAgentPromptHandles } from '../orchestrator/runtime-adapter.js';
 import type { ApprovalFilingContext } from './approval-filing.js';
@@ -33,18 +35,29 @@ export function workflowHoldRefusal(capUsd: number): string {
 /** Why a saved workflow was not started when the chats it comes from, or whether a chat made it, cannot be read. */
 export const WORKFLOW_RUN_WORDS_UNNOTED = 'This workflow was not started: lynox could not read where it was made, so it cannot check what its steps would write. None of its steps ran. Start it again later.';
 
-/** `decideRunGrant` bound to this engine's schedules and keyed hash. */
-function grantDecider(engine: Engine, origin: GrantRunOrigin): (planned: PlannedPipeline) => GrantDecision {
-  return (planned) => planned.capabilityContract === undefined ? { contract: undefined, note: null } : decideRunGrant(
-    planned,
-    origin,
-    (id) => {
-      const t = engine.getTaskManager()?.getTrigger(id);
-      return t === undefined ? undefined : { workflowId: t.pipeline_id ?? null, cron: t.schedule_cron ?? null, paramsJson: t.pipeline_params ?? null };
-    },
-    engine.getEngineDb(),
-    (grantId) => engine.getRunHistory()?.readWorkflowGrant(grantId) ?? { state: 'unavailable', grantId },
-  );
+/**
+ * `decideRunGrant` bound to this engine's schedules, keyed hash and grant records, and the one
+ * place a workflow's contract is branded as accepted (`contract-proof.ts`). The brand is put here,
+ * not in `decideRunGrant`: that function checks what its caller hands it, and only this binding
+ * reads the records it checks against from the engine itself. The branded contract is the one
+ * object the run is handed, so the brand reaches each step's agent with it.
+ */
+export function grantDecider(engine: Engine, origin: GrantRunOrigin): (planned: PlannedPipeline) => GrantDecision {
+  return (planned) => {
+    if (planned.capabilityContract === undefined) return { contract: undefined, note: null };
+    const decision = decideRunGrant(
+      planned,
+      origin,
+      (id) => {
+        const t = engine.getTaskManager()?.getTrigger(id);
+        return t === undefined ? undefined : { workflowId: t.pipeline_id ?? null, cron: t.schedule_cron ?? null, paramsJson: t.pipeline_params ?? null };
+      },
+      engine.getEngineDb(),
+      (grantId) => engine.getRunHistory()?.readWorkflowGrant(grantId) ?? { state: 'unavailable', grantId },
+    );
+    const grantId = grantIdOf(decision.contract);
+    return decision.contract === undefined || grantId === undefined ? decision : { ...decision, contract: issueWorkflowBrand(decision.contract, grantId) };
+  };
 }
 
 /**

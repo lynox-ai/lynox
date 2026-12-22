@@ -5,7 +5,7 @@ import {
 	bulkHiddenSegments, bulkHiddenCountText, bulkRawText, bulkUncheckedCountText, bulkHiddenUnchecked,
 	bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltSuffixKey, bulkPhaseKey, bulkPhaseHasSuffix, bulkStepLabelKey, bulkHaltText, bulkHostOf, bulkJudgeProviderName, bulkLabel, bulkManagedOf, bulkMergeAnswer, bulkMergeLinkedText, bulkMergeState, bulkMergeTakeable, bulkRestartCap, bulkRestartKind, bulkSentUnknownText, bulkSentUnknownParts, bulkConflictsText, bulkFirstSendWay, bulkResumeKind, bulkResumeMax, bulkResumeText, bulkResumeWords, bulkRollbackIncomplete, bulkRollbackLeft, bulkRollbackText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStateText, bulkStep, bulkSteps, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, bulkLabelParts, bulkUndoApproveText, bulkUndoExplainText, bulkTime, bulkWhen, bulkListReadPaged, bulkUndoneText,
 	type BulkI18n, type BulkRunDetailData, type BulkMarkupItem, bulkMarkupItemText, bulkMarkupItemParts, bulkMarkupList, bulkMandateI18n, bulkUndoFailedParts,
-	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkOne, bulkIsolatedName,
+	bulkFieldLabelKey, bulkMetafieldName, bulkFieldNamesText, bulkIsWooRun, bulkFieldIsAmount, bulkFieldPartWhole, BULK_FIELD_PART_WHOLE_MAX, bulkLinkDomainShown, BULK_LINK_DOMAIN_SHOWN_MAX, bulkIsShopifyHost, bulkListFilterText, bulkListStatusText, bulkInvalidText, bulkEffectApp, bulkSkippedHead, bulkRowsAdvise, bulkReplanIdle, bulkSharedInvalid, bulkSharedInvalidText, bulkOne, bulkIsolatedName,
 	bulkSentenceParts, bulkSecretInContextKey, bulkListUnread, bulkFieldShapeText,
 	bulkRestartNoneNote, bulkResumeNoneShown, bulkReachRefusalKey, bulkReachHopeless, bulkArtifactTitle, bulkRuleSourceKey, bulkRuleFromArtifactKey, BULK_RULE_SOURCE_CODES,
 	bulkRefusalText, bulkRefusalSentence, BULK_REFUSAL_KINDS,
@@ -2389,6 +2389,33 @@ describe('what the preview says about a target lynox leaves out', () => {
 		expect(bulkSkippedHead(counts({ update: 1 }, 2, judge), true, echo).text).toBe('bulk.skipped.taken_out m=2');
 		// Nothing left out, nothing to write: no planning again is suggested, so no cost of it is named.
 		expect(bulkSkippedHead(counts({ unchanged: 2 }, 0, judge), true, echo).text).toBe('bulk.nothing.products');
+	});
+	it('advises no new plan where every target is left out for a reason a new plan meets again', () => {
+		const left = (...errors: (string | null)[]) => errors.map((error) => ({ change: 'invalid' as const, error }));
+		const two = { changes: counts({ invalid: 2 }).changes };
+		expect(bulkReplanIdle(two, left('translation_price', 'translation_price'))).toBe(true);
+		expect(bulkReplanIdle(two, left('translation_price', 'translation_source_too_long'))).toBe(true);
+		expect(bulkReplanIdle(two, left('translation_context_too_long', 'translation_price'))).toBe(true);
+		// One a new plan may settle keeps the advice, and so does a target not loaded or without a reason.
+		expect(bulkReplanIdle(two, left('translation_price', 'translation_new_number'))).toBe(false);
+		expect(bulkReplanIdle(two, left('translation_price'))).toBe(false);
+		expect(bulkReplanIdle(two, left('translation_price', null))).toBe(false);
+		expect(bulkReplanIdle({ changes: counts({}).changes }, [])).toBe(false);
+	});
+	it('names neither a new plan nor its cost where one meets the same causes again', () => {
+		const judge = { tier: 'standard', unjudged: 0 };
+		expect(bulkSkippedHead(counts({ invalid: 5 }, 0, judge), true, echo, false, false, true).text).toBe('bulk.nothing.all_skipped_products n=5');
+		expect(bulkSkippedHead(counts({ invalid: 5 }, 0, judge), true, echo, false, false, false).text).toBe('bulk.nothing.all_skipped_products n=5 bulk.nothing.replan bulk.skipped.judged');
+		// Something else is left to write, or was taken out: a new plan is a real choice, so its cost stays.
+		expect(bulkSkippedHead(counts({ update: 1, invalid: 1 }, 0, judge), true, echo, false, false, true).text).toContain('bulk.skipped.judged');
+		expect(bulkSkippedHead(counts({ invalid: 1 }, 1, judge), true, echo, false, false, true).text).toBe('bulk.nothing.products bulk.skipped.judged');
+	});
+	it('says once for all that every text may name a price, in both languages with the count', () => {
+		const all = { total: 2, changes: counts({ invalid: 2 }).changes };
+		const priced = [{ change: 'invalid' as const, error: 'translation_price' }, { change: 'invalid' as const, error: 'translation_price' }];
+		expect(bulkSharedInvalid(all, priced)).toBe('translation_price');
+		expect(bulkSharedInvalidText('translation_price', 2, echo, true)).toBe('bulk.invalid_all.translation_price n=2');
+		expect(bulkInvalidText('translation_price', true, true, echo)).toBe('bulk.invalid.translation_price');
 	});
 	it('shuts the approval when nothing is left to write, and says "all" only where every target is left out', () => {
 		expect(bulkSkippedHead(counts({ invalid: 5 }), true, echo)).toEqual({ text: 'bulk.nothing.all_skipped_products n=5 bulk.nothing.replan', nothing: true });

@@ -33,6 +33,8 @@ import {
 import type { ListQueryConstraints, ShopifyReadPhase } from '../tools/permission-guard.js';
 import { shownLinkDomain, runsShortcodesOf, translationSourceRefusal, verdictTextRefusalOf } from './bulk-judge.js';
 import { translationLanguageOf } from './bulk-judge-rule.js';
+import { htmlFieldsOfListForm } from './bulk-html.js';
+import { bodyNamesPrice, textNamesPrice } from './bulk-translation-checks.js';
 import { BULK_NOTICES, type BulkNotices } from './bulk-notices.js';
 import { shopifyBulkReadEnabled, shopifyContextOf, shopifyInFilter, shopifyListPage, shopifyMetafieldBeforeImage, shopifyMetafieldDefinitionOf, shopifyNoMatchSentence, shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence, shopifyMediaListPage, shopifyPairedAfter, shopifyProductHandleOf, shopifyReadWithoutHandle, shopifyTargetBeforeImage, shopifyTranslationBeforeImage, shopifyTranslationListItems } from './bulk-shopify.js';
 import { shopifyLocaleStanding } from './shopify-translation-shape.js';
@@ -463,6 +465,9 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         else if (contextFields.length > 0 && language === null) return halt(BULK_HALT_REASONS.contract);
         else if (contextFields.length > 0 && (source === null || source === '')) ledger.recordRead(runId, seq, { invalid: 'translation_no_source' }, null, undefined, image.title);
         else if (contextFields.length > 0 && translationSourceRefusal(source!, language!) !== null) ledger.recordRead(runId, seq, { invalid: translationSourceRefusal(source!, language!)! }, null, undefined, image.title);
+        // A text that names a price is left out before a model is asked, so nothing is paid for it;
+        // a description past the reading bounds is not read for one, and refused after its verdict.
+        else if (contextFields.length > 0 && (htmlFieldsOfListForm(list?.source.form ?? null).includes(field) ? bodyNamesPrice(source!) : textNamesPrice(source!))) ledger.recordRead(runId, seq, { invalid: 'translation_price' }, null, undefined, image.title);
         else {
           // The product's title from this same read names the target in the preview (beside its
           // language, which its key holds); a translation run is never compared by it.
