@@ -80,9 +80,9 @@ describe('the retention on a hosted instance', () => {
 	// A self-hosted instance deletes old backups when it first starts on a new version, a hosted one at
 	// every start; the question before a number of days replaces "never" names the one that applies.
 	it.each([
-		['self-hosted', { billing_tier_set: false }, 'Startet lynox zum ersten Mal in einer neuen Version, löscht es lokale Backups, die älter als 7 Tage sind. Die Backups der Version davor bleiben mindestens bis zum nächsten Versionswechsel.'],
+		['self-hosted', { billing_tier_set: false }, 'Startet lynox zum ersten Mal in einer neuen Version, löscht es lokale Backups, die älter als 7 Tage sind. Die Backups der vorigen lynox-Version bleiben mindestens bis zum nächsten Versionswechsel.'],
 		['hosted', { managed: 'managed', billing_tier_set: true }, 'Ab jetzt löscht lynox lokale Backups, die älter als 7 Tage sind, schon beim nächsten Start. Das letzte Backup vor einer neuen Version bleibt bis zu 30 Tage.'],
-		['not known yet', {}, 'Ab jetzt löscht lynox lokale Backups, die älter als 7 Tage sind. Das letzte Backup vor einer neuen Version kann länger bleiben.'],
+		['not known yet', {}, 'Künftig löscht lynox lokale Backups, die älter als 7 Tage sind. Backups der vorigen lynox-Version können länger bleiben.'],
 	])('says when old backups go before it saves a number of days: %s', async (_what, instance, says) => {
 		stored = { backup_retention_days: 0, backup_encrypt: false, ...instance };
 		await render();
