@@ -98,6 +98,8 @@ const PREMISES: Record<string, () => string[]> = {
   'GHSA-3r8g-jcqq-3p5j': () => remoteFunctionUse(tree()),
   // Reachability: the DOM packages stay in development, tests and the docs site build.
   'GHSA-42h4-gpjh-8xhf': () => domPackagesPremise({ root: lock('pnpm-lock.yaml'), files: tree(), docs: docsSite(), dockerfile: readFileSync(join(ROOT, 'Dockerfile'), 'utf8') }),
+  // The second advisory on the same domutils version: same paths, same check.
+  'GHSA-67qx-9g9r-35qr': () => domPackagesPremise({ root: lock('pnpm-lock.yaml'), files: tree(), docs: docsSite(), dockerfile: readFileSync(join(ROOT, 'Dockerfile'), 'utf8') }),
 };
 
 /** The packages that bring domutils into this tree, and domutils itself. */
