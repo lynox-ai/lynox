@@ -1456,7 +1456,7 @@
 	 */
 	function denyFromBar(promptId: string): void {
 		if (inBatchMode || pendingPermission?.consent !== 'guard' || pendingPermission.promptId !== promptId) return;
-		answerPrompt('deny', ct('chat.deny'));
+		answerPrompt('deny', t('chat.deny'));
 	}
 
 	/** Toggle an option in/out of the multi-select working set. */

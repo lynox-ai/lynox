@@ -204,6 +204,13 @@ describe('an open card keeps its language', () => {
 		expect(expiry).not.toBe(i18n.tfIn('en', 'chat.prompt_expires_min', { n }));
 	});
 
+	it('the bar above the input speaks it too', async () => {
+		await ask('en', { options: ['allow', 'deny'], consent: 'guard', consentLanguage: 'de' });
+		const bar = target.querySelector('[data-prompt-anchor-deny]');
+		expect(bar?.textContent?.trim()).toBe(i18n.tIn('de', 'chat.deny'));
+		expect(i18n.tIn('de', 'chat.deny')).not.toBe(i18n.tIn('en', 'chat.deny'));
+	});
+
 	it('a card from an engine that does not say its language uses the page\'s, as before', async () => {
 		await ask('en', { options: ['send', 'cancel'], consent: 'send' });
 		expect(cardButtons()).toEqual([i18n.tIn('en', 'chat.consent.send'), i18n.tIn('en', 'chat.consent_cancel')]);
