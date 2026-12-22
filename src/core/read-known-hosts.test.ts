@@ -349,6 +349,25 @@ function freshAgent(tool: ToolEntry, store: ApiStore, asked: string[], unattende
   } as ConstructorParameters<typeof Agent>[0]);
 }
 
+describe('ApiStore.savedButNotKnown', () => {
+  const unmarked = { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z' };
+  it('holds for a saved connection whose acceptance has no mark', () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: unmarked }));
+    expect(store.savedButNotKnown('api.crm.example')).toBe(true);
+  });
+  it('does not hold when the host counts anyway: the same connection was also saved clean', () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: unmarked, owner_clean_host: 'api.crm.example' }));
+    expect(store.savedButNotKnown('api.crm.example')).toBe(false);
+  });
+  it('does not hold for a profile a mandate wrote', () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: unmarked, created_by: 'mandate:helper@example.com' }));
+    expect(store.savedButNotKnown('api.crm.example')).toBe(false);
+  });
+});
+
 describe('a run nobody watches that continues in the thread where an acceptance was given', () => {
   // A scheduled run that continues after an answered question runs in the earlier run's thread,
   // which the owner can open as a chat. An acceptance given in that chat counts there, not in the run.
