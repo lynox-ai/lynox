@@ -15,6 +15,7 @@
  *   too, after NFKC, as a check behind the reading. What this reading leaves to the back-translation
  *   and the review of every row: a number written as a word (`douze`), and a measure word longer
  *   than three letters the unit table does not hold, which reads as the thing counted;
+ * - neither text names a price (`namesPrice`), whatever the other checks say of it;
  * - a character reference (`&#x37;`, `&#xbd`, `&amp;`), with or without its `;`, stands in the
  *   target only as the source writes it, character for character: a page may show it as the
  *   character it names;
@@ -33,8 +34,9 @@
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
 import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
-import { BLOCK_ELEMENTS, parseHtmlFragment, withinReadingBounds } from './html-tree.js';
+import { BLOCK_ELEMENTS, parseHtmlFragment, readWithinBounds, withinReadingBounds } from './html-tree.js';
 import { TRANSLATION_BLOCKS } from './bulk-html.js';
+import { namesPrice } from './translation-price.js';
 
 /** The product fields a translation run writes. */
 export type TranslationKey = 'title' | 'meta_title' | 'meta_description';
@@ -48,6 +50,7 @@ export function isTranslationKey(key: string): key is TranslationKey {
 export type TranslationRefusal =
   | 'new_link' | 'new_email' | 'new_phone' | 'new_script'
   | 'new_number'
+  | 'price'
   | 'character_reference'
   | 'seo_link' | 'seo_address' | 'seo_markup'
   | 'too_long'
@@ -581,7 +584,14 @@ export function translationRefusal(key: TranslationKey, source: string, target: 
   const low = Math.min(m * LENGTH_RATIO_MIN, m - LENGTH_SLACK);
   const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
   if (n < low || n > high) return 'length_out_of_band';
-  return null;
+  // Last, so a text another check refuses keeps that reason.
+  return textNamesPrice(source) || textNamesPrice(target) ? 'price' : null;
+}
+
+/** Whether a title or a meta text names a price, read as written and with every character reference
+ *  decoded as a page does that sets it in unescaped; a `<` in it opens no tag here. */
+export function textNamesPrice(text: string): boolean {
+  return namesPrice(text) || bodyNamesPrice(text.replaceAll('<', '&lt;'));
 }
 
 /** Where a description's text parts into blocks: the skeleton a translation keeps, and every
@@ -682,7 +692,52 @@ export function translatedBodyRefusal(source: string, target: string): Translati
     const high = Math.max(m * LENGTH_RATIO_MAX, m + LENGTH_SLACK);
     if (n < low || n > high) return 'length_out_of_band';
   }
-  return null;
+  return bodyNamesPrice(source) || bodyNamesPrice(target) ? 'price' : null;
+}
+
+/** Where {@link bodyNamesPrice} reads an element's edge as a blank, one reading per entry; nothing
+ *  elsewhere. The first two are the readings of {@link BODY_READINGS}, so a price is seen wherever
+ *  they show one; the others add the cases beside them. */
+const PRICE_EDGES: readonly ((tag: string, empty: boolean) => boolean)[] = [
+  // A line and a cell each their own: `C<span></span>HF<br>Lieferung`.
+  (tag) => tag === 'br' || TEXT_BLOCKS.has(tag),
+  // A row and a broken line in one: `49.</td><td>–`, `49.<br>–`.
+  (tag) => BLOCK_ELEMENTS.has(tag),
+  // What shows something without text parts too: `C<b>HF</b><img>Lieferung`.
+  (tag, empty) => empty || TEXT_BLOCKS.has(tag),
+  // Every element parts: `<span>49 CHF</span>Lieferung`.
+  () => true,
+  // None does.
+  () => false,
+];
+
+/**
+ * Whether a description names a price, in an `alt` or `title` attribute or in its text, a template's
+ * content left out: seen on any one reading of {@link PRICE_EDGES}. One parse, and none past the
+ * reading bounds: such a description is not read here and fails the markup check.
+ */
+export function bodyNamesPrice(value: string): boolean {
+  const tree = readWithinBounds(value);
+  if (tree === null) return false;
+  const read = PRICE_EDGES.map(() => '');
+  const add = (part: (edge: (typeof PRICE_EDGES)[number]) => string): void => {
+    PRICE_EDGES.forEach((edge, i) => { read[i] += part(edge); });
+  };
+  const visit = (parent: Parameters<typeof defaultTreeAdapter.getChildNodes>[0]): void => {
+    for (const node of defaultTreeAdapter.getChildNodes(parent)) {
+      if (defaultTreeAdapter.isTextNode(node)) add(() => node.value);
+      else if (defaultTreeAdapter.isElementNode(node) && node.tagName !== 'template') {
+        for (const a of node.attrs) if (a.name === 'alt' || a.name === 'title') read.push(a.value);
+        const empty = defaultTreeAdapter.getChildNodes(node).length === 0;
+        const edges = (edge: (typeof PRICE_EDGES)[number]): string => (edge(node.tagName, empty) ? ' ' : '');
+        add(edges);
+        visit(node);
+        add(edges);
+      }
+    }
+  };
+  visit(tree);
+  return read.some(namesPrice);
 }
 
 /**

@@ -238,6 +238,8 @@ export type BulkInvalidReason =
   | 'translation_new_mark'
   /** a translation states a number its source does not, as often and with the same unit */
   | 'translation_new_number'
+  /** the text to translate or its translation names a price (`namesPrice`): left out, before a model is called where the text to translate does */
+  | 'translation_price'
   /** a translation holds a letter of another script, or a control or format character */
   | 'translation_foreign_char'
   /** a translated title or SEO text holds `<` */

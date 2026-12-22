@@ -1902,7 +1902,7 @@ export function bulkNothingToApprove(run: Pick<BulkRun, 'phase' | 'changes'> & {
 export function bulkSharedInvalid(run: Pick<BulkRun, 'total' | 'changes'>, targets: readonly Pick<BulkTarget, 'change' | 'error'>[]): string | null {
 	if (run.total < 2 || run.changes.invalid !== run.total || targets.length !== run.total) return null;
 	const reason = targets[0]?.error;
-	if (typeof reason !== 'string' || BULK_INVALID_LOCAL[reason] === undefined) return null;
+	if (typeof reason !== 'string' || (BULK_INVALID_LOCAL[reason] === undefined && reason !== 'translation_price')) return null;
 	return targets.every((x) => x.change === 'invalid' && x.error === reason) ? reason : null;
 }
 
@@ -2900,7 +2900,7 @@ const BULK_INVALID_SHOPIFY: Readonly<Record<string, string>> = {
 	new_img: 'new_img', not_canonical: 'not_canonical',
 	comment_added: 'comment_added_shopify', html_too_long: 'html_too_long',
 	// A translation checked against the German text it translates.
-	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number',
+	translation_new_mark: 'translation_new_mark', translation_new_number: 'translation_new_number', translation_price: 'translation_price',
 	translation_foreign_char: 'translation_foreign_char', translation_markup: 'translation_markup', translation_body_markup: 'translation_body_markup',
 	translation_too_long: 'translation_too_long', translation_length: 'translation_length',
 	translation_empty: 'translation_empty', translation_no_source: 'translation_no_source',
@@ -3108,6 +3108,19 @@ export function bulkRowsAdvise(
 	return left.length === run.changes.invalid && left.every((t) => t.error === 'not_in_filter');
 }
 
+/** Reasons planning the run again is no way out of: a new plan meets them with the same text. One is
+ *  met again only mostly, as `translation_price` where the translation alone names the price; its
+ *  sentence names the way out, so the page advises no new plan there either. */
+const BULK_INVALID_STAYS: ReadonlySet<string> = new Set(['translation_price', 'translation_source_too_long', 'translation_context_too_long']);
+
+/** Whether every target lynox leaves out is left out for one of {@link BULK_INVALID_STAYS}, so the
+ *  line above them does not advise one. Only when all the left-out targets are loaded, as
+ *  {@link bulkRowsAdvise}; one target with another reason keeps the advice. */
+export function bulkReplanIdle(run: Pick<BulkRun, 'changes'>, targets: readonly Pick<BulkTarget, 'change' | 'error'>[]): boolean {
+	const left = targets.filter((x) => x.change === 'invalid');
+	return left.length > 0 && left.length === run.changes.invalid && left.every((x) => typeof x.error === 'string' && BULK_INVALID_STAYS.has(x.error));
+}
+
 /** The line above a preview's targets: how many lynox leaves out and the owner took out, and
  *  whether anything is left to approve. `nothing` disables the approval: the engine would
  *  refuse it (`nothing_to_apply`), and a button that only fails after the click says less.
@@ -3123,6 +3136,9 @@ export function bulkSkippedHead(
 	/** The reason every target shares stands once over the table ({@link bulkSharedInvalid}): the
 	 *  sentence then does not send the owner to each target for it. */
 	sharedReason = false,
+	/** A new plan meets the same causes again ({@link bulkReplanIdle}): where every
+	 *  target is left out, the line neither advises one nor says what one costs. */
+	idle = false,
 ): { text: string | null; nothing: boolean } {
 	const n = run.changes.invalid;
 	const m = run.deselected;
@@ -3134,8 +3150,8 @@ export function bulkSkippedHead(
 		// The reason every target shares stands over the table, not in the rows: the line names no rows for it.
 		const key = all && sharedReason ? `bulk.nothing.all_skipped_${noun}_shared` : bulkOne(`bulk.nothing.all_skipped_${noun}`, n);
 		const text = all ? i18n.tf(key, { n: String(n) }) : i18n.t(`bulk.nothing.${noun}`);
-		const replan = all && !advised ? ` ${i18n.t('bulk.nothing.replan')}` : '';
-		return { text: text + replan + judged, nothing: true };
+		const replan = all && !advised && !idle ? ` ${i18n.t('bulk.nothing.replan')}` : '';
+		return { text: text + replan + (all && idle ? '' : judged), nothing: true };
 	}
 	if (n > 0 && m > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.both_${noun}`, n), { n: String(n), m: String(m) }) + judged, nothing: false };
 	if (n > 0) return { text: i18n.tf(bulkOne(`bulk.skipped.${noun}`, n), { n: String(n) }) + judged, nothing: false };
