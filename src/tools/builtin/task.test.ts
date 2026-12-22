@@ -1251,6 +1251,24 @@ describe('Task Tools', () => {
       expect(tm.listTriggers({}).some((x) => x.title === 'Garbled')).toBe(false);
     });
 
+    it('task_create refuses a mandate a workflow written in the owner\'s contained chat, and stores nothing', async () => {
+      history.insertPlannedPipeline({ id: 'wf-hidden', name: 'h', goal: 'g', steps: [], reasoning: '', estimatedCost: 0, createdAt: '2026-07-01T00:00:00.000Z', template: true }, mandate);
+      history.setWorkflowConfirmedAt('wf-hidden', '2026-07-01T00:00:00.000Z');
+      const written = vi.spyOn(history, 'getContentChats').mockImplementation((kind, id) => (kind === 'workflow' && id === 'wf-hidden' ? ['chat-owner'] : []));
+      const asMandate = makeAgent(undefined, mandate);
+      const ctx = asMandate.toolContext as unknown as Record<string, unknown>;
+      ctx['containment'] = { containedThreadIds: (ids: readonly string[]) => new Set(ids.filter((i) => i === 'chat-owner')) };
+      ctx['threadStore'] = { getThread: () => ({ created_by: 'owner' }) };
+      const schedule = (title: string, agent: IAgent): Promise<string> =>
+        taskCreateTool.handler({ title, assignee: 'lynox', workflow_id: 'wf-hidden', schedule: '0 9 * * 1' }, agent);
+      expect(await schedule('Hidden', asMandate))
+        .toBe('Error: Not shown: this workflow comes from a chat that is not shared with you, so its steps cannot be read, exported or changed here. The owner of this instance can.');
+      expect(tm.listTriggers({}).some((x) => x.title === 'Hidden')).toBe(false);
+      // Control: the chat is what refuses it. Written in no chat, the mandate's own workflow is scheduled.
+      written.mockRestore();
+      expect(await schedule('Shown', asMandate)).toContain('Workflow task created');
+    });
+
     it('control: a mandate\'s task_create assigned to lynox makes a schedule', async () => {
       const result = await taskCreateTool.handler({ title: 'Mandate run', assignee: 'lynox' }, makeAgent(undefined, mandate));
       expect(result).toMatch(/^Created: /);
