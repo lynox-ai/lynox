@@ -3344,18 +3344,27 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 			const lastThinkBlock = msg.blocks[msg.blocks.length - 1];
 			if (lastThinkBlock && lastThinkBlock.type === 'thinking') {
 				lastThinkBlock.text += thinkingText;
+				lastThinkBlock.done = false;
 			} else {
 				// A text segment that precedes thinking just became complete —
 				// emit it so auto-speak can start without waiting for turn_end.
 				if (lastThinkBlock && lastThinkBlock.type === 'text') {
 					emitCompletedTextBlock(lastThinkBlock.text, `msg-${idx}-block-${msg.blocks.length - 1}`);
 				}
-				msg.blocks.push({ type: 'thinking', text: thinkingText });
+				msg.blocks.push({ type: 'thinking', text: thinkingText, startedAt: Date.now() });
 			}
 			streamingActivity = 'thinking';
 			streamingToolName = null;
 			streamingToolPhase = null;
 			currentToolStartedAt = null;
+			break;
+		}
+		case 'thinking_done': {
+			// A long tool input follows with no event of its own until it is whole, so the block says
+			// itself that the model has stopped thinking.
+			if (isChildEvent(data['subAgentId'], data['subAgent'])) break;
+			const block = msg.blocks?.at(-1);
+			if (block?.type === 'thinking') block.done = true;
 			break;
 		}
 		case 'heartbeat':
@@ -4913,6 +4922,8 @@ export interface PendingPromptHead {
 	segments?: PromptSegment[];
 	promptId?: string;
 	options?: string[];
+	/** Which of the engine's own confirmations it is, by its marker. */
+	consent?: ConsentKind;
 	/** The workflow step that raised it. The anchor is the surface shown when
 	 *  the dialog is scrolled out of view — i.e. exactly when the user has the
 	 *  least context for what they are being asked. */

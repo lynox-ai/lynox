@@ -27,6 +27,7 @@ import { BULK_MAX_TARGET_BYTES, BULK_MAX_TARGETS, BULK_MAX_TOTAL_BYTES, BulkSour
 import type { BulkInvalidReason } from './bulk-ledger.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isMintedShopifyWrite } from '../tools/permission-guard.js';
+import { parseStoredContract } from '../tools/contract-proof.js';
 import { assertHostPolicy, fetchPinned, StoreRequestRefusedError, type HostPolicyContext } from './network-guard.js';
 import type { StorePass } from './store-pass.js';
 import type { StoreAttachRefusal } from './shopify-host.js';
@@ -350,14 +351,7 @@ export function writeMethodOf(contract: CapabilityContract): BulkWriteMethod | n
 
 /** A stored contract read back; `null` unless it has the shape {@link mintBulkContract} writes. */
 export function parseBulkContract(json: string | null): CapabilityContract | null {
-  if (json === null) return null;
-  try {
-    const c = JSON.parse(json) as Partial<CapabilityContract>;
-    if (!Array.isArray(c.grantedTools) || !Array.isArray(c.httpMethods) || !Array.isArray(c.hostPatterns) || !Array.isArray(c.pathPatterns)) return null;
-    return c as CapabilityContract;
-  } catch {
-    return null;
-  }
+  return parseStoredContract(json);
 }
 
 /**

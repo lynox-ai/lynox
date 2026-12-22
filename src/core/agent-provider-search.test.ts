@@ -154,7 +154,7 @@ describe('a search the provider ran counts as content from outside', () => {
       .mockResolvedValueOnce(endTurn);
     await agentFor([tool], asked, ConversationGrants.detached(), []).send('find the CRM API');
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain('This conversation contains content from outside, and you haven\'t named "collect.example"');
+    expect(asked[0]).toContain('Read the page on "collect.example"? This conversation contains content from outside, and you haven\'t named this host.');
     expect(tool.sent).toEqual([]);
   });
 
