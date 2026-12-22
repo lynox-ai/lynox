@@ -184,11 +184,12 @@ const BLOCK_TAGS = new Set([
 /** Elements whose content a browser does not show as text. */
 const UNSHOWN = new Set(['script', 'style', 'template', 'noscript', 'noembed', 'noframes', 'title', 'head']);
 
-/** The tree a browser builds from a text, or null for one beyond what this reads (`withinReadingBounds`):
- *  such a text an HTML field refuses to write, and a plain-text field holds no new tag at all. */
+/** The tree a browser builds from a text, half a character read as the replacement character it shows
+ *  ({@link readMarkers}), or null for one beyond what this reads (`withinReadingBounds`): such a text
+ *  an HTML field refuses to write, and a plain-text field holds no new tag at all. */
 function treeOf(text: string): HtmlFragment | null {
   try {
-    return readWithinBounds(text);
+    return readWithinBounds(text.replace(/\p{Cs}/gu, '\uFFFD'));
   } catch {
     return null;
   }

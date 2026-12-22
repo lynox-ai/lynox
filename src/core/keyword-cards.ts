@@ -109,7 +109,7 @@ export interface KeywordCard {
   readonly fanout: KeywordFanout | null;
   /** The rounds the run that used the card sent, in order. Empty until one is recorded. */
   readonly sentRounds: readonly KeywordFanoutRound[];
-  /** New catalog forms the rounds brought back, for the owner to look at; never sent by this card. */
+  /** New catalog forms the rounds brought back, for the owner to look at; a later round of the same run may send them. */
   readonly candidates: readonly string[];
 }
 

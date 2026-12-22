@@ -63,7 +63,8 @@ const BLOCKING_BANDS = new Set(['HIGH', 'CRITICAL']);
 
 /**
  * Blocking findings accepted for a limited time, each because the vulnerable code path is shown
- * not to be reachable in this repo. An entry matches one advisory id on one package at the exact
+ * not to be reachable in this repo, or no input it needs gets past a guard in front of the vulnerable call.
+ * No other ground is accepted. An entry matches one advisory id on one package at the exact
  * versions listed, and only until its `expires` date (inclusive, UTC); after that the finding
  * blocks again and says that its acceptance ran out. A matched finding is still printed. An entry
  * that matches nothing in a run fails the gate: the advisory was withdrawn, the version moved, or
@@ -71,7 +72,8 @@ const BLOCKING_BANDS = new Set(['HIGH', 'CRITICAL']);
  * next finding that happens to fit it.
  *
  * Every entry has a premise check in tests/osv-accepted-premise.test.ts that fails as soon as the
- * code starts using what the advisory needs; an entry without one fails that test.
+ * code starts using what the advisory needs, or the guard in front of it is gone; an entry without
+ * one fails that test.
  */
 export const ACCEPTED = [
   {
@@ -85,6 +87,18 @@ export const ACCEPTED = [
       '(no flag in svelte.config.js, no .remote files, no $app/server import). The fix is kit 3.1.1, ' +
       'a major upgrade, planned before the expiry. Extended from 2026-12-15 to 2027-01-15: kit 3 removes ' +
       'modules and options the web UI uses, so the upgrade is a rebuild that lands after 2026-12-28.',
+  },
+  {
+    id: 'GHSA-wp8c-jm64-5g84',
+    package: 'parse5',
+    versions: ['8.0.1'],
+    expires: '2027-01-15',
+    reason:
+      'Uncaught exception on a string that is not well-formed UTF-16. src/core/html-tree.ts is the ' +
+      'only file that holds a parser: readWithinBounds refuses such a value, and its one way into the ' +
+      'parser (feed) hands over well-formed text only. tests/osv-accepted-premise.test.ts checks both. The fix is parse5 8.1.1, ' +
+      'which rebuilds the tree builder the step bound of that file is written against, so the upgrade ' +
+      'is planned before the expiry.',
   },
 ];
 
