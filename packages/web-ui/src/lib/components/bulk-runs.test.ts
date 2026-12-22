@@ -1415,8 +1415,8 @@ describe('going on from a run that halted', () => {
 			expect(bulkResumeText(w('markupRuleChanged', { applied: 0, heads: found }), true, lang, false)?.cause).toBe(lang.t('bulk.halt.markupRuleChanged'));
 			expect(bulkResumeText(w('markupRuleChanged', { applied: 1, heads: wrote }), true, lang, false)?.cause).toBe(lang.t('bulk.halt.markupRuleChanged_more'));
 		}
-		expect(DE.t('bulk.halt.markupRuleChanged')).toBe('lynox hat nichts geschrieben. lynox prüft das HTML in Produktbeschreibungen inzwischen strenger als bei der Vorschau dieses Laufs, und ein Wert des Laufs besteht diese Prüfung nicht mehr.');
-		expect(EN.t('bulk.halt.markupRuleChanged_more')).toBe('lynox writes nothing more in this run; what it already wrote stays. lynox now checks the HTML in product descriptions more strictly than at this run\'s preview, and a value of the run no longer passes.');
+		expect(DE.t('bulk.halt.markupRuleChanged')).toBe('lynox hat nichts geschrieben. lynox prüft das HTML in Produktbeschreibungen inzwischen anders als bei der Vorschau dieses Laufs. Ein Wert des Laufs besteht die neue Prüfung nicht, oder lynox hat ihn nicht so geprüft, wie es ihn jetzt schreiben würde.');
+		expect(EN.t('bulk.halt.markupRuleChanged_more')).toBe('lynox writes nothing more in this run. What it already wrote stays. lynox now checks the HTML in product descriptions differently than at this run\'s preview. A value of the run does not pass the new check, or lynox did not check it in the form it would now write.');
 		// The way stands once, in the note every halt without going on carries.
 		expect(bulkResumeWords({ kind: 'apply', haltKey: 'markupRuleChanged' }, DE)?.none.before).toBe(DE.t('bulk.resume.none'));
 	});
