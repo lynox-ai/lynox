@@ -704,12 +704,11 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
     // Bytes sent that hold a `select` hold for nothing ({@link holdsForAdded}): an undo sends the
-    // store's own before-image, and no tree tells whether the page reads the read-back as it read
-    // them. Only a read-back that differs from them in the whitespace between tags alone, the store
-    // laying the markup out, keeps every element and attribute byte for byte, and so held.
-    const laidOut = (v: string): string => v.replace(/>\s+</g, '><');
-    const holds = holdsForAdded(input.sent) || laidOut(input.sent) === laidOut(input.back);
-    const sentTree = parseHtmlFragment(holds ? input.sent : '');
+    // store's own before-image, and no tree tells whether the page reads a read-back of other bytes
+    // as it read them, not even one that differs in whitespace alone (a space after a `select`
+    // may copy a formatting element the page keeps inside it). Only the bytes sent read back
+    // unchanged pass, above.
+    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) ? input.sent : '');
     const got = checkTrees(sentTree, parseHtmlFragment(input.back), {
       // Read back from a Shopify product only, whose shop runs no shortcodes.
       before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,
