@@ -134,6 +134,9 @@
 	import PipelineProgress from './PipelineProgress.svelte';
 	import { waitingStep, workflowRunsOnScreen } from '../utils/workflow-progress.js';
 	import PromptAnchor from './PromptAnchor.svelte';
+	import ThinkingLine from './ThinkingLine.svelte';
+	import AnsweredLine from './AnsweredLine.svelte';
+	import type { PromptSegment } from '../stores/chat.svelte.js';
 	import { setPromptAttention, clearPromptAttention } from '../utils/prompt-attention.js';
 	import StreamingActivityBar from './StreamingActivityBar.svelte';
 	import AgentPresenceIcon from './AgentPresenceIcon.svelte';
@@ -562,7 +565,7 @@
 
 	type GroupedBlock =
 		| { type: 'text'; text: string }
-		| { type: 'thinking'; text: string }
+		| { type: 'thinking'; text: string; startedAt?: number | undefined; live: boolean }
 		| { type: 'tools'; action: string; subjects: string[]; toolName: string; status: ToolCallInfo['status']; unsuccessful: boolean }
 		| { type: 'plan'; summary: string; phases: Array<{ name: string; steps: string[] }> }
 		| { type: 'spawn'; spawnId: string }
@@ -626,7 +629,7 @@
 
 		for (const block of blocks) {
 			if (block.type === 'thinking') {
-				if (block.text) result.push({ type: 'thinking', text: block.text });
+				if (block.text) result.push({ type: 'thinking', text: block.text, startedAt: block.startedAt, live: block === blocks.at(-1) && block.done !== true });
 			} else if (block.type === 'text' && block.text) {
 				result.push({ type: 'text', text: block.text });
 			} else if (block.type === 'notice') {
@@ -827,7 +830,7 @@
 	});
 	/** The last answered question of this run. An answer with a state (`answeredState`) keeps it, so
 	 *  the bar says what was decided, not which button said it. */
-	let answeredPrompts = $state<{ question: string; answer: string; decided?: AnsweredState }[]>([]);
+	let answeredPrompts = $state<{ question: string; segments?: PromptSegment[]; answer: string; decided?: AnsweredState }[]>([]);
 
 	// Prompt timeout countdown
 	let promptSecondsLeft = $state<number | null>(null);
@@ -1429,7 +1432,7 @@
 		// to reconsider via the "edit" button below.
 		// What the bar says was decided (`answered-state.ts`); none for an answer that is no key, except a skip.
 		const state = answeredState(pendingPermission.consent, answer);
-		answeredPrompts = [{ question: pendingPermission.question, answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
+		answeredPrompts = [{ question: pendingPermission.question, ...(pendingPermission.segments ? { segments: pendingPermission.segments } : {}), answer: display ?? answer, ...(state !== undefined ? { decided: state } : {}) }];
 		// Answers to the engine's confirmations (its keys) hand off to a tool that takes
 		// seconds to run. The store clears `pendingPermission` synchronously
 		// inside replyPermission(), so without this we'd swap straight from
@@ -1445,6 +1448,16 @@
 		}
 		selectedOptions = [];
 		void replyPermission(answer); /* never rejects; a reply that does not arrive is reported */
+	}
+
+	/**
+	 * The bar's refusal. It answers the question the bar SHOWED (`promptId`), so one that has been
+	 * replaced since is left alone. Only the engine's own yes/no confirmation (`guard`) has it. The
+	 * bar never allows anything: it leaves out what the card says.
+	 */
+	function denyFromBar(promptId: string): void {
+		if (inBatchMode || pendingPermission?.consent !== 'guard' || pendingPermission.promptId !== promptId) return;
+		answerPrompt('deny', t('chat.deny'));
 	}
 
 	/** Toggle an option in/out of the multi-select working set. */
@@ -2525,7 +2538,10 @@
 				{#if origin.stepTask}
 					<!-- The readable half. It was hover-only `title` first, which is
 					     invisible on touch — where most of these prompts are answered. -->
-					<p class="mt-0.5 ml-5 text-text-subtle/80 [overflow-wrap:anywhere]">{origin.stepTask}</p>
+					<!-- One line, in full on a click: the question stands below it. -->
+					<details class="group mt-0.5 ml-5 text-text-subtle/80" data-step-task>
+						<summary class="cursor-pointer list-none truncate group-open:whitespace-normal group-open:[overflow-wrap:anywhere] [&::-webkit-details-marker]:hidden">{origin.stepTask}</summary>
+					</details>
 				{/if}
 			{/if}
 		</div>
@@ -3223,18 +3239,8 @@
 								     same note a reload shows, without the AI mark. -->
 								<div data-engine-notice data-ai-generated="false">{@render noteRow(gBlock.budget ? { code: gBlock.code, detail: gBlock.text, budget: gBlock.budget } : { code: gBlock.code, detail: gBlock.text })}</div>
 							{:else if gBlock.type === 'thinking' && gBlock.text}
-								<!-- Mask once: the preview must be redacted too, not just
-								     the body — a secret in the first chars would otherwise
-								     leak in the always-visible summary line. -->
-								{@const maskedThinking = maskText(gBlock.text)}
-								{@const thinkPreview = maskedThinking.slice(0, 300).replace(/\s+/g, ' ').trim()}
-								<details class="text-xs text-text-subtle border-l-2 border-accent/20 pl-3 py-0.5 my-1">
-									<summary class="cursor-pointer hover:text-text-muted">
-										<span class="font-mono uppercase tracking-widest text-[10px] text-text-subtle/60">{t('chat.thinking_label')}</span>
-										<span class="text-text-subtle/50 ml-1.5">{thinkPreview.slice(0, 90)}{thinkPreview.length > 90 ? '…' : ''}</span>
-									</summary>
-									<pre class="mt-1.5 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-text-subtle/60">{maskedThinking}</pre>
-								</details>
+								<!-- Masked before the line cuts it: the preview must be redacted too, not just the body. -->
+								<ThinkingLine text={maskText(gBlock.text)} live={gBlock.live && isStreaming && msgIdx === messages.length - 1} startedAt={gBlock.startedAt} />
 							{:else if gBlock.type === 'text' && gBlock.text}
 								{#if gIdx === firstTextIdx}
 									<span
@@ -3741,10 +3747,14 @@
 		<div class="border-t border-border bg-bg-subtle/50 px-4 py-2">
 			<div class="max-w-3xl lg:max-w-4xl xl:max-w-5xl mx-auto space-y-1">
 				{#each answeredPrompts as ap}
-					<div class="flex items-center gap-2 text-xs group">
+					<div class="flex items-center gap-2 text-xs group" data-answered-row>
+						{#if ap.decided === 'allowed' || ap.decided === 'denied'}
+						<AnsweredLine question={ap.question} segments={ap.segments} state={ap.decided} />
+						{:else}
 						<span class="text-text-subtle flex-1">{ap.question}</span>
 						<!-- A state, or the answer given: plain text, not the link colour of something to click. -->
 						<span class="text-text-muted font-medium" data-answered data-answered-state={ap.decided ?? null}>{ap.decided !== undefined ? t(ANSWERED_STATE_KEY[ap.decided]) : ap.answer}</span>
+						{/if}
 						<button
 							onclick={() => { void abortRun().then((stopped) => { if (stopped) { answeredPrompts = []; addToast(t('chat.retry_hint'), 'info'); } }); /* never rejects; a stop that does not arrive is reported instead */ }}
 							class="text-text-subtle hover:text-accent-text transition-colors shrink-0 p-1.5"
@@ -4154,8 +4164,8 @@
 	     `inBatchMode` flips) AND for `permission` (single ask_user / tool consent):
 	     both are easily missed once the inline form scrolls off, so a run can park
 	     unanswered for many minutes and read as stuck. The [Antworten] button is a
-	     scroll-locator to the inline form (which owns the reply controls), not a
-	     second reply surface. `secret`/`mail` stay excluded — surfacing a credential
+	     scroll-locator to the inline form, which owns the reply controls; the bar
+	     itself can only refuse a yes/no confirmation, never allow one. `secret`/`mail` stay excluded — surfacing a credential
 	     prompt's context in a persistent bar risks leaking it (pipeline-status.ts). -->
 	</div>
 
@@ -4164,7 +4174,7 @@
 		 bar shows life during long tool calls) — inside the stack a tall block
 		 above them could scroll them out of view, defeating their point. -->
 	{#if pendingPromptHead && (pendingPromptHead.kind === 'permission' || (pendingPromptHead.kind === 'tabs' && !inBatchMode))}
-		<PromptAnchor prompt={pendingPromptHead} promptCount={runPromptCount} runStartedAt={runStartedAt} />
+		<PromptAnchor prompt={pendingPromptHead} promptCount={runPromptCount} runStartedAt={runStartedAt} onDeny={denyFromBar} />
 	{:else if isStreaming && !pendingPermission && !pendingSecret && !pendingTabsPrompt}
 		<!-- Sticky activity surface above the input. Stays visible during
 		     long tool calls where the inline pulsing-dot indicator would
