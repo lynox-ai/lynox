@@ -264,14 +264,34 @@ describe('repairEdgeProvenance — the full run\'s mapping, by running its pass 
 
   it('leaves no row of the rolled-back pass 1: the subjects and their aliases are as before', () => {
     const w = world();
-    const db = w.engine.getDb();
-    // Pass 1 would create Bob and fold Alice's and Acme's legacy aliases in.
-    const subjectsBefore = db.prepare('SELECT id, name, aliases, updated_at FROM subjects ORDER BY id').all();
-    expect(subjectsBefore).toHaveLength(2);
-    new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
-    expect(db.prepare('SELECT id, name, aliases, updated_at FROM subjects ORDER BY id').all()).toEqual(subjectsBefore);
+    // A real legacy alias, so pass 1 folds "Ally" into Alice's subject; it also creates Bob.
+    const raw = new Database(join(w.dir, 'mem.db'));
+    raw.prepare(`UPDATE entities SET aliases = '["Alice","Ally"]' WHERE canonical_name = 'Alice'`).run();
+    raw.close();
     w.legacy.close();
     w.engine.close();
+    const copy = tmp();
+    for (const f of ['engine.db', 'mem.db']) copyFileSync(join(w.dir, f), join(copy, f));
+    const rows = 'SELECT id, name, aliases, updated_at FROM subjects ORDER BY id';
+
+    // Control: the same pass 1, run for real on a copy, does write both.
+    const fullEngine = new EngineDb(join(copy, 'engine.db'), '');
+    const fullLegacy = new AgentMemoryDb(join(copy, 'mem.db'));
+    new SubjectGraphBackfill(fullEngine, fullLegacy).run();
+    const written = fullEngine.getDb().prepare(rows).all() as { id: string; aliases: string }[];
+    expect(written).toHaveLength(3);
+    expect(written.find(r => r.id === w.alice)!.aliases).toContain('Ally');
+    fullLegacy.close();
+    fullEngine.close();
+
+    const engine = new EngineDb(join(w.dir, 'engine.db'), '');
+    const legacy = new AgentMemoryDb(join(w.dir, 'mem.db'));
+    const before = engine.getDb().prepare(rows).all();
+    expect(before).toHaveLength(2);
+    new SubjectGraphBackfill(engine, legacy).repairEdgeProvenance();
+    expect(engine.getDb().prepare(rows).all()).toEqual(before);
+    legacy.close();
+    engine.close();
   });
 
   it('binds no name that another entity\'s legacy alias makes ambiguous in the full run', () => {
