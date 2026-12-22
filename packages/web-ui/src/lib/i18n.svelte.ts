@@ -1867,12 +1867,18 @@ const translations: Record<string, Record<Locale, string>> = {
 	// API Store
 	'apis.title': { de: 'API-Verbindungen', en: 'API connections' },
 	'apis.no_profiles': { de: 'Noch keine API-Verbindung eingerichtet.', en: 'No API connection set up yet.' },
+	'apis.import_undetermined': { de: 'lynox konnte beim Start nicht prüfen, ob im Ordner der API-Verbindungen noch Dateien zu übernehmen sind. Bis zu einem Start, bei dem das gelingt, funktionieren Verbindungen mit Zugangsdaten nicht und fehlen in dieser Liste, und neue lassen sich nicht speichern. lynox hat nichts gelöscht.', en: 'At its start, lynox could not check whether the API connections folder still holds files to take over. Until a start at which it can, connections with credentials do not work and are missing from this list, and new ones cannot be saved. lynox deleted nothing.' },
+	'apis.import_undetermined_self': { de: 'Starte lynox neu, aber erst, wenn keine Wiederherstellung mehr läuft. Bleibt der Hinweis, prüf, ob lynox den Ordner lesen darf. Den Grund nennt das Log, das lynox beim Start schreibt.', en: 'Restart lynox, but only once no restore is running. If this notice stays, check that lynox is allowed to read the folder. The log lynox writes at its start names the cause.' },
+	'apis.import_undetermined_managed': { de: 'Läuft gerade eine Wiederherstellung, warte, bis sie fertig ist, und lade dann die Seite neu. Steht der Hinweis noch da oder läuft keine, schreib an support@lynox.ai.', en: 'If a restore is running, wait until it is done, then reload the page. If this notice is still here, or no restore is running, write to support@lynox.ai.' },
+	'apis.import_undetermined_failed': { de: 'Lade die Seite neu, dann steht hier, was du tun kannst.', en: 'Reload the page to see what you can do.' },
 	'apis.import_waiting': { de: 'Die API-Verbindungen von vor der Umstellung auf engine.db sind noch nicht übernommen: Der Import wartet auf die folgenden Dateien im Ordner der API-Verbindungen. Bis jede repariert oder gelöscht ist, fehlen alle diese Verbindungen. Repariere die Datei oder lösche sie; übernommen wird beim nächsten Start.', en: 'The API connections saved before the move to engine.db are not imported yet: the import waits on the files below in the API connections directory. Until each is repaired or deleted, none of those connections are available. Repair the file or delete it; the import runs at the next start.' },
 	'apis.import_waiting_unread': { de: 'lässt sich nicht lesen', en: 'could not be read' },
 	'apis.import_waiting_malformed': { de: 'ist kein gültiges JSON', en: 'is not valid JSON' },
 	'apis.import_waiting_not_a_profile': { de: 'ist keine lesbare API-Verbindung (nötig sind id und base_url als Text, name als Text oder Zahl und description)', en: 'is no API connection that can be read (it needs an id and a base_url that are text, a name that is text or a number, and a description)' },
 	'apis.import_waiting_invalid_id': { de: 'hat eine ungültige id', en: 'has an id that is not valid' },
 	'apis.import_waiting_delete': { de: 'Löschen im Chat mit der ID {id}.', en: 'Delete it in the chat by the id {id}.' },
+	'apis.import_lost': { de: 'Diese Dateien im Ordner der API-Verbindungen stammen aus einer älteren lynox-Version und wurden nicht übernommen. Die Verbindungen darin fehlen in lynox, und ein späterer Start holt sie nicht nach. Lege eine Verbindung, die du brauchst, neu an. Die Dateien liegen weiter im Ordner.', en: 'These files in the API connections folder are from an older lynox version and were not taken over. The connections in them are missing from lynox, and a later start does not bring them in. Set up a connection you need again. The files remain in the folder.' },
+	'apis.import_not_imported': { de: 'nicht übernommen', en: 'not taken over' },
 	'apis.import_waiting_by_hand': { de: 'Der Dateiname ist keine ID: die Datei von Hand aus dem Ordner entfernen.', en: 'The file name is no id: remove the file from the directory by hand.' },
 	'apis.endpoints': { de: 'Endpunkte', en: 'Endpoints' },
 	'apis.connected_by_you': { de: 'Verbunden von dir', en: 'Connected by you' },
@@ -1915,6 +1921,7 @@ const translations: Record<string, Record<Locale, string>> = {
 	// owner text: the same on a self-hosted instance, which has no support to name.
 	'apis.delete_store_support_self': { de: 'Beim Entfernen einer Shop-Verbindung wird gelöscht, was lynox aus dem Shop hat, und das geht in dieser Version noch nicht. Es wurde nichts geändert. Die Daten bleiben auf dieser Instanz, bis eine spätere Version sie löschen kann.', en: 'Removing a store connection erases what lynox holds from that store, and this version cannot do that yet. Nothing was changed. The data stays on this instance until a later version can erase it.' },
 	'apis.delete_engine_less': { de: 'Nicht gelöscht: Die Engine ist ohne engine.db gestartet, und bis sie neu startet und wieder alle ihre Dateien öffnen kann, lässt sich keine API-Verbindung löschen.', en: 'Not removed: the engine started without engine.db, and until it restarts and can open all its files again, no API connection can be removed.' },
+	'apis.delete_undetermined': { de: 'Nicht gelöscht: lynox konnte beim Start nicht prüfen, ob eine andere Verbindung dasselbe Token nutzt.', en: 'Not deleted: at its start, lynox could not check whether another connection uses the same token.' },
 	'memory.change_engine_less': { de: 'Nicht geändert: Die Engine ist ohne engine.db gestartet, und bis sie neu startet und wieder alle ihre Dateien öffnen kann, lässt sich das Gedächtnis nicht ändern.', en: 'Not changed: the engine started without engine.db, and until it restarts and can open all its files again, memory cannot be changed.' },
 	'tasks.change_engine_less': { de: 'Nicht geändert: Die Engine ist ohne engine.db gestartet, und bis sie neu startet und wieder alle ihre Dateien öffnen kann, lässt sich keine Aufgabe anlegen, ändern oder löschen.', en: 'Not changed: the engine started without engine.db, and until it restarts and can open all its files again, no task can be added, changed or removed.' },
 	'apis.delete_no_vault': { de: 'Gelöscht. Hier ist kein Vault verfügbar, deshalb wurde kein Token geprüft oder entfernt.', en: 'Deleted. No vault is available here, so no token was checked or removed.' },
@@ -2361,6 +2368,7 @@ const translations: Record<string, Record<Locale, string>> = {
 
 	// Pipeline status v2 — prompt anchor (sticky bar above the chat input)
 	'prompt_anchor.answer': { de: 'Antworten', en: 'Answer' },
+	'prompt_anchor.view': { de: 'Ansehen', en: 'View' },
 	'prompt_anchor.question_n': { de: 'Frage {n}', en: 'Question {n}' },
 	'prompt_anchor.run_for': { de: 'Run läuft seit {duration}', en: 'Running for {duration}' },
 	'prompt_anchor.duration_seconds': { de: '{n}s', en: '{n}s' },
