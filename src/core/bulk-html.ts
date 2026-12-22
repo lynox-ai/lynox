@@ -703,7 +703,10 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     if (!endsClosed(input.back) && input.back !== input.sent) {
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
-    const got = checkTrees(parseHtmlFragment(input.sent), parseHtmlFragment(input.back), {
+    // The bytes sent hold for nothing where they hold a `select` ({@link holdsForAdded}): an undo
+    // sends the store's own before-image.
+    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) ? input.sent : '');
+    const got = checkTrees(sentTree, parseHtmlFragment(input.back), {
       // Read back from a Shopify product only, whose shop runs no shortcodes.
       before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,
     });
@@ -1841,6 +1844,9 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
       return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
+    // The source holds for every element and attribute below; one that holds for nothing
+    // ({@link holdsForAdded}) leaves a translation nothing to keep to.
+    if (!holdsForAdded(source)) return translationRefused('element_not_allowed', '<select> in the source');
     const dropped = droppedTagsOf(target);
     if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
     // The bounded trees are the ones every check below reads: neither side is parsed again as such.

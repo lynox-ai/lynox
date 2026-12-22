@@ -591,7 +591,7 @@ export const BULK_HALT_REASONS = {
   writeFormUnconfirmed: 'lynox counted the write form of this run as checked with this provider when it was approved and counts it as unchecked now, and the approval did not confirm it; nothing more is written until the owner confirms it',
   // A Shopify write the markup rule refuses at mint, in a run previewed under an older rule
   // (`MARKUP_RULE_VERSION`, bulk-html.ts): an engine update changed the rule since the preview.
-  markupRuleChanged: 'lynox now checks the HTML in descriptions more strictly than when this run was previewed, and a value of the run does not pass; nothing was written in this call; the run cannot be continued, only planned again',
+  markupRuleChanged: 'lynox now checks the HTML in descriptions differently than when this run was previewed. A value of the run does not pass the new check, or lynox did not check it in the form it would now write. Nothing was written in this call. The run cannot be continued, only planned again',
   // A WooCommerce field the run writes is one no read returns as stored (`shownOnlyFieldOf`,
   // bulk-external.ts), in a run planned before planning refused it, or an undo of one: refused
   // where the request leaves, not as `contract`, so the reason names the field's cause.
@@ -1995,8 +1995,9 @@ export class BulkLedger {
     const judged = params.judge !== undefined;
     const insertRun = db.prepare(
       `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, target_collection,
-         target_collection_id, principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted, planning_thread_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         target_collection_id, principal, mandate_id, halt_reason, judge_rule, judge_rule_hash, planner_grants, planner_untrusted, planning_thread_id,
+         markup_rule_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${MARKUP_RULE_VERSION})`,
     );
     const insertTarget = db.prepare(
       `INSERT INTO bulk_targets (run_id, seq, target_key, change, undo, before, after_planned, error, before_grants, target_title)
@@ -2205,8 +2206,8 @@ export class BulkLedger {
       assertRunTarget(db, id, targetSystem);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
-           principal, mandate_id, judge_rule, judge_rule_hash, planning_thread_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+           principal, mandate_id, judge_rule, judge_rule_hash, planning_thread_id, markup_rule_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ${MARKUP_RULE_VERSION})`,
       ).run(
         id, params.createdBy ?? null,
         this.engineDb.keyedHash(rulePairs(targetSystem, params.host, params.targets)),
@@ -2283,8 +2284,8 @@ export class BulkLedger {
       assertRunTarget(db, id, targetSystem);
       db.prepare(
         `INSERT INTO bulk_runs (id, created_by, rule_hash, target_system, undo, phase, targets_total, atomic, contract_json, halt_reason,
-           principal, mandate_id, list_source, list_state, judge_rule, judge_rule_hash, planning_thread_id)
-         VALUES (?, ?, ?, ?, 'restorable', 'planned', 0, 0, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+           principal, mandate_id, list_source, list_state, judge_rule, judge_rule_hash, planning_thread_id, markup_rule_version)
+         VALUES (?, ?, ?, ?, 'restorable', 'planned', 0, 0, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ${MARKUP_RULE_VERSION})`,
       ).run(
         id, params.createdBy ?? null,
         // Until the list is read there are no (key, after) pairs: the rule is the source itself.
@@ -5495,8 +5496,11 @@ export class BulkLedger {
         // A run whose list is still being read has none of its targets yet: an empty unread set
         // says nothing about it.
         // A judged run is previewed by its verdicts (`finishJudge`), not by its reads.
-        // The markup rule's version is the one the owner sees the values under (`MARKUP_RULE_VERSION`).
-        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, markup_rule_version = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL
+        // The markup rule's version is the one the owner sees the values under (`MARKUP_RULE_VERSION`):
+        // the oldest that read any of them. A run is stamped when it is planned, and a preview may
+        // pause across an engine update, so this keeps the older stamp, and none where the run was
+        // planned by an engine that stamped none (`heldUnderOlderParser`).
+        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, markup_rule_version = CASE WHEN markup_rule_version IS NULL THEN NULL ELSE MIN(markup_rule_version, ?) END WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL
            AND (list_state IS NULL OR list_state = 'done') AND judge_rule IS NULL`,
       ).run(valid.n > 0 ? 'restorable' : 'none', MARKUP_RULE_VERSION, runId).changes === 1;
     })();
@@ -5864,8 +5868,8 @@ export class BulkLedger {
       const scope = host ?? `data_store:${run.target_collection ?? ''}`;
       const valid = targets.some((t) => !('invalid' in t));
       return db.prepare(
-        // As at the read phase's end: the rule's version the verdicts are shown under.
-        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, rule_hash = ?, markup_rule_version = ? WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL`,
+        // As at the read phase's end: the oldest rule's version the verdicts were checked under.
+        `UPDATE bulk_runs SET phase = 'previewed', undo = ?, rule_hash = ?, markup_rule_version = CASE WHEN markup_rule_version IS NULL THEN NULL ELSE MIN(markup_rule_version, ?) END WHERE id = ? AND phase = 'planned' AND halt_reason IS NULL`,
       ).run(valid ? run.undo === 'none' ? 'restorable' : run.undo : 'none', this.engineDb.keyedHash(rulePairs(run.target_system, scope, targets)), MARKUP_RULE_VERSION, runId).changes === 1;
     })();
   }

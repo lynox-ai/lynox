@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { checkMarkup, markupChangesOf } from './bulk-html.js';
+import { checkMarkup, checkTranslatedMarkup, markupAddedByHost, markupChangesOf } from './bulk-html.js';
 
 // What a before-image holds is read as a page reads it: an element its tree holds only as text, below
 // a raw-text parent, is text there too, and vouches for no element the value adds.
@@ -56,5 +56,24 @@ describe('a before-image that holds a select', () => {
     expect(check(`<p>Alt</p>${IMG}`, ADDED)).toEqual({ ok: true });
     expect(check('<p onclick="1">Alt</p>', '<p onclick="1">Neu</p>')).toEqual({ ok: true });
     expect(check('<p><a href="https://other.example/x">Alt</a></p>', '<p><a href="https://other.example/y">Neu</a></p>')).toEqual({ ok: true });
+  });
+});
+
+describe('a text that holds a select, as the source of a translation or the bytes an undo sent', () => {
+  const SELECT = '<select><option>a</option></select>';
+  const LINKED = '<p>Hi <a href="https://other.example/x">x</a></p>';
+  const back = (sent: string, got: string) => markupAddedByHost({ sent, back: got, storeHost: HOST, startDomains: [] });
+
+  it('leaves a translation nothing to keep to', () => {
+    expect(checkTranslatedMarkup(`${LINKED}${SELECT}`, '<p>Hallo <a href="https://other.example/x">x</a></p>')).toMatchObject({ ok: false, reason: 'element_not_allowed' });
+  });
+
+  it('holds for nothing the host reads back', () => {
+    expect(back(`<p>x</p>${SELECT}${IMG}`, `<p>x</p>${IMG}`)).toMatchObject({ ok: false, reason: 'new_img' });
+  });
+
+  it('CONTROL: without the select both hold', () => {
+    expect(checkTranslatedMarkup(LINKED, '<p>Hallo <a href="https://other.example/x">x</a></p>')).toMatchObject({ ok: true });
+    expect(back(`<p>x</p><p>y</p>${IMG}`, `<p>x</p>${IMG}`)).toEqual({ ok: true });
   });
 });

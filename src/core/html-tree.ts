@@ -253,8 +253,9 @@ function attributeText(element: DefaultTreeAdapterTypes.Element): number {
  *   genericEndTagInBody, aStartTagInBody, formEndTagInBody (one remove each): per tag.
  * - endTagInForeignContent: up to three searches by name and one for the topmost HTML element;
  *   before the index each compares up to 63 names of at most MARKUP_MAX_NAME_LENGTH, on an indexed
- *   stack each builds one key: per tag, charged at the name length per open element, on an indexed
- *   stack too, more than it reads.
+ *   stack each builds one key: per tag, charged once at the name length per open element, on an
+ *   indexed stack too. Below the index that is up to a third of what the searches compare: a
+ *   constant per tag, on a stack fewer than 64 deep.
  * - callAdoptionAgency: at most 8 outer steps per end tag, each walking through slotBelow and
  *   slotAbove (charged) and removing through removeAt (charged).
  * - eofInTemplate (a loop per open template), eofInText, tokenInTableText (each pending text token
