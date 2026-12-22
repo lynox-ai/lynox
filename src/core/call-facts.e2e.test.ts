@@ -46,6 +46,7 @@ import { acceptWorkflowGrant, prepareWorkflowGrant } from './workflow-grant.js';
 import type { CapabilityContract, PlannedPipeline, StreamEvent, ToolEntry, TriggerRecord } from '../types/index.js';
 import { Agent } from './agent.js';
 import { withAfterUntrusted, withGrantId } from '../types/capability-contract.js';
+import { acceptedWorkflowContract } from '../../tests/helpers/contract-brands.js';
 import { ApiStore } from './api-store.js';
 import type { Engine } from './engine.js';
 import type { CallContract, CallFiled, GrantLift } from './call-connection.js';
@@ -211,7 +212,7 @@ describe('a scheduled workflow under a grant writes each call\'s facts onto its 
   it('a step of a nested pipeline writes the same facts, naming the grant the outer run was handed', async () => {
     // Reviewed, as a grant a person accepted: only such a contract's host counts as one the owner
     // named in a run nobody watches.
-    const contract = withGrantId({ version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [HOST], pathPatterns: ['/v1/reports'], paramConstraints: {} }, 'g-nested');
+    const contract = acceptedWorkflowContract({ version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: [HOST], pathPatterns: ['/v1/reports'], paramConstraints: {} }, { grantId: 'g-nested' });
     mockProcess.mockResolvedValueOnce(toolUse('http_request', { url: TARGET, method: 'POST', body: '{}' })).mockResolvedValueOnce(endTurn('posted'));
     await runManifest({
       manifest_version: '1.0', name: 'nested-facts', triggered_by: 'test', context: {}, gate_points: [], on_failure: 'stop',

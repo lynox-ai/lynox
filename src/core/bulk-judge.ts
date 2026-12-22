@@ -38,10 +38,10 @@ import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bulk-plan.js';
 import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
-import { CONTEXT_CUT, standsInContext } from './bulk-literal.js';
+import { CONTEXT_CUT, literalMissReason, standsInContext } from './bulk-literal.js';
 import {
   BULK_HALT_REASONS, canonicalJson, externalHostOf,
-  type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail,
+  type BulkHaltReason, type BulkInvalidReason, type BulkJudgeRun, type BulkLedger, type BulkRefusalDetail, type UnwrittenReason,
 } from './bulk-ledger.js';
 import type { BulkPreviewOutcome } from './bulk-preview.js';
 import { shopifyNoneLeftSentence, shopifyTitlesNotFoundSentence } from './bulk-shopify.js';
@@ -367,25 +367,34 @@ export function foreignFieldRefusal(
  * field whose new value does not stand in the context the judge read (`standsInContext`); every
  * other field keeps its before-value, so it reads as unchanged downstream and nothing new is
  * written to it. A value equal to the before-value needs no source: it is no change.
+ * `unwritten` names each field that kept its before-value for one of those reasons, in the order
+ * of F, so the preview can say why; a field the judge set to its before-value is not among them.
  */
 export function foundOverBefore(
   after: Record<string, unknown>,
   before: Record<string, unknown>,
   rule: Pick<JudgeRule, 'schema' | 'literal'>,
   context: Record<string, unknown>,
-): Record<string, unknown> {
+): { after: Record<string, unknown>; unwritten: Array<{ field: string; reason: UnwrittenReason }> } {
   const out: Record<string, unknown> = {};
+  const unwritten: Array<{ field: string; reason: UnwrittenReason }> = [];
   for (const field of Object.keys(rule.schema.properties)) {
     const was = Object.hasOwn(before, field) ? before[field] : null;
     if (!Object.hasOwn(after, field)) {
       out[field] = was;
+      unwritten.push({ field, reason: 'omitted' });
       continue;
     }
     const value = after[field];
     const unchanged = canonicalJson(value) === canonicalJson(was);
-    out[field] = !unchanged && rule.literal?.includes(field) === true && !standsInContext(value, context) ? was : value;
+    if (!unchanged && rule.literal?.includes(field) === true && !standsInContext(value, context)) {
+      out[field] = was;
+      unwritten.push({ field, reason: literalMissReason(value, context) });
+      continue;
+    }
+    out[field] = value;
   }
-  return out;
+  return { after: out, unwritten };
 }
 
 /** What the model is told about the context C, for a rule that reads one (PRD shopify-preset
@@ -980,7 +989,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
     if (!target) continue;
     const token = newToken();
     if (!ledger.claimJudge(runId, seq, token, now(), JUDGE_CLAIM_STALE_MS)) continue;
-    const record = (verdict: { after: unknown } | { invalid: BulkInvalidReason; refused?: Record<string, unknown>; contextField?: number; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined }): void => {
+    const record = (verdict: { after: unknown; unwritten?: ReadonlyArray<{ field: string; reason: UnwrittenReason }> } | { invalid: BulkInvalidReason; refused?: Record<string, unknown>; contextField?: number; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined }): void => {
       ledger.recordJudgement(runId, seq, token, verdict, now());
     };
     if (target.before.absent) {
@@ -1143,6 +1152,9 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
 
     const beforeRow = target.before.value as Record<string, unknown>;
     const settle = (): void => {
+      // The fields an `envelope2` verdict left as they were, each with why (`foundOverBefore`);
+      // stored with the after-state, so the preview names them.
+      let unwritten: Array<{ field: string; reason: UnwrittenReason }> = [];
       // The envelope is opened first and is never stored (PRD shopify-preset §20.2 item 3).
       // A kept target's after-state is its stored before-state, which is what each path compares:
       // the before-image on an external run (on Shopify with its completed seo partner), the
@@ -1167,9 +1179,13 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
             return;
           }
         }
-        verdict = run.rule.verdict === 'envelope2'
-          ? foundOverBefore(changed as Record<string, unknown>, beforeRow, run.rule, context ?? {})
-          : changed as Record<string, unknown>;
+        if (run.rule.verdict === 'envelope2') {
+          const found = foundOverBefore(changed as Record<string, unknown>, beforeRow, run.rule, context ?? {});
+          verdict = found.after;
+          unwritten = found.unwritten;
+        } else {
+          verdict = changed as Record<string, unknown>;
+        }
       }
       if (emptiesDescription(textRun.listForm, verdict, beforeRow)) {
         record({ invalid: 'verdict_without_after' });
@@ -1198,7 +1214,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
       }
       if (external) {
         const refused = refuseExternalAfter(target.key, verdict, deps.scanSecret);
-        record(refused === null ? { after: verdict } : { invalid: refused });
+        record(refused === null ? { after: verdict, unwritten } : { invalid: refused });
         return;
       }
       // A data-store row is written whole: the verdict goes through the plan's own mapping onto
@@ -1217,7 +1233,7 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
         record({ invalid: 'target_too_large' });
         return;
       }
-      record({ after: full });
+      record({ after: full, unwritten });
     };
     if (!afterPaid(settle)) return halt(BULK_HALT_REASONS.unavailable);
   }
@@ -1238,7 +1254,11 @@ export async function runBulkJudge(runId: string, deps: BulkJudgeDeps): Promise<
   const noneLeft = list === null ? null : shopifyNoneLeftSentence(list.source.filters, ledger.getStatus(runId), say);
   // Products named by title: a named title no listed product holds is said here too, as a count.
   const notFound = list === null ? '' : shopifyTitlesNotFoundSentence(list.source.filters, ledger.targetTitles(runId, SHOPIFY_LIST_TITLE_MAX), ledger.getStatus(runId)?.total ?? 0, say);
-  return { status: 'done', summary: summarize(ledger, runId, `${noneLeft ?? say.judgeDone}${notFound}`, say) };
+  // The literal values left unwritten because they stood only in a text the check does not read:
+  // counted for the owner, who may bring the fact into a plain field (U-785).
+  const sourceUnread = ledger.getStatus(runId)?.judge?.sourceUnread ?? 0;
+  const unread = sourceUnread > 0 ? ` ${say.sourceUnread(sourceUnread)}` : '';
+  return { status: 'done', summary: summarize(ledger, runId, `${noneLeft ?? say.judgeDone}${notFound}${unread}`, say) };
 
   function halt(reason: BulkHaltReason): BulkJudgeOutcome {
     // Only a run still planned and not halted: a run superseded or stopped meanwhile keeps its

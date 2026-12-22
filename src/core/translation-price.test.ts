@@ -67,8 +67,8 @@ describe('a translation of a text that names a price', () => {
     expect(translationRefusal('title', `Tasse ${written}`, `Tasse ${written}`)).toBe('price');
   });
 
-  it('reads on behind a sign that opens a tag in a description', () => {
-    expect(textNamesPrice('Tasse <3 &pound; 9')).toBe(true);
+  it.each(['<3', '<b', '<!--'])('reads on behind "%s", whatever it opens in a description', (sign) => {
+    expect(textNamesPrice(`Tasse ${sign} &pound; 9`)).toBe(true);
   });
 });
 
@@ -121,5 +121,6 @@ describe('a translated description that names a price', () => {
   it('is not seen in an address, a tag or a template', () => {
     expect(bodyNamesPrice('<p class="chf"><a href="https://acme.myshopify.com/pages/chf-49">Tasse</a></p>')).toBe(false);
     expect(bodyNamesPrice('<p>Tasse</p><template>CHF 9</template>')).toBe(false);
+    expect(bodyNamesPrice('<p>Tasse</p><template title="CHF 9"></template>')).toBe(false);
   });
 });

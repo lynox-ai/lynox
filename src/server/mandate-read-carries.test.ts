@@ -57,7 +57,7 @@ const FIELD_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
     judgeSample judgeSeen judgeServedBy judgesHtml key kind knowledgeDone knowledgeThreadId label lastActivity
     lastPersistedSeq lastRunAt lastSeenAt lift_entry lift_grant_id limit list listFirstPage listForm
     listNote listStartChecksum managed managed_broker massSend matcherKind maxTargets max_per_spawn_cents max_retries
-    memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier
+    memoryCount memoryFiles mentionCount message_count messageId metricName metrics mode model_id model_tier noNewValue
     model_tier_source multiSelect notifyOnUnsnooze occurredAt open openai_model_id origin outcome owner_switches_on
     parameters parent_run_id parent_task_id partial passUnclear path paused pending pendingCount perHour per_spawn_cents
     perMinute period phase pinned pipeline_run_id primary_subject_id priority probeBlock probeConfirmed probeOwn
@@ -244,7 +244,7 @@ const ROUTE_FIELDS: Readonly<Record<string, Readonly<Record<string, Place>>>> = 
   // model's summary of what it last found. Why a watch is held names the page's host. A workflow plan: the workflow's id, and the parameter values bound to it.
   'GET /api/triggers': {
     title: 'task', description: 'task', 'triggers.bulk_run_id': 'state', 'triggers.bulk_host': 'host',
-    'triggers.watch_config': ['host', 'task', 'result'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host',
+    'triggers.watch_config': ['host', 'task', 'result'], 'triggers.blocked_reason': 'host', 'triggers.blocked_reason.host': 'host', 'triggers.blocked_reason.hosts': 'host',
     'triggers.pipeline_id': 'state', 'triggers.pipeline_params': 'values',
   },
   'GET /api/artifacts': { title: 'artifact', description: 'artifact', artifacts: 'state' },
@@ -359,9 +359,9 @@ const STREAM_FIELDS: { readonly [K in EmittedStreamEvent['type']]: Readonly<Reco
     'snapshot.ownCostUSD': 'cost', 'snapshot.iterationsUsed': 'state', 'snapshot.budgetPercent': 'cost',
   },
   continuation: { iteration: 'state', max: 'state' },
-  pipeline_start: { pipelineId: 'state', name: 'workflow', steps: 'steps', 'steps.id': 'state', 'steps.task': 'task', 'steps.inputFrom': 'steps' },
+  pipeline_start: { pipelineId: 'state', name: 'workflow', steps: 'steps', 'steps.id': 'state', 'steps.task': 'task', 'steps.inputFrom': 'steps', elapsed: 'state' },
   // A step's detail is what ended it: the error of a failed step, the reason a step was skipped.
-  pipeline_progress: { stepId: 'state', status: 'state', detail: 'result', durationMs: 'state', elapsed: 'state', summary: 'result' },
+  pipeline_progress: { pipelineId: 'state', stepId: 'state', status: 'state', detail: 'result', durationMs: 'state', elapsed: 'state', summary: 'result' },
   context_pressure: { droppedMessages: 'state', usagePercent: 'state' },
   context_budget: {
     systemTokens: 'state', toolTokens: 'state', messageTokens: 'state', totalTokens: 'state', maxTokens: 'state',
@@ -402,8 +402,8 @@ const STREAM_SAMPLE: { readonly [K in EmittedStreamEvent['type']]: Extract<Emitt
   retry: { type: 'retry', attempt: 1, maxAttempts: 3, delayMs: 10, reason: 'overloaded', agent: 'lynox', afterTurnEnd: false },
   cost_warning: { type: 'cost_warning', snapshot: { inputTokens: 10, outputTokens: 5, estimatedCostUSD: 0.01, ownCostUSD: 0.01, iterationsUsed: 1, budgetPercent: 50 }, agent: 'lynox' },
   continuation: { type: 'continuation', iteration: 1, max: 3, agent: 'lynox' },
-  pipeline_start: { type: 'pipeline_start', pipelineId: 'p1', name: 'Wochenbericht', steps: [{ id: 's1', task: 'Zahlen holen', inputFrom: ['s0'] }], agent: 'lynox' },
-  pipeline_progress: { type: 'pipeline_progress', stepId: 's1', status: 'failed', detail: 'Datei fehlt', durationMs: 5, elapsed: 5, summary: 'Zahlen geholt', agent: 'lynox' },
+  pipeline_start: { type: 'pipeline_start', pipelineId: 'p1', name: 'Wochenbericht', steps: [{ id: 's1', task: 'Zahlen holen', inputFrom: ['s0'] }], elapsed: 5, agent: 'lynox' },
+  pipeline_progress: { type: 'pipeline_progress', pipelineId: 'p1', stepId: 's1', status: 'failed', detail: 'Datei fehlt', durationMs: 5, elapsed: 5, summary: 'Zahlen geholt', agent: 'lynox' },
   context_pressure: { type: 'context_pressure', droppedMessages: 1, usagePercent: 80, agent: 'lynox' },
   context_budget: { type: 'context_budget', systemTokens: 1, toolTokens: 1, messageTokens: 8, totalTokens: 10, maxTokens: 100, usagePercent: 10, budgetPercent: 10, agent: 'lynox' },
   changeset_ready: { type: 'changeset_ready', fileCount: 1, agent: 'lynox' },

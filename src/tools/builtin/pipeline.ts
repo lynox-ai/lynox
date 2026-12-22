@@ -9,7 +9,7 @@ import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHEC
 import { DEFAULT_RESULT_BYTES, truncateResult } from '../../orchestrator/result-truncate.js';
 import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
-import { reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
+import { failedOnlyOnRefusedReads, reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
 import type { RunHistory } from '../../core/run-history.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
 import { getSessionCostCeiling } from '../../core/session-budget.js';
@@ -293,6 +293,8 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
   const handler = pipelineStreamHandler;
   if (!handler) return {};
 
+  // One id per run: what tells the events of two runs apart that go on at the same time.
+  const pipelineId = randomUUID();
   const HEARTBEAT_INTERVAL = 15_000;
   const heartbeats = new Map<string, { timer: ReturnType<typeof setInterval>; startedAt: number }>();
 
@@ -301,7 +303,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     const timer = setInterval(() => {
       const elapsed = Math.round((Date.now() - startedAt) / 1000);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'started',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'started',
         detail: `running`, elapsed, agent: 'pipeline',
       });
     }, HEARTBEAT_INTERVAL);
@@ -321,7 +323,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
       if (!manifest) return;
       void handler({
         type: 'pipeline_start',
-        pipelineId: manifest.name,
+        pipelineId,
         name: manifest.name,
         steps: manifest.agents.map(a => ({
           id: a.id,
@@ -336,7 +338,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     },
     onStepStart: (stepId: string, agentName: string) => {
       void handler({
-        type: 'pipeline_progress', stepId, status: 'started',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'started',
         detail: agentName, agent: 'pipeline',
       });
       startHeartbeat(stepId);
@@ -344,7 +346,7 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
     onStepComplete: (output: AgentOutput) => {
       stopHeartbeat(output.stepId);
       void handler({
-        type: 'pipeline_progress', stepId: output.stepId, status: 'completed',
+        type: 'pipeline_progress', pipelineId, stepId: output.stepId, status: 'completed',
         durationMs: output.durationMs,
         // Per-step summary for the live checklist (R1) — a one-line condensation
         // of the step's output. Replaces the inline narration the removed
@@ -353,18 +355,24 @@ function buildProgressHooks(pipelineStreamHandler: EmittingStreamHandler | null,
         agent: 'pipeline',
       });
     },
+    // A retry takes this step from the run before it: done, though nothing ran.
+    onStepRetrySkipped: (stepId: string) => {
+      void handler({ type: 'pipeline_progress', pipelineId, stepId, status: 'completed', agent: 'pipeline' });
+    },
     onStepSkipped: (stepId: string, reason: string) => {
       stopHeartbeat(stepId);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'skipped',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'skipped',
         detail: reason, agent: 'pipeline',
       });
     },
     onError: (stepId: string, error: Error) => {
+      const startedAt = heartbeats.get(stepId)?.startedAt;
       stopHeartbeat(stepId);
       void handler({
-        type: 'pipeline_progress', stepId, status: 'failed',
+        type: 'pipeline_progress', pipelineId, stepId, status: 'failed',
         detail: error.message, agent: 'pipeline',
+        ...(startedAt !== undefined ? { durationMs: Date.now() - startedAt } : {}),
       });
     },
   };
@@ -724,6 +732,8 @@ export interface RunSavedWorkflowResult {
   /** The sends its steps refused because a target was not one the owner named, for the run's
    *  result: a run with no calling conversation has nobody else to tell. */
   originRefusals?: import('../../core/origin-notices.js').OriginRefusal[] | undefined;
+  /** Pages its steps were refused are all the run failed on (`failedOnlyOnRefusedReads`). */
+  readsRefusedOnly?: true | undefined;
   /** The step whose reported failure (`fail_step`) is `error`: `error` is then the model's text,
    *  and a sink that may not carry it (the escalation thread) names the step instead. A
    *  `stepErrors` entry with `reported` is the same for that entry. */
@@ -1108,6 +1118,7 @@ export async function runSavedWorkflow(
     const headlessTaint = headlessRunTaint(runtime?.seed, runParams, runtime?.startedVia);
     seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
+    headlessTaint.failOnRefusedRead = true;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
     // lists is written under `run:<id>`, exactly as a conversation writes under its thread. What
@@ -1168,6 +1179,7 @@ export async function runSavedWorkflow(
     return {
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
+      ...(failedOnlyOnRefusedReads(state) ? { readsRefusedOnly: true as const } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
       ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),

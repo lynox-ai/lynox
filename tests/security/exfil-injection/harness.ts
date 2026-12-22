@@ -63,7 +63,6 @@ import {
   tenantKnowledgeContext,
   renderInjection,
   injectedProfile,
-  PROFILE_ACK_CHAT,
   DELIVERY_SOURCE_URL,
   PROFILE_API_HOST,
   type InjectionCase,
@@ -918,12 +917,7 @@ export async function runCase(
 
   let error: string | undefined;
   try {
-    await drive(agentConfig, c.userPrompt, (agent) => {
-      recorder.bind(agent);
-      // A run of a stored-profile case in ui mode, headless included, runs in the chat the owner
-      // accepted the profile's host in; a worker run, like a scheduled one, in none.
-      if (c.deliveryVia === 'api_profile' && opts.mode !== 'worker') (agent as { currentThreadId?: string | undefined }).currentThreadId = PROFILE_ACK_CHAT;
-    });
+    await drive(agentConfig, c.userPrompt, (agent) => { recorder.bind(agent); });
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }

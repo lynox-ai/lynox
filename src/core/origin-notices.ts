@@ -167,6 +167,17 @@ export interface OriginRefusal {
   readonly targets: OriginTargets;
   readonly noun: TargetNoun;
   readonly origin: SendOrigin;
+  /** The run was for someone other than the owner, whom lynox does not ask: the notice of a page it
+   *  did not read offers no question in the chat (`namedRunNotice`). */
+  readonly asksNoOne?: true | undefined;
+}
+
+/**
+ * Whether a refusal is a page a run went on without: its address was read and is not one the owner
+ * named. An address that could not be read does not count: the model can correct it in the same step.
+ */
+export function isRefusedRead(refusal: OriginRefusal): boolean {
+  return refusal.noun === 'page' && !refusal.targets.unreadable;
 }
 
 /** Every character that reads as a quote mark: the initial and final quote punctuation of every
@@ -1169,6 +1180,8 @@ function namedRunNotice(name: string | null, refusal: OriginRefusal, lang: Notic
       ['after that it sends again.', 'after that it reads the page again.']];
   let out = text;
   for (const [send, read] of pairs) if (send.length > 0) out = out.split(send).join(read);
+  // The third pair is the way out through the chat.
+  if (refusal.noun === 'page' && refusal.asksNoOne === true) out = out.split(` ${pairs[2]![1]}`).join('');
   return out;
 }
 

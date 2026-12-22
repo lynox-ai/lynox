@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CapabilityContract } from '../types/capability-contract.js';
-import { withShopifyRead } from '../tools/permission-guard.js';
+import { withShopifyCatalogRead } from '../tools/permission-guard.js';
 import type { ExternalClient, ExternalRead } from './bulk-external.js';
 import { STAMP_HOST_UNKNOWN, type Stamp, type StoreConnection } from './containment.js';
 import { productGidNumber, shopifyGraphqlEndpoint } from './shopify-graphql.js';
@@ -563,8 +563,8 @@ export function createCatalogMatcher(deps: CatalogMatcherDeps): CatalogMatcher {
 
 /**
  * The engine's page read for {@link CatalogMatcherDeps.readPage}: a contract minted here that
- * grants this one page's body and nothing else (`withShopifyRead`, phase `catalog`: no write verb,
- * no other document, no other host), handed to `clientFor`, which builds the client the way every
+ * grants this one page's body and nothing else (`withShopifyCatalogRead`: built and minted in the
+ * guard from the host alone, no write verb, no other document, no other host), handed to `clientFor`, which builds the client the way every
  * store read is built for the chat (its credential attach, network policy, rate limit and trail).
  * A host the preset cannot address, or a client that cannot be built, sends nothing.
  */
@@ -576,25 +576,12 @@ export function catalogPageReader(
     if (endpoint === null) return Promise.resolve({ kind: 'not_granted' });
     let contract: CapabilityContract;
     try {
-      contract = withShopifyRead(catalogBaseContract(connection.host, endpoint), connection.host, { phase: 'catalog', afterId });
+      contract = withShopifyCatalogRead(connection.host, afterId);
     } catch {
       return Promise.resolve({ kind: 'not_granted' });
     }
     const client = clientFor(contract, connection);
     if (client === null) return Promise.resolve({ kind: 'failed' });
     return client.graphqlRead(endpoint, { form: 'shopify_catalog_list', afterId }, signal);
-  };
-}
-
-/** The reviewed, read-only contract a catalog page's grant is minted on: the store's one host and its GraphQL path. */
-function catalogBaseContract(host: string, endpoint: string): CapabilityContract {
-  return {
-    version: 1,
-    origin: 'reviewed',
-    grantedTools: ['http_request'],
-    httpMethods: ['GET'],
-    hostPatterns: [host],
-    pathPatterns: [new URL(endpoint).pathname],
-    paramConstraints: {},
   };
 }

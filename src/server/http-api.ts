@@ -691,13 +691,20 @@ export function pausedDoneWorkflowField(trigger: TriggerRecord, reader: PausedDo
   return c.kind === 'workflow' ? { paused_done_workflow: { name: c.name } } : c.kind === 'none' ? { paused_done_workflow: null } : {};
 }
 
+/** Whether a reason names no host, so a reader who may not read the plan's chat keeps it. A kind this
+ *  list does not name leaves with the plan's words. */
+const REASON_WITHOUT_HOST: Readonly<Record<BlockedReason['kind'], boolean>> = {
+  watch_allow_list: false, read_refused: false, watch_deny_all: true, watch_https: true, watch_fetch: true, not_run: true,
+};
+
 /**
  * A trigger-list row for a plan whose workflow ran from a chat the reader may not read: what GET
  * /api/workflows keeps of such a run, that it exists, its schedule and its status. Its title, its
  * instruction, its parameters, its last result, the page a watch reads (`watch_config`: its address,
  * what it looks for there and its summary of what it last found), the host a bulk plan's run works on (`bulk_host`) and its workflow's
  * name leave (`title_workflow`, and the completed plan's hint keeps its case without the name). A
- * watch the network policy holds keeps no reason either: that reason names the page's host.
+ * watch the network policy holds keeps no reason either, nor does a run that was refused a page: that
+ * reason names the page's host.
  * `chat_unreadable` tells the view to say so in place of the title.
  */
 export function withoutChatWords<T extends { title: string; title_workflow?: string; paused_done_workflow?: { name: string | null; refused?: PausedDoneRefused } | null }>(row: T): Omit<T, 'title_workflow' | 'description' | 'pipeline_params' | 'last_run_result' | 'watch_config' | 'bulk_host' | 'blocked_reason' | 'hosts_unconfirmed' | 'last_run_link'> & { blocked_reason?: BlockedReason; chat_unreadable: true } {
@@ -707,7 +714,7 @@ export function withoutChatWords<T extends { title: string; title_workflow?: str
   return {
     ...rest,
     title: '',
-    ...(blocked === undefined || blocked.kind === 'watch_allow_list' ? {} : { blocked_reason: blocked }),
+    ...(blocked === undefined || REASON_WITHOUT_HOST[blocked.kind] !== true ? {} : { blocked_reason: blocked }),
     ...(done === undefined ? {} : { paused_done_workflow: done === null ? null : { ...done, name: null } }),
     chat_unreadable: true,
   };
@@ -7509,9 +7516,9 @@ export class LynoxHTTPApi {
       // above, the annotation is precision only — the payload goes into
       // JSON.stringify, so a field projection here still typechecks. What
       // holds it is the replay test asserting an error arrives with its flag.
-      const write = (seq: number, event: EmittedStreamEvent): void => {
+      const write = (seq: number | null, event: EmittedStreamEvent): void => {
         if (res.writableEnded) return;
-        res.write(`id: ${seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+        res.write(`${seq === null ? '' : `id: ${seq}\n`}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
       };
 
       // Heartbeat keeps proxies from idling the connection closed (mirrors /run).
@@ -7519,10 +7526,13 @@ export class LynoxHTTPApi {
         if (!res.writableEnded) res.write(`event: heartbeat\ndata: ${JSON.stringify({ sentAt: Date.now() })}\n\n`);
       }, 10_000);
 
-      // 1) Replay everything newer than `since` (catch up to the live tail).
+      // 1) The state of the run's workflows, then everything else newer than `since` (catch up to
+      //    the live tail). The state has no `id:`: it is no position in the stream to resume from.
       //    No `await` between replay and subscribe → atomic w.r.t. the event
       //    loop, so no appended event can slip through the gap.
-      for (const e of buffer.replaySince(since)) write(e.seq, e.event);
+      const attach = buffer.attachSince(since);
+      for (const event of attach.pipelines) write(null, event);
+      for (const e of attach.events) write(e.seq, e.event);
 
       // 2) Subscribe for the live tail. onEnd fires when the run completes →
       //    emit a terminal `done` (the full result lives in the persisted

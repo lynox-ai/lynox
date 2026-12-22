@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CLAIM_STEMS, CLAIM_UNIT, claimIdsOf, claimWordsIn } from './bulk-claim-words.js';
+import { CLAIM_STEMS, CLAIM_UNIT, claimIdsOf, claimWordsIn, isLookalike, plainClaimIdsOf, plainLetters, stemSpanIn } from './bulk-claim-words.js';
 import { claimExcerpts, numbersIn, placesOf, tokenKey, sourceTokensOf, targetUnsourced, CLAIM_EXCERPT_MAX } from './bulk-unsourced.js';
 import type { FieldUnsourced } from './bulk-unsourced.js';
 
@@ -10,6 +10,10 @@ const distinct = (fields: readonly FieldUnsourced[]): number => new Set(fields.f
 function marked(text: string, f: { spans: [number, number][] } | undefined): string[] {
   return (f?.spans ?? []).map(([a, b]) => text.slice(a, b));
 }
+
+/** The excerpts of `ids`, each at its first place in the text. */
+const excerpts = (text: string, html: boolean, ids: readonly string[], alsoText = false): { id: string; excerpt: string }[] =>
+  claimExcerpts(text, html, placesOf(text, html, alsoText).filter((t) => ids.includes(tokenKey(t))), alsoText);
 
 describe('claimIdsOf', () => {
   it('names each stem by every one of its forms, in either case and with a hyphen inside', () => {
@@ -163,17 +167,17 @@ describe('a claim word in the new text', () => {
 
 describe('the words the list shows for a claim word', () => {
   it('shows a word up to the most whole', () => {
-    expect(claimExcerpts('Eine Kanne aus Bio-Baumwolle.', false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: 'Bio-Baumwolle' }]);
+    expect(excerpts('Eine Kanne aus Bio-Baumwolle.', false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: 'Bio-Baumwolle' }]);
     // 61 characters: past the old cut at 60, whole now, its form at the end.
     const word = `${'x'.repeat(52)}baumwolle`;
     expect([...word]).toHaveLength(61);
-    expect(claimExcerpts(`Aus ${word}.`, false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: word }]);
+    expect(excerpts(`Aus ${word}.`, false, ['cotton|#w'])).toEqual([{ id: 'cotton|#w', excerpt: word }]);
   });
 
   it('keeps the form that names the stem whole in a word past the most, cut around it', () => {
     // 61 letters before the form: a cut at the start alone would show none of it.
     const word = `${'a'.repeat(CLAIM_EXCERPT_MAX + 1)}baumwolle${'b'.repeat(200)}`;
-    const [e] = claimExcerpts(`Aus ${word}.`, false, ['cotton|#w']);
+    const [e] = excerpts(`Aus ${word}.`, false, ['cotton|#w']);
     expect(e!.excerpt).toContain('baumwolle');
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e!.excerpt.startsWith('…')).toBe(true);
@@ -181,17 +185,17 @@ describe('the words the list shows for a claim word', () => {
   });
 
   it('keeps a form at the very end of a long word, and one at its start', () => {
-    const end = claimExcerpts(`${'x'.repeat(500)}recycelt`, false, ['recycled|#w'])[0]!.excerpt;
+    const end = excerpts(`${'x'.repeat(500)}recycelt`, false, ['recycled|#w'])[0]!.excerpt;
     expect(end.endsWith('recycelt')).toBe(true);
     expect([...end].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
-    const start = claimExcerpts(`Bio${'x'.repeat(500)}`, false, ['organic|#w'])[0]!.excerpt;
+    const start = excerpts(`Bio${'x'.repeat(500)}`, false, ['organic|#w'])[0]!.excerpt;
     expect(start.startsWith('Bio')).toBe(true);
     expect([...start].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
   });
 
   it('counter: a form whose last letter carries more marks than the bound stays within the most', () => {
     const word = `Patent${'\u0301'.repeat(300)}`;
-    const [e] = claimExcerpts(word, false, ['patented|#w']);
+    const [e] = excerpts(word, false, ['patented|#w']);
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e!.excerpt.startsWith('Patent')).toBe(true);
     expect(e!.excerpt.endsWith('…')).toBe(true);
@@ -199,7 +203,7 @@ describe('the words the list shows for a claim word', () => {
 
   it('counter: a form inside a word, its last letter carrying more marks than the bound, stays within the most', () => {
     const word = `xxxBaumwoll${'\u0303'.repeat(300)}`;
-    const [e] = claimExcerpts(word, false, ['cotton|#w']);
+    const [e] = excerpts(word, false, ['cotton|#w']);
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e!.excerpt.startsWith('…Baumwoll')).toBe(true);
     expect(e!.excerpt.endsWith('…')).toBe(true);
@@ -208,7 +212,7 @@ describe('the words the list shows for a claim word', () => {
   it('finds the form in a word whose letters are written as a letter and a combining mark', () => {
     // `geprüft` with `u` and U+0308: the word is read as one with `ü`, and so is its form's place.
     const word = `${'x'.repeat(150)}gepru\u0308ft${'y'.repeat(150)}`;
-    const [e] = claimExcerpts(word, false, ['tested|#w']);
+    const [e] = excerpts(word, false, ['tested|#w']);
     expect(e!.excerpt).toContain('gepru\u0308ft');
     expect(e!.excerpt.startsWith('…') && e!.excerpt.endsWith('…')).toBe(true);
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
@@ -216,7 +220,7 @@ describe('the words the list shows for a claim word', () => {
 
   it('counter: a word of ten thousand letters stays within the most', () => {
     const word = `${'q'.repeat(5000)}nachhaltig${'q'.repeat(5000)}`;
-    const [e] = claimExcerpts(word, false, ['sustainable|#w']);
+    const [e] = excerpts(word, false, ['sustainable|#w']);
     expect(e!.excerpt).toContain('nachhaltig');
     expect([...e!.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
   });
@@ -225,8 +229,92 @@ describe('the words the list shows for a claim word', () => {
     const text = `Fasst ${'1'.repeat(300)} ml.`;
     const ids = numbersIn(text).map(tokenKey);
     expect(ids).toHaveLength(1);
-    const [e] = claimExcerpts(text, false, ids);
+    const [e] = excerpts(text, false, ids);
     expect([...e.excerpt].length).toBeLessThanOrEqual(CLAIM_EXCERPT_MAX);
     expect(e.excerpt.endsWith('ml')).toBe(true);
+  });
+});
+
+describe('a claim word read by its plain letters', () => {
+  it('names the claim its letters show without their accents', () => {
+    for (const w of ['v\u00e9gan', 'v\u00e9ganes', 've\u0301gan', 'V\u00c9GAN']) expect([claimIdsOf(w), plainClaimIdsOf(w)], w).toEqual([[], ['vegan']]);
+    expect(plainClaimIdsOf('\u00e9cologique')).toEqual(['eco']);
+    expect(plainClaimIdsOf('r\u00e9gional')).toEqual(['regional']);
+    expect(plainClaimIdsOf('europ\u00e9en')).toEqual(['europe']);
+    // A stem that has accents of its own, written without them.
+    expect(plainClaimIdsOf('gepr\u00fbft')).toEqual(['tested']);
+  });
+
+  it('names the claim a look-alike letter hides, in either case', () => {
+    expect(plainClaimIdsOf('B\u0456o')).toEqual(['organic']);
+    expect(plainClaimIdsOf('\u0412io')).toEqual(['organic']);
+    // A Cyrillic capital that looks like a Latin one where its small letter does not.
+    expect(plainClaimIdsOf('BAU\u041cWOLLE')).toEqual(['cotton']);
+    expect(plainClaimIdsOf('\u041dOLZ')).toEqual(['wood']);
+    // A small Cyrillic letter drawn as its capital.
+    expect(plainClaimIdsOf('\u043aunststoff')).toEqual(['plastic']);
+    expect(plainClaimIdsOf('b\u0131o')).toEqual(['organic']);
+    expect(plainClaimIdsOf('Extra-\u0412io')).toEqual(['organic']);
+  });
+
+  it('adds nothing to a word that names the claim as written', () => {
+    for (const w of ['Bio', '\u00d6ko', '\u00d6sterreich', 'gepr\u00fcft', 'vegan', 'Baumwolle']) expect(plainClaimIdsOf(w), w).toEqual([]);
+    expect(claimIdsOf('\u00d6ko')).toEqual(['eco']);
+  });
+
+  it('leaves the words that name a claim only once their accents are gone, alone or beside a hyphen', () => {
+    const none = [
+      '\u00e9cole', '\u00e9coles', '\u00e9colier', '\u00e9coli\u00e8re', '\u00e9colage', '\u00e9coute', '\u00e9couteurs', '\u00e9couter', '\u00e9coulement', '\u00e9court\u00e9', '\u00e9couvillon',
+      '\u00e9corce', '\u00e9corces', '\u00e9corch\u00e9', '\u00e9corn\u00e9', '\u00c9cosse', '\u00e9cossais', '\u00e9cossaise', '\u00e9cope', '\u00e9coin\u00e7on', '\u00e9coeurant', '\u00e9c\u0153urant', '\u00e9cot', '\u00e9conduire', '\u00e9conomie',
+      'auto-\u00e9cole', 'Haute-\u00c9cosse', '\u00e9coute-b\u00e9b\u00e9', 'Geh\u00f6lz', 'Ziergeh\u00f6lze', 'Geh\u00f6lzschere', '\u00d6konom', 'Kle\u00efnen',
+    ];
+    for (const w of none) expect(plainClaimIdsOf(w), w).toEqual([]);
+    const eco = [
+      '\u00e9co-lessive', '\u00e9co-innovant', '\u00e9co-linge', '\u00e9co-lingettes', '\u00e9co-peinture', '\u00e9co-piles', '\u00e9co-LED', '\u00e9co-con\u00e7u', '\u00e9co-\u00e9cole',
+      '\u00e9colessive', '\u00e9cologique', '\u00e9colo', '\u00e9coresponsable', '\u00e9cocon\u00e7u', '\u00e9colabel', '\u00e9cotaxe', '\u00e9cosyst\u00e8me', '\u00e9coproduit',
+    ];
+    for (const w of eco) expect(plainClaimIdsOf(w), w).toEqual(['eco']);
+    expect(plainClaimIdsOf('H\u00f6lzern')).toEqual(['wood']);
+    // As written, the accents alone never ruled a word out: these stay as they were.
+    expect(claimIdsOf('ecole')).toEqual(['eco']);
+  });
+
+  it('reads a form of three letters only with its accent, its look-alike letters included', () => {
+    // "around" in Russian, "surroundings" in Czech, a wood, a country.
+    for (const w of ['\u043e\u043a\u043e\u043b\u043e', 'okol\u00ed', 'Okoum\u00e9', 'T\u00favalu', 't\u00fav']) expect(plainClaimIdsOf(w), w).toEqual([]);
+    for (const w of ['\u00f6\u043ao', '\u04e7ko', '\u041e\u0308ko', '\u04e7ko-Tasche']) expect(plainClaimIdsOf(w), w).toEqual(['eco']);
+    expect(claimIdsOf('\u00d6ko-Tasche')).toEqual(['eco']);
+    expect(plainClaimIdsOf('\u0442\u00fcv')).toEqual(['tested']);
+  });
+
+  it('finds no claim in a line of accented words that name none', () => {
+    const text = 'Gr\u00f6\u00dfe K\u00fcche fl\u00fcssig S\u00e4ge gro\u00dfz\u00fcgig \u2013 th\u00e9i\u00e8re \u00e0 caf\u00e9, bo\u00eete cr\u00e8me br\u00fbl\u00e9e \u2013 perch\u00e9 citt\u00e0 pi\u00f9 qualit\u00e0 \u2013 \u03b2-Carotin, \u03b1-Tocopherol, 5 \u00b5m, 3 \u03a9';
+    expect(claimWordsIn(text)).toEqual([]);
+  });
+
+  it('takes a capital for the letter it looks like before its case is folded, beside an accent', () => {
+    // A Greek capital mu looks like an M; the small one does not.
+    expect(plainClaimIdsOf('\u039c\u00e9rino')).toEqual(['wool']);
+  });
+
+  it('rules a word out by a part whose own letter carries an accent', () => {
+    expect(plainClaimIdsOf('umweltfreundlich\u00f6konomisch')).toEqual([]);
+  });
+
+  it('places the form in a word by its plain letters, so a word cut for the list keeps it', () => {
+    expect(stemSpanIn('Extra-v\u00e9gan', 'vegan')).toEqual([6, 11]);
+    expect(stemSpanIn('Extra-\u04e7ko', 'eco')).toEqual([6, 9]);
+    expect(stemSpanIn('Tasse', 'vegan')).toBeNull();
+    const long = `${'x'.repeat(150)}-v\u00e9gan-${'x'.repeat(150)}`;
+    expect(excerpts(long, false, ['vegan|#w'])[0]!.excerpt).toMatch(/^\u2026x+-v\u00e9gan-x+\u2026$/);
+  });
+
+  it('reads a word whose letters carry thousands of marks by its letters', () => {
+    expect(plainClaimIdsOf(`ve${'\u0301\u0323'.repeat(2000)}gan`)).toEqual(['vegan']);
+  });
+
+  it('reads letters plainly, and tells which only look Latin', () => {
+    expect(plainLetters('\u00c9\u0410\u00f6 5 %')).toBe('Eao 5 %');
+    expect(['\u0430', '\u043a', '\u0448', '\u0436', '\u03bc', '\u00e9', 'a', '5'].map(isLookalike)).toEqual([true, true, true, false, false, false, false, false]);
   });
 });

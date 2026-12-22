@@ -27,6 +27,7 @@ import { currentCallOwnerKnownFor, currentCallTargetOrigin, type CallTargetOrigi
 import type { SendOrigin } from './origin-notices.js';
 import type { RequestPrincipal } from './request-principal.js';
 import { withAfterUntrusted, type CapabilityContract } from '../types/capability-contract.js';
+import { acceptedWorkflowContract, approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 type Result = { content: unknown; is_error?: boolean };
 type Exec = { _executeOneInner(tc: unknown): Promise<Result> };
@@ -348,7 +349,7 @@ describe('a reviewed contract\'s hosts, for that run only', () => {
   // batch arms the latch before the contract is read, which then withholds it.
   it('a host a reviewed contract names exactly goes out unasked; a subdomain of it does not', async () => {
     const tool = sender('http_write', { requiresConfirmation: false });
-    const agent = agentOf({ tools: [tool], autonomy: 'autonomous', capabilityContract: contract('reviewed', 'api.firma.ch') });
+    const agent = agentOf({ tools: [tool], autonomy: 'autonomous', capabilityContract: acceptedWorkflowContract(contract('reviewed', 'api.firma.ch')) });
     const first = await call(agent, 'http_write', { url: 'https://api.firma.ch/v1' });
     expect(String(first.content)).toBe('sent');
     expect(tool.calls).toHaveLength(1);
@@ -358,12 +359,33 @@ describe('a reviewed contract\'s hosts, for that run only', () => {
   });
 
   it('a contract nobody reviewed, or a pattern with a wildcard, names no owner-known host', async () => {
-    for (const c of [contract('authorship', 'api.firma.ch'), contract(undefined, 'api.firma.ch'), contract('reviewed', '*.firma.ch')]) {
+    for (const c of [contract('authorship', 'api.firma.ch'), contract(undefined, 'api.firma.ch'), acceptedWorkflowContract(contract('reviewed', '*.firma.ch'))]) {
       const tool = sender('http_write', { requiresConfirmation: false });
       const agent = agentOf({ tools: [tool], autonomy: 'autonomous', capabilityContract: c });
       await call(agent, 'http_write', { url: 'https://api.firma.ch/v1' });
       expect(tool.calls).toEqual([]);
     }
+  });
+
+  // The field says reviewed in every one of these: only a contract a person accepted, as the engine
+  // checked it, names a host the owner knows.
+  it.each([
+    ['the field alone, with no acceptance the engine checked', () => contract('reviewed', 'api.firma.ch')],
+    ['a bulk run\'s read contract, which no person accepted', () => engineReadContract(contract('reviewed', 'api.firma.ch'))],
+    ['a copy of an accepted contract, spread into a new object', () => ({ ...acceptedWorkflowContract(contract('reviewed', 'api.firma.ch')) })],
+  ])('names no owner-known host for %s', async (_label, c) => {
+    const tool = sender('http_write', { requiresConfirmation: false });
+    const agent = agentOf({ tools: [tool], autonomy: 'autonomous', capabilityContract: c() });
+    const refused = await call(agent, 'http_write', { url: 'https://api.firma.ch/v1' });
+    expect(tool.calls).toEqual([]);
+    expect(String(refused.content)).toContain('Not sent: the owner did not name "api.firma.ch"');
+  });
+
+  it('names the host of an approved bulk run\'s contract, which a person accepted', async () => {
+    const tool = sender('http_write', { requiresConfirmation: false });
+    const agent = agentOf({ tools: [tool], autonomy: 'autonomous', capabilityContract: approvedRunContract(contract('reviewed', 'api.firma.ch')) });
+    expect(String((await call(agent, 'http_write', { url: 'https://api.firma.ch/v1' })).content)).toBe('sent');
+    expect(tool.calls).toHaveLength(1);
   });
 });
 
