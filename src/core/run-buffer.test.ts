@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RunBuffer, RunBufferManager, DEFAULT_RUN_BUFFER_CAP } from './run-buffer.js';
+import { RunBuffer, RunBufferManager, DEFAULT_RUN_BUFFER_CAP, PIPELINE_STATE_CAP } from './run-buffer.js';
 import type { StreamEvent } from '../types/tools.js';
 import { OWNER_PRINCIPAL, type RequestPrincipal } from './request-principal.js';
 
@@ -174,3 +174,52 @@ describe('closeEndedTails', () => {
   });
 });
 
+describe('attachSince', () => {
+  const start = (pipelineId: string) => ({ type: 'pipeline_start' as const, pipelineId, name: pipelineId, steps: [{ id: 's', task: 's' }], agent: 'pipeline' });
+  const step = (pipelineId: string, status: 'started' | 'completed', more: { elapsed?: number; durationMs?: number } = {}) =>
+    ({ type: 'pipeline_progress' as const, pipelineId, stepId: 's', status, agent: 'pipeline', ...more });
+
+  it('gives each workflow run its start and the last event of its step, however old they are', () => {
+    vi.useFakeTimers();
+    try {
+      const buf = new RunBuffer(2);
+      buf.append(start('a'));
+      vi.advanceTimersByTime(6_000);
+      buf.append(start('b'));
+      buf.append(step('a', 'started'));
+      vi.advanceTimersByTime(15_000);
+      buf.append(step('a', 'started', { elapsed: 15 })); // the heartbeat: not a new start
+      buf.append(step('b', 'started'));
+      buf.append(step('b', 'completed', { durationMs: 7 }));
+      vi.advanceTimersByTime(4_000);
+      const { pipelines, events } = buf.attachSince(buf.currentSeq());
+      expect(pipelines).toEqual([
+        { ...start('a'), elapsed: 25 }, { ...step('a', 'started'), elapsed: 19 },
+        { ...start('b'), elapsed: 19 }, step('b', 'completed', { durationMs: 7 }),
+      ]);
+      expect(events).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('sends the state in place of the workflow events newer than `since`, and every other event as it is', () => {
+    const buf = new RunBuffer();
+    buf.append(start('a'));
+    buf.append(step('a', 'started'));
+    buf.append({ type: 'text', text: 'x', agent: 'main' });
+    buf.append({ type: 'pipeline_progress', stepId: 'cost-estimate', status: 'started', agent: 'pipeline' });
+    buf.append(step('a', 'completed'));
+    const { pipelines, events } = buf.attachSince(1);
+    expect(pipelines.map((e) => e.type)).toEqual(['pipeline_start', 'pipeline_progress']);
+    expect(pipelines[1]).toEqual(step('a', 'completed'));
+    expect(events.map((e) => e.seq)).toEqual([3, 4]);
+  });
+
+  it('keeps the state of the newest workflow runs up to its cap', () => {
+    const buf = new RunBuffer();
+    for (let i = 0; i <= PIPELINE_STATE_CAP; i++) buf.append(start(`p${i}`));
+    const names = buf.attachSince(0).pipelines.map((e) => (e.type === 'pipeline_start' ? e.pipelineId : ''));
+    expect(names).toHaveLength(PIPELINE_STATE_CAP);
+    expect(names[0]).toBe('p1');
+    expect(names.at(-1)).toBe(`p${PIPELINE_STATE_CAP}`);
+  });
+});

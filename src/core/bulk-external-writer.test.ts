@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { bulkRunContract, externalRunWriter, type BulkApplyClientFor } from './bulk-external-writer.js';
-import type { ExternalClient } from './bulk-external.js';
+import { externalWriter, type ExternalClient } from './bulk-external.js';
 import { BulkWriterStopped } from './bulk-apply.js';
 import type { BulkRunForApply } from './bulk-ledger.js';
 import { contractGrants, type ShopifyApplyPhase } from '../tools/permission-guard.js';
@@ -135,6 +135,28 @@ describe('the read-back check of a written description (PRD shopify-preset §21.
     const marked = await externalRunWriter(run(`http:${HOST}`, store), product, () => host)!.write(P1, { absent: false, value: { descriptionHtml: '<p>Neu</p>' } });
     expect(marked).toMatchObject({ hostAddedMarkup: true });
     expect(marked).not.toHaveProperty('hostRewrote');
+  });
+
+  it('records a write the store took as written whatever the read-back holds, one that cannot be read included', async () => {
+    const product = { shopifyApplyOf: () => ({ ...PHASE, form: 'shopify_product' as const }), startDomainsOf: () => [], isStopRequested: () => false };
+    const backing = (descriptionHtml: string): ExternalClient =>
+      ({ ...host, graphqlRead: async () => ({ kind: 'ok', value: { product: { id: P1, ...kept, descriptionHtml } } }) }) as unknown as ExternalClient;
+    for (const unreadable of ['<p>\uDC00\uDC00</p>', '<table><td><svg><select><desc><table></table><td>x']) {
+      // Another value came back: it may hold anything, so a person looks.
+      const other = await externalRunWriter(run(`http:${HOST}`, store), product, () => backing(unreadable))!.write(P1, { absent: false, value: { descriptionHtml: '<p>Neu</p>' } });
+      expect(other).toMatchObject({ result: 'written', hostAddedMarkup: true, actual: { value: { descriptionHtml: unreadable }, estimated: false } });
+      // The store's own earlier value put back by an undo, and held as sent.
+      const same = await externalRunWriter(run(`http:${HOST}`, store), product, () => backing(unreadable))!.write(P1, { absent: false, value: { descriptionHtml: unreadable } });
+      expect(same).toMatchObject({ result: 'written', actual: { value: { descriptionHtml: unreadable }, estimated: false } });
+      expect(same).not.toHaveProperty('hostAddedMarkup');
+      expect(same).not.toHaveProperty('hostRewrote');
+    }
+    // A reading that throws is no failed write either.
+    const throwing = externalWriter({ track: () => () => null } as unknown as ExternalClient, {
+      io: { read: async () => ({ kind: 'ok', value: { description: 'b' } }), write: async () => ({ kind: 'ok', value: {} }) },
+      readBack: () => { throw new Error('unread'); },
+    });
+    expect(await throwing.write(P1, { absent: false, value: { description: 'a' } })).toMatchObject({ result: 'written', hostAddedMarkup: true });
   });
 
   it('marks a read-back with a stretch the parser drops that the write never sent', async () => {

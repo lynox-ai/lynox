@@ -33,7 +33,7 @@
 import { markersOf, type MarkerKind } from './bulk-outliers.js';
 import { checkSeoText } from './seo-text.js';
 import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
-import { BLOCK_ELEMENTS, parseHtmlFragment } from './html-tree.js';
+import { BLOCK_ELEMENTS, parseHtmlFragment, withinReadingBounds } from './html-tree.js';
 import { TRANSLATION_BLOCKS } from './bulk-html.js';
 
 /** The product fields a translation run writes. */
@@ -215,9 +215,14 @@ function decoded(text: string): string {
     let point: number | null = null;
     if (/^#x[\da-f]+$/iu.test(body)) point = Number.parseInt(body.slice(2), 16);
     else if (/^#\d+$/u.test(body)) point = Number.parseInt(body.slice(1), 10);
-    else return NAMED[body] ?? ref;
+    else return ownValue(NAMED, body) ?? ref;
     return point !== null && point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : ref;
   });
+}
+
+/** A table's own value for a key; a key a plain object inherits (`constructor`, `__proto__`) names nothing. */
+function ownValue(table: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
 /** The unit a word after a number names, `''` for none. A longer word is read in any case; a
@@ -225,9 +230,9 @@ function decoded(text: string): string {
 function unitOf(word: string): string {
   const w = word.normalize('NFKC');
   const lower = w.toLowerCase();
-  if (Array.from(w).length > 3 && !/[\u00b5\u03bc\u00b0%\p{N}]/u.test(w)) return UNIT_WORDS[lower] ?? '';
+  if (Array.from(w).length > 3 && !/[\u00b5\u03bc\u00b0%\p{N}]/u.test(w)) return ownValue(UNIT_WORDS, lower) ?? '';
   if (w === lower && NUMBER_STOPWORDS.has(w)) return '';
-  const known = CASED_UNITS[w] ?? (w === lower || w === w.toUpperCase() ? UNIT_WORDS[lower] : undefined);
+  const known = ownValue(CASED_UNITS, w) ?? (w === lower || w === w.toUpperCase() ? ownValue(UNIT_WORDS, lower) : undefined);
   return known ?? w;
 }
 
@@ -678,6 +683,15 @@ export function translatedBodyRefusal(source: string, target: string): Translati
     if (n < low || n > high) return 'length_out_of_band';
   }
   return null;
+}
+
+/**
+ * Whether a translated body passes {@link translatedBodyRefusal}, asked only within the reading
+ * bounds: that check parses both texts and reads each element's attributes, copies included. A
+ * text beyond the bounds does not pass. For a caller that has not asked the markup check first.
+ */
+export function translatedBodyPasses(source: string, target: string): boolean {
+  return withinReadingBounds(source) && withinReadingBounds(target) && translatedBodyRefusal(source, target) === null;
 }
 
 /** A word as it is compared: lower case, without accents. */
