@@ -681,28 +681,34 @@ describe('the run result lists a failed step from its record', { timeout: 60_000
     };
     const state: RunState = {
       runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {},
-      outputs: new Map<string, AgentOutput>(), error: WORKFLOW_ERASED_MID_RUN_ERROR, failedSteps: [failed],
+      // An earlier step that failed under continue is in `outputs` too, with its record.
+      outputs: new Map<string, AgentOutput>([['read', { ...failed, stepId: 'read', error: 'the words of the erased workflow, read', reportedFailure: undefined, costUsd: 0 }]]),
+      error: WORKFLOW_ERASED_MID_RUN_ERROR,
+      failedSteps: [{ ...failed, stepId: 'read', error: 'the words of the erased workflow, read', reportedFailure: undefined }, failed],
     };
     const json = formatResult(state, 'secret name');
     const parsed = JSON.parse(json) as Parsed;
-    expect(parsed.steps).toHaveLength(1);
-    expect(parsed.steps[0]!.error).toBeUndefined();
-    expect(parsed.totalCostUsd).toBe(0.002);
+    expect(parsed.steps.map(s => s.stepId)).toEqual(['read', 'fetch']);
+    expect(parsed.steps.map(s => s.error)).toEqual([undefined, undefined]);
+    expect(parsed.totalCostUsd).toBe(0.004);
     expect(json).not.toContain('erased workflow');
     expect(json).not.toContain('secret name');
   });
 
-  it('two records of one step id make one entry with their sums', () => {
-    const rec = (durationMs: number, costUsd: number): AgentOutput => ({
-      stepId: 'fetch', result: '', startedAt: '', completedAt: '', durationMs, tokensIn: 1, tokensOut: 1, costUsd, skipped: false, error: 'HTTP 500 from the shop',
+  it('a step that ended the run is listed where its end puts it among the others', () => {
+    const at = (stepId: string, completedAt: string, error?: string): AgentOutput => ({
+      stepId, result: error === undefined ? 'ok' : '', startedAt: '', completedAt, durationMs: 1, tokensIn: 1, tokensOut: 1, costUsd: 0.001, skipped: false,
+      ...(error !== undefined ? { error } : {}),
     });
+    // A parallel phase under stop: `b` fails at 2s, its sibling `c` finishes at 3s.
     const state: RunState = {
-      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {},
-      outputs: new Map<string, AgentOutput>(), error: 'HTTP 500 from the shop', failedSteps: [rec(3, 0.25), rec(4, 0.5)],
+      runId: 'r', manifestName: 'm', status: 'failed', startedAt: '', globalContext: {}, error: 'HTTP 500 from the shop',
+      outputs: new Map<string, AgentOutput>([['a', at('a', '2026-12-22T10:00:01.000Z')], ['c', at('c', '2026-12-22T10:00:03.000Z')]]),
+      failedSteps: [at('b', '2026-12-22T10:00:02.000Z', 'HTTP 500 from the shop')],
     };
     const parsed = JSON.parse(formatResult(state, 'm')) as Parsed;
-    expect(parsed.steps).toHaveLength(1);
-    expect(parsed.steps[0]).toEqual(expect.objectContaining({ durationMs: 7, costUsd: 0.75, error: 'HTTP 500 from the shop' }));
-    expect(parsed.totalDurationMs).toBe(7);
+    expect(parsed.steps.map(s => s.stepId)).toEqual(['a', 'b', 'c']);
+    expect(parsed.steps[1]!.error).toBe('HTTP 500 from the shop');
+    expect(parsed.totalCostUsd).toBeCloseTo(0.003, 10);
   });
 });

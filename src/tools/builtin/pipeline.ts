@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { validateManifest, maxStepsFor, parallelStepCapFor } from '../../orchestrator/validate.js';
 import { runManifest, retryManifest, buildRunCtx } from '../../orchestrator/runner.js';
 import { isFilingResult } from '../../core/approval-filing.js';
-import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR, callerWorkflowRunAs, erasedRefusal, savedWorkflowSource } from '../../orchestrator/run-source.js';
+import { WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_ERASED_CHECK_FAILED, WORKFLOW_ERASED_CHECK_FAILED_ERROR, WORKFLOW_ERASED_MID_RUN, WORKFLOW_ERASED_MID_RUN_ERROR, callerWorkflowRunAs, erasedRefusal, isAuthorStop, savedWorkflowSource } from '../../orchestrator/run-source.js';
 import { DEFAULT_RESULT_BYTES, truncateResult } from '../../orchestrator/result-truncate.js';
 import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
@@ -403,23 +403,26 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
   // The steps as the run recorded them, so the list, its sums and the run's own row agree: a failed
   // step's record carries what it really took and cost (its `outputs` entry under `continue` carries
   // none), and a step that ended the run under `on_failure: stop` has a record but no `outputs`
-  // entry, so it is listed from the record. One entry per step id; the records of one id add up.
+  // entry, so it is listed from the record, in the place its end puts it among the others.
   const failedById = new Map<string, AgentOutput>();
-  for (const r of state.failedSteps ?? []) {
-    const seen = failedById.get(r.stepId);
-    failedById.set(r.stepId, seen === undefined ? r : {
-      ...seen,
-      durationMs: seen.durationMs + r.durationMs, tokensIn: seen.tokensIn + r.tokensIn,
-      tokensOut: seen.tokensOut + r.tokensOut, costUsd: seen.costUsd + r.costUsd,
-    });
-  }
+  for (const r of state.failedSteps ?? []) failedById.set(r.stepId, r);
   const listed: AgentOutput[] = [];
   for (const [id, o] of state.outputs) {
     const r = o.error !== undefined ? failedById.get(id) : undefined;
     listed.push(r === undefined ? o : { ...o, durationMs: r.durationMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: r.costUsd });
   }
   const inOutputs = new Set(listed.map(o => o.stepId));
-  for (const [id, r] of failedById) if (!inOutputs.has(id)) listed.push(r);
+  const fromRecord = new Set<AgentOutput>();
+  for (const [id, r] of failedById) {
+    if (inOutputs.has(id)) continue;
+    const after = listed.findIndex(o => o.completedAt > r.completedAt);
+    listed.splice(after === -1 ? listed.length : after, 0, r);
+    fromRecord.add(r);
+  }
+  // A step listed from its record under a stop for its makers' access failed with that stop's stored
+  // error, the text written for the person (`NestedRunEndedError`); the model reads why in
+  // `endedBecause` alone (1184), so the entry carries no error text.
+  const authorStop = isAuthorStop(state.error);
 
   for (const output of listed) {
     steps.push({
@@ -435,7 +438,7 @@ export function formatResult(state: RunState, name: string, resultLimit?: number
       // fixed sentence instead, as one level up in a nested run (`spawnPipeline`), and where the
       // reason is: diagnose_workflow_run shows it, quoted (U-192).
       // The step id inside it is a name too: escaped like the `stepId` field (`asName`).
-      error: erasedStop ? undefined : output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
+      error: erasedStop || (authorStop && fromRecord.has(output)) ? undefined : output.reportedFailure === true ? reportedFailureForCaller(asStepId(output.stepId)) : output.error,
     });
     totalDuration += output.durationMs;
     totalCost += output.costUsd;

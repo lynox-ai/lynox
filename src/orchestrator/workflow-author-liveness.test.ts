@@ -44,7 +44,7 @@ vi.mock('../core/stream.js', () => ({
   }),
 }));
 
-import { runWorkflowTool, runSavedWorkflow, _resetPipelineStore, storePipeline } from '../tools/builtin/pipeline.js';
+import { formatResult, runWorkflowTool, runSavedWorkflow, _resetPipelineStore, storePipeline } from '../tools/builtin/pipeline.js';
 import { runManifest, retryManifest, stopForEndedAuthor } from './runner.js';
 import {
   savedWorkflowSource, sourceRefusal, WORKFLOW_ENDED_REFUSAL, WORKFLOW_ENDED_MID_RUN, WORKFLOW_ENDED_MID_RUN_ERROR, WORKFLOW_END_CHECK_FAILED, WORKFLOW_END_CHECK_FAILED_ERROR, WORKFLOW_OF_ANOTHER_REFUSAL, WORKFLOW_UNREADABLE_REFUSAL, NESTED_AT_TOP_REFUSAL,
@@ -529,6 +529,14 @@ describe('a sub-run stops before its next step when a maker\'s access ends durin
     const state = await runManifest(nestedManifest, config, { source: beaSource(liveSet) });
     expect(mockProcess).toHaveBeenCalledTimes(1);
     expect([state.status, state.error]).toEqual(['failed', WORKFLOW_ENDED_MID_RUN_ERROR]);
+    // The result lists the step that ended, without the stored text written for the person: the
+    // model reads why in `endedBecause` alone.
+    const json = formatResult(state, 'probe');
+    const out = JSON.parse(json) as { steps: Array<{ stepId: string; error?: string }>; endedBecause?: string };
+    expect(out.steps.map(s => s.stepId)).toEqual(['outer']);
+    expect(out.steps[0]!.error).toBeUndefined();
+    expect(out.endedBecause).toBe(WORKFLOW_ENDED_MID_RUN);
+    expect(json).not.toContain(WORKFLOW_ENDED_MID_RUN_ERROR);
   });
 
   it('control: the grant stays live, both sub-steps run', async () => {
@@ -550,6 +558,9 @@ describe('a sub-run stops before its next step when a maker\'s access ends durin
     const state = await runManifest({ ...nestedManifest, on_failure: 'continue' as const }, config, { source });
     expect(mockProcess).toHaveBeenCalledTimes(1);
     expect([state.status, state.error]).toEqual(['failed', WORKFLOW_END_CHECK_FAILED_ERROR]);
+    const json = formatResult(state, 'probe');
+    expect((JSON.parse(json) as { steps: Array<{ error?: string }> }).steps[0]!.error).toBeUndefined();
+    expect(json).not.toContain(WORKFLOW_END_CHECK_FAILED_ERROR);
   });
 });
 
