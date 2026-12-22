@@ -149,7 +149,7 @@ function queuedMail(origin: { runId?: string; rootRunId?: string; threadId?: str
 }
 
 /** When a queued mail lapses: far past any real clock, because the queue's own calls here
- *  (`store.decide`, `store.claim`) read the real time, not the test's `now`. */
+ *  read the real time, not the test's `now` (`store.decide` on a late mail does). */
 const NEVER_LAPSES = '9999-12-31T00:00:00.000Z';
 
 function rawMail(id: string, originJson: string, status = 'pending', claimedAt: string | null = null): string {
