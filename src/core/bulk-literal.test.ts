@@ -250,6 +250,19 @@ describe('literalMissReason \u2014 why a literal value the check did not find wa
     expect(literalMissReason('Kern', { product: `{"pflege":"Kern aus Esch${CONTEXT_CUT}` })).toBe('source_unread');
   });
 
+  it('takes no key for a value where a cut record ends in or right after it', () => {
+    expect(literalMissReason('Farbe', { product: `{"pflege":"Kern","Farbe"${CONTEXT_CUT}` }), 'cut right after a key').toBe('not_found');
+    expect(literalMissReason('Farbe', { product: `{"pflege":"Kern","Farbe" ${CONTEXT_CUT}` }), 'and a space').toBe('not_found');
+    expect(literalMissReason('Farbe', { product: `{"pflege":"Kern","Farbe und${CONTEXT_CUT}` }), 'cut in a key').toBe('not_found');
+    expect(literalMissReason('Farbe', { product: `{"Farbe"${CONTEXT_CUT}` }), 'the first key').toBe('not_found');
+    expect(literalMissReason('Farbe', { product: `{"o":[{"a":"b"},"Farbe"${CONTEXT_CUT}` }), 'after a record closed in a list').toBe('source_unread');
+    expect(literalMissReason('Farbe', { product: `{"o":[{"a":"b"}],"Farbe"${CONTEXT_CUT}` }), 'after a list closed in a record').toBe('not_found');
+    expect(literalMissReason('Esche', { product: `{"pflege":"Esche"${CONTEXT_CUT}` }), 'a value after a colon').toBe('source_unread');
+    expect(literalMissReason('Esche', { product: `{"pflege": "Esche"${CONTEXT_CUT}` }), 'a value after a colon and a space').toBe('source_unread');
+    expect(literalMissReason('Esche', { product: `{"holz":["Eiche","Esche"${CONTEXT_CUT}` }), 'a value in a list').toBe('source_unread');
+    expect(literalMissReason('Esche', { product: `{"holz":["Eiche","Esche und${CONTEXT_CUT}` }), 'a cut value in a list').toBe('source_unread');
+  });
+
   it('gives no reason from a text sent as JSON that does not parse, other than its words', () => {
     expect(literalMissReason('Esche', { specs: '{"a": Esche' })).toBe('source_unread');
     expect(literalMissReason('Carbon', { specs: '{"a": Esche' })).toBe('not_found');
