@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
@@ -104,7 +104,10 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
 
     expect(new SubjectStore(w.engine).resolveForCreate({ kind: 'person', name: 'Bob' })).toEqual({ ambiguous: false, row: null });
     expect(w.engine.getDb().prepare('SELECT count(*) n FROM subjects').get()).toEqual({ n: 2 });
-    expect(counts).toEqual({ relationsRead: 2, originsSet: 1, sourcesSet: 1, unresolved: 1, unresolvedRelationIds: [w.bobRelation] });
+    expect(counts).toEqual({
+      relationsRead: 2, originsSet: 1, sourcesSet: 1, sourceMemoryAbsent: 0,
+      endWithoutKind: 0, selfLoop: 0, endNotFound: 1, endNotFoundIds: [w.bobRelation],
+    });
     w.legacy.close();
     w.engine.close();
   });
@@ -145,7 +148,7 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
     const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
 
     expect(edges(w.engine)).toEqual([{ description: 'CTO', origin_memory_id: w.src, source_memory_id: null }]);
-    expect(counts).toMatchObject({ originsSet: 1, sourcesSet: 0 });
+    expect(counts).toMatchObject({ originsSet: 1, sourcesSet: 0, sourceMemoryAbsent: 1 });
     w.legacy.close();
     w.engine.close();
   });
@@ -164,12 +167,12 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
     const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
 
     expect(edges(w.engine)).toEqual([{ description: 'CTO', origin_memory_id: null, source_memory_id: null }]);
-    expect(counts.unresolved).toBe(2);
+    expect(counts.endNotFound).toBe(2);
     w.legacy.close();
     w.engine.close();
   });
 
-  it('counts a project without its engagement subject here as unresolved, and creates none', () => {
+  it('counts a project without its engagement subject here as not found, and creates none', () => {
     const w = world();
     const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
     const project = w.legacy.createEntity({ canonicalName: 'Relaunch', entityType: 'project', scopeType: 'global', scopeId: 'g' });
@@ -178,13 +181,13 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
     const before = w.engine.getDb().prepare('SELECT count(*) n FROM subjects').get();
     const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
 
-    expect(counts.unresolved).toBe(2);
+    expect(counts.endNotFound).toBe(2);
     expect(w.engine.getDb().prepare('SELECT count(*) n FROM subjects').get()).toEqual(before);
     w.legacy.close();
     w.engine.close();
   });
 
-  it('counts a relation whose two ends are one subject here as unresolved', () => {
+  it('counts a relation whose two ends are one subject here as a self-loop', () => {
     const w = world();
     const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
     // "ACME" resolves to the same subject as "Acme": the relation would be a self-loop.
@@ -193,7 +196,7 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
     w.legacy.createRelation(acme, shout, 'same_as', 'spelling', m);
     const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
 
-    expect(counts.unresolved).toBe(2);
+    expect(counts).toMatchObject({ selfLoop: 1, endNotFound: 1 });
     w.legacy.close();
     w.engine.close();
   });
@@ -206,6 +209,108 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
     const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
 
     expect(counts.relationsRead).toBe(2);
+    w.legacy.close();
+    w.engine.close();
+  });
+});
+
+describe('repairEdgeProvenance — the same answer as the full run, and no bind it would not make', () => {
+  it('writes the origin and source the full run writes on the same stores, with several legacy rows on one triple', () => {
+    const w = world();
+    const [alice, acme] = ['Alice', 'Acme'].map(n => w.legacy.listAllEntities().find(e => e.canonical_name === n)!.id) as [string, string];
+    const mem = new MemoryGraphStore(w.engine);
+    // Two more rows on the triple Alice works_at Acme: one with the edge's description, one without.
+    for (const [text, description] of [['Alice is CTO at Acme, again', 'CTO'], ['Alice sits on the board of Acme', 'board']] as const) {
+      const m = w.legacy.createMemory({ text, namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+      w.legacy.createRelation(alice, acme, 'works_at', description, m);
+      mem.upsertStub({ id: m, text, namespace: 'knowledge', scopeType: 'global', scopeId: 'g' });
+    }
+    w.legacy.close();
+    w.engine.close();
+    const copy = tmp();
+    for (const f of ['engine.db', 'mem.db']) copyFileSync(join(w.dir, f), join(copy, f));
+
+    const repairedEngine = new EngineDb(join(w.dir, 'engine.db'), '');
+    const repairedLegacy = new AgentMemoryDb(join(w.dir, 'mem.db'));
+    new SubjectGraphBackfill(repairedEngine, repairedLegacy).repairEdgeProvenance();
+    const fullEngine = new EngineDb(join(copy, 'engine.db'), '');
+    const fullLegacy = new AgentMemoryDb(join(copy, 'mem.db'));
+    new SubjectGraphBackfill(fullEngine, fullLegacy).run({ includeMemories: true });
+
+    const q = 'SELECT rowid AS r, origin_memory_id, source_memory_id FROM relationships ORDER BY rowid';
+    const repaired = repairedEngine.getDb().prepare(q).all() as { r: number }[];
+    const full = new Map((fullEngine.getDb().prepare(q).all() as { r: number }[]).map(x => [x.r, x]));
+    expect(repaired).toHaveLength(1);
+    // Every edge the repair could touch carries what the full run gave it.
+    for (const e of repaired) expect(e).toEqual(full.get(e.r));
+    expect(repaired[0]).not.toMatchObject({ origin_memory_id: null });
+    for (const d of [repairedLegacy, fullLegacy]) d.close();
+    for (const d of [repairedEngine, fullEngine]) d.close();
+  });
+
+  it('binds no name that is also another entity\'s legacy alias resolving elsewhere', () => {
+    const w = world();
+    // "Al" is a legacy alias of Alice (X here), and a subject Yvonne (Y here) carries "Al" too. The
+    // full run folds "Al" into X in pass 1, so a legacy entity named "Al" is ambiguous there.
+    const subjects = new SubjectStore(w.engine);
+    const yvonne = subjects.createSubject({ kind: 'person', name: 'Yvonne', aliases: ['Al'] });
+    const raw = new Database(join(w.dir, 'mem.db'));
+    raw.prepare(`UPDATE entities SET aliases = '["Alice","Al"]' WHERE canonical_name = 'Alice'`).run();
+    raw.close();
+    const al = w.legacy.createEntity({ canonicalName: 'Al', entityType: 'person', scopeType: 'global', scopeId: 'g' });
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    const m = w.legacy.createMemory({ text: 'Al founded Acme', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(al, acme, 'founded', 'founder', m);
+    new RelationshipStore(w.engine).createRelationship({ fromSubjectId: yvonne, toSubjectId: w.acme, kind: 'founded', description: 'founder' });
+    expect(subjects.resolveForCreate({ kind: 'person', name: 'Al' })).toMatchObject({ ambiguous: false, row: { id: yvonne } });
+
+    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+    expect(edges(w.engine).find(e => e.description === 'founder')).toEqual({ description: 'founder', origin_memory_id: null, source_memory_id: null });
+    expect(counts.endNotFound).toBe(2);
+    w.legacy.close();
+    w.engine.close();
+  });
+
+  it('repairs an edge to a project whose engagement subject exists', () => {
+    const w = world();
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    const project = w.legacy.createEntity({ canonicalName: 'Relaunch', entityType: 'project', scopeType: 'global', scopeId: 'g' });
+    const m = w.legacy.createMemory({ text: 'Acme runs the relaunch', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(acme, project, 'runs', 'lead', m);
+    const eng = new SubjectStore(w.engine).createSubject({ id: `s2eng-${project}`, kind: 'engagement', name: 'Relaunch' });
+    new RelationshipStore(w.engine).createRelationship({ fromSubjectId: w.acme, toSubjectId: eng, kind: 'runs', description: 'lead' });
+    new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(edges(w.engine).find(e => e.description === 'lead')).toEqual({ description: 'lead', origin_memory_id: m, source_memory_id: null });
+    w.legacy.close();
+    w.engine.close();
+  });
+
+  it('counts an end of a type the graph does not hold apart from a missing subject', () => {
+    const w = world();
+    const alice = w.legacy.listAllEntities().find(e => e.canonical_name === 'Alice')!.id;
+    const topic = w.legacy.createEntity({ canonicalName: 'Pricing', entityType: 'concept', scopeType: 'global', scopeId: 'g' });
+    const m = w.legacy.createMemory({ text: 'Alice owns pricing', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(alice, topic, 'owns', 'pricing', m);
+    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(counts).toMatchObject({ endWithoutKind: 1, endNotFound: 1 });
+    w.legacy.close();
+    w.engine.close();
+  });
+
+  it('lists at most 20 relation ids with an end not found, and counts all of them', () => {
+    const w = world();
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    for (let i = 0; i < 21; i++) {
+      const p = w.legacy.createEntity({ canonicalName: `Person ${i}`, entityType: 'person', scopeType: 'global', scopeId: 'g' });
+      const m = w.legacy.createMemory({ text: `Person ${i} works at Acme`, namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+      w.legacy.createRelation(p, acme, 'works_at', `role ${i}`, m);
+    }
+    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+
+    expect(counts.endNotFound).toBe(22);
+    expect(counts.endNotFoundIds).toHaveLength(20);
     w.legacy.close();
     w.engine.close();
   });

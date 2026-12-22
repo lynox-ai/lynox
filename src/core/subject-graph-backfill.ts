@@ -58,15 +58,21 @@ export interface BackfillCounts {
  * them, and a name or a description would be a person's data in a log.
  */
 export interface EdgeProvenanceCounts {
-  relationsRead: number; // legacy relations with a description and an origin or a source
-  originsSet: number;    // edges that gained their origin
-  sourcesSet: number;    // edges that gained their source
-  unresolved: number;    // relations with an end that has no subject here (missing, ambiguous) or a self-loop: skipped
-  unresolvedRelationIds: string[]; // the first 20 of those, legacy relation ids
+  relationsRead: number;   // legacy relations with a description and an origin or a source
+  originsSet: number;      // edges that gained their origin
+  sourcesSet: number;      // edges that gained their source
+  sourceMemoryAbsent: number; // relations whose source memory is not in engine.db, so no source can be set
+  endWithoutKind: number;  // an end is an entity type with no subject kind (concept, location …): never in the graph
+  selfLoop: number;        // both ends are one subject here
+  endNotFound: number;     // an end has no subject here, or its name binds to more than one: skipped, nothing created
+  endNotFoundIds: string[]; // the first 20 of those, legacy relation ids
 }
 
-/** How many unresolved relation ids {@link EdgeProvenanceCounts} lists. */
+/** How many relation ids {@link EdgeProvenanceCounts.endNotFoundIds} lists. */
 const UNRESOLVED_IDS_SHOWN = 20;
+
+/** How a legacy entity resolves for the edge-only repair. */
+type Lookup = { subjectId: string } | { none: 'kind' | 'not-found' };
 
 export class SubjectGraphBackfill {
   private readonly subjects: SubjectStore;
@@ -188,32 +194,39 @@ export class SubjectGraphBackfill {
    * their legacy relation, and write nothing else. A full {@link run} on an instance whose graph has
    * lived on since its first backfill does much more: pass 1 creates a subject for every legacy
    * entity the graph lacks, pass 3 links every memory again and rebuilds the co-occurrences (seen on
-   * a real-shaped graph). Here a subject is only looked up, with the read half
-   * of the same rule (`resolveForCreate`, the deterministic engagement id). A relation with an end
-   * that resolves to no subject is counted, its id listed, and skipped; no subject, link, memory,
-   * co-occurrence, alias or edge is created. The writes are the two guarded updates pass 2 and
-   * pass 4 make: an origin only on a sourceless edge without one that holds exactly the relation's
-   * non-empty description, a source only where that memory exists and the edge holds the row's
-   * origin. One transaction.
+   * a real-shaped graph). Here a subject is only looked up (`resolveForCreate`,
+   * the deterministic engagement id), and only where the full run could not end up elsewhere: see
+   * {@link _lookUpEntities}. A relation with an end that resolves to no subject is counted, its id
+   * listed, and skipped; no subject, link, memory, co-occurrence, alias or edge is created. The
+   * writes are the two guarded updates pass 2 and pass 4 make, in their order: an origin only on a
+   * sourceless edge without one that holds exactly the relation's non-empty description, then a
+   * source only where that memory exists and the edge holds the row's origin. One transaction.
    */
   repairEdgeProvenance(opts?: { pageSize?: number | undefined }): EdgeProvenanceCounts {
     const pageSize = Math.max(1, opts?.pageSize ?? 500);
-    const counts: EdgeProvenanceCounts = { relationsRead: 0, originsSet: 0, sourcesSet: 0, unresolved: 0, unresolvedRelationIds: [] };
-    const entityToSubject = new Map<string, string>();
+    const counts: EdgeProvenanceCounts = {
+      relationsRead: 0, originsSet: 0, sourcesSet: 0, sourceMemoryAbsent: 0,
+      endWithoutKind: 0, selfLoop: 0, endNotFound: 0, endNotFoundIds: [],
+    };
+    const memoryHere = this.engineDb.getDb().prepare('SELECT 1 FROM memories WHERE id = ?');
 
     this.engineDb.getDb().transaction(() => {
+      const entities: EntityRow[] = [];
       for (let offset = 0; ; offset += pageSize) {
         const batch = this.memoryDb.listAllEntities({ limit: pageSize, offset });
-        for (const e of batch) {
-          const subjectId = this._lookUpEntity(e);
-          if (subjectId !== null) entityToSubject.set(e.id, subjectId);
-        }
+        entities.push(...batch);
         if (batch.length < pageSize) break;
       }
-      const ends = (r: { from_entity_id: string; to_entity_id: string }): [string, string] | null => {
-        const from = entityToSubject.get(r.from_entity_id);
-        const to = entityToSubject.get(r.to_entity_id);
-        return from && to && from !== to ? [from, to] : null;
+      const lookup = this._lookUpEntities(entities);
+      const notFound: Lookup = { none: 'not-found' };
+      /** Both ends, or why not. An entity id the legacy store does not list counts as not found. */
+      const ends = (r: { from_entity_id: string; to_entity_id: string }): [string, string] | 'kind' | 'self' | 'not-found' => {
+        const from = lookup.get(r.from_entity_id) ?? notFound;
+        const to = lookup.get(r.to_entity_id) ?? notFound;
+        if (!('subjectId' in from) || !('subjectId' in to)) {
+          return ('none' in from && from.none === 'kind') || ('none' in to && to.none === 'kind') ? 'kind' : 'not-found';
+        }
+        return from.subjectId === to.subjectId ? 'self' : [from.subjectId, to.subjectId];
       };
 
       // Origins first, over every row, as pass 2 does; then sources, as pass 4 does.
@@ -224,9 +237,11 @@ export class SubjectGraphBackfill {
           if (origin === null || r.description === '') continue;
           counts.relationsRead++;
           const pair = ends(r);
-          if (pair === null) {
-            counts.unresolved++;
-            if (counts.unresolvedRelationIds.length < UNRESOLVED_IDS_SHOWN) counts.unresolvedRelationIds.push(r.id);
+          if (pair === 'kind') { counts.endWithoutKind++; continue; }
+          if (pair === 'self') { counts.selfLoop++; continue; }
+          if (pair === 'not-found') {
+            counts.endNotFound++;
+            if (counts.endNotFoundIds.length < UNRESOLVED_IDS_SHOWN) counts.endNotFoundIds.push(r.id);
             continue;
           }
           if (this.relationships.setOriginOfSourcelessEdge(pair[0], r.relation_type, pair[1], r.description, origin)) counts.originsSet++;
@@ -238,7 +253,8 @@ export class SubjectGraphBackfill {
         for (const r of batch) {
           if (r.source_memory_id === null || r.description === '') continue;
           const pair = ends(r);
-          if (pair === null) continue;
+          if (!Array.isArray(pair)) continue;
+          if (memoryHere.get(r.source_memory_id) === undefined) { counts.sourceMemoryAbsent++; continue; }
           const origin = r.origin_memory_id ?? r.source_memory_id;
           if (this.relationships.setSourceOfSourcelessEdge(pair[0], r.relation_type, pair[1], r.description, r.source_memory_id, origin)) counts.sourcesSet++;
         }
@@ -250,18 +266,58 @@ export class SubjectGraphBackfill {
   }
 
   /**
-   * The subject a legacy entity maps to, if it exists: {@link _mapEntity} without its writes. No
-   * subject is created and no alias is folded in; an ambiguous name maps to nothing.
+   * The subject each legacy entity maps to, where it exists: {@link _mapEntity} without its writes.
+   * No subject is created and no alias folded in; an ambiguous name maps to nothing.
+   *
+   * One place where the read alone could bind where the full run would not: pass 1 folds every
+   * entity's legacy aliases into its subject, so a later entity whose NAME is one of those aliases
+   * meets them, and may then find the name ambiguous or bound to that other subject. So a name that
+   * is also a legacy alias of another entity of the same kind, which resolves to a different
+   * subject or to none, maps to nothing here: the relation is skipped rather than bound to a
+   * subject the full run might not choose. The opposite gap (a name the full run reaches only
+   * through such an alias) is skipped too, which errs the same way.
    */
-  private _lookUpEntity(e: EntityRow): string | null {
+  private _lookUpEntities(entities: readonly EntityRow[]): Map<string, Lookup> {
+    const byName = new Map<string, Lookup>();
+    for (const e of entities) byName.set(e.id, this._lookUpEntity(e));
+    // kind + lower-cased alias → the lookups of the entities that carry it
+    const aliasOwners = new Map<string, Lookup[]>();
+    for (const e of entities) {
+      const kind = entityTypeToSubjectKind(e.entity_type);
+      if (!kind) continue;
+      for (const a of this._parseAliases(e.aliases)) {
+        const key = `${kind}\u0000${a.toLowerCase()}`;
+        const list = aliasOwners.get(key) ?? [];
+        list.push(byName.get(e.id)!);
+        aliasOwners.set(key, list);
+      }
+    }
+    const out = new Map<string, Lookup>();
+    for (const e of entities) {
+      const own = byName.get(e.id)!;
+      const kind = entityTypeToSubjectKind(e.entity_type);
+      if ('subjectId' in own && kind) {
+        const others = aliasOwners.get(`${kind}\u0000${e.canonical_name.toLowerCase()}`) ?? [];
+        if (others.some(o => !('subjectId' in o) || o.subjectId !== own.subjectId)) {
+          out.set(e.id, { none: 'not-found' });
+          continue;
+        }
+      }
+      out.set(e.id, own);
+    }
+    return out;
+  }
+
+  /** One entity by its name: the read half of {@link _mapEntity}. */
+  private _lookUpEntity(e: EntityRow): Lookup {
     const kind = entityTypeToSubjectKind(e.entity_type);
-    if (!kind) return null;
+    if (!kind) return { none: 'kind' };
     if (kind === 'engagement') {
       const id = ENGAGEMENT_ID_PREFIX + e.id;
-      return this.subjects.getSubject(id) ? id : null;
+      return this.subjects.getSubject(id) ? { subjectId: id } : { none: 'not-found' };
     }
     const r = this.subjects.resolveForCreate({ kind, name: e.canonical_name });
-    return r.ambiguous ? null : r.row?.id ?? null;
+    return !r.ambiguous && r.row ? { subjectId: r.row.id } : { none: 'not-found' };
   }
 
   /**

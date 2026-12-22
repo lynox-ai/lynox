@@ -135,8 +135,10 @@ export function main(): void {
       const repaired = new SubjectGraphBackfill(engineDb, memoryDb).repairEdgeProvenance({ pageSize: args.pageSize });
       const out = { mode: 'apply-edges-only', repaired };
       process.stdout.write(args.json ? JSON.stringify(out) + '\n'
-        : `[s5-backfill] EDGES ONLY — ${repaired.originsSet} origins and ${repaired.sourcesSet} sources set, ` +
-          `${repaired.unresolved} of ${repaired.relationsRead} relations skipped (an end has no subject here).\n`);
+        : `[s5-backfill] EDGES ONLY — of ${repaired.relationsRead} relations: ${repaired.originsSet} origins and ` +
+          `${repaired.sourcesSet} sources set; skipped: ${repaired.endNotFound} with an end that has no subject here or an ` +
+          `ambiguous name, ${repaired.endWithoutKind} with an end of a type the graph does not hold, ${repaired.selfLoop} ` +
+          `self-loops; ${repaired.sourceMemoryAbsent} sources whose memory is not here.\n`);
       return;
     }
 

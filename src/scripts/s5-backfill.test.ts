@@ -109,7 +109,10 @@ describe('s5-backfill main — --edges-only takes the edge repair, not the full 
   it('reports the edge repair\'s counts with --edges-only', () => {
     expect(run(['--edges-only'])).toEqual({
       mode: 'apply-edges-only',
-      repaired: { relationsRead: 0, originsSet: 0, sourcesSet: 0, unresolved: 0, unresolvedRelationIds: [] },
+      repaired: {
+        relationsRead: 0, originsSet: 0, sourcesSet: 0, sourceMemoryAbsent: 0,
+        endWithoutKind: 0, selfLoop: 0, endNotFound: 0, endNotFoundIds: [],
+      },
     });
   });
 
