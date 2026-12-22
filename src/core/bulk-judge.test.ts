@@ -159,7 +159,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
     const s = ledger.getStatus(id)!;
     expect(s.phase).toBe('planned');
     expect(s.haltReason).toBe(BULK_HALT_REASONS.awaitingStart);
-    expect(s.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0 });
+    expect(s.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0, sourceUnread: 0 });
     // A target without its verdict shows no after-state and no changed fields.
     const p = ledger.getPreview(id);
     expect(p.map((t) => [t.after, t.changedFields])).toEqual([[null, null], [null, null]]);
@@ -1311,6 +1311,121 @@ describe('the second envelope: a field left out, a literal field (PRD shopify-pr
   it('refuses a literal field at planning that the schema does not decide, or without a context', async () => {
     await expect(plan(['A'], { ...RULE, context: ['note'], literal: ['note'] })).rejects.toThrow(/judge\.literal names "note"/);
     await expect(plan(['A'], { ...RULE, literal: ['title'] })).rejects.toThrow(/judge\.literal needs judge\.context/);
+  });
+});
+
+describe('a field the verdict leaves unwritten carries why, to the preview, the heads and the closing sentence', () => {
+  const unwrittenOf = (id: string): unknown[] => ledger.getPreview(id).map((t) => [t.change, t.unwritten ?? null]);
+
+  it('names a literal value found nowhere apart from one found only in a text the check does not read', async () => {
+    store.insertRecords({
+      collection: 'products',
+      records: [{ sku: 'E', title: 'old e', note: '<b>Eichenholz</b> und Leder' }, { sku: 'G', title: 'old g', note: '{"wood":"Buche"}' }],
+      stamp: TEST_STAMP,
+    }, { kind: 'owner' });
+    const id = await plan(['A', 'B', 'E', 'G'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old b': 'oak wood', 'old e': 'Eichenholz', 'old g': 'Buche' };
+    const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }));
+    const out = await runBulkJudge(id, h.deps);
+    expect(unwrittenOf(id)).toEqual([
+      ['update', null],
+      ['unchanged', [{ field: 'title', reason: 'not_found' }]],
+      ['unchanged', [{ field: 'title', reason: 'source_unread' }]],
+      ['unchanged', [{ field: 'title', reason: 'source_unread' }]],
+    ]);
+    const s = ledger.getStatus(id)!;
+    expect([s.heads.noNewValue, s.heads.unchanged, s.judge?.sourceUnread]).toEqual([3, 0, 2]);
+    // The page that loads only the changes gets them too: it shows them with the changes.
+    expect(ledger.getPreview(id, { changed: true }).map((t) => t.seq).sort()).toEqual(ledger.getPreview(id).map((t) => t.seq).sort());
+    expect(out.summary).toContain(BULK_NOTICES.en.sourceUnread(2));
+    // Field names and fixed reasons only: no value the judge wrote is kept beside them.
+    const cells = engineDb.getDb().prepare('SELECT unwritten_fields AS u FROM bulk_targets WHERE run_id = ? ORDER BY seq').all(id) as { u: string | null }[];
+    // Encrypted at rest, as the rule its field names come from.
+    expect(cells.every((c) => c.u === null || !c.u.includes('title'))).toBe(true);
+    expect(cells.map((c) => (c.u === null ? null : engineDb.dec(c.u)))).toEqual([
+      null,
+      '[{"field":"title","reason":"not_found"}]',
+      '[{"field":"title","reason":"source_unread"}]',
+      '[{"field":"title","reason":"source_unread"}]',
+    ]);
+  });
+
+  it('says the closing sentence in the singular for one value, and in German as the run speaks it', async () => {
+    store.insertRecords({ collection: 'products', records: [{ sku: 'E', title: 'old e', note: '<b>Eichenholz</b>' }], stamp: TEST_STAMP }, { kind: 'owner' });
+    const id = await plan(['A', 'E'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    const answers: Record<string, string> = { 'old a': `${MARK}-a`, 'old e': 'Eichenholz' };
+    const h = harness((user) => ({ data: change({ title: answers[Object.keys(answers).find((k) => user.includes(k))!]! }), costUsd: 0.01 }), { notices: BULK_NOTICES.de });
+    const out = await runBulkJudge(id, h.deps);
+    expect(out.summary).toContain('Ein Wert wurde nicht geschrieben, weil er nur in formatiertem Text oder einem zusammengesetzten Feld stand, das lynox hier nicht liest.');
+  });
+
+  it('names a field the judge left out, and keeps the reason beside a change of another field', async () => {
+    store.createCollection({
+      name: 'goods', scope, uniqueKey: ['sku'],
+      columns: [{ name: 'sku', type: 'string' }, { name: 'title', type: 'string' }, { name: 'subtitle', type: 'string' }, { name: 'note', type: 'string' }],
+    }, { kind: 'owner' });
+    store.insertRecords({
+      collection: 'goods',
+      records: [{ sku: 'A', title: 'old a', subtitle: 'sub a', note: 'Eichenholz' }, { sku: 'B', title: 'old b', subtitle: 'sub b', note: 'Eichenholz' }],
+      stamp: TEST_STAMP,
+    }, { kind: 'owner' });
+    writeFileSync(join(dir, 'workspace', 'g.csv'), 'target\nA\nB');
+    const out = await bulkPlanAnswer({
+      target_system: 'data_store', target_collection: 'goods', source_file: 'g.csv',
+      judge: { rule: 'x', schema: { title: { type: 'string', maxLength: 40 }, subtitle: { type: 'string', maxLength: 40 } }, context: ['note'], literal: ['subtitle'] },
+    }, agent());
+    const id = runIdOf(out);
+    expect(start(id).ok).toBe(true);
+    // A: the subtitle left out. B: a subtitle its note does not hold.
+    const h = harness((user) => ({ data: change(user.includes('old a') ? { title: 'new a' } : { title: 'new b', subtitle: 'Carbon' }), costUsd: 0.01 }));
+    const judged = await runBulkJudge(id, h.deps);
+    expect(unwrittenOf(id)).toEqual([
+      ['update', [{ field: 'subtitle', reason: 'omitted' }]],
+      ['update', [{ field: 'subtitle', reason: 'not_found' }]],
+    ]);
+    const s = ledger.getStatus(id)!;
+    // A target that changes counts as a change, not as one with no new value.
+    expect([s.heads.noNewValue, s.judge?.sourceUnread]).toEqual([0, 0]);
+    expect(judged.summary).not.toContain(BULK_NOTICES.en.sourceUnread(1));
+    expect(judged.summary).not.toContain('not written');
+  });
+
+  it('names no reason where every field is written, and none on a refused target', async () => {
+    const id = await plan(['A', 'B'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => {
+      if (user.includes('old a')) return { data: change({ title: `${MARK}-a` }), costUsd: 0.01 };
+      throw new SchemaValueError('too long', 'after.title', 'maxLength');
+    });
+    await runBulkJudge(id, h.deps);
+    const preview = ledger.getPreview(id);
+    expect(preview.map((t) => t.change)).toEqual(['update', 'invalid']);
+    expect(preview.map((t) => t.unwritten)).toEqual([undefined, undefined]);
+    // A refused target writes nothing of its own: a reason its row holds is not shown beside the refusal.
+    engineDb.getDb().prepare('UPDATE bulk_targets SET unwritten_fields = ? WHERE run_id = ?').run(engineDb.enc('[{"field":"title","reason":"not_found"}]'), id);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.unwritten ?? null])).toEqual([['update', [{ field: 'title', reason: 'not_found' }]], ['invalid', null]]);
+  });
+
+  it('names no reason on a verdict that keeps the target: it is folded with the unchanged ones', async () => {
+    const id = await plan(['C'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: true }, costUsd: 0.01 })).deps);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.unwritten])).toEqual([['unchanged', undefined]]);
+    expect(ledger.getPreview(id, { changed: true })).toEqual([]);
+    expect(ledger.getStatus(id)!.heads.unchanged).toBe(1);
+  });
+
+  it('empties the reasons with the run\'s other content', async () => {
+    const id = await plan(['B'], { ...RULE, context: ['note'], literal: ['title'] });
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: change({ title: 'oak wood' }), costUsd: 0.01 })).deps);
+    const cell = (): unknown => (engineDb.getDb().prepare('SELECT unwritten_fields AS u FROM bulk_targets WHERE run_id = ?').get(id) as { u: unknown }).u;
+    expect(engineDb.dec(cell() as string)).toBe('[{"field":"title","reason":"not_found"}]');
+    const inner = ledger as unknown as { purgeFamily: (family: readonly string[], now: number) => number };
+    expect(inner.purgeFamily([id], Date.now())).toBe(1);
+    expect(cell()).toBeNull();
   });
 });
 

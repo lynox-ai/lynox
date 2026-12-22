@@ -42,10 +42,26 @@ function fragmentOf(parser: Parser<DefaultTreeAdapterTypes.DefaultTreeAdapterMap
   return fragment;
 }
 
+/** Half of a surrogate pair without its other half. It is no character: `parse5` 8.0.1 is not written
+ *  for a string holding one, and no UTF-8 text can carry it, so a store could not keep it either. */
+const HALF_CHARACTER = /\p{Surrogate}/u;
+const HALF_CHARACTERS = /\p{Surrogate}/gu;
+
+/**
+ * The one place a string enters `parse5`: every parse in this module goes through it, and no other
+ * module holds a parser (`tests/osv-accepted-premise.test.ts` checks both). The parser gets
+ * well-formed text only: half a character goes in as U+FFFD, as encoding the value would write it,
+ * one code unit for one, so every place in the value stays where it was. {@link readWithinBounds}
+ * refuses such a value before; a caller that asked it first never has one replaced here.
+ */
+function feed(parser: Parser<DefaultTreeAdapterTypes.DefaultTreeAdapterMap>, value: string): void {
+  parser.tokenizer.write(value.replace(HALF_CHARACTERS, '\uFFFD'), true);
+}
+
 /** `parse5`'s fragment parse of `value` in a `div`, as `parseFragment` does it. */
 export function parseHtmlFragment(value: string): HtmlFragment {
   const parser = Parser.getFragmentParser(divContext(), { scriptingEnabled: true, treeAdapter: defaultTreeAdapter });
-  parser.tokenizer.write(value, true);
+  feed(parser, value);
   return fragmentOf(parser);
 }
 
@@ -53,7 +69,7 @@ export function parseHtmlFragment(value: string): HtmlFragment {
  *  `sourceCodeLocationInfo`. */
 export function parseHtmlFragmentWithLocations(value: string): HtmlFragment {
   const parser = Parser.getFragmentParser(divContext(), { scriptingEnabled: true, sourceCodeLocationInfo: true, treeAdapter: defaultTreeAdapter });
-  parser.tokenizer.write(value, true);
+  feed(parser, value);
   return fragmentOf(parser);
 }
 
@@ -107,8 +123,9 @@ export const MARKUP_MAX_NAME_LENGTH = 64;
  *  same attribute is text, a MIME type of 70 characters on a link included. */
 const KEYWORD_ATTRIBUTE: ReadonlyMap<string, string> = new Map([['input', 'type'], ['annotation-xml', 'encoding']]);
 
-/** The bounds a test may set smaller, to reach them quickly. */
+/** The bounds a test may set smaller, to reach them quickly; `canonicalBeforeWithinBounds` (bulk-html.ts) drops two for a serialised before-image. */
 export interface ReadingBounds {
+  readonly bytes: number;
   readonly depth: number;
   readonly nodes: number;
   readonly tags: number;
@@ -117,6 +134,7 @@ export interface ReadingBounds {
   readonly attributeText: number;
 }
 const READING_BOUNDS: ReadingBounds = {
+  bytes: MARKUP_MAX_BYTES,
   depth: MARKUP_MAX_DEPTH,
   nodes: MARKUP_MAX_NODES,
   tags: MARKUP_MAX_TAGS,
@@ -423,22 +441,30 @@ function parseCounted(value: string, bounds: ReadingBounds): HtmlFragment {
     openOwn.insertAfter.call(open, referenceElement, newElement, newElementID);
     deepest();
   };
-  parser.tokenizer.write(value, true);
+  // Outside this block a throw is this module's own (a parser it was not written against) and stays
+  // one. Here it is the parser giving up on the value: refused like a value past the bounds.
+  try {
+    feed(parser, value);
+  } catch {
+    throw new BoundExceeded();
+  }
   return fragmentOf(parser);
 }
 
-/** Whether a value stays within the bounds above: one counted parse and one pass over its tree.
+/** Whether a value stays within the bounds above and can be read at all: one counted parse and one
+ *  pass over its tree. A value holding half a character, or one the parser gives up on, is not.
  *  Ask it before any other parse or walk of a value a shop, a plan or a model wrote. A test may set smaller bounds to reach them quickly. */
 export function withinReadingBounds(value: string, bounds: Partial<ReadingBounds> = {}): boolean {
   return readWithinBounds(value, bounds) !== null;
 }
 
 /** The tree of `value` from the one counted parse {@link withinReadingBounds} asks, or `null` past
- *  the bounds: for a caller that reads the value right after, so it is not parsed twice. The tree
- *  is the one {@link parseHtmlFragment} builds. */
+ *  the bounds, for a value holding half a character, or for one the parser gives up on: for a
+ *  caller that reads the value right after, so it is not parsed twice. The tree is the one
+ *  {@link parseHtmlFragment} builds. */
 export function readWithinBounds(value: string, bounds: Partial<ReadingBounds> = {}): HtmlFragment | null {
   const limits: ReadingBounds = { ...READING_BOUNDS, ...bounds };
-  if (Buffer.byteLength(value, 'utf8') > MARKUP_MAX_BYTES) return null;
+  if (Buffer.byteLength(value, 'utf8') > limits.bytes || HALF_CHARACTER.test(value)) return null;
   let fragment: HtmlFragment;
   try {
     fragment = parseCounted(value, limits);

@@ -187,7 +187,7 @@ function resultText(cardId: string, acceptedStored: number, match: CatalogMatch,
   ];
   if (match.nothingPublic) lines.push('No product in this store is public, so the card has no terms from the catalog.');
   else if (match.truncated !== null) lines.push(`Only the first ${match.truncated.productsRead} products were read, so terms from further products are missing from the card.`);
-  lines.push('Tell the user the card is ready, and that only what the owner of this instance ticks on it goes to DataForSEO.');
+  lines.push('Tell the user the card is ready, that the owner of this instance ticks the search terms on it, and that nothing goes to DataForSEO before the owner approves the list there.');
   return lines.join('\n');
 }
 

@@ -42,12 +42,21 @@ function filesUnder(root: string): Array<{ rel: string; bytes: Buffer }> {
   return out;
 }
 
-function runCommand(dataDir: string, vaultKey: string, extra: string[] = []): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnSync(process.execPath, ['--import', 'tsx', SCRIPT, `--data-dir=${dataDir}`, ...extra], {
-    env: { PATH: process.env['PATH'] ?? '', HOME: dataDir, LYNOX_VAULT_KEY: vaultKey },
-    encoding: 'utf8',
-    timeout: 120_000,
-  });
+/** What the process gets besides its arguments: the shell socket variable, and a directory open as fd 3. */
+interface Shell { readonly socket?: string; readonly fd3?: number }
+
+const childOptions = (dataDir: string, vaultKey: string, shell: Shell) => ({
+  env: {
+    PATH: process.env['PATH'] ?? '', HOME: dataDir, LYNOX_VAULT_KEY: vaultKey,
+    ...(shell.socket === undefined ? {} : { LYNOX_SHELL_EXEC_SOCKET: shell.socket }),
+  },
+  stdio: ['pipe', 'pipe', 'pipe', ...(shell.fd3 === undefined ? [] : [shell.fd3])] as Array<'pipe' | number>,
+  encoding: 'utf8' as const,
+  timeout: 120_000,
+});
+
+function runCommand(dataDir: string, vaultKey: string, extra: string[] = [], shell: Shell = {}): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(process.execPath, ['--import', 'tsx', SCRIPT, `--data-dir=${dataDir}`, ...extra], childOptions(dataDir, vaultKey, shell));
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -346,6 +355,68 @@ describe('the export command without the vault key that opens the vault', () => 
     expect(r.status).toBe(0);
     const res = JSON.parse(r.stdout.trim()) as { job: string; dir: string };
     expect(runCommand(dir, '', ['--finish', `--job=${res.job}`, `--dir=${res.dir}`]).status).toBe(0);
+  }, 120_000);
+});
+
+describe('the export command beside an engine with the shell sidecar', () => {
+  let dir: string;
+  const vaultKey = `vk-${randomBytes(16).toString('hex')}`;
+  const SOCKET = '/run/lynox-exec/exec.sock';
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'lynox-export-sidecar-'));
+    const engine = new EngineDb(join(dir, 'engine.db'), vaultKey);
+    engine.getDb().prepare('INSERT INTO threads (id, title) VALUES (?, ?)').run('t-1', 'a chat title');
+    engine.close();
+    mkdirSync(join(dir, 'workspace'));
+    writeFileSync(join(dir, 'workspace', 'left.md'), 'a file found by name');
+  });
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+  const withDirFd = <T>(run: (fd: number) => T): T => {
+    const fd = openSync(join(dir, 'workspace'), 'r');
+    try { return run(fd); } finally { closeSync(fd); }
+  };
+  const refuses = (shell: Shell): void => {
+    const r = runCommand(dir, vaultKey, [], shell);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain('ShellIsolationError');
+    expect(r.stdout).toBe('');
+    expect(stagedExportDirs(dir)).toEqual([]);
+    expect(readSlot(dir)).toBeNull();
+  };
+
+  it('with the socket variable and no workspace handle: exports the stores, leaves the workspace out, and says so', () => {
+    const r = runCommand(dir, vaultKey, [], { socket: SOCKET });
+    expect(r.status, r.stderr).toBe(0);
+    const staged = JSON.parse(r.stdout.trim()) as { job: string; dir: string; path: string; may_be_incomplete: boolean };
+    const member = (name: string): string => spawnSync('tar', ['-xOf', staged.path, name], { encoding: 'utf8' }).stdout;
+    expect(member('stores/engine.db/threads.jsonl')).toContain('a chat title');
+    const manifest = JSON.parse(member(MANIFEST_NAME)) as ArchiveManifest;
+    expect(manifest.workspace).toMatchObject({ present: true, files: [], may_be_incomplete: true, omitted: { reason: 'sidecar', source: 'control-plane' } });
+    expect(staged.may_be_incomplete).toBe(true);
+    expect(spawnSync('tar', ['-tf', staged.path], { encoding: 'utf8' }).stdout).not.toMatch(/^workspace\//m);
+    expect(member(README_NAME)).toContain('workspace/: not in this archive');
+    expect(runCommand(dir, vaultKey, ['--finish', `--job=${staged.job}`, `--dir=${staged.dir}`], { socket: SOCKET }).status).toBe(0);
+  }, 120_000);
+
+  it('still refuses an empty socket variable, and a workspace handle without the socket', () => {
+    refuses({ socket: ' ' });
+    withDirFd((fd3) => refuses({ fd3 }));
+  }, 120_000);
+
+  it('with both the socket and a directory as the handle, takes the start check, which refuses here', () => {
+    withDirFd((fd3) => refuses({ socket: SOCKET, fd3 }));
+  }, 120_000);
+
+  it('changes nothing for another entry: the engine and a direct write of the workspace refuse in the same environment', () => {
+    const at = (name: string): string => JSON.stringify(join(import.meta.dirname, name));
+    const run = (code: string): { status: number | null; stdout: string; stderr: string } =>
+      spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+        const refused = async (f) => { try { await f(); return 'went on'; } catch (e) { return e.name; } };
+        ${code}`], childOptions(dir, vaultKey, { socket: SOCKET }));
+    const engine = run(`const { Engine } = await import(${at('engine.ts')}); console.log(await refused(() => new Engine({})));`);
+    expect(engine.stdout.trim(), engine.stderr).toBe('ShellIsolationError');
+    const archive = run(`const { appendWorkspace } = await import(${at('workspace-export.ts')}); console.log(await refused(() => appendWorkspace(null, ${JSON.stringify(dir)}, '')));`);
+    expect(archive.stdout.trim(), archive.stderr).toBe('ShellIsolationError');
   }, 120_000);
 });
 

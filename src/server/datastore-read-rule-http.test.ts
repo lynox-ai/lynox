@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -280,6 +280,19 @@ describe('stamped tables on the HTTP routes', () => {
       expect(res.status).toBe(404);
       expect(missing.status).toBe(404);
       expect(JSON.stringify(await res.json())).toBe(JSON.stringify(await missing.json()));
+    });
+
+    it('anyone else cannot delete it, and it is still there for the owner afterwards', async () => {
+      asMandate();
+      const res = await fetch(`${baseUrl}/api/artifacts/abcdef12`, { method: 'DELETE', headers: { Authorization: `Bearer ${SECRET}` } });
+      expect(res.status).toBe(403);
+      // The route's own owner-only refusal, not some other 403 on the way.
+      expect(((await res.json()) as { error: string }).error).toBe('Only the owner of this instance can delete an artifact.');
+      api.setPrincipalResolverForTesting(() => ({ kind: 'owner' }));
+      const read = await get('/api/artifacts/abcdef12');
+      expect(read.status).toBe(200);
+      expect(((await read.json()) as { content: string }).content).toBe('# Sales by product');
+      expect(existsSync(join(dir, 'artifacts-contained', 'abcdef12.html'))).toBe(true);
     });
   });
 });
