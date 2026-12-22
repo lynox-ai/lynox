@@ -42,7 +42,7 @@ import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { accessTokenKey, isFileWait, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
-import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
+import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowHostsTag, workflowStampExpect, workflowStampExpected, workflowStampHostsShown, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
 import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
@@ -11243,13 +11243,17 @@ export class LynoxHTTPApi {
       const shaped = history.workflowMandateShaped(planned.id);
       // Who besides the owner may answer its questions on a schedule is held by `expect` too.
       const asks = await this.#workflowAsksShown(planned);
+      // The hosts its steps name, which the stamp lets its runs read from without asking; with
+      // their mark, held by `expect` as well.
+      const hosts = workflowStampHostsShown(planned, history.workflowTakenIn(planned.id));
       jsonResponse(res, 200, {
-        expect: workflowStampExpect(expect, asks),
+        expect: workflowStampExpect(expect, asks, hosts),
         stampedAt: state === 'holds' ? planned.confirmedAt ?? null : null,
         changedBy: shaped ? 'mandate' : 'owner',
         awaitsStamp: state === 'awaits_owner_stamp',
         ...stampShown(planned),
         asks,
+        hosts,
         steps: await stepsShown(planned),
       });
     }, ownerOnly('see what stamping a workflow would confirm')));
@@ -11281,9 +11285,20 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'Who besides you can answer this workflow\'s questions changed since you looked. Look at it again, then stamp.', 'asks_changed');
         return;
       }
+      // The hosts the stamp will list, with their mark, as the preview showed them. The list itself
+      // follows from the steps; the mark (written after outside content) does not, so it moves alone.
+      if (workflowHostsTag(workflowStampHostsShown(planned, history.workflowTakenIn(id))) !== shown.hosts) {
+        if (history.workflowStampDigest(planned) !== shown.steps) {
+          errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
+          return;
+        }
+        errorResponse(res, 409, 'The sites this workflow may read from without asking changed since you looked. Look at it again, then stamp.', 'hosts_changed');
+        return;
+      }
       // Compared and written in one transaction (`WorkflowStore.stampCurrent`): what is stamped is
-      // what was compared. A stamp over the same steps moves nothing.
-      if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps)) {
+      // what was compared. A stamp over the same steps moves nothing but the hosts the preview
+      // showed, which the store takes from the definition it compared, never from this request.
+      if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps, true)) {
         errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
         return;
       }

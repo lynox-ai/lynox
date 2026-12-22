@@ -3,6 +3,8 @@ import type { PlannedPipeline } from '../types/pipeline.js';
 import { inferPipelineMode, isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { storedForm, type GrantHasher } from './workflow-grant.js';
 import { isMandateTag, type PlanAuthorship } from './request-principal.js';
+import { targetsInText } from './owner-known-targets.js';
+import { normalizeHostName } from './send-target.js';
 
 /**
  * The owner's stamp on a workflow, bound to what it runs.
@@ -171,6 +173,58 @@ export function workflowStampRefusal(engine: WorkflowStampSource, planned: Plann
   return state === 'awaits_owner_stamp'
     ? workflowAwaitsStampResult(planned.id)
     : `Not run: workflow "${planned.id}" needs first-run confirmation by the owner.`;
+}
+
+/**
+ * The hosts a workflow's steps name, as its stamp preview shows the steps: each host in a step's
+ * task and in the text values of its literal call (`input_template`), as the exact token a read is
+ * compared by, sorted. A host a parameter fills in at run time is not in the text and is never
+ * named. Only steps the stamp digest covers are read, so a list taken from a definition holds as
+ * long as its stamp does.
+ */
+export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): string[] {
+  const texts: string[] = [];
+  const leaves = (v: unknown): void => {
+    if (typeof v === 'string') texts.push(v);
+    else if (Array.isArray(v)) for (const x of v) leaves(x);
+    else if (v !== null && typeof v === 'object') for (const x of Object.values(v)) leaves(x);
+  };
+  for (const s of Array.isArray(planned.steps) ? planned.steps : []) {
+    if (typeof s?.task === 'string') texts.push(s.task);
+    leaves(s?.input_template);
+  }
+  // A placeholder (`{{params.url}}`) is filled in at run time: its words are no host the owner saw.
+  const text = texts.join('\n').replace(/\{\{[^{}]*\}\}/g, ' ');
+  return [...targetsInText(text).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The hosts the stamp a definition carries lists (only the owner's confirm from the preview
+ *  writes them), or none when it lists none or the list does not parse. Says nothing of whether
+ *  the stamp holds: {@link stampedReadHosts} asks that. */
+function stampListedHosts(planned: PlannedPipeline): string[] {
+  const s = (planned as { stamp?: unknown }).stamp;
+  if (s === null || typeof s !== 'object') return [];
+  const hosts = (s as { hosts?: unknown }).hosts;
+  if (!Array.isArray(hosts)) return [];
+  const out: string[] = [];
+  for (const h of hosts) {
+    const name = typeof h === 'string' ? normalizeHostName(h) : null;
+    if (name !== null) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * The hosts a run of `planned` may read from without asking, because the owner was shown them when
+ * stamping its steps: those the stamp lists, while the stamp holds on exactly this object, and only
+ * those the steps still name (a list is never wider than the text it was taken from). Undefined
+ * when there are none.
+ */
+export function stampedReadHosts(hasher: GrantHasher | null, planned: PlannedPipeline): ReadonlySet<string> | undefined {
+  if (!workflowStampHolds(hasher, planned)) return undefined;
+  const named = new Set(workflowStepHosts(planned));
+  const hosts = new Set(stampListedHosts(planned).filter((h) => named.has(h)));
+  return hosts.size > 0 ? hosts : undefined;
 }
 
 /** A copy of `planned` carrying the owner's stamp over its steps as they are, at `at`. */

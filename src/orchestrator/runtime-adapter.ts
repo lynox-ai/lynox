@@ -133,6 +133,11 @@ export interface RunTaint {
   /** Set for a run nobody watches: a step that was refused a page fails (`watchRefusedReads`).
    *  A nested run shares this object, so its steps fail the same way and with them the step above. */
   failOnRefusedRead?: true | undefined;
+  /** The hosts the owner was shown when stamping this workflow's steps, which its steps may read
+   *  from without asking (`stampedReadHosts`): set only by the run of a saved workflow whose stamp
+   *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
+   *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
+  confirmedReadHosts?: ReadonlySet<string> | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -181,6 +186,7 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   noticeLanguage?: import('../core/notice-language.js').NoticeLanguage;
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
   onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
+  confirmedReadHosts?: ReadonlySet<string>;
 } {
   const name = parentPrompt?.workflowName;
   return {
@@ -191,6 +197,7 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.latch !== undefined ? { conversationLatch: runTaint.latch } : {}),
     ...(runTaint?.noticeLanguage !== undefined ? { noticeLanguage: runTaint.noticeLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
+    ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
     ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
   };
 }

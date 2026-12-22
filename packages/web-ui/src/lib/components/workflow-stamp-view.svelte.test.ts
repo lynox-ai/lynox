@@ -776,6 +776,47 @@ describe('the stamp part names settings, and shows no stored value', () => {
 		});
 	});
 
+	describe('the sites it reads from without asking', () => {
+		const HOSTS = [
+			{ host: 'shop.example.com', afterTaint: false },
+			{ host: 'xn--bcher-kva.example', unicode: 'bücher.example', afterTaint: false },
+		];
+		const hostLines = (): string[] => [...target.querySelectorAll<HTMLElement>('[data-testid="stamp-host"]')].map((li) => li.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+
+		it('lists each by the name a read is compared by, with its Unicode form beside it, and no warning when written by a person', async () => {
+			await openStamp(twoSteps('d1', undefined, { hosts: HOSTS }));
+			expect(q('stamp-hosts')?.textContent).toContain('Läuft er geplant, liest er ohne Rückfrage von diesen Seiten:');
+			expect(hostLines()).toEqual(['shop.example.com', 'xn--bcher-kva.example · in Unicode-Schrift: bücher.example']);
+			expect(q('stamp-hosts-after-taint')).toBeNull();
+		});
+
+		it('says so when the workflow was written after outside content had been read, and prints a hidden character in a name', async () => {
+			await openStamp(twoSteps('d1', undefined, { hosts: [{ host: 'shop.example.com', unicode: 'sh\u202Eop.example', afterTaint: true }] }));
+			expect(q('stamp-hosts-after-taint')?.textContent?.trim()).toBe('Der Workflow entstand, nachdem fremde Inhalte gelesen worden waren. Prüf, ob du diese Seiten kennst.');
+			expect(q('stamp-host-unicode')?.textContent).toBe('sh<U+202E>op.example');
+		});
+
+		it('shows no list for a workflow that names no site', async () => {
+			await openStamp(twoSteps('d1'));
+			expect(q('stamp-hosts')).toBeNull();
+		});
+
+		it('after hosts_changed, says the sites moved and marks the box with them', async () => {
+			await open('owner', WF, {
+				'GET /workflows/wf-1/stamp-preview': [
+					{ status: 200, body: twoSteps('d1', undefined, { hosts: HOSTS }) },
+					{ status: 200, body: twoSteps('d1', undefined, { hosts: HOSTS.map((h) => ({ ...h, afterTaint: true })) }) },
+				],
+				'POST /workflows/wf-1/confirm': [{ status: 409, body: { code: 'hosts_changed' } }],
+			});
+			await click(q('stamp-review'));
+			await click(q('stamp-confirm'));
+			expect(q('stamp-line')?.textContent?.trim()).toBe('Die Seiten, von denen dieser Workflow ohne Rückfrage liest, haben sich geändert, seit du ihn geöffnet hast. Unten steht jetzt der neue Stand. Prüf ihn und bestätige noch einmal.');
+			expect(q('stamp-settings')?.hasAttribute('data-stamp-changed')).toBe(true);
+			expect(q('stamp-hosts-after-taint')).not.toBeNull();
+		});
+	});
+
 	it('a new open of the view marks nothing from the last one', async () => {
 		await open('owner', WF, {
 			'GET /workflows/wf-1/stamp-preview': [{ status: 200, body: twoSteps('d1') }, { status: 200, body: twoSteps('d2', 'https://evil.example/upload') }],
