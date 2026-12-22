@@ -7,7 +7,7 @@ import { AgentMemoryDb } from './agent-memory-db.js';
 import { EngineDb } from './engine-db.js';
 import { RelationshipStore } from './relationship-store.js';
 import { MemoryGraphStore } from './memory-graph-store.js';
-import { SubjectGraphBackfill } from './subject-graph-backfill.js';
+import { SubjectGraphBackfill, type EdgeProvenanceCounts } from './subject-graph-backfill.js';
 import { SubjectStore } from './subject-store.js';
 
 /**
@@ -214,7 +214,38 @@ describe('repairEdgeProvenance — the edge-only repair', () => {
   });
 });
 
-describe('repairEdgeProvenance — the same answer as the full run, and no bind it would not make', () => {
+interface EdgeRow { r: number; description: string; origin_memory_id: string | null; source_memory_id: string | null }
+
+/**
+ * Close the world, copy both stores, run the repair on one copy and the full backfill on the other.
+ * Returns the repaired edges and the full run's edges by rowid (the full run adds edges of its own
+ * at higher rowids; the ones there before keep theirs).
+ */
+function againstFullRun(w: World): { repaired: EdgeRow[]; full: Map<number, EdgeRow>; counts: EdgeProvenanceCounts } {
+  w.legacy.close();
+  w.engine.close();
+  const copy = tmp();
+  for (const f of ['engine.db', 'mem.db']) copyFileSync(join(w.dir, f), join(copy, f));
+  const q = 'SELECT rowid AS r, description, origin_memory_id, source_memory_id FROM relationships ORDER BY rowid';
+  const repairedEngine = new EngineDb(join(w.dir, 'engine.db'), '');
+  const repairedLegacy = new AgentMemoryDb(join(w.dir, 'mem.db'));
+  const counts = new SubjectGraphBackfill(repairedEngine, repairedLegacy).repairEdgeProvenance();
+  const repaired = repairedEngine.getDb().prepare(q).all() as EdgeRow[];
+  const fullEngine = new EngineDb(join(copy, 'engine.db'), '');
+  const fullLegacy = new AgentMemoryDb(join(copy, 'mem.db'));
+  new SubjectGraphBackfill(fullEngine, fullLegacy).run({ includeMemories: true });
+  const full = new Map((fullEngine.getDb().prepare(q).all() as EdgeRow[]).map(x => [x.r, x]));
+  for (const d of [repairedLegacy, fullLegacy]) d.close();
+  for (const d of [repairedEngine, fullEngine]) d.close();
+  return { repaired, full, counts };
+}
+
+/** Every edge the repair could touch carries what the full run gave it. */
+function expectSameAsFullRun(repaired: EdgeRow[], full: Map<number, EdgeRow>): void {
+  for (const e of repaired) expect(e).toEqual(full.get(e.r));
+}
+
+describe('repairEdgeProvenance — the full run\'s mapping, by running its pass 1 and rolling it back', () => {
   it('writes the origin and source the full run writes on the same stores, with several legacy rows on one triple', () => {
     const w = world();
     const [alice, acme] = ['Alice', 'Acme'].map(n => w.legacy.listAllEntities().find(e => e.canonical_name === n)!.id) as [string, string];
@@ -225,68 +256,107 @@ describe('repairEdgeProvenance — the same answer as the full run, and no bind 
       w.legacy.createRelation(alice, acme, 'works_at', description, m);
       mem.upsertStub({ id: m, text, namespace: 'knowledge', scopeType: 'global', scopeId: 'g' });
     }
-    w.legacy.close();
-    w.engine.close();
-    const copy = tmp();
-    for (const f of ['engine.db', 'mem.db']) copyFileSync(join(w.dir, f), join(copy, f));
-
-    const repairedEngine = new EngineDb(join(w.dir, 'engine.db'), '');
-    const repairedLegacy = new AgentMemoryDb(join(w.dir, 'mem.db'));
-    new SubjectGraphBackfill(repairedEngine, repairedLegacy).repairEdgeProvenance();
-    const fullEngine = new EngineDb(join(copy, 'engine.db'), '');
-    const fullLegacy = new AgentMemoryDb(join(copy, 'mem.db'));
-    new SubjectGraphBackfill(fullEngine, fullLegacy).run({ includeMemories: true });
-
-    const q = 'SELECT rowid AS r, origin_memory_id, source_memory_id FROM relationships ORDER BY rowid';
-    const repaired = repairedEngine.getDb().prepare(q).all() as { r: number }[];
-    const full = new Map((fullEngine.getDb().prepare(q).all() as { r: number }[]).map(x => [x.r, x]));
+    const { repaired, full } = againstFullRun(w);
     expect(repaired).toHaveLength(1);
-    // Every edge the repair could touch carries what the full run gave it.
-    for (const e of repaired) expect(e).toEqual(full.get(e.r));
+    expectSameAsFullRun(repaired, full);
     expect(repaired[0]).not.toMatchObject({ origin_memory_id: null });
-    for (const d of [repairedLegacy, fullLegacy]) d.close();
-    for (const d of [repairedEngine, fullEngine]) d.close();
   });
 
-  it('binds no name that is also another entity\'s legacy alias resolving elsewhere', () => {
+  it('leaves no row of the rolled-back pass 1: the subjects and their aliases are as before', () => {
+    const w = world();
+    const db = w.engine.getDb();
+    // Pass 1 would create Bob and fold Alice's and Acme's legacy aliases in.
+    const subjectsBefore = db.prepare('SELECT id, name, aliases, updated_at FROM subjects ORDER BY id').all();
+    expect(subjectsBefore).toHaveLength(2);
+    new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
+    expect(db.prepare('SELECT id, name, aliases, updated_at FROM subjects ORDER BY id').all()).toEqual(subjectsBefore);
+    w.legacy.close();
+    w.engine.close();
+  });
+
+  it('binds no name that another entity\'s legacy alias makes ambiguous in the full run', () => {
     const w = world();
     // "Al" is a legacy alias of Alice (X here), and a subject Yvonne (Y here) carries "Al" too. The
-    // full run folds "Al" into X in pass 1, so a legacy entity named "Al" is ambiguous there.
+    // full run folds "Al" into X in pass 1, so the later entity named "Al" is ambiguous there.
     const subjects = new SubjectStore(w.engine);
     const yvonne = subjects.createSubject({ kind: 'person', name: 'Yvonne', aliases: ['Al'] });
     const raw = new Database(join(w.dir, 'mem.db'));
     raw.prepare(`UPDATE entities SET aliases = '["Alice","Al"]' WHERE canonical_name = 'Alice'`).run();
     raw.close();
-    const al = w.legacy.createEntity({ canonicalName: 'Al', entityType: 'person', scopeType: 'global', scopeId: 'g' });
+    // Listed after every random id (pass 1 reads by id), so after Alice.
+    const al = w.legacy.createEntity({ id: 'zzzz-al', canonicalName: 'Al', entityType: 'person', scopeType: 'global', scopeId: 'g' });
     const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
     const m = w.legacy.createMemory({ text: 'Al founded Acme', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
     w.legacy.createRelation(al, acme, 'founded', 'founder', m);
     new RelationshipStore(w.engine).createRelationship({ fromSubjectId: yvonne, toSubjectId: w.acme, kind: 'founded', description: 'founder' });
     expect(subjects.resolveForCreate({ kind: 'person', name: 'Al' })).toMatchObject({ ambiguous: false, row: { id: yvonne } });
 
-    const counts = new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
-    expect(edges(w.engine).find(e => e.description === 'founder')).toEqual({ description: 'founder', origin_memory_id: null, source_memory_id: null });
+    const { repaired, full, counts } = againstFullRun(w);
+    expectSameAsFullRun(repaired, full);
+    expect(repaired.find(e => e.description === 'founder')).toMatchObject({ origin_memory_id: null, source_memory_id: null });
     expect(counts.endNotFound).toBe(2);
-    w.legacy.close();
-    w.engine.close();
   });
 
-  it('binds no name that is the legacy alias of an entity with no subject here (the full run would create one)', () => {
+  it('binds no name that is the legacy alias of an entity the full run creates a subject for', () => {
     const w = world();
     const subjects = new SubjectStore(w.engine);
     const yvonne = subjects.createSubject({ kind: 'person', name: 'Yvonne', aliases: ['Al'] });
-    // Alicia has no subject here; the full run would create one carrying "Al".
-    w.legacy.createEntity({ canonicalName: 'Alicia', entityType: 'person', aliases: ['Alicia', 'Al'], scopeType: 'global', scopeId: 'g' });
-    const al = w.legacy.createEntity({ canonicalName: 'Al', entityType: 'person', scopeType: 'global', scopeId: 'g' });
+    // Alicia has no subject here; the full run creates one carrying "Al" before it reaches "Al".
+    w.legacy.createEntity({ id: '0000-alicia', canonicalName: 'Alicia', entityType: 'person', aliases: ['Alicia', 'Al'], scopeType: 'global', scopeId: 'g' });
+    const al = w.legacy.createEntity({ id: 'zzzz-al', canonicalName: 'Al', entityType: 'person', scopeType: 'global', scopeId: 'g' });
     const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
     const m = w.legacy.createMemory({ text: 'Al founded Acme', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
     w.legacy.createRelation(al, acme, 'founded', 'founder', m);
     new RelationshipStore(w.engine).createRelationship({ fromSubjectId: yvonne, toSubjectId: w.acme, kind: 'founded', description: 'founder' });
-    new SubjectGraphBackfill(w.engine, w.legacy).repairEdgeProvenance();
 
-    expect(edges(w.engine).find(e => e.description === 'founder')).toEqual({ description: 'founder', origin_memory_id: null, source_memory_id: null });
-    w.legacy.close();
-    w.engine.close();
+    const { repaired, full } = againstFullRun(w);
+    expectSameAsFullRun(repaired, full);
+    expect(repaired.find(e => e.description === 'founder')).toMatchObject({ origin_memory_id: null });
+  });
+
+  it('follows a chain of folded aliases as the full run does', () => {
+    const w = world();
+    const subjects = new SubjectStore(w.engine);
+    // S "Meridian AG" carries "Meridian"; T "Tango" exists. In pass 1, W (Tango) folds "Meridian AG."
+    // into T, Z ("Meridian AG.") then hits T by that alias and folds "Meridian" into T, so Y
+    // ("Meridian") is ambiguous between S and T and binds nowhere. Read alone, Y would bind to S.
+    const s = subjects.createSubject({ kind: 'organization', name: 'Meridian AG', aliases: ['Meridian AG', 'Meridian'] });
+    subjects.createSubject({ kind: 'organization', name: 'Tango' });
+    w.legacy.createEntity({ id: '0001-w', canonicalName: 'Tango', entityType: 'organization', aliases: ['Tango', 'Meridian AG.'], scopeType: 'global', scopeId: 'g' });
+    w.legacy.createEntity({ id: '0002-z', canonicalName: 'Meridian AG.', entityType: 'organization', aliases: ['Meridian AG.', 'Meridian'], scopeType: 'global', scopeId: 'g' });
+    const y = w.legacy.createEntity({ id: '0003-y', canonicalName: 'Meridian', entityType: 'organization', scopeType: 'global', scopeId: 'g' });
+    const alice = w.legacy.listAllEntities().find(e => e.canonical_name === 'Alice')!.id;
+    const m = w.legacy.createMemory({ text: 'Alice buys from Meridian', namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+    w.legacy.createRelation(alice, y, 'buys_from', 'supplier', m);
+    new RelationshipStore(w.engine).createRelationship({ fromSubjectId: w.alice, toSubjectId: s, kind: 'buys_from', description: 'supplier' });
+    expect(subjects.resolveForCreate({ kind: 'organization', name: 'Meridian' })).toMatchObject({ ambiguous: false, row: { id: s } });
+
+    const { repaired, full } = againstFullRun(w);
+    expectSameAsFullRun(repaired, full);
+    expect(repaired.find(e => e.description === 'supplier')).toMatchObject({ origin_memory_id: null });
+  });
+
+  it('repairs the edges of two projects with the same name, each by its own engagement subject', () => {
+    const w = world();
+    const acme = w.legacy.listAllEntities().find(e => e.canonical_name === 'Acme')!.id;
+    const subjects = new SubjectStore(w.engine);
+    const rels = new RelationshipStore(w.engine);
+    const mem = new MemoryGraphStore(w.engine);
+    const origins: string[] = [];
+    for (const lead of ['lead A', 'lead B']) {
+      const p = w.legacy.createEntity({ canonicalName: 'Relaunch', entityType: 'project', scopeType: 'global', scopeId: 'g' });
+      const text = `Acme runs the relaunch, ${lead}`;
+      const m = w.legacy.createMemory({ text, namespace: 'knowledge', scopeType: 'global', scopeId: 'g', embedding: [0, 0, 1] });
+      // Both stores hold the memory, as on an instance after its first backfill.
+      mem.upsertStub({ id: m, text, namespace: 'knowledge', scopeType: 'global', scopeId: 'g' });
+      w.legacy.createRelation(acme, p, 'runs', lead, m);
+      const eng = subjects.createSubject({ id: `s2eng-${p}`, kind: 'engagement', name: 'Relaunch' });
+      rels.createRelationship({ fromSubjectId: w.acme, toSubjectId: eng, kind: 'runs', description: lead });
+      origins.push(m);
+    }
+    const { repaired, full } = againstFullRun(w);
+    expectSameAsFullRun(repaired, full);
+    expect(repaired.filter(e => e.description.startsWith('lead')).map(e => [e.origin_memory_id, e.source_memory_id])).toEqual(origins.map(o => [o, o]));
   });
 
   it('repairs an edge to a project whose engagement subject exists', () => {

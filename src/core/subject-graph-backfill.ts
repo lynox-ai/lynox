@@ -71,9 +71,6 @@ export interface EdgeProvenanceCounts {
 /** How many relation ids {@link EdgeProvenanceCounts.endNotFoundIds} lists. */
 const UNRESOLVED_IDS_SHOWN = 20;
 
-/** How a legacy entity resolves for the edge-only repair. */
-type Lookup = { subjectId: string } | { none: 'kind' | 'not-found' };
-
 export class SubjectGraphBackfill {
   private readonly subjects: SubjectStore;
   private readonly relationships: RelationshipStore;
@@ -100,28 +97,12 @@ export class SubjectGraphBackfill {
       entitiesMapped: 0, entitiesDropped: 0, relationsMapped: 0, relationsDropped: 0,
       memoriesMapped: 0, memoriesSubjectless: 0, supersedesMapped: 0,
     };
-    // legacy entity id → subject id (many-to-one: exact-name dupes collapse via findOrCreate).
-    const entityToSubject = new Map<string, string>();
-    // subject id → its kind, for the memory pass's primary-subject pick (person/org-first).
-    const subjectKind = new Map<string, string>();
+    let entityToSubject = new Map<string, string>();
+    let subjectKind = new Map<string, string>();
 
     this.engineDb.getDb().transaction(() => {
-      // Pass 1 — entities → subjects. listAllEntities (NOT listEntities, which
-      // clamps to 200 + sorts by mention_count) so no entity past the first page
-      // is dropped and pagination is stable + sort-free.
-      for (let offset = 0; ; offset += pageSize) {
-        const batch = this.memoryDb.listAllEntities({ limit: pageSize, offset });
-        for (const e of batch) {
-          const subjectId = this._mapEntity(e);
-          if (subjectId === null) { counts.entitiesDropped++; continue; }
-          entityToSubject.set(e.id, subjectId);
-          // Same kind _mapEntity used (subjectId != null ⟹ a mappable kind).
-          const kind = entityTypeToSubjectKind(e.entity_type);
-          if (kind) subjectKind.set(subjectId, kind);
-          counts.entitiesMapped++;
-        }
-        if (batch.length < pageSize) break;
-      }
+      // Pass 1 — entities → subjects.
+      ({ entityToSubject, subjectKind } = this._mapAllEntities(pageSize, counts));
 
       // Pass 2 — relations → subject↔subject edges (re-pointed via the pass-1 map).
       // An edge that existed before this run (the mirror's, with its source, or a CRM
@@ -194,13 +175,15 @@ export class SubjectGraphBackfill {
    * their legacy relation, and write nothing else. A full {@link run} on an instance whose graph has
    * lived on since its first backfill does much more: pass 1 creates a subject for every legacy
    * entity the graph lacks, pass 3 links every memory again and rebuilds the co-occurrences (seen on
-   * a real-shaped graph). Here a subject is only looked up (`resolveForCreate`,
-   * the deterministic engagement id), and only where the full run could not end up elsewhere: see
-   * {@link _lookUpEntities}. A relation with an end that resolves to no subject is counted, its id
-   * listed, and skipped; no subject, link, memory, co-occurrence, alias or edge is created. The
-   * writes are the two guarded updates pass 2 and pass 4 make, in their order: an origin only on a
-   * sourceless edge without one that holds exactly the relation's non-empty description, then a
-   * source only where that memory exists and the edge holds the row's origin. One transaction.
+   * a real-shaped graph).
+   *
+   * Which subject an entity maps to is the full run's own answer, not a copy of its rule: pass 1
+   * runs in a savepoint that is rolled back ({@link _pass1Mapping}), and only mappings onto subjects
+   * that still exist afterwards count. An entity the full run would map onto a subject it creates,
+   * or not at all, is skipped and its relations counted; nothing is created. The writes are then the
+   * two guarded updates pass 2 and pass 4 make, in their order: an origin only on a sourceless edge
+   * without one that holds exactly the relation's non-empty description, then a source only where
+   * that memory exists and the edge holds the row's origin. One transaction.
    */
   repairEdgeProvenance(opts?: { pageSize?: number | undefined }): EdgeProvenanceCounts {
     const pageSize = Math.max(1, opts?.pageSize ?? 500);
@@ -211,22 +194,21 @@ export class SubjectGraphBackfill {
     const memoryHere = this.engineDb.getDb().prepare('SELECT 1 FROM memories WHERE id = ?');
 
     this.engineDb.getDb().transaction(() => {
-      const entities: EntityRow[] = [];
+      const kindOf = new Map<string, boolean>();
       for (let offset = 0; ; offset += pageSize) {
         const batch = this.memoryDb.listAllEntities({ limit: pageSize, offset });
-        entities.push(...batch);
+        for (const e of batch) kindOf.set(e.id, entityTypeToSubjectKind(e.entity_type) !== null);
         if (batch.length < pageSize) break;
       }
-      const lookup = this._lookUpEntities(entities);
-      const notFound: Lookup = { none: 'not-found' };
+      const mapped = this._pass1Mapping(pageSize);
       /** Both ends, or why not. An entity id the legacy store does not list counts as not found. */
       const ends = (r: { from_entity_id: string; to_entity_id: string }): [string, string] | 'kind' | 'self' | 'not-found' => {
-        const from = lookup.get(r.from_entity_id) ?? notFound;
-        const to = lookup.get(r.to_entity_id) ?? notFound;
-        if (!('subjectId' in from) || !('subjectId' in to)) {
-          return ('none' in from && from.none === 'kind') || ('none' in to && to.none === 'kind') ? 'kind' : 'not-found';
+        const from = mapped.get(r.from_entity_id);
+        const to = mapped.get(r.to_entity_id);
+        if (from === undefined || to === undefined) {
+          return kindOf.get(r.from_entity_id) === false || kindOf.get(r.to_entity_id) === false ? 'kind' : 'not-found';
         }
-        return from.subjectId === to.subjectId ? 'self' : [from.subjectId, to.subjectId];
+        return from === to ? 'self' : [from, to];
       };
 
       // Origins first, over every row, as pass 2 does; then sources, as pass 4 does.
@@ -266,58 +248,56 @@ export class SubjectGraphBackfill {
   }
 
   /**
-   * The subject each legacy entity maps to, where it exists: {@link _mapEntity} without its writes.
-   * No subject is created and no alias folded in; an ambiguous name maps to nothing.
-   *
-   * One place where the read alone could bind where the full run would not: pass 1 folds every
-   * entity's legacy aliases into its subject, so a later entity whose NAME is one of those aliases
-   * meets them, and may then find the name ambiguous or bound to that other subject. So a name that
-   * is also a legacy alias of another entity of the same kind, which resolves to a different
-   * subject or to none, maps to nothing here: the relation is skipped rather than bound to a
-   * subject the full run might not choose. The opposite gap (a name the full run reaches only
-   * through such an alias) is skipped too, which errs the same way.
+   * The full run's pass 1 mapping, without its writes: pass 1 runs in a savepoint inside the
+   * caller's transaction and is rolled back, so the subjects it would create and the aliases it
+   * would fold in are gone again. Pass 1 has no effect outside engine.db (it reads the legacy store
+   * and writes `subjects` rows only; no cache, event, log or embedding), so the rollback undoes all
+   * of it. Kept are the mappings onto subjects that exist after the rollback: those the full run
+   * would use for edges that are already there.
    */
-  private _lookUpEntities(entities: readonly EntityRow[]): Map<string, Lookup> {
-    const byName = new Map<string, Lookup>();
-    for (const e of entities) byName.set(e.id, this._lookUpEntity(e));
-    // kind + lower-cased alias → the lookups of the entities that carry it
-    const aliasOwners = new Map<string, Lookup[]>();
-    for (const e of entities) {
-      const kind = entityTypeToSubjectKind(e.entity_type);
-      if (!kind) continue;
-      for (const a of this._parseAliases(e.aliases)) {
-        const key = `${kind}\u0000${a.toLowerCase()}`;
-        const list = aliasOwners.get(key) ?? [];
-        list.push(byName.get(e.id)!);
-        aliasOwners.set(key, list);
-      }
+  private _pass1Mapping(pageSize: number): Map<string, string> {
+    const undo = new Error('roll back the dry pass 1');
+    let seen = new Map<string, string>();
+    try {
+      this.engineDb.getDb().transaction(() => {
+        seen = this._mapAllEntities(pageSize).entityToSubject;
+        throw undo;
+      })();
+    } catch (err: unknown) {
+      if (err !== undo) throw err;
     }
-    const out = new Map<string, Lookup>();
-    for (const e of entities) {
-      const own = byName.get(e.id)!;
-      const kind = entityTypeToSubjectKind(e.entity_type);
-      if ('subjectId' in own && kind) {
-        const others = aliasOwners.get(`${kind}\u0000${e.canonical_name.toLowerCase()}`) ?? [];
-        if (others.some(o => !('subjectId' in o) || o.subjectId !== own.subjectId)) {
-          out.set(e.id, { none: 'not-found' });
-          continue;
-        }
-      }
-      out.set(e.id, own);
-    }
-    return out;
+    const kept = new Map<string, string>();
+    for (const [entityId, subjectId] of seen) if (this.subjects.getSubject(subjectId)) kept.set(entityId, subjectId);
+    return kept;
   }
 
-  /** One entity by its name: the read half of {@link _mapEntity}. */
-  private _lookUpEntity(e: EntityRow): Lookup {
-    const kind = entityTypeToSubjectKind(e.entity_type);
-    if (!kind) return { none: 'kind' };
-    if (kind === 'engagement') {
-      const id = ENGAGEMENT_ID_PREFIX + e.id;
-      return this.subjects.getSubject(id) ? { subjectId: id } : { none: 'not-found' };
+  /**
+   * Pass 1 — entities → subjects: legacy entity id → subject id (many-to-one: exact-name dupes
+   * collapse via findOrCreate), and subject id → its kind for the memory pass's primary-subject
+   * pick (person/org-first). listAllEntities (NOT listEntities, which clamps to 200 + sorts by
+   * mention_count) so no entity past the first page is dropped and pagination is stable + sort-free.
+   * Writes only engine.db rows (subjects, their aliases), which {@link repairEdgeProvenance} relies
+   * on to undo it with a savepoint.
+   */
+  private _mapAllEntities(pageSize: number, counts?: BackfillCounts | undefined): {
+    entityToSubject: Map<string, string>; subjectKind: Map<string, string>;
+  } {
+    const entityToSubject = new Map<string, string>();
+    const subjectKind = new Map<string, string>();
+    for (let offset = 0; ; offset += pageSize) {
+      const batch = this.memoryDb.listAllEntities({ limit: pageSize, offset });
+      for (const e of batch) {
+        const subjectId = this._mapEntity(e);
+        if (subjectId === null) { if (counts) counts.entitiesDropped++; continue; }
+        entityToSubject.set(e.id, subjectId);
+        // Same kind _mapEntity used (subjectId != null ⟹ a mappable kind).
+        const kind = entityTypeToSubjectKind(e.entity_type);
+        if (kind) subjectKind.set(subjectId, kind);
+        if (counts) counts.entitiesMapped++;
+      }
+      if (batch.length < pageSize) break;
     }
-    const r = this.subjects.resolveForCreate({ kind, name: e.canonical_name });
-    return !r.ambiguous && r.row ? { subjectId: r.row.id } : { none: 'not-found' };
+    return { entityToSubject, subjectKind };
   }
 
   /**
