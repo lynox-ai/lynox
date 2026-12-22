@@ -366,6 +366,11 @@ describe('a run nobody watches that continues in the thread where an acceptance 
     agent.currentThreadId = 'thread-a';
     await call(agent, { url: 'https://api.crm.example/v1/items' });
     expect(tool.sent, 'not read in the run').toEqual([]);
+    // CONTROL: the same autonomous run reads a host the owner saved clean, so the refusal above is
+    // the bound acceptance not counting, not a gate that refuses every autonomous read.
+    store.register(profile('shop', 'https://api.shop.example/v1', { owner_clean_host: 'api.shop.example' }));
+    await call(agent, { url: 'https://api.shop.example/v1/items' });
+    expect(tool.sent).toEqual(['https://api.shop.example/v1/items']);
     // CONTROL: the same thread, attended, counts it (the chat where it was given).
     const chatTool = http(); const asked: string[] = [];
     const chat = agentWith(chatTool, store, asked, 'en', 'thread-a');
