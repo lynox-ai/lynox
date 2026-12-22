@@ -4950,6 +4950,43 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // The live card and the stored one say the language the consent is worded in, so the page draws
+    // its buttons in it; a question the model wrote says none.
+    it('sends and stores the language a consent is worded in', async () => {
+      repayRateWindow();
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-consent-lang-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore, consentLanguageOfPayload } = await import('../core/prompt-store.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const originalGetPromptStore = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      try {
+        mockSessionRun.mockImplementationOnce(async () => {
+          const promptUser = mockSessionInstance.promptUser as (q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>;
+          return `settled:${await promptUser('Mail senden?', ['send', 'cancel'], { consent: 'send', consentLanguage: 'de' })}`;
+        });
+        const res = await jsonFetch('/api/sessions/consent-lang-chat/run', { method: 'POST', body: JSON.stringify({ task: 'reply', protocol: 1 }) });
+        expect(res.status).toBe(200);
+        let pending = store.getPending('consent-lang-chat');
+        for (let i = 0; i < 200 && !pending; i++) {
+          await new Promise<void>((r) => setTimeout(r, 5));
+          pending = store.getPending('consent-lang-chat');
+        }
+        expect(consentLanguageOfPayload(pending!.payload_json)).toBe('de');
+        store.answerUser(pending!.id, 'cancel', OWNER_PRINCIPAL);
+        const text = await res.text();
+        expect(text).toContain('settled:cancel');
+        const frame = text.split('\n\n').find((f) => f.startsWith('event: prompt\n'));
+        const sent = JSON.parse(frame!.split('\n')[1]!.replace(/^data:\s*/, '')) as { consent?: string; consentLanguage?: string };
+        expect(sent).toMatchObject({ consent: 'send', consentLanguage: 'de' });
+      } finally {
+        engineRef.getPromptStore = originalGetPromptStore;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('asks a hard block in the run\'s own chat: the chat is a reader who watches the run', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'lynox-http-hardblock-'));
       const history = new RunHistory(join(dir, 'history.db'));

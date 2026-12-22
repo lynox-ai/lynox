@@ -66,6 +66,16 @@ describe('the agent asks in the page language of its run', () => {
   });
 });
 
+describe('the agent\'s own warnings in a card', () => {
+  it('follow the page language of the run before the notice language', () => {
+    const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', systemPrompt: 'S', principal: OWNER_PRINCIPAL, language: 'de', noticeLanguage: 'de', runLanguage: 'en' });
+    const own = (): string => (agent as unknown as { _noticeLanguage(): string })._noticeLanguage();
+    expect(own()).toBe('en');
+    agent.runLanguage = undefined;
+    expect(own()).toBe('de');
+  });
+});
+
 describe('questionLanguage and pageLanguageOf', () => {
   it('puts the page language before the notice language', () => {
     expect(questionLanguage({ runLanguage: 'en', noticeLanguage: 'de' })).toBe('en');
