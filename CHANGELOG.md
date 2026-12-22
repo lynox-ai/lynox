@@ -10,18 +10,21 @@
 - The markup check of bulk runs is stricter for some product texts: such a
   text no longer counts as the source of the markup a new value keeps, and a
   translation of it is refused.
+- After a write to Shopify, such a text that the store keeps in other bytes
+  than lynox sent now counts as markup the store added, and the run stops.
+  This also holds for undo runs.
 
 ### Upgrade notes
 
-- A bulk run planned before 2.25.3 that changes product texts stops before it
-  writes them: in a WooCommerce store before any changed product text, in a
-  Shopify store before a value that does not pass the updated check or would
-  now be sent in other bytes than were checked. What the run already wrote
-  stays; ask lynox in the chat to plan the run again. This does not hold back
-  undo runs.
+- A bulk run planned before 2.25.3 writes nothing more if a product text it
+  still has to write changes (WooCommerce), or, in a Shopify store, if such a
+  value does not pass the updated check or would now be sent in other bytes
+  than were checked. What the run already wrote stays; ask lynox in the chat to
+  plan the run again. This hold does not apply to undo runs.
 - A product that a run marked as holding markup the store added, where that
   run's details were cleared before 2.25.3, now counts as marked whatever its
-  text holds: bulk runs and undo runs do not write its product texts.
+  text holds: bulk runs and undo runs leave the product out, and an undo run
+  planned before 2.25.3 that would write it stops before it does.
 - 2.25.3 changes no schema and no setting.
 
 ## 2.25.2 — 2026-12-22
