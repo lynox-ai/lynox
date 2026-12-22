@@ -51,6 +51,8 @@ import {
   WEB_SEARCH_FALLBACK_PROMPT_SUFFIX,
 } from './prompts.js';
 import * as builtinTools from '../tools/builtin/index.js';
+import { createKeywordLookupTool } from '../tools/builtin/keyword-lookup.js';
+import { createKeywordExpandTool } from '../tools/builtin/keyword-expand.js';
 import type { ToolEntry } from '../types/index.js';
 
 /**
@@ -550,6 +552,25 @@ const STATIC_PREFIX_SLACK = 50;
  */
 const PER_TOOL_DEFINITION_BUDGET = 1141;
 
+/**
+ * The tools `keyword_cards_enabled` adds to a turn (engine.ts): `keyword_card_propose` from the
+ * barrel, and `keyword_lookup` and `keyword_expand`, which the engine builds by factory and the
+ * barrel therefore does not export. The flag ships OFF, so none of them is in the static prefix
+ * above; a tenant with the flag on pays all three on every turn. They are measured here as one
+ * set, so a longer text in any of them turns this guard red, and a flipped default has a
+ * measured number to move into STATIC_PREFIX_BUDGET.
+ */
+const KEYWORD_CARDS_TOOLS: readonly ToolEntry[] = [
+  builtinTools.keywordCardProposeTool as ToolEntry,
+  createKeywordLookupTool({ cards: () => null }) as ToolEntry,
+  createKeywordExpandTool({ cards: () => null }) as ToolEntry,
+];
+
+/** The set above, in estimated tokens: measured, not a ceiling with room. */
+const KEYWORD_CARDS_TOOLS_BUDGET = 511;
+/** Room for a one-word edit between a measurement and its commit, as STATIC_PREFIX_SLACK. */
+const KEYWORD_CARDS_TOOLS_SLACK = 5;
+
 describe('Tier-1 cost-regression guard', () => {
   // Sanity: the imports resolved to real content. A zero here would silently
   // make both budget assertions pass for the wrong reason.
@@ -597,6 +618,26 @@ describe('Tier-1 cost-regression guard', () => {
         `Trim the description/schema, or bump PER_TOOL_DEFINITION_BUDGET deliberately ` +
         `in cost-regression.test.ts.`,
     ).toEqual([]);
+  });
+
+  // Guard C — the tools one flag adds, outside the static prefix.
+  it('measures the keyword-card tools as one set within KEYWORD_CARDS_TOOLS_BUDGET, pinned to the measurement', () => {
+    expect(KEYWORD_CARDS_TOOLS.map((t) => t.definition.name)).toEqual(['keyword_card_propose', 'keyword_lookup', 'keyword_expand']);
+    expect(FLAG_GATED_TOOL_NAMES.has('keyword_card_propose')).toBe(true);
+    const measured = estimateTokens(KEYWORD_CARDS_TOOLS.map(serializeToolDefinition).join(''));
+    expect(
+      measured,
+      `The keyword-card tools are ${measured} tokens, budget is ${KEYWORD_CARDS_TOOLS_BUDGET}. ` +
+        `A tenant with keyword_cards_enabled pays them on every turn. If the growth is intended, ` +
+        `set KEYWORD_CARDS_TOOLS_BUDGET to the measurement in cost-regression.test.ts.`,
+    ).toBeLessThanOrEqual(KEYWORD_CARDS_TOOLS_BUDGET);
+    expect(
+      KEYWORD_CARDS_TOOLS_BUDGET - measured,
+      `KEYWORD_CARDS_TOOLS_BUDGET is ${KEYWORD_CARDS_TOOLS_BUDGET} against a measured ${measured}: lower it to ${measured}.`,
+    ).toBeLessThanOrEqual(KEYWORD_CARDS_TOOLS_SLACK);
+    for (const tool of KEYWORD_CARDS_TOOLS) {
+      expect(estimateTokens(serializeToolDefinition(tool)), tool.definition.name).toBeLessThanOrEqual(PER_TOOL_DEFINITION_BUDGET);
+    }
   });
 });
 
