@@ -88,6 +88,17 @@ export const ACCEPTED = [
       'a major upgrade, planned before the expiry. Extended from 2026-12-15 to 2027-01-15: kit 3 removes ' +
       'modules and options the web UI uses, so the upgrade is a rebuild that lands after 2026-12-28.',
   },
+  {
+    id: 'GHSA-42h4-gpjh-8xhf',
+    package: 'domutils',
+    versions: ['3.2.2'],
+    expires: '2027-01-19',
+    reason:
+      'Reached only through linkedom, a dev dependency of the web UI that its tests use to build a DOM; ' +
+      'no runtime dependency of the npm package or of the web UI brings domutils, css-select, htmlparser2 ' +
+      'or linkedom, and no shipped source imports them. The fix is domutils 4.1.0, which css-select 5 ' +
+      'does not take; to be lifted when linkedom or css-select moves to it, or decided again by the expiry.',
+  },
 ];
 
 /**
