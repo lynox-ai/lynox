@@ -349,6 +349,32 @@ function freshAgent(tool: ToolEntry, store: ApiStore, asked: string[], unattende
   } as ConstructorParameters<typeof Agent>[0]);
 }
 
+describe('a run nobody watches that continues in the thread where an acceptance was given', () => {
+  // A scheduled run that continues after an answered question runs in the earlier run's thread,
+  // which the owner can open as a chat. An acceptance given in that chat counts there, not in the run.
+  it('does not count that acceptance: the read is refused', async () => {
+    const store = new ApiStore();
+    store.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { accepted: true, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z', after_foreign_thread: 'thread-a' } }));
+    const tool = http();
+    const agent = new Agent({
+      name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', autonomy: 'autonomous',
+      tools: [tool], ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => ['nothing named'] }),
+      conversationLatch: ConversationLatch.detached(),
+      toolContext: { ...createToolContext({}), apiStore: store },
+    } as ConstructorParameters<typeof Agent>[0]);
+    agent.restoreConversationTaint();
+    agent.currentThreadId = 'thread-a';
+    await call(agent, { url: 'https://api.crm.example/v1/items' });
+    expect(tool.sent, 'not read in the run').toEqual([]);
+    // CONTROL: the same thread, attended, counts it (the chat where it was given).
+    const chatTool = http(); const asked: string[] = [];
+    const chat = agentWith(chatTool, store, asked, 'en', 'thread-a');
+    await call(chat, { url: 'https://api.crm.example/v1/items' });
+    expect(chatTool.sent).toEqual(['https://api.crm.example/v1/items']);
+    expect(asked).toEqual([]);
+  });
+});
+
 describe('a read after foreign content from a connection whose acceptance does not count after it', () => {
   const unmarkedAck = { custom_endpoint_ack: { accepted: true as const, hosts: ['api.crm.example'], accepted_at: '2026-11-20T00:00:00Z' } };
   const store = new ApiStore();
@@ -374,6 +400,27 @@ describe('a read after foreign content from a connection whose acceptance does n
     agent.restoreConversationTaint();
     const text = String((await call(agent, { url: 'https://elsewhere.example/p' })).content);
     expect(text).toContain('the owner can ask lynox in the chat');
+    expect(text).not.toContain('is saved, but after content from outside');
+  });
+
+  it('CONTROL: a write to the saved host keeps the way out through the chat: the sentence is about reads', async () => {
+    const tool = http(); const asked: string[] = [];
+    const agent = freshAgent(tool, store, asked, true);
+    agent.restoreConversationTaint();
+    const text = String((await call(agent, { url: 'https://api.crm.example/v1/items', method: 'POST', body: '{}' })).content);
+    expect(tool.sent).toEqual([]);
+    expect(text).toContain('the owner can ask lynox in the chat');
+    expect(text).not.toContain('is saved, but after content from outside');
+  });
+
+  it('CONTROL: an acceptance bound to a chat is not this case: lynox can check it, so the sentence does not say it could not', async () => {
+    const bound = new ApiStore();
+    bound.register(profile('crm', 'https://api.crm.example/v1', { custom_endpoint_ack: { ...unmarkedAck.custom_endpoint_ack, after_foreign_thread: 'thread-a' } }));
+    const tool = http(); const asked: string[] = [];
+    const agent = freshAgent(tool, bound, asked, true);
+    agent.restoreConversationTaint();
+    const text = String((await call(agent, { url: 'https://api.crm.example/v1/items' })).content);
+    expect(tool.sent).toEqual([]);
     expect(text).not.toContain('is saved, but after content from outside');
   });
 

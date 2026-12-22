@@ -3939,27 +3939,22 @@ export class ApiStore {
   }
 
   /**
-   * The connection whose read host is exactly `host` and that the owner accepted for that host, by an
-   * acceptance at any save (whichever conversation it was given in) or by the clean stamp: its id, or
-   * null. A profile a mandate wrote never. Whether a read of it counts is {@link readKnownHosts}.
+   * Whether `host` is the read host of a saved connection the owner accepted for it, whose acceptance
+   * carries no conversation mark this version can check (saved before acceptances were bound, or by a
+   * sub-agent), and that does not count for a read after foreign content in `thread`
+   * ({@link readKnownHosts}). A profile a mandate wrote never; an acceptance bound to a chat is not
+   * this case, since lynox can check it. The refusal says so.
    */
-  ownAnswerConnection(host: string): string | null {
+  savedButNotKnown(host: string, thread?: string): boolean {
+    if (this.readKnownHosts(thread).has(host)) return false;
     for (const profile of this.profiles.values()) {
       if (profileReadHost(profile) !== host || isMandateAuthored(profile)) continue;
       const ack = profile.custom_endpoint_ack;
-      const accepted = ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host);
-      if (accepted || profile.owner_clean_host === host) return profile.id;
+      const boundTo = ack?.after_foreign_thread;
+      const unmarked = typeof boundTo !== 'string' || boundTo === '';
+      if (unmarked && ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host)) return true;
     }
-    return null;
-  }
-
-  /**
-   * Whether `host` belongs to a connection the owner chose ({@link ownAnswerConnection}) that does not
-   * count for a read after foreign content in `thread` ({@link readKnownHosts}): its acceptance has no
-   * mark this version can check, or one from another conversation. The refusal says so.
-   */
-  savedButNotKnown(host: string, thread?: string): boolean {
-    return this.ownAnswerConnection(host) !== null && !this.readKnownHosts(thread).has(host);
+    return false;
   }
 
   getAcceptedEgressHosts(): Set<string> {

@@ -5702,7 +5702,7 @@ export class Agent implements IAgent {
     if (!asRead || hosts.length === 0) return false;
     try {
       const store = this.toolContext?.apiStore;
-      return !!store && hosts.every((h) => store.savedButNotKnown(h, this.currentThreadId));
+      return !!store && hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()));
     } catch {
       return false;
     }
@@ -5712,10 +5712,18 @@ export class Agent implements IAgent {
    *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts(this.currentThreadId) ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts(this._acceptanceThreadId()) ?? new Set();
     } catch {
       return new Set();
     }
+  }
+
+  /** The conversation an acceptance bound to a chat counts in (`after_foreign_thread`): this one's,
+   *  but never in an autonomous run. A scheduled run that continues after an answered question runs
+   *  in the earlier run's thread, which the owner can open as a chat; an acceptance given there
+   *  counts in that chat, not in the run nobody watches. */
+  private _acceptanceThreadId(): string | undefined {
+    return this.autonomy === 'autonomous' ? undefined : this.currentThreadId;
   }
 
   /** Where a target the owner did not name comes from in this run, as far as the run knows. */
