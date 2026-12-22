@@ -22,8 +22,8 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
-		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
+		BULK_STEPS, bulkOriginalLabel, bulkOriginalOf, bulkPreviousKey, bulkPreviousValues, bulkTranslationMarks, type BulkValueSegment, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
+		type BulkOriginal, type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
@@ -41,6 +41,9 @@
 
 	let run = $state<BulkRunDetailData | null>(null);
 	let targets = $state<BulkTarget[]>([]);
+	// The targets as the last load brought them, set only there: taking one out, putting one back and
+	// a seen report change `targets` or its order, never this.
+	let loadedTargets = $state.raw<readonly BulkTarget[]>([]);
 	let creates = $state<BulkTarget[]>([]);
 	let loading = $state(true);
 	let error = $state('');
@@ -449,6 +452,7 @@
 			if (r.body.id !== run?.id) { startDomains = []; startDomainsValid = true; actionError = ''; sampleRefusalText = ''; showUnchanged = false; hopeless = null; }
 			run = r.body;
 			targets = shown;
+			loadedTargets = shown;
 			changedOnly = firstChanged;
 			creates = deleted;
 			// A follow ask runs only while the engine works, when the page offers the owner no input.
@@ -482,6 +486,7 @@
 			const more = await loadFrom(id, whole ? 0 : targets.length, run.total);
 			if (left()) return false;
 			targets = whole ? more : [...targets, ...more];
+			loadedTargets = whole ? more : [...loadedTargets, ...more];
 			changedOnly = false;
 			return true;
 		} catch (e) {
@@ -1078,6 +1083,11 @@
 	/** Where the page reports the verdicts it shows: a judged run's preview, and the run once approved,
 	 *  whose verdicts no longer change — the probe and the resume past the first run's size read them. */
 	const seenReports = $derived(run !== null && ownerActs && run.kind === 'apply' && (run.phase === 'previewed' || run.phase === 'approved' || run.phase === 'writing'));
+	type TranslationMarks = ReturnType<typeof bulkTranslationMarks>;
+	/** Whether a row shows a translation beside its original: its values have labels of their own, so the
+	 *  column's head names nothing for the eye. A row of the same run without an original (one refused)
+	 *  then says „before → after“ itself, on a wide screen too. */
+	const translated = $derived(targets.some((x) => x.originals !== undefined));
 	// An undo the owner approves lists its targets as a write does (U-466): each product and the value
 	// it gets back. The entries it deletes are listed apart, in the box under the approval, so its table
 	// leaves them out.
@@ -1193,6 +1203,9 @@
 	// The verdicts the approval waits for first (marked ones first among them), then the rest.
 	// Read in this order (U-638): the sample, then the targets marked for claims without a source, then the rest.
 	const orderedTargets = $derived(bulkSampleOrder(approving ? bulkUnsourcedOrder(bulkOutlierOrder(shownTargets, outliers)) : bulkOutlierOrder(shownTargets, outliers), sample));
+	// Cut once per load, over every target in the order of the plan: read from what the owner's acts
+	// change, each click and each seen report would read every text anew, and marks would move between rows.
+	const previousValues = $derived(bulkPreviousValues(loadedTargets, view));
 	const outlierReasons = $derived(bulkOutlierReasonMap(outliers));
 	// While a sample is due the line over the list names it; otherwise the line on the marks alone.
 	const sampleLead = $derived(run !== null ? bulkSampleLeadText(sample, outliers, run.phase, view) : null);
@@ -1348,17 +1361,52 @@
 {#snippet placed(key: string, fields: readonly string[] = [], woo: boolean = runWoo)}{#each bulkBindAfter(bulkTemplateParts(t(key), ['provider', 'host', 'target', 'field'], {}), ['provider', 'host', 'target']) as part, i (i)}{#if 'text' in part}{part.text}{:else if part.after !== ''}<span class="whitespace-nowrap" data-testid="bulk-bound">{@render slotValue(part.slot, fields, true, woo)}{part.after}</span>{:else}{@render slotValue(part.slot, fields, false, woo)}{/if}{/each}{/snippet}
 
 <!-- A target's new value with a mark behind each hidden character it adds where text may carry
-     one: the word in the text, the kind and code point only in the label. -->
-{#snippet markedValue(text: string, codePoints: number[], html: boolean, takenBack = false)}
-	{#each bulkHiddenSegments(text, codePoints, view, html) as part, i (i)}{#if 'mark' in part}<span class="mx-0.5 inline-block rounded-full px-1.5 text-[11px] {takenBack ? 'bg-bg-muted text-text-subtle' : 'bg-warning/15 border border-warning/40 text-warning'}" title={part.label} aria-label={part.label} data-testid="bulk-hidden-mark">{part.mark}</span>{:else}{part.text}{/if}{/each}
+     one: the word in the text, the kind and code point only in the label. In grey where it is not one
+     of `added`, the characters the engine counted more of than before: it is kept, only moved, or
+     was not checked, which its own note then says. -->
+{#snippet markedValue(text: string, codePoints: number[], html: boolean, takenBack = false, added: number[] = codePoints)}
+	{@render segments(bulkHiddenSegments(text, codePoints, view, html), takenBack, added)}
+{/snippet}
+{#snippet segments(parts: BulkValueSegment[], takenBack: boolean, added: number[])}
+	{#each parts as part, i (i)}{#if 'mark' in part}<span class="mx-0.5 inline-block rounded-full px-1.5 text-[11px] {takenBack || !part.codePoints.some((cp) => added.includes(cp)) ? 'bg-bg-muted text-text-subtle' : 'bg-warning/15 border border-warning/40 text-warning'}" title={part.label} aria-label={part.label} data-testid="bulk-hidden-mark">{part.mark}</span>{:else}{part.text}{/if}{/each}
 {/snippet}
 
 <!-- A target's new value with each number or measure nothing the run read carries marked in place
      (U-532): its own mark, not the one of hidden characters, with the words for a screen reader
      behind it; a hidden character inside or beside it is still marked as such. A claim word gets a
      lighter mark, a dotted line alone (U-638): it is wrong more often than a number. -->
-{#snippet claimedValue(text: string, spans: [number, number][], codePoints: number[], html: boolean, takenBack = false, words: [number, number][] = [])}
-	{#each bulkClaimPieces(text, spans, words) as piece, j (j)}{#if piece.unsourced}<span class="{piece.word ? 'underline decoration-dotted decoration-2' : 'whitespace-nowrap rounded-[var(--radius-sm)] px-0.5 underline decoration-solid'} underline-offset-2 {takenBack ? 'decoration-text-subtle' : piece.word ? 'decoration-warning' : 'bg-warning/15 decoration-warning'}" title={view.t(bulkUnsourcedLegendKey(run?.unsourced))} data-testid="bulk-unsourced-mark">{@render markedValue(piece.text, codePoints, html, takenBack)}<span class="sr-only">{t('bulk.unsourced.mark')}</span></span>{:else}{@render markedValue(piece.text, codePoints, html, takenBack)}{/if}{/each}
+{#snippet claimedValue(text: string, spans: [number, number][], codePoints: number[], html: boolean, takenBack = false, words: [number, number][] = [], added: number[] = codePoints)}
+	{#each bulkClaimPieces(text, spans, words) as piece, j (j)}{#if piece.unsourced}<span class="{piece.word ? 'underline decoration-dotted decoration-2' : 'whitespace-nowrap rounded-[var(--radius-sm)] px-0.5 underline decoration-solid'} underline-offset-2 {takenBack ? 'decoration-text-subtle' : piece.word ? 'decoration-warning' : 'bg-warning/15 decoration-warning'}" title={view.t(bulkUnsourcedLegendKey(run?.unsourced))} data-testid="bulk-unsourced-mark">{@render markedValue(piece.text, codePoints, html, takenBack, added)}<span class="sr-only">{t('bulk.unsourced.mark')}</span></span>{:else}{@render markedValue(piece.text, codePoints, html, takenBack, added)}{/if}{/each}
+{/snippet}
+<!-- One field's value before and after the write, as the preview, a run's page and a translation show
+     it. A translation's previous value comes in the pieces its marks cut it into (`parts`), all grey;
+     `marks`: those of its new value. -->
+{#snippet beforeText(v: unknown, parts: BulkValueSegment[] | undefined)}{#if parts}{@render segments(parts, true, [])}{:else}{bulkValueText(v)}{/if}{/snippet}
+{#snippet valueBefore(r: BulkRunDetailData, target: BulkTarget, f: { field: string; before: unknown }, parts?: BulkValueSegment[])}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(r, target)}<span class="text-text" data-testid="bulk-before"><bdi>{@render beforeText(f.before, parts)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{@render beforeText(f.before, parts)}</bdi></del>{/if}{/snippet}
+{#snippet valueAfter(r: BulkRunDetailData, target: BulkTarget, f: { field: string; after: unknown }, marks?: TranslationMarks)}{@const added = bulkHiddenAddsOf(target, f.field)}{@const shown = marks ?? { codePoints: added, html: bulkHiddenHtml(target, f.field) }}{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(r, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(r, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), shownUnsourcedWordsOf(target, f.field), added)}{:else if shown.codePoints.length > 0}{@render markedValue(bulkRawText(f.after), shown.codePoints, shown.html, bulkAfterTakenBack(r, target), added)}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>{/snippet}
+<!-- A translated text beside the text it translates (U-797): the original and the new translation are
+     what the owner compares, so they stand next to each other, the previous one below; on a narrow
+     screen one under the other. Nothing is cut or folded. The three mark the same hidden characters. -->
+{#snippet translatedValue(r: BulkRunDetailData, target: BulkTarget, f: { field: string; before: unknown; after: unknown }, original: BulkOriginal)}
+	{@const marks = bulkTranslationMarks(target, f.field)}
+	<div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 mt-0.5" data-testid="bulk-translated">
+		<div class="min-w-0" data-testid="bulk-original">
+			<div class="text-xs text-text-subtle" data-testid="bulk-original-label">{bulkOriginalLabel(original, i18n, getLocale())}</div>
+			{#if original.text === null}<span class="text-text-subtle" data-testid="bulk-original-missing">{t('bulk.original.missing')}</span>{:else if bulkValueText(original.text) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else}<span class="text-text" data-testid="bulk-original-value"><bdi>{@render markedValue(bulkRawText(original.text), marks.codePoints, marks.html, true)}</bdi></span>{/if}
+		</div>
+		<div class="min-w-0" data-testid="bulk-translation-new">
+			<div class="text-xs text-text-subtle">{t('bulk.original.new')}</div>
+			{@render valueAfter(r, target, f, marks)}
+		</div>
+		<div class="min-w-0 sm:col-span-2" data-testid="bulk-translation-previous">
+			{#if bulkValueText(f.before) === ''}<div class="text-xs text-text-subtle">{t('bulk.original.previous_none')}</div>{:else}
+				<div class="text-xs text-text-subtle">{t('bulk.original.previous')}</div>
+				{@const previous = previousValues.get(bulkPreviousKey(target, f.field))}
+				{@render valueBefore(r, target, f, previous?.segments)}
+				{#if previous?.cut}<div class="text-xs text-text-subtle" data-testid="bulk-marks-cut">{t('bulk.hidden.previous_cut')}</div>{/if}
+			{/if}
+		</div>
+	</div>
 {/snippet}
 
 <!-- The markup a target's new value adds and removes in an HTML field (1010), as code text with
@@ -1665,7 +1713,7 @@
 							<thead class="hidden sm:table-header-group">
 								<tr class="text-left text-xs text-text-subtle border-b border-border">
 									<th class="py-1.5 pr-3 font-medium min-w-[8rem]" data-testid="bulk-target-column">{t('bulk.head.target')}</th>
-									<th class="py-1.5 font-medium" data-testid="bulk-values-head">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</th>
+									<th class="py-1.5 font-medium" data-testid="bulk-values-head">{#if translated}<span class="sr-only">{t('bulk.original.head')}</span>{:else}{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}{/if}</th>
 								</tr>
 							</thead>
 							<tbody>
@@ -1716,7 +1764,7 @@
 										</td>
 										<td role="cell" class="block sm:table-cell pb-1.5 pt-1 sm:pt-1.5" data-testid="bulk-values-cell">
 											<!-- The column's head by the values on a narrow screen, in an undo and in the preview: only over a row that shows a pair of values. -->
-											{#if target.diff.kind === 'fields' || target.diff.kind === 'text'}<div class="sm:hidden text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
+											{#if (target.diff.kind === 'fields' || target.diff.kind === 'text') && target.originals === undefined}<div class="{translated ? '' : 'sm:hidden '}text-xs text-text-subtle" data-testid="bulk-values-label">{t(undoApproving ? 'bulk.undo.now_back' : 'bulk.preview.before_after')}</div>{/if}
 											{#if target.diff.kind === 'fields'}
 												{#each target.diff.fields as f (f.field)}
 													<!-- A long value without spaces (HTML, a URL) breaks inside the cell instead of running past it. -->
@@ -1724,8 +1772,10 @@
 														<span class="text-text-subtle" data-testid="bulk-field-name">{@render fieldName(f.field, ':', wooOf(target.key))}</span>
 														<!-- Written and taken back, the value before applies again and the grey one no longer does: a screen reader hears which is which, as the eye reads it from the colours. A target taken out before the write gets no label, its mark says it; the labels stay out of a copy. -->
 														<!-- Each value is isolated, so two right-to-left values keep their sides of the arrow: old on the left, new on the right. -->
-														{#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-before-label">{`${t('bulk.undone.sr_in_place')} `}</span>{/if}{#if bulkValueText(f.before) === ''}<span class="text-text-subtle">{t('bulk.preview.empty_value')}</span>{:else if bulkAfterTakenBack(run, target)}<span class="text-text" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></span>{:else}<del class="text-danger no-underline bg-danger/10 dark:bg-danger/20 rounded-[var(--radius-sm)] px-0.5" data-testid="bulk-before"><bdi>{bulkValueText(f.before)}</bdi></del>{/if}
-														→ {#if target.undone === true}<span class="sr-only select-none" data-testid="bulk-after-label">{`${t('bulk.undone.sr_taken_back')} `}</span>{/if}<svelte:element this={bulkAfterTakenBack(run, target) ? 'span' : 'ins'} class="{bulkAfterTakenBack(run, target) ? 'text-text-subtle' : 'text-success'} no-underline" data-testid="bulk-after"><bdi>{#if shownUnsourcedOf(target, f.field).length > 0}{@render claimedValue(bulkRawText(f.after), shownUnsourcedOf(target, f.field), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target), shownUnsourcedWordsOf(target, f.field))}{:else if bulkHiddenAddsOf(target, f.field).length > 0}{@render markedValue(bulkRawText(f.after), bulkHiddenAddsOf(target, f.field), bulkHiddenHtml(target, f.field), bulkAfterTakenBack(run, target))}{:else}{bulkValueText(f.after)}{/if}</bdi></svelte:element>
+														{#if bulkOriginalOf(target, f.field) !== null}{@render translatedValue(run, target, f, bulkOriginalOf(target, f.field)!)}{:else}
+															{@render valueBefore(run, target, f)}
+															→ {@render valueAfter(run, target, f)}
+														{/if}
 														{#if bulkHiddenUnchecked(target, f.field)}
 															<!-- Not checked for hidden characters: said under the field, and the way out only where the owner can take the target out here. -->
 															<div class="text-xs text-text-subtle" data-testid="bulk-unchecked">{view.t(uncheckedNoteKey(target))}</div>

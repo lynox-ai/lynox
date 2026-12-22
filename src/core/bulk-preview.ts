@@ -471,7 +471,7 @@ export async function runBulkPreview(runId: string, deps: BulkPreviewDeps): Prom
         else {
           // The product's title from this same read names the target in the preview (beside its
           // language, which its key holds); a translation run is never compared by it.
-          ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources }, carried(), after,
+          ledger.recordRead(runId, seq, { before: image.value, digests: image.digests, outdated: { [field]: image.outdated }, sources: image.sources, ...(image.sourceLocale === null ? {} : { sourceLocale: image.sourceLocale }) }, carried(), after,
             image.title, contextFields.length > 0 ? { source, language } : undefined);
         }
       }

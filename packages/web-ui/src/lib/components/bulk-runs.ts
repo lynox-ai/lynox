@@ -1270,6 +1270,10 @@ export interface BulkTarget {
 	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
 	 *  Absent where there is none, on a refused target and from an older engine. */
 	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
+	/** On a translation run's target: per field, the text it translates, whole, `null` where none is
+	 *  kept, and the locale of its language where the store named one. Absent on every other target
+	 *  and from an older engine. */
+	originals?: BulkOriginal[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -3159,6 +3163,32 @@ export function bulkSkippedHead(
 	return { text: null, nothing: false };
 }
 
+export interface BulkOriginal { field: string; text: string | null; locale?: string | undefined }
+
+/** The text a field of a translation target translates, or null for a field that is no translation:
+ *  the page then shows before and after as for any other run. */
+export function bulkOriginalOf(target: Pick<BulkTarget, 'originals'>, field: string): BulkOriginal | null {
+	return target.originals?.find((o) => o.field === field) ?? null;
+}
+
+/** The marks that turn the order a text is read in without being seen (left-to-right, right-to-left,
+ *  Arabic letter mark). A text may carry them, so they are not printed as the controls that do more are. */
+const DIRECTION_MARKS: readonly number[] = [0x200e, 0x200f, 0x061c];
+
+/** The hidden characters marked where a translation stands beside its original, and whether the field
+ *  is HTML, so their references (`&rlm;`) count too. The same set for the original, the new and the
+ *  previous translation: those the new one adds, and always the direction marks, which turn the text
+ *  around where they stand. Another hidden character that the new one only keeps is marked in none. */
+export function bulkTranslationMarks(target: Pick<BulkTarget, 'hiddenAdds'>, field: string): { codePoints: number[]; html: boolean } {
+	return { codePoints: [...bulkHiddenAddsOf(target, field), ...DIRECTION_MARKS], html: field === 'tr_body_html' };
+}
+
+/** The label over an original: its language where the store named one, else that it is the shop's
+ *  main language (U-797). */
+export function bulkOriginalLabel(original: { locale?: string | undefined }, i18n: BulkI18n, uiLang: string): string {
+	return original.locale === undefined ? i18n.t('bulk.original.label_unknown') : i18n.tf('bulk.original.label', { language: bulkLanguageName(original.locale, uiLang) });
+}
+
 /** A value of a target as the preview shows it: text as it is, anything else as JSON. */
 export function bulkValueText(v: unknown): string {
 	if (v === undefined || v === null || v === '') return '';
@@ -3167,7 +3197,7 @@ export function bulkValueText(v: unknown): string {
 
 /** A piece of a value as the preview shows it: text, or the mark behind a character the run adds
  *  and the text would not show ({@link bulkHiddenSegments}). */
-export type BulkValueSegment = { text: string } | { mark: string; label: string };
+export type BulkValueSegment = { text: string } | { mark: string; label: string; codePoints: number[] };
 
 /** The kind of a hidden character a run may add in place, by the key of its name. */
 const HIDDEN_KIND_KEYS: Readonly<Record<number, string>> = {
@@ -3183,8 +3213,13 @@ const HIDDEN_KIND_KEYS: Readonly<Record<number, string>> = {
 /** `text` cut into graphemes; where the browser has no `Intl.Segmenter`, into code points, so a
  *  mark may then stand inside an emoji but is never left out. */
 function graphemes(text: string): string[] {
-	if (typeof Intl.Segmenter !== 'function') return Array.from(text);
-	return Array.from(new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text), (s) => s.segment);
+	return Array.from(eachGrapheme(text));
+}
+
+/** {@link graphemes} one by one, for a reader that may stop early in a long text. */
+function* eachGrapheme(text: string): Generator<string> {
+	if (typeof Intl.Segmenter !== 'function') yield* text;
+	else for (const s of new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(text)) yield s.segment;
 }
 
 function codePointName(cp: number): string {
@@ -3203,15 +3238,25 @@ function codePointName(cp: number): string {
  * never part of the value.
  */
 export function bulkHiddenSegments(text: string, codePoints: readonly number[], i18n: BulkI18n, html = false): BulkValueSegment[] {
+	return hiddenSegments(text, codePoints, i18n, html, Infinity).segments;
+}
+
+/** {@link bulkHiddenSegments} with at most `most` marks. `cut`: one more was due, and from there on
+ *  the text stands without them, whole. */
+function hiddenSegments(text: string, codePoints: readonly number[], i18n: BulkI18n, html: boolean, most: number): { segments: BulkValueSegment[]; cut: boolean } {
 	const shown = new Set(hiddenCharIndexes(text));
 	const marked = new Set(codePoints);
 	// Where a marked reference ends, by its UTF-16 offset: its mark follows the grapheme it ends in.
+	// They come in the order of the text, so each is looked at once (`next`): a value may be long and
+	// full of them, and searched anew for every grapheme it would freeze the page.
 	const references = html ? inPlaceReferences(text).filter((r) => marked.has(r.cp)) : [];
 	const out: BulkValueSegment[] = [];
+	let drawn = 0;
 	let pending = '';
 	let at = 0;
 	let offset = 0;
-	for (const segment of graphemes(text)) {
+	let next = 0;
+	for (const segment of eachGrapheme(text)) {
 		const kinds: number[] = [];
 		for (const c of segment) {
 			const cp = c.codePointAt(0)!;
@@ -3224,16 +3269,52 @@ export function bulkHiddenSegments(text: string, codePoints: readonly number[], 
 			at++;
 		}
 		const end = offset + segment.length;
-		for (const r of references) if (r.end > offset && r.end <= end && !kinds.includes(r.cp)) kinds.push(r.cp);
+		for (; next < references.length && references[next]!.end <= end; next++) {
+			const { cp } = references[next]!;
+			if (!kinds.includes(cp)) kinds.push(cp);
+		}
 		offset = end;
 		if (kinds.length === 0) continue;
+		if (drawn === most) {
+			out.push({ text: pending + Array.from(text.slice(offset), (c, i) => printCodePoint(c, shown.has(at + i))).join('') });
+			return { segments: out, cut: true };
+		}
+		drawn++;
 		out.push({ text: pending });
 		pending = '';
 		const names = kinds.map((cp) => `${i18n.t(HIDDEN_KIND_KEYS[cp] ?? 'bulk.hidden.kind.other')} (${codePointName(cp)})`);
-		out.push({ mark: i18n.t('bulk.hidden.mark'), label: i18n.tf('bulk.hidden.label', { kind: names.join(', ') }) });
+		out.push({ mark: i18n.t('bulk.hidden.mark'), label: i18n.tf('bulk.hidden.label', { kind: names.join(', ') }), codePoints: kinds });
 	}
 	if (pending !== '' || out.length === 0) out.push({ text: pending });
+	return { segments: out, cut: false };
+}
+
+/** The most marks the page draws in all its previous translations together. An approval lists every
+ *  target at once, and nothing bounds how many such characters a store's own translation holds:
+ *  some thousand marks hold the page up for seconds. */
+export const BULK_PREVIOUS_MARKS_MAX = 1000;
+
+/** The previous translation of each target shown beside its original, by {@link bulkPreviousKey}: its
+ *  text with the marks of {@link bulkTranslationMarks}, up to {@link BULK_PREVIOUS_MARKS_MAX} over
+ *  `targets` in their order. `cut`: a mark is missing in this one; the text never is. Only here:
+ *  nothing of a previous translation is written, and the original and the new one keep every mark. */
+export function bulkPreviousValues(targets: readonly BulkTarget[], i18n: BulkI18n): Map<string, { segments: BulkValueSegment[]; cut: boolean }> {
+	const out = new Map<string, { segments: BulkValueSegment[]; cut: boolean }>();
+	let left = BULK_PREVIOUS_MARKS_MAX;
+	for (const target of targets) {
+		if (target.originals === undefined || target.diff.kind !== 'fields') continue;
+		for (const f of target.diff.fields) {
+			const marks = bulkTranslationMarks(target, f.field);
+			const value = hiddenSegments(bulkRawText(f.before), marks.codePoints, i18n, marks.html, left);
+			left -= value.segments.filter((p) => 'mark' in p).length;
+			out.set(bulkPreviousKey(target, f.field), value);
+		}
+	}
 	return out;
+}
+
+export function bulkPreviousKey(target: Pick<BulkTarget, 'seq'>, field: string): string {
+	return `${String(target.seq)} ${field}`;
 }
 
 /** A value as text before its hidden characters are shown: text as it is, anything else as JSON,
