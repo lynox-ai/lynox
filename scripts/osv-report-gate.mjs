@@ -94,10 +94,12 @@ export const ACCEPTED = [
     versions: ['3.2.2'],
     expires: '2027-01-19',
     reason:
-      'Reached only through linkedom, a dev dependency of the web UI that its tests use to build a DOM; ' +
-      'no runtime dependency of the npm package or of the web UI brings domutils, css-select, htmlparser2 ' +
-      'or linkedom, and no shipped source imports them. The fix is domutils 4.1.0, which css-select 5 ' +
-      'does not take; to be lifted when linkedom or css-select moves to it, or decided again by the expiry.',
+      'Reached through two build- and test-only paths: linkedom, a dev dependency of the web UI that its ' +
+      'tests use to build a DOM, and astro -> svgo in the docs site, a static build that neither the npm ' +
+      'package nor the image carries. No runtime dependency of the npm package or of the web UI, no dev ' +
+      'dependency its shipped source imports, and no dependency store the image takes brings domutils, ' +
+      'css-select, htmlparser2 or linkedom, and no shipped source imports them. The fix is domutils 4.1.0, ' +
+      'which css-select 5 and 6 do not take; to be lifted when they move to it, or decided again by the expiry.',
   },
 ];
 

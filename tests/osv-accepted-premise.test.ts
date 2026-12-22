@@ -96,28 +96,103 @@ const lock = (path: string): LockDoc => parseYaml(readFileSync(join(ROOT, path),
 const PREMISES: Record<string, () => string[]> = {
   // Advisory scope: only apps that enable the experimental remote functions and use form, query or command.
   'GHSA-3r8g-jcqq-3p5j': () => remoteFunctionUse(tree()),
-  // Reachability: the DOM packages stay in development and tests, out of every shipped tree.
-  'GHSA-42h4-gpjh-8xhf': () => [
-    ...DOM_PACKAGES.flatMap((name) => runtimeReach(lock('pnpm-lock.yaml'), name, SHIPPED)),
-    ...shippedImports(tree(), DOM_PACKAGES),
-  ],
+  // Reachability: the DOM packages stay in development, tests and the docs site build.
+  'GHSA-42h4-gpjh-8xhf': () => domPackagesPremise({ root: lock('pnpm-lock.yaml'), files: tree(), docs: docsSite(), dockerfile: readFileSync(join(ROOT, 'Dockerfile'), 'utf8') }),
 };
 
 /** The packages that bring domutils into this tree, and domutils itself. */
 const DOM_PACKAGES = ['domutils', 'css-select', 'htmlparser2', 'linkedom', 'cheerio'];
 
-/** Each shipped module (under `src/` or `packages/`, tests left out by {@link tree}) that names one of
- *  `names` as a module specifier, in quotes or backticks, whole or with a subpath. A computed specifier
- *  is not read. */
+/** The package each bare module specifier in `text` names (`@s/a/b` → `@s/a`, `a/b` → `a`), in
+ *  quotes or backticks after from, import or require. Relative, absolute and `$` aliases are not
+ *  packages; a computed specifier is not read. */
+export function importedPackages(text: string): Set<string> {
+  const names = new Set<string>();
+  for (const m of text.matchAll(/(?:from|import|require)\s*\(?\s*['"`]([^'"`./$][^'"`]*)['"`]/g)) {
+    const parts = m[1]!.split('/');
+    names.add(m[1]!.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]!);
+  }
+  return names;
+}
+
+/** Each shipped module (under `src/` or `packages/`; tests are left out by {@link tree}) that imports
+ *  one of `names`. */
 export function shippedImports(files: Array<[string, string]>, names: readonly string[]): string[] {
   const found: string[] = [];
   for (const [path, text] of files) {
     if (!/^(?:src|packages)\//.test(path)) continue;
-    for (const name of names) {
-      const spec = new RegExp(`(?:from|import|require)\\s*\\(?\\s*['"\`]${name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(?:/[^'"\`]*)?['"\`]`);
-      if (spec.test(text)) found.push(`${path}: imports ${name}`);
-    }
+    const used = importedPackages(text);
+    for (const name of names) if (used.has(name)) found.push(`${path}: imports ${name}`);
   }
+  return found;
+}
+
+/** What decides whether the docs site ships anything besides static files: its build config, its
+ *  manifest, the root package's `files`, the image's ignore list, and Pages Functions. */
+interface DocsSite { config: string; manifest: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }; rootFiles: readonly string[]; dockerignore: string; functions: boolean }
+
+function docsSite(): DocsSite {
+  const read = (p: string): string => readFileSync(join(ROOT, p), 'utf8');
+  const has = (p: string): boolean => files(join(ROOT, 'docs')).some((f) => f === p || f.startsWith(`${p}/`));
+  return {
+    config: read('docs/astro.config.mjs'),
+    manifest: JSON.parse(read('docs/package.json')) as DocsSite['manifest'],
+    rootFiles: (JSON.parse(read('package.json')) as { files: string[] }).files,
+    dockerignore: read('.dockerignore'),
+    functions: has('docs/functions') || has('docs/public/_worker.js'),
+  };
+}
+
+type DevLockDoc = LockDoc & { importers?: Record<string, { devDependencies?: Record<string, { version: string }> }> };
+
+/**
+ * The premise of the domutils acceptance, over the inputs it reads, so its positive controls run the
+ * same function the premise does. Holds when: no runtime dependency of a shipped importer reaches a
+ * DOM package; no dev dependency of the web UI that its shipped source imports (and the bundler would
+ * then pull in) reaches one; no shipped module imports one; and the docs site, whose lockfile also
+ * holds domutils, stays a static build that neither the npm package nor the image carries; and the
+ * image takes no dependency store from a stage that installs dev dependencies ({@link imageStores}).
+ */
+export function domPackagesPremise({ root, files: shipped, docs, dockerfile }: { root: DevLockDoc; files: Array<[string, string]>; docs: DocsSite; dockerfile: string }): string[] {
+  const found = DOM_PACKAGES.flatMap((name) => runtimeReach(root, name, SHIPPED));
+  const webUiDev = root.importers?.['packages/web-ui']?.devDependencies ?? {};
+  const imported = new Set(shipped.filter(([p]) => p.startsWith('packages/web-ui/')).flatMap(([, text]) => [...importedPackages(text)]));
+  const bundled = Object.fromEntries(Object.entries(webUiDev).filter(([name]) => imported.has(name)));
+  const bundle: LockDoc = { importers: { 'packages/web-ui (bundled dev dependencies)': { dependencies: bundled } }, snapshots: root.snapshots ?? {} };
+  found.push(...DOM_PACKAGES.flatMap((name) => runtimeReach(bundle, name, ['packages/web-ui (bundled dev dependencies)'])));
+  found.push(...shippedImports(shipped, DOM_PACKAGES));
+  const code = docs.config.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  if (/\badapter\b/.test(code)) found.push('docs/astro.config.mjs: an adapter');
+  if (/\boutput\s*:\s*['"`](?!static['"`])/.test(code)) found.push('docs/astro.config.mjs: a non-static output');
+  const docsDeps = Object.keys({ ...docs.manifest.dependencies, ...docs.manifest.devDependencies });
+  if (docsDeps.some((d) => /^@astrojs\/(?:node|cloudflare|vercel|netlify)$/.test(d))) found.push('docs/package.json: an SSR adapter');
+  if (docs.functions) found.push('docs: Pages Functions');
+  if (docs.rootFiles.some((f) => /^\.?\/?docs\b/.test(f))) found.push('package.json files: docs');
+  if (!/^docs\/?$/m.test(docs.dockerignore)) found.push('.dockerignore: docs/ not ignored');
+  found.push(...imageStores(dockerfile));
+  return found;
+}
+
+/** The web UI's own dependency folder, copied as it is: its links point one level above where it
+ *  lands, into a store only the production install fills. */
+const WEB_UI_LINKS = 'COPY --from=build-webui /app/packages/web-ui/node_modules/ /app/web-ui/node_modules/';
+
+/**
+ * How the image could carry dev dependencies: a stage that installs them (the web UI build does)
+ * handing over a dependency store, or the stage whose store the image takes no longer installing
+ * production dependencies only. Each cross-stage copy of `node_modules` or `.pnpm` must come from
+ * `deps`, apart from {@link WEB_UI_LINKS}, and `deps` must install with `--prod`.
+ */
+export function imageStores(dockerfile: string): string[] {
+  const found: string[] = [];
+  const lines = dockerfile.replace(/\\\n/g, ' ').split('\n').map((l) => l.trim().replace(/\s+/g, ' '));
+  for (const line of lines) {
+    if (!/^COPY\b/i.test(line) || !/node_modules|\.pnpm/.test(line)) continue;
+    if (line === WEB_UI_LINKS || /^COPY --from=deps\s/.test(line)) continue;
+    found.push(`Dockerfile: ${line}`);
+  }
+  const deps = dockerfile.split(/^FROM\s/m).find((s) => /\sAS deps\s*$/m.test(s.split('\n')[0]!));
+  if (deps === undefined || !/pnpm install[^\n]*--prod\b/.test(deps)) found.push('Dockerfile: the deps stage does not install production dependencies only');
   return found;
 }
 
@@ -211,13 +286,41 @@ describe('the premise of each accepted OSV finding holds in this tree', () => {
     ]) expect(shippedImports([['packages/web-ui/src/lib/a.ts', line]], DOM_PACKAGES), line).toHaveLength(1);
     expect(shippedImports([['scripts/x.mjs', "import { parseHTML } from 'linkedom';"]], DOM_PACKAGES)).toEqual([]);
     expect(shippedImports([['src/core/a.ts', "import { parseHTML } from 'linkedomish';"]], DOM_PACKAGES)).toEqual([]);
-    // linkedom moved from the web UI's dev dependencies into its dependencies is found.
-    const doc = lock('pnpm-lock.yaml');
-    const webUi = doc.importers!['packages/web-ui'] as { dependencies?: Record<string, { version: string }>; devDependencies?: Record<string, { version: string }> };
+    expect([...importedPackages("import a from '@s/x/y'; import b from './c'; import d from '$lib/e'; import 'f/g';")]).toEqual(['@s/x', 'f']);
+  });
+
+  it('the domutils premise fails on each way it can break, through the same function (positive controls)', () => {
+    const root = lock('pnpm-lock.yaml') as DevLockDoc;
+    const shipped = tree();
+    const docs = docsSite();
+    const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
+    const run = (over: { root?: DevLockDoc; files?: Array<[string, string]>; docs?: Partial<DocsSite>; dockerfile?: string }): string[] =>
+      domPackagesPremise({ root: over.root ?? root, files: over.files ?? shipped, docs: { ...docs, ...over.docs }, dockerfile: over.dockerfile ?? dockerfile });
+    expect(run({})).toEqual([]);
+    const webUi = root.importers!['packages/web-ui'] as { dependencies?: Record<string, { version: string }>; devDependencies?: Record<string, { version: string }> };
     const linkedom = webUi.devDependencies?.linkedom;
     expect(linkedom).toBeDefined();
-    const moved: LockDoc = { ...doc, importers: { ...doc.importers, 'packages/web-ui': { ...webUi, dependencies: { ...webUi.dependencies, linkedom: linkedom! } } } };
-    expect(runtimeReach(moved, 'domutils', SHIPPED).some((p) => p.startsWith('packages/web-ui > linkedom > '))).toBe(true);
+    // linkedom moved from the web UI's dev dependencies into its dependencies.
+    const moved = { ...root, importers: { ...root.importers, 'packages/web-ui': { ...webUi, dependencies: { ...webUi.dependencies, linkedom: linkedom! } } } } as DevLockDoc;
+    expect(run({ root: moved }).some((p) => p.startsWith('packages/web-ui > linkedom > '))).toBe(true);
+    // A dev dependency of the web UI that brings domutils under another name, imported by its shipped source.
+    const wrapper = { ...root, importers: { ...root.importers, 'packages/web-ui': { ...webUi, devDependencies: { ...webUi.devDependencies, 'html-wrap': { version: '1.0.0' } } } }, snapshots: { ...root.snapshots, 'html-wrap@1.0.0': { dependencies: { linkedom: linkedom!.version } } } } as DevLockDoc;
+    const importer: [string, string] = ['packages/web-ui/src/lib/wrap.ts', "import wrap from 'html-wrap';"];
+    expect(run({ root: wrapper })).toEqual([]);
+    expect(run({ root: wrapper, files: [...shipped, importer] }).some((p) => p.includes('html-wrap > linkedom'))).toBe(true);
+    // A shipped import, and the docs site turning into something served.
+    expect(run({ files: [...shipped, ['src/core/a.ts', "import { selectAll } from 'css-select';"]] })).toEqual(['src/core/a.ts: imports css-select']);
+    expect(run({ docs: { config: `${docs.config}\nexport const x = { adapter: node() };` } })).toEqual(['docs/astro.config.mjs: an adapter']);
+    expect(run({ docs: { config: `${docs.config}\nexport const y = { output: 'server' };` } })).toEqual(['docs/astro.config.mjs: a non-static output']);
+    expect(run({ docs: { manifest: { dependencies: { '@astrojs/node': '9.0.0' } } } })).toEqual(['docs/package.json: an SSR adapter']);
+    expect(run({ docs: { functions: true } })).toEqual(['docs: Pages Functions']);
+    expect(run({ docs: { rootFiles: [...docs.rootFiles, 'docs/dist/'] } })).toEqual(['package.json files: docs']);
+    expect(run({ docs: { dockerignore: docs.dockerignore.replace(/^docs\/?$/m, '') } })).toEqual(['.dockerignore: docs/ not ignored']);
+    // The image taking a store from the web UI build, or the deps stage installing everything.
+    expect(dockerfile).toContain(WEB_UI_LINKS);
+    expect(run({ dockerfile: `${dockerfile}\nCOPY --from=build-webui /app/node_modules/ /app/node_modules/` })).toEqual(['Dockerfile: COPY --from=build-webui /app/node_modules/ /app/node_modules/']);
+    expect(run({ dockerfile: dockerfile.replace(WEB_UI_LINKS, 'COPY --from=build-webui /app/node_modules/.pnpm/ /node_modules/.pnpm/') })).toHaveLength(1);
+    expect(run({ dockerfile: dockerfile.replace(/(pnpm install --frozen-lockfile) --prod/, '$1') })).toEqual(['Dockerfile: the deps stage does not install production dependencies only']);
   });
 
   it('the walk reaches the web-ui source and its svelte config', () => {
