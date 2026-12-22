@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.25.3 — 2026-12-22
+
+### Changed
+
+- The HTML parser that bulk runs use to read and compare product texts is
+  updated to parse5 8.1.1.
+
+### Upgrade notes
+
+- A bulk run previewed before 2.25.3 stops before it sends a value that does not
+  pass the updated check, or that was not checked in the form it would now be
+  written. What the run already wrote stays; ask lynox in the chat to plan the
+  run again.
+- 2.25.3 changes no schema and no setting.
+
 ## 2.25.2 — 2026-12-22
 
 This release contains everything in 2.25.1 and 2.25.0. Both versions were tagged
