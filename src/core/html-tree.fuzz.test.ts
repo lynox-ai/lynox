@@ -109,6 +109,10 @@ const SEEDS: readonly string[] = [
   '<ul><li>a<table><li>b</table></li></ul>',
   // A foreign script with elements below it: where its text sits is part of its body.
   '<svg><script>a=1;/*b()*/<g></g><g></g></script></svg>',
+  // More formatting elements alike than the list keeps: it keeps three, and reopens those.
+  '<p><b><b><b><b><b>x</p><p>y</p>',
+  // `<` and `>` in attribute values, which the serialiser writes as references.
+  '<p><a href="/x?q=a>b&amp;c<d" title="x>y">l</a></p>',
   // Every attribute through which a value links somewhere.
   '<p><a href="/products/x" ping="https://shop.example/p">a</a></p><video poster="https://shop.example/v.png"></video><object data="https://shop.example/o"></object><blockquote cite="https://shop.example/q">q</blockquote><table background="https://shop.example/t.png"><tr><td>t</td></tr></table><form action="https://shop.example/f"><button formaction="https://shop.example/g">b</button></form><iframe srcdoc="<p>s</p>"></iframe><img srcset="https://shop.example/i.png 1x">',
 ];

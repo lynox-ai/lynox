@@ -141,7 +141,8 @@ describe('the read-back check of a written description (PRD shopify-preset §21.
     const product = { shopifyApplyOf: () => ({ ...PHASE, form: 'shopify_product' as const }), startDomainsOf: () => [], isStopRequested: () => false };
     const backing = (descriptionHtml: string): ExternalClient =>
       ({ ...host, graphqlRead: async () => ({ kind: 'ok', value: { product: { id: P1, ...kept, descriptionHtml } } }) }) as unknown as ExternalClient;
-    for (const unreadable of ['<p>\uDC00\uDC00</p>', '<table><td><svg><select><desc><table></table><td>x']) {
+    // Half a character, and an element depth past the reading bounds.
+    for (const unreadable of ['<p>\uDC00\uDC00</p>', `${'<div>'.repeat(600)}x`]) {
       // Another value came back: it may hold anything, so a person looks.
       const other = await externalRunWriter(run(`http:${HOST}`, store), product, () => backing(unreadable))!.write(P1, { absent: false, value: { descriptionHtml: '<p>Neu</p>' } });
       expect(other).toMatchObject({ result: 'written', hostAddedMarkup: true, actual: { value: { descriptionHtml: unreadable }, estimated: false } });
