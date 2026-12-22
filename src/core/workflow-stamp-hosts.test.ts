@@ -53,6 +53,15 @@ describe('the hosts a workflow\'s stamp lists', () => {
       ]))).toEqual(['api.rates.example', 'data.example', 'shop.example.com', 'www.gold.example']);
     });
 
+    it('reads a long step without a space in time linear in its length', () => {
+      // A quadratic reading of a 400k-character token takes minutes; a linear one, milliseconds.
+      const long = `https://shop.example.com/${'a'.repeat(400_000)}`;
+      const marks = '{{a'.repeat(130_000);
+      const started = Date.now();
+      expect(workflowStepHosts(workflow([{ id: 's1', task: long }, { id: 's2', task: marks }]))).toEqual(['shop.example.com']);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    });
+
     it('takes only web addresses: a file name or a bare name in a step is no site', () => {
       expect(workflowStepHosts(workflow([
         { id: 's1', task: 'Save the summary to report.pdf and notes.md, read data.csv and www.gold.example' },

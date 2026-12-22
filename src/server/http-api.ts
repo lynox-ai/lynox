@@ -10710,6 +10710,9 @@ export class LynoxHTTPApi {
           // whose confirm alone lists them, shows those.
           ...(() => {
             if (!ownerViews) return {};
+            // A workflow that runs as a person the owner let in never gets the list (its runs are
+            // theirs), so confirming the sites would change nothing for it.
+            if (workflowRunsAs(authorshipOrNone(() => history.getWorkflowAuthorship(row.id))).kind === 'mandate') return {};
             const planned = { ...(parsed as object), id: row.id } as PlannedPipeline;
             if (history.workflowStampState(planned) !== 'holds') return {};
             const listed = history.workflowStampedReadHosts(planned);

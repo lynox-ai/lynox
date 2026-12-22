@@ -5,6 +5,7 @@ import { storedForm, type GrantHasher } from './workflow-grant.js';
 import { isMandateTag, type PlanAuthorship } from './request-principal.js';
 import { targetsInText } from './owner-known-targets.js';
 import { normalizeHostName } from './send-target.js';
+import { placeholders } from '../orchestrator/placeholders.js';
 
 /**
  * The owner's stamp on a workflow, bound to what it runs.
@@ -198,8 +199,10 @@ export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): stri
     leaves(s?.input_template);
   }
   // Each whitespace-separated token that holds a placeholder goes whole: an address with a part
-  // filled in at run time names no host the owner saw, not even the rest of it.
-  const text = texts.join('\n').replace(/\S*\{\{[^{}]*\}\}\S*/g, ' ');
+  // filled in at run time names no host the owner saw, not even the rest of it. Found by the
+  // runtime's own reader (`placeholders`), in time linear in the text: step text has no length cap,
+  // and the library reads this on every load.
+  const text = texts.join('\n').split(/\s+/).filter((token) => placeholders(token).length === 0).join(' ');
   const addresses = text.match(WEB_ADDRESS) ?? [];
   return [...targetsInText(addresses.join('\n')).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }

@@ -1550,8 +1550,9 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
       // The workflow's own stamped hosts, never the caller's: only when the steps re-run are exactly
-      // the ones the stamp holds over now (`ranDigest`), and only for a run for the owner.
-      if (isOwnerPrincipal(runAs) && prev.ranDigest !== undefined && prev.ranDigest === deps.runHistory?.workflowStampDigest(planned)) {
+      // the ones the stamp holds over now (`ranDigest`), only for a run nobody watches (as a fresh
+      // run below), and only for a run for the owner.
+      if (deps.autonomy === 'autonomous' && isOwnerPrincipal(runAs) && prev.ranDigest !== undefined && prev.ranDigest === deps.runHistory?.workflowStampDigest(planned)) {
         const stamped = deps.runHistory.workflowStampedReadHosts(planned);
         if (stamped !== undefined) retryTaint.confirmedReadHosts = stamped;
       }

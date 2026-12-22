@@ -3934,6 +3934,14 @@ describe('a stored workflow run from a chat reads its own stamped hosts', () => 
     expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, attended)).not.toMatch(/^Error/);
     expect((mockRetryManifest.mock.calls[1]![3] as { runTaint: RunTaint }).runTaint.confirmedReadHosts).toBeUndefined();
   });
+
+  it('a retry from a chat the owner watches gets none, though an unattended run recorded the stamped steps', async () => {
+    const stamped = vi.fn(() => HOSTS);
+    expect(await runWorkflowTool.handler({ workflow_id: WF }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped, true))).not.toMatch(/^Error/);
+    expect(await runWorkflowTool.handler({ workflow_id: WF, retry: true }, agentAs(OWNER_PRINCIPAL, OWNER_AUTHORSHIP, stamped))).not.toMatch(/^Error/);
+    expect(mockRetryManifest).toHaveBeenCalledTimes(1);
+    expect((mockRetryManifest.mock.calls[0]![3] as { runTaint: RunTaint }).runTaint.confirmedReadHosts).toBeUndefined();
+  });
 });
 
 // 1100, review r1 and ux U-122: the retry, the log of a run the owner started, and the ways out
