@@ -569,7 +569,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
   const GRANT_NOTE = 'No write grant: the owner did not confirm this workflow\'s writes.';
   const WRITE_NOTE = 'A write to the sheet Q4 numbers was refused.';
   // A refused send as a grant reads it: never the owner's "you did not name" or its way out.
-  const GRANT_LINE = 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.';
+  const GRANT_LINE = 'A plan did not carry out a step.';
 
   it('every grant reads the end without the title in its title, and in its body how it ended and the send it refused, by its kind only', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
@@ -609,6 +609,19 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.body).toContain(WRITE_NOTE);
     expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 ${GRANT_LINE}`);
     expect(grants.body).not.toContain('unshared');
+  });
+
+  it('a send refused to a recipient from content the run read: every grant reads it without plan or recipient, from a chat every grant may read too', async () => {
+    const h = makeHarness({ title: TITLE, originChatBy: 'owner', originShared: true });
+    const read = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } };
+    wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [read] });
+    void h.loop.tick();
+    await waitUntil('the end to be pushed', () => h.notified.some((m) => m.audience === 'all_mandates'));
+    const grants = h.notified.find((m) => m.audience === 'all_mandates')!;
+    expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.`);
+    expect(grants.body).not.toContain('x@evil.example');
+    // CONTROL: the owner reads the recipient.
+    expect(h.notified.find((m) => m.audience === 'owner')!.body).toContain('x@evil.example');
   });
 
   it('a failed run of a plan for a person with access, from their own contained chat, tells them under its title and without its errors', async () => {

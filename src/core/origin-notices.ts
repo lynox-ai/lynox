@@ -1173,18 +1173,18 @@ export function originRunNotice(name: string | null, refusal: OriginRefusal, lan
  * names who set a trigger up, another person the owner let in. Here the owner did not name the
  * target, and only the owner can let it go out.
  * A send to one recipient from content lynox read, or from a mail it read, is said as such, with the
- * plan and the recipient where `name` is given (the reader may read the plan, the run left its words
- * in) and without both where it is null. Every other refusal (more than one target, a target lynox
- * could not read, another origin, any other kind of step) is said by one line that names neither:
- * every refusal recorded here is one of a target the owner did not name.
+ * plan and the recipient where `name` is given (only to the person the run is for, who reads its
+ * result) and without both where it is null. Every other refusal (more than one target, a target
+ * lynox could not read, another origin, any other kind of step) is said by one line that names
+ * neither, nor a reason: such a step can be refused for more than one.
  */
 export function grantRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
   const fromRead = refusal.origin.kind === 'readContent' || refusal.origin.kind === 'readMail';
   const one = !refusal.targets.unreadable && refusal.targets.values.length === 1 ? refusal.targets.values[0]! : null;
   if (refusal.noun !== 'mail' || !fromRead || one === null) {
     return lang === 'de'
-      ? 'Ein Plan hat einen Schritt nicht ausgeführt, dessen Ziel der Inhaber dieser Instanz nicht genannt hat. Ausgeführt werden kann er nur, wenn der Inhaber das Ziel selbst nennt.'
-      : 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.';
+      ? 'Ein Plan hat einen Schritt nicht ausgeführt.'
+      : 'A plan did not carry out a step.';
   }
   if (name === null) {
     return lang === 'de'

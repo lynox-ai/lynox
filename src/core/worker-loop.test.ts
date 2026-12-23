@@ -1454,7 +1454,7 @@ describe('WorkerLoop', () => {
     const REFUSED = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
     const GRANT_NAMED = 'The plan "Daily Report" did not send to "x@evil.example": the owner of this instance did not name this recipient. It comes from content lynox read. It can only go out if the owner names the recipient.';
     const GRANT_LEFT_OUT = 'A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.';
-    const GRANT_OTHER = 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.';
+    const GRANT_OTHER = 'A plan did not carry out a step.';
     const OWNER_LINE = 'The trigger "Daily Report" did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.';
     const memberRun = async (task: TriggerRecord, refusals: readonly unknown[], extra?: Parameters<typeof makeEngine>[0]): Promise<NotificationMessage[]> => {
       const { noteMemberConnection } = await import('./member-connection-notes.js');
@@ -1470,14 +1470,16 @@ describe('WorkerLoop', () => {
       return vi.mocked(router.notify).mock.calls.map(([m]) => m);
     };
 
-    it('a run with a member line that refused a send: every grant reads the fixed sentence and, under it, the send that did not leave', async () => {
+    it('a run with a member line that refused a send: every grant reads the fixed sentence and, under it, the send that did not leave, never its plan or recipient', async () => {
       const sent = await memberRun(makeTask(), [REFUSED]);
-      expect(sent.filter((m) => m.audience === 'all_mandates').map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_NAMED}`]);
+      const grants = sent.filter((m) => m.audience === 'all_mandates');
+      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_LEFT_OUT}`]);
+      expect(grants[0]!.body).not.toContain('x@evil.example');
       // CONTROL: the owner reads the owner's line, with the way through the chat.
       expect(sent.filter((m) => m.audience === 'owner').map((m) => m.body)).toEqual([`${OWNER_LINE}\n\nran\n• Connection not used: a line.`]);
     });
 
-    it('the same run contained: the grants\' line names neither the plan nor the target, and the owner\'s push carries neither', async () => {
+    it('the same run contained: the grants\' line is the same nameless one, and the owner\'s push carries no target', async () => {
       const sent = await memberRun(makeTask(), [REFUSED], { containment: { isContained: () => true } });
       const grants = sent.filter((m) => m.audience === 'all_mandates');
       expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_LEFT_OUT}`]);
@@ -1507,6 +1509,41 @@ describe('WorkerLoop', () => {
       expect(sent.map((m) => [m.audience, m.mandateId, m.body])).toEqual([
         ['owner', undefined, `${OWNER_LINE}\n\nran`],
         ['mandates', 'TEST-GRANT-EVA', `${GRANT_NAMED}\n\nran`],
+      ]);
+    });
+
+    // The person a run is for, without a member line: by plan and recipient only where they may read
+    // the plan and the push carries the run's words; a hidden plan or a contained run says neither.
+    const forRun = async (extra?: Parameters<typeof makeEngine>[0], history?: unknown): Promise<NotificationMessage[]> => {
+      const tm = makeTaskManager([stamped()]);
+      const session = makeSession('ran');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [REFUSED];
+      const engine = makeEngine({ taskManager: tm, session, ...extra });
+      if (history !== undefined) (engine as unknown as { getRunHistory: () => unknown }).getRunHistory = () => history;
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(engine, router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      loop.stop();
+      return vi.mocked(router.notify).mock.calls.map(([m]) => m);
+    };
+
+    it('a run for the mandate whose plan is hidden from them: they read the refused send without plan or recipient', async () => {
+      // No history to read: the plan counts as hidden (`planChatUnreadable` fails closed).
+      const sent = await forRun(undefined, null);
+      const theirs = sent.filter((m) => m.audience === 'mandates');
+      expect(theirs.map((m) => m.body)).toEqual([`${GRANT_LEFT_OUT}\n\nran`]);
+      expect(JSON.stringify(theirs)).not.toContain('x@evil.example');
+      // CONTROL: the owner still reads the owner's line.
+      expect(sent.find((m) => m.audience === 'owner')!.body).toBe(`${OWNER_LINE}\n\nran`);
+    });
+
+    it('a contained run for the mandate: they read the nameless line above the fixed sentence; the owner\'s push carries no line', async () => {
+      const N = WORKER_NOTICES;
+      const sent = await forRun({ containment: { isContained: () => true } });
+      expect(sent.map((m) => [m.audience, m.body])).toEqual([
+        ['owner', N.en.containedResult],
+        ['mandates', `${GRANT_LEFT_OUT}\n\n${N.en.containedResult}`],
       ]);
     });
 

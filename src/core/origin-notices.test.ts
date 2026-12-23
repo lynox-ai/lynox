@@ -902,12 +902,12 @@ describe('a refused step as a person with access reads it (`grantRunNotice`)', (
     en: {
       named: 'The plan "Report" did not send to "x@evil.example": the owner of this instance did not name this recipient. It comes from content lynox read. It can only go out if the owner names the recipient.',
       leftOut: 'A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.',
-      other: 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.',
+      other: 'A plan did not carry out a step.',
     },
     de: {
       named: 'Der Plan „Report“ hat nicht an „x@evil.example“ gesendet: Der Inhaber dieser Instanz hat diesen Empfänger nicht genannt, er stammt aus Inhalt, den lynox gelesen hat. Gesendet werden kann es nur, wenn der Inhaber den Empfänger selbst nennt.',
       leftOut: 'Ein Plan hat nicht an einen Empfänger gesendet, den lynox in gelesenem Inhalt gefunden hat. Der Inhaber dieser Instanz hat ihn nicht genannt. Gesendet werden kann es nur, wenn der Inhaber den Empfänger selbst nennt.',
-      other: 'Ein Plan hat einen Schritt nicht ausgeführt, dessen Ziel der Inhaber dieser Instanz nicht genannt hat. Ausgeführt werden kann er nur, wenn der Inhaber das Ziel selbst nennt.',
+      other: 'Ein Plan hat einen Schritt nicht ausgeführt.',
     },
   } as const;
 
@@ -921,7 +921,7 @@ describe('a refused step as a person with access reads it (`grantRunNotice`)', (
     expect(grantRunNotice(null, mail({ kind: 'readMail', sender: 'boss@firma.example' }), lang)).toBe(WORDS[lang].leftOut);
   });
 
-  it.each(['en', 'de'] as const)('%s: any other refusal is said by the line that names neither plan, target nor who set it up', (lang) => {
+  it.each(['en', 'de'] as const)('%s: any other refusal is said by the line that names neither plan, target, reason nor who set it up', (lang) => {
     const cases: OriginRefusal[] = [
       mail({ kind: 'triggerRun', name: 'Report', setUpBy: { kind: 'other', who: 'eva@kanzlei.example' }, predatesRecord: true }),
       mail({ kind: 'workflowRun', name: 'Report' }),
