@@ -6072,9 +6072,9 @@ export class LynoxHTTPApi {
         }
       }
       // An attached file is no way around it: every file is read here, before a takeover could end a
-      // parked run and before the file loop below writes any of them to the file area. The name gets the check a typed message gets; the content only the
-      // credential forms (`mandateDocumentCredential`), read both as text and, for a PDF or Word
-      // file, as what the extraction below gives. An image block is stored and sent as the `data`
+      // parked run and before the file loop below writes any of them to the file area. The name gets
+      // the check a typed message gets; the content only the credential forms
+      // (`mandateDocumentCredential`), read both as text and, for a PDF or Word file, as what the extraction below gives. An image block is stored and sent as the `data`
       // string came, so for a file declared as an image that string is read, and its bytes as text
       // too (the type is the sender's word, and bytes after a valid header are still stored). The
       // string must be plain base64: a decoder stops at a `=` inside it, and what follows would be

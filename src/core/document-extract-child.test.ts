@@ -73,9 +73,12 @@ describe('a document is read in a process of its own', () => {
 			stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
 		});
 		try {
-			await new Promise<void>((resolve) => { child.once('spawn', () => { resolve(); }); });
-			// Long enough for the module to load and its handlers to be in place.
-			await new Promise((r) => setTimeout(r, 1_500));
+			// The preload says when the reader's own handler is in place; a reader without one never says so.
+			const ready = await Promise.race([
+				new Promise<'ready'>((resolve) => { child.once('message', () => { resolve('ready'); }); }),
+				new Promise<'never ready'>((r) => setTimeout(() => { r('never ready'); }, 15_000)),
+			]);
+			expect(ready).toBe('ready');
 			const closed = new Promise<number | null>((resolve) => { child.once('exit', (code) => { resolve(code); }); });
 			child.disconnect();
 			const code = await Promise.race([closed, new Promise<'alive'>((r) => setTimeout(() => { r('alive'); }, 5_000))]);
@@ -83,7 +86,7 @@ describe('a document is read in a process of its own', () => {
 		} finally {
 			if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
 		}
-	}, 20_000);
+	}, 30_000);
 
 	it('gives the process none of the engine\'s environment', async () => {
 		DOCUMENT_READER.entry = MODES;
