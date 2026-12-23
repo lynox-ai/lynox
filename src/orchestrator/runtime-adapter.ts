@@ -1376,8 +1376,8 @@ function sameInput(a: unknown, b: unknown): boolean {
  * Whether a call a replaying step makes is the recorded call: the same input, every field —
  * address, method, headers, body, a command — with one allowance, the method, which is compared
  * without case and whose absence is the request tool's own default, GET. `recorded` is the input
- * this run rendered from the step's template, with its secret references resolved as the call's
- * are. Pure + exported for unit testing.
+ * this run rendered from the step's template; both are read as written, a `secret:NAME`
+ * reference unresolved. Pure + exported for unit testing.
  */
 export function replayCallMatches(recorded: Record<string, unknown>, input: unknown): boolean {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return false;
@@ -1396,24 +1396,23 @@ export const REPLAY_CALL_MOVED_REFUSAL =
   + 'Make exactly the recorded call. If it no longer fits, end the step and say why: '
   + 'the owner can change this step in the workflow, or record the workflow again.';
 
+/** What a replaying step's tool answers when its recording holds no call to repeat (an empty input). */
+export const REPLAY_NO_CALL_REFUSAL =
+  'Not run: this workflow step repeats a recorded call, and the recording carries no call. '
+  + 'End the step and say so: the owner can change this step in the workflow, or record the workflow again.';
+
 /**
- * `entry` for a replaying step: a call that is not the recorded one is refused before the tool
- * runs. The recorded input's secret references are resolved only for the comparison, through the
- * store that resolved the call's (`Agent` resolves them before the handler); the refusal names none.
+ * `entry` for a replaying step: a call that is not the recorded one is refused before anything of
+ * it runs (`ToolEntry.admitCall`, asked by `Agent` before its gates). Compared as written, in the
+ * form the recording has: a `secret:NAME` reference must be the same reference, never resolved
+ * here — a value is never compared, so no call can learn one by being let through. A recording
+ * with no input holds no call, and every call is refused with that reason.
  */
-function heldToRecordedCall(entry: ToolEntry, recorded: Record<string, unknown>, secretStore: SecretStoreLike | undefined): ToolEntry {
+function heldToRecordedCall(entry: ToolEntry, recorded: Record<string, unknown>): ToolEntry {
+  const empty = Object.keys(recorded).length === 0;
   return {
     ...entry,
-    handler: async (input, agent, call) => {
-      let same: boolean;
-      try {
-        same = replayCallMatches((secretStore ? secretStore.resolveSecretRefs(recorded) : recorded) as Record<string, unknown>, input);
-      } catch {
-        same = false;
-      }
-      if (!same) throw new Error(REPLAY_CALL_MOVED_REFUSAL);
-      return entry.handler(input, agent, call);
-    },
+    admitCall: (input) => (empty ? REPLAY_NO_CALL_REFUSAL : replayCallMatches(recorded, input) ? null : REPLAY_CALL_MOVED_REFUSAL),
   };
 }
 
@@ -1632,18 +1631,15 @@ export async function spawnInline(
   }
   // A captured step replays its one call and calls nothing else, so it gets no fail_step: its
   // outcome is the call's. Decided on the same terms as the replay instruction below.
-  // A recording with no input (the capture's fallback when its annotation was lost) is no call to
-  // repeat: such a step runs its prose task with its tools, as a step that names no tool does.
   const replays = step.tool !== undefined
     && step.input_template !== undefined
-    && Object.keys(step.input_template).length > 0
     && tools.some(t => t.definition.name === step.tool);
   // And it gets that one tool alone, held to the recorded call's address: the instruction below
   // is only words to the model, and a step that kept the request tool could send a request to
   // any host, which the preview that marks the step by its recorded address does not show.
   if (replays && step.tool !== undefined && step.input_template !== undefined) {
     const recorded = step.input_template;
-    tools = tools.filter(t => t.definition.name === step.tool).map(t => heldToRecordedCall(t, recorded, secretStore));
+    tools = tools.filter(t => t.definition.name === step.tool).map(t => heldToRecordedCall(t, recorded));
   }
   // The step's own fail_step, after every filter above (role, declared set, `tools: []`, human in
   // the loop, disabled), so none of them drops it. A tool of the same name already among the
