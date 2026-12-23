@@ -87,7 +87,6 @@ const NAMES = ['Kanne', 'Becher', 'Teller', 'Glas', 'Schale'];
 const nameOf = (el: Element): string => NAMES.find((n) => (el.querySelector('[data-testid="bulk-target-cell"]')?.textContent ?? '').includes(n)) ?? '?';
 const rows = (): HTMLTableRowElement[] => all('bulk-target-cell').map((c) => c.closest('tr')!);
 const titles = (): string[] => rows().map(nameOf);
-const rowOf = (name: string): HTMLTableRowElement => rows().find((r) => nameOf(r) === name)!;
 
 describe('the words (U-543), exactly, in both languages', () => {
 	const words: [string, string, string][] = [
@@ -112,7 +111,7 @@ describe('the words (U-543), exactly, in both languages', () => {
 });
 
 describe('the third outcome and its words', () => {
-	it('names no_data among the unwritten reasons with its own words, where a target mixes it with another', () => {
+	it('names no_data among the unwritten reasons with its own words', () => {
 		expect(bulkUnwrittenReasonKey('no_data')).toBe('bulk.preview.unwritten.no_data');
 		expect(t(bulkUnwrittenReasonKey('no_data'))).toBe('die Daten reichen nicht');
 	});
