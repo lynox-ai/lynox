@@ -96,6 +96,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   secretRefs?: 'verbatim' | undefined;
   /**
+   * A check of the call as the model wrote it, asked by the agent before any gate and before its
+   * `secret:` references are resolved: a string refuses the call with that text, and nothing of
+   * the call runs. A workflow step that repeats one recorded call sets it, so the call is held to
+   * the recording in the form the recording has (`runtime-adapter.ts`, `heldToRecordedCall`).
+   */
+  admitCall?: ((input: unknown) => string | null) | undefined;
+  /**
    * The tool can hand its write to the approval queue (`Agent.fileApproval`): in a run that
    * may file, the danger check lets an askable call through, and the handler files at its
    * consent step instead of asking. Declared by the tool, not derived from the guard's sets,

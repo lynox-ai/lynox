@@ -1357,6 +1357,65 @@ export function buildReplayInstruction(
   return lines.join('\n');
 }
 
+/** Whether two inputs are the same value: an object key whose value is undefined counts as absent, key order does not count. */
+function sameInput(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameInput(v, b[i]));
+  }
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const keys = (r: Record<string, unknown>): string[] => Object.keys(r).filter((k) => r[k] !== undefined).sort();
+  const ka = keys(ra);
+  const kb = keys(rb);
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i] && sameInput(ra[k], rb[k]));
+}
+
+/**
+ * Whether a call a replaying step makes is the recorded call: the same input, every field —
+ * address, method, headers, body, a command — with one allowance, the method, which is compared
+ * without case and whose absence is the request tool's own default, GET. `recorded` is the input
+ * this run rendered from the step's template; both are read as written, a `secret:NAME`
+ * reference unresolved. Pure + exported for unit testing.
+ */
+export function replayCallMatches(recorded: Record<string, unknown>, input: unknown): boolean {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return false;
+  const method = (v: unknown): unknown => (v === undefined ? 'GET' : typeof v === 'string' ? v.trim().toUpperCase() : v);
+  const call = input as Record<string, unknown>;
+  return method(recorded['method']) === method(call['method'])
+    && sameInput({ ...recorded, method: undefined }, { ...call, method: undefined });
+}
+
+/**
+ * What a replaying step's tool answers for a call that is not the recorded one. The model reads it;
+ * the run shows the step's own last answer, so it names the way on for the owner too.
+ */
+export const REPLAY_CALL_MOVED_REFUSAL =
+  'Not run: this workflow step repeats one recorded call, and this call is not that call. '
+  + 'Make exactly the recorded call. If it no longer fits, end the step and say why. '
+  + 'The owner can change this step under Workflows, with Edit on this workflow.';
+
+/** What a replaying step's tool answers when its recording holds no call to repeat (an empty input). */
+export const REPLAY_NO_CALL_REFUSAL =
+  'Not run: this workflow step repeats a recorded call, and the recording carries no call. '
+  + 'End the step and say so. The owner can change this step under Workflows, with Edit on this workflow.';
+
+/**
+ * `entry` for a replaying step: a call that is not the recorded one is refused before anything of
+ * it runs (`ToolEntry.admitCall`, asked by `Agent` before its gates). Compared as written, in the
+ * form the recording has: a `secret:NAME` reference must be the same reference, never resolved
+ * here — a value is never compared, so no call can learn one by being let through. A recording
+ * with no input holds no call, and every call is refused with that reason.
+ */
+function heldToRecordedCall(entry: ToolEntry, recorded: Record<string, unknown>): ToolEntry {
+  const empty = Object.keys(recorded).length === 0;
+  return {
+    ...entry,
+    admitCall: (input) => (empty ? REPLAY_NO_CALL_REFUSAL : replayCallMatches(recorded, input) ? null : REPLAY_CALL_MOVED_REFUSAL),
+  };
+}
+
 /**
  * Spawn an inline agent from a task description (no disk agent def needed).
  * Inherits parent tools minus recursion-prone ones.
@@ -1575,6 +1634,13 @@ export async function spawnInline(
   const replays = step.tool !== undefined
     && step.input_template !== undefined
     && tools.some(t => t.definition.name === step.tool);
+  // And it gets that one tool alone, held to the recorded call's address: the instruction below
+  // is only words to the model, and a step that kept the request tool could send a request to
+  // any host, which the preview that marks the step by its recorded address does not show.
+  if (replays && step.tool !== undefined && step.input_template !== undefined) {
+    const recorded = step.input_template;
+    tools = tools.filter(t => t.definition.name === step.tool).map(t => heldToRecordedCall(t, recorded));
+  }
   // The step's own fail_step, after every filter above (role, declared set, `tools: []`, human in
   // the loop, disabled), so none of them drops it. A tool of the same name already among the
   // step's tools — from a plugin, an MCP server, a profile — is refused, not shadowed.
@@ -1627,7 +1693,9 @@ export async function spawnInline(
     stepFailTool: failStep?.entry,
     thinking,
     effort,
-    excludeTools: disabledToolsInline,
+    // A replaying step is offered no provider-side search either: without `web_research` in its one
+    // tool the agent would add it (`Agent`'s built-in search), and the step makes one recorded call.
+    excludeTools: replays ? [...disabledToolsInline, 'web_search'] : disabledToolsInline,
     maxContextWindowTokens: config.max_context_window_tokens,
     // #66: cross-provider hybrid slot drives creds; standard mode keeps the base
     // config.* values → byte-parity.

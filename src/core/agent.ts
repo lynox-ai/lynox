@@ -6046,6 +6046,23 @@ export class Agent implements IAgent {
       };
     }
 
+    // The tool's own check of the call as written (`ToolEntry.admitCall`), before any gate asks
+    // anything and before a `secret:` reference is resolved: a refused call reaches no consent
+    // dialog, no vault and no handler.
+    let notAdmitted: string | null;
+    try {
+      notAdmitted = tool.admitCall?.(tc.input) ?? null;
+    } catch {
+      notAdmitted = 'Not run: this call could not be checked.';
+    }
+    if (notAdmitted !== null) {
+      // Streamed like every gate's refusal, so the run records the refused call with its answer.
+      if (this.onStream) {
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: notAdmitted, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      }
+      return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(notAdmitted), is_error: true };
+    }
+
     // Changeset mode: the file is saved for the review right before the write (below, after
     // every gate); the permission prompt for write_file/edit_file is skipped where the user
     // reviews the run afterwards. Only active when workspace is active (session.ts guards this).
