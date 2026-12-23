@@ -17729,6 +17729,10 @@ describe('LynoxHTTPApi', () => {
         expect(bulkLedger.judgeModelAtStart(id)).toBe(`${served.provider}:${shown['judgeModel'] as string}`);
         const after = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
         expect(after['judgeServedAtStart']).toEqual(shown['judgeServedBy']);
+        // A judge kept from Vertex is named as Vertex, never as Anthropic for the shared id.
+        bulkDb.getDb().prepare('UPDATE bulk_runs SET judge_model = ? WHERE id = ?').run(`vertex:${shown['judgeModel'] as string}`, id);
+        const kept = await (await jsonFetch(`/api/bulk/runs/${id}`)).json() as Record<string, unknown>;
+        expect(kept['judgeServedAtStart']).toEqual({ provider: 'vertex', label: (shown['judgeServedBy'] as { label: string }).label });
       });
 
       it('starts a run whose rule came from an artifact only while the artifact holds the planned text', async () => {
