@@ -161,23 +161,43 @@ describe('KeywordCardStore', () => {
       const out = store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze', 'KERZE ', 'fenster', 'Fenster', '--', '--'] }));
       if (!out.ok) throw new Error(out.refusal);
       expect(out.card.notInCatalog).toEqual(['Kerze', 'fenster', '--']);
+      expect(out.added).toEqual({ found: 0, missing: 2 });
       // A second check of the same terms adds nothing to the list.
       const again = store.addTyped(p.card.id, out.card.version, match([], { notInCatalog: ['FENSTER', 'kerze'] }));
       if (!again.ok) throw new Error(again.refusal);
       expect(again.card.notInCatalog).toEqual(['Kerze', 'fenster', '--']);
+      expect(again.added).toEqual({ found: 0, missing: 0 });
     });
 
-    it(`refuse a list of terms not in the catalog longer than ${String(CATALOG_TERMS_MAX)}, and leave the card as it was`, () => {
+    it('take a term off the not-in-catalog list once it is found, and count only the new catalog forms', () => {
+      const p = store.propose('t1', SHOP, match([['besen', 'besen']], { notInCatalog: ['Kerze', 'wolke'] }));
+      if (!p.ok) throw new Error('fixture');
+      const out = store.addTyped(p.card.id, p.card.version, match([['KERZE', 'kerze'], ['Besen', 'besen']], { notInCatalog: ['fenster'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.accepted.map((t) => t.catalogForm)).toEqual(['besen', 'kerze']);
+      expect(out.card.notInCatalog).toEqual(['wolke', 'fenster']);
+      expect(out.added).toEqual({ found: 1, missing: 1 });
+    });
+
+    it(`keep at most ${String(CATALOG_TERMS_MAX)} terms not in the catalog, and add the found terms all the same`, () => {
       const first = Array.from({ length: CATALOG_TERMS_MAX - 1 }, (_, i) => `besen${String(i)}`);
       const p = store.propose('t1', SHOP, match([], { notInCatalog: first }));
       if (!p.ok) throw new Error('fixture');
-      // One more fits exactly; two more do not.
-      expect(store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze', 'fenster'] }))).toEqual({ ok: false, refusal: 'too_many' });
-      expect(store.get(p.card.id)!.notInCatalog).toHaveLength(CATALOG_TERMS_MAX - 1);
+      // One more miss fits; the second is not listed, and the found term joins the card.
+      const out = store.addTyped(p.card.id, p.card.version, match([['kerze', 'kerze']], { notInCatalog: ['fenster', 'wolke'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.notInCatalog).toHaveLength(CATALOG_TERMS_MAX);
+      expect(out.card.notInCatalog.at(-1)).toBe('fenster');
+      expect(out.card.accepted.map((t) => t.catalogForm)).toEqual(['kerze']);
+      expect(out.added).toEqual({ found: 1, missing: 1 });
+    });
+
+    it(`refuse more than ${String(CATALOG_TERMS_MAX)} catalog forms, and leave the card as it was`, () => {
+      const many = Array.from({ length: CATALOG_TERMS_MAX }, (_, i): [string, string] => [`besen${String(i)}`, `besen${String(i)}`]);
+      const p = store.propose('t1', SHOP, match(many));
+      if (!p.ok) throw new Error('fixture');
+      expect(store.addTyped(p.card.id, p.card.version, match([['kerze', 'kerze']]))).toEqual({ ok: false, refusal: 'too_many' });
       expect(store.get(p.card.id)!.version).toBe(p.card.version);
-      const fits = store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze'] }));
-      if (!fits.ok) throw new Error(fits.refusal);
-      expect(fits.card.notInCatalog).toHaveLength(CATALOG_TERMS_MAX);
     });
   });
 

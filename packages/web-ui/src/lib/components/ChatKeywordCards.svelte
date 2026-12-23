@@ -12,7 +12,7 @@
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { tick } from 'svelte';
 	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readTypedTermsResult, splitTypedTerms, typedTermsRefusalKey } from './keyword-cards.js';
+	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readTypedTermsResult, splitTypedTerms, typedResultKey, typedTermsRefusalKey } from './keyword-cards.js';
 
 	let { threadId }: { threadId: string } = $props();
 
@@ -37,7 +37,7 @@
 	let typedText = $state<Record<string, string>>({});
 	/** The card whose typed terms are being checked, or null. */
 	let checking = $state<string | null>(null);
-	/** Per card, what the last check here found and did not find. */
+	/** Per card, what the last check here added: new catalog forms and new not-in-catalog terms, as the server counted them. */
 	let typedResult = $state<Record<string, { found: number; missing: number }>>({});
 	/** Per card, the refusal of the last check here, as an i18n key. */
 	let typedRefusal = $state<Record<string, string>>({});
@@ -216,7 +216,7 @@
 			}
 			// The card as the check left it, so its ticks hold for the version it has now.
 			cards = cards.map((c) => (c.id === result.card.id ? result.card : c));
-			typedResult = { ...typedResult, [card.id]: { found: result.found.length, missing: result.notInCatalog.length } };
+			typedResult = { ...typedResult, [card.id]: result.added };
 			typedText = { ...typedText, [card.id]: '' };
 			void load(thread);
 		} catch {
@@ -371,36 +371,37 @@
 					</div>
 				{/if}
 
+				{#if card.state === 'proposed' && !card.nothingPublic && isOwnerSession()}
+					{@const typedTerms = splitTypedTerms(typedText[card.id] ?? '')}
+					<!-- The owner's own terms: checked against the store's catalog on the server; found ones
+					     join the terms above, the rest is listed as not in the catalog read. Owner only, and
+					     not where the store has nothing public: there no term can be found. -->
+					<div class="space-y-1.5" data-keyword-card-typed>
+						<label class="block text-[13px] md:text-xs font-medium" for={`kw-typed-${card.id}`}>{t('keyword_card.typed.title')}</label>
+						<p class="text-[13px] md:text-xs text-text-muted" id={`kw-typed-hint-${card.id}`}>{t('keyword_card.typed.hint')}</p>
+						<textarea id={`kw-typed-${card.id}`} rows="3" aria-describedby={`kw-typed-hint-${card.id}`}
+							class="w-full rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1 text-sm"
+							value={typedText[card.id] ?? ''}
+							disabled={checking !== null}
+							oninput={(e) => setTyped(card.id, (e.currentTarget as HTMLTextAreaElement).value)}
+							data-keyword-card-typed-input></textarea>
+						{#if typedTerms.length > TYPED_TERMS_MAX}
+							<p class="text-[13px] md:text-xs text-danger" role="alert" data-keyword-card-typed-too-many>{tf('keyword_card.typed.too_many', { n: String(typedTerms.length) })}</p>
+						{/if}
+						<button type="button" class="rounded-[var(--radius-sm)] border border-border px-3 py-1.5 text-sm disabled:opacity-50"
+							disabled={typedTerms.length === 0 || typedTerms.length > TYPED_TERMS_MAX || checking !== null || sending !== null}
+							onclick={() => void checkTyped(card)}
+							data-keyword-card-typed-check>{t(checking === card.id ? 'keyword_card.typed.checking' : 'keyword_card.typed.check')}</button>
+						{#if typedResult[card.id] !== undefined}
+							<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf(typedResultKey(typedResult[card.id]!), { found: String(typedResult[card.id]!.found), missing: String(typedResult[card.id]!.missing) })}</p>
+						{/if}
+						{#if typedRefusal[card.id] !== undefined}
+							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{t(typedRefusal[card.id]!)}</span></p>
+						{/if}
+					</div>
+				{/if}
+
 				{#if card.state === 'proposed' && !empty}
-					{#if isOwnerSession()}
-						{@const typedTerms = splitTypedTerms(typedText[card.id] ?? '')}
-						<!-- The owner's own terms: checked against the store's catalog on the server; found ones
-						     join the terms above, the rest is listed as not in the catalog read. Owner only, and
-						     not on a list without terms, where only the heading and why stay. -->
-						<div class="space-y-1.5" data-keyword-card-typed>
-							<label class="block text-[13px] md:text-xs font-medium" for={`kw-typed-${card.id}`}>{t('keyword_card.typed.title')}</label>
-							<p class="text-[13px] md:text-xs text-text-muted" id={`kw-typed-hint-${card.id}`}>{t('keyword_card.typed.hint')}</p>
-							<textarea id={`kw-typed-${card.id}`} rows="3" aria-describedby={`kw-typed-hint-${card.id}`}
-								class="w-full rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1 text-sm"
-								value={typedText[card.id] ?? ''}
-								disabled={checking !== null}
-								oninput={(e) => setTyped(card.id, (e.currentTarget as HTMLTextAreaElement).value)}
-								data-keyword-card-typed-input></textarea>
-							{#if typedTerms.length > TYPED_TERMS_MAX}
-								<p class="text-[13px] md:text-xs text-danger" role="alert" data-keyword-card-typed-too-many>{tf('keyword_card.typed.too_many', { n: String(typedTerms.length) })}</p>
-							{/if}
-							<button type="button" class="rounded-[var(--radius-sm)] border border-border px-3 py-1.5 text-sm disabled:opacity-50"
-								disabled={typedTerms.length === 0 || typedTerms.length > TYPED_TERMS_MAX || checking !== null || sending !== null}
-								onclick={() => void checkTyped(card)}
-								data-keyword-card-typed-check>{t(checking === card.id ? 'keyword_card.typed.checking' : 'keyword_card.typed.check')}</button>
-							{#if typedResult[card.id] !== undefined}
-								<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf('keyword_card.typed.result', { found: String(typedResult[card.id]!.found), missing: String(typedResult[card.id]!.missing) })}</p>
-							{/if}
-							{#if typedRefusal[card.id] !== undefined}
-								<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{t(typedRefusal[card.id]!)}</span></p>
-							{/if}
-						</div>
-					{/if}
 					<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-account-note>{t(reader() ? 'keyword_card.account_note_reader' : 'keyword_card.account_note')}</p>
 					{#if isOwnerSession()}
 						{#if settingsRead.kind === 'loaded'}

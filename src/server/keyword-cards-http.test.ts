@@ -438,6 +438,7 @@ describe('the keyword card routes (real engine)', () => {
     type Shell = ReturnType<Engine['getToolContext']>['shellIsolation'];
     let shellBefore: Shell;
     let n = 0;
+    let clock = 0;
     const threads = () => engine().getThreadStore()!;
     const containment = () => engine().getToolContext().containment!;
     /** A new chat contained for the store, with a proposed card on it. */
@@ -465,8 +466,9 @@ describe('the keyword card routes (real engine)', () => {
     beforeEach(() => {
       catalogRead.calls = [];
       catalogRead.instead = async () => ({ ok: true, match: found([['Kerze', 'kerze']], ['wolke']) });
-      // Each test starts with an empty window of checks.
-      (api as unknown as { typedTerms: TypedTermsCheck }).typedTerms = new TypedTermsCheck();
+      // Each test starts with an empty window of checks, on a clock the test moves.
+      clock = 0;
+      (api as unknown as { typedTerms: TypedTermsCheck }).typedTerms = new TypedTermsCheck(() => clock);
     });
     afterEach(() => { vi.restoreAllMocks(); });
 
@@ -487,6 +489,8 @@ describe('the keyword card routes (real engine)', () => {
         notInCatalog: ['regenschirm', 'wolke'],
       });
       expect(body.typed).toEqual({ found: [{ input: 'KERZE', term: 'kerze' }, { input: 'Fenster rahmen', term: 'fenster-rahmen' }], notInCatalog: ['wolke', 'Wolke'] });
+      // What this check added: two new catalog forms, and "wolke" once.
+      expect((body as Record<string, unknown>)['added']).toEqual({ found: 2, missing: 1 });
       // One read: for the person on the route, in the card's chat, of exactly the card's connection.
       expect(catalogRead.calls).toHaveLength(1);
       const [reader, , connection, threadId, terms] = catalogRead.calls[0]! as [Record<string, unknown>, unknown, unknown, string, string[]];
@@ -664,6 +668,43 @@ describe('the keyword card routes (real engine)', () => {
       expect(res.status).toBe(429);
       expect((await res.json() as { code: string }).code).toBe('rate_limited');
       expect(catalogRead.calls).toHaveLength(TYPED_CHECKS_PER_WINDOW);
+      // A minute later on the server's clock, the next check reads again.
+      clock += 60_000;
+      expect((await typed(c, { version: c.version, terms: ['kerze'] })).status).toBe(502);
+      expect(catalogRead.calls).toHaveLength(TYPED_CHECKS_PER_WINDOW + 1);
+    });
+
+    it('answers stale when the card is approved or changed while the catalog is read, and adds nothing', async () => {
+      const c = chatWithCard();
+      catalogRead.instead = async () => {
+        const d = cards().decide(c.id, c.version, ['besen'], { params: () => PARAMS }, SHOWN);
+        if (!d.ok) throw new Error(d.refusal);
+        return { ok: true, match: found([['kerze', 'kerze']], ['wolke']) };
+      };
+      const r1 = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      expect((await r1.json() as { code: string }).code).toBe('stale');
+      expect(stored(c.id)!.accepted.map((t) => t.catalogForm)).toEqual(['besen']);
+      const other = chatWithCard();
+      catalogRead.instead = async () => {
+        // Another check of the same card got there first.
+        if (!cards().addTyped(other.id, other.version, found([], ['regen'])).ok) throw new Error('fixture');
+        return { ok: true, match: found([['kerze', 'kerze']], []) };
+      };
+      const r2 = await typed(other, { version: other.version, terms: ['kerze'] });
+      expect(r2.status).toBe(409);
+      expect((await r2.json() as { code: string }).code).toBe('stale');
+      expect(stored(other.id)!.accepted.map((t) => t.catalogForm)).toEqual(['besen']);
+    });
+
+    it('answers too_many when the found terms would take the card past its limit, and adds nothing', async () => {
+      const c = chatWithCard();
+      const full = Array.from({ length: 200 }, (_, i): [string, string] => [`besen${String(i)}`, `besen${String(i)}`]);
+      catalogRead.instead = async () => ({ ok: true, match: found(full, []) });
+      const res = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(res.status).toBe(400);
+      expect((await res.json() as { code: string }).code).toBe('too_many');
+      expect(stored(c.id)!.version).toBe(c.version);
     });
   });
 });

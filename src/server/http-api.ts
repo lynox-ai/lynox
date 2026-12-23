@@ -2838,7 +2838,7 @@ export class LynoxHTTPApi {
   }
   private readonly rateCounts = new Map<string, { count: number; resetAt: number }>();
   /** The owner's typed-term checks on keyword cards, with their limits (`keyword-card-typed.ts`). */
-  private typedTerms = new TypedTermsCheck();
+  private typedTerms = new TypedTermsCheck(() => this.rateNow());
   /**
    * The clock the rate windows run on. Monotonic: a step of the wall clock neither opens a
    * window early nor stretches one, so a window is always a minute of elapsed time.
@@ -8471,6 +8471,8 @@ export class LynoxHTTPApi {
       jsonResponse(res, 200, {
         card: keywordCardView(out.card, true),
         typed: { found: out.match.accepted.map((t) => ({ input: t.input, term: t.catalogForm })), notInCatalog: out.match.notInCatalog },
+        // What this check added to the card: new catalog forms, and new terms on the not-in-catalog list.
+        added: out.added,
       });
     }, ownerOnly('add terms to a keyword list')));
 

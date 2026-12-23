@@ -155,26 +155,31 @@ export function splitTypedTerms(text: string): string[] {
 	return out;
 }
 
-/** The answer to a check of typed terms: the card as it is now and what this check found. */
+/** The answer to a check of typed terms: the card as it is now and what this check added to it. */
 export interface TypedTermsResult {
 	card: KeywordCardView;
-	found: string[];
-	notInCatalog: string[];
+	/** New catalog forms on the card, and new terms on its not-in-catalog list, as the server counted them. */
+	added: { found: number; missing: number };
 }
 
-/** `{card, typed: {found, notInCatalog}}`, or null when the answer has another shape. */
+const count = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
+
+/** `{card, added: {found, missing}}`, or null when the answer has another shape. */
 export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
 	if (typeof body !== 'object' || body === null) return null;
 	const o = body as Record<string, unknown>;
 	const card = readCard(o['card']);
-	const typed = typeof o['typed'] === 'object' && o['typed'] !== null ? (o['typed'] as Record<string, unknown>) : null;
-	if (card === null || typed === null || !Array.isArray(typed['found']) || !Array.isArray(typed['notInCatalog'])) return null;
-	const found: string[] = [];
-	for (const f of typed['found']) {
-		const term = typeof f === 'object' && f !== null ? (f as Record<string, unknown>)['term'] : undefined;
-		if (isString(term) && term !== '' && !found.includes(term)) found.push(term);
-	}
-	return { card, found, notInCatalog: typed['notInCatalog'].filter(isString) };
+	const added = typeof o['added'] === 'object' && o['added'] !== null ? (o['added'] as Record<string, unknown>) : null;
+	const found = count(added?.['found']);
+	const missing = count(added?.['missing']);
+	if (card === null || found === null || missing === null) return null;
+	return { card, added: { found, missing } };
+}
+
+/** The i18n key of the result line: both counts, only what was found, or nothing found. */
+export function typedResultKey(added: { found: number; missing: number }): string {
+	if (added.found === 0) return 'keyword_card.typed.result_none';
+	return added.missing === 0 ? 'keyword_card.typed.result_found' : 'keyword_card.typed.result_both';
 }
 
 /** The refusal codes of `POST …/typed`, each with its own words. */

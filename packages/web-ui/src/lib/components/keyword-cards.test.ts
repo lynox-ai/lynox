@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { type KeywordSettingsRead, keywordCardRefusalKey, readTypedTermsResult, splitTypedTerms, typedTermsRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
+import { type KeywordSettingsRead, keywordCardRefusalKey, readTypedTermsResult, splitTypedTerms, typedResultKey, typedTermsRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
 
 const CARD = {
 	id: 'k1', state: 'proposed', version: 3, accepted: [{ input: 'Lampe — Rot', term: 'lampe rot' }],
@@ -133,11 +133,19 @@ describe('own terms typed on a list', () => {
 		expect(splitTypedTerms(' \n , ')).toEqual([]);
 	});
 
-	it('reads the card and what the check found, and nothing of another shape', () => {
-		const out = readTypedTermsResult({ card: CARD, typed: { found: [{ input: 'Kerze', term: 'kerze' }, { input: 'KERZE', term: 'kerze' }], notInCatalog: ['fenster', 3] } });
-		expect(out).toEqual({ card: readKeywordCards({ cards: [CARD] })[0], found: ['kerze'], notInCatalog: ['fenster'] });
+	it('reads the card and the counts of what the check added, and nothing of another shape', () => {
+		const out = readTypedTermsResult({ card: CARD, typed: { found: [], notInCatalog: [] }, added: { found: 2, missing: 0 } });
+		expect(out).toEqual({ card: readKeywordCards({ cards: [CARD] })[0], added: { found: 2, missing: 0 } });
 		expect(readTypedTermsResult({ card: CARD })).toBeNull();
-		expect(readTypedTermsResult({ card: { id: 'k1' }, typed: { found: [], notInCatalog: [] } })).toBeNull();
+		expect(readTypedTermsResult({ card: CARD, added: { found: -1, missing: 0 } })).toBeNull();
+		expect(readTypedTermsResult({ card: CARD, added: { found: 1, missing: '0' } })).toBeNull();
+		expect(readTypedTermsResult({ card: { id: 'k1' }, added: { found: 0, missing: 0 } })).toBeNull();
+	});
+
+	it('picks the result line by what was added', () => {
+		expect(typedResultKey({ found: 2, missing: 1 })).toBe('keyword_card.typed.result_both');
+		expect(typedResultKey({ found: 2, missing: 0 })).toBe('keyword_card.typed.result_found');
+		expect(typedResultKey({ found: 0, missing: 3 })).toBe('keyword_card.typed.result_none');
 	});
 
 	it('gives every refusal code the route sends a key of its own', () => {

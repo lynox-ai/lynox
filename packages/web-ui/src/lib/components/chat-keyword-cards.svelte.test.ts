@@ -397,6 +397,8 @@ describe('a search term list in a store chat', () => {
 		expect(q('[data-keyword-card-count]')).toBeNull();
 		expect(q('[data-keyword-card-account-note]')).toBeNull();
 		expect(q('[data-keyword-card-settings]')).toBeNull();
+		// No field for own terms: with nothing public, no term can be found.
+		expect(q('[data-keyword-card-typed]')).toBeNull();
 		// Capped as well: still only the heading and why.
 		if (component) unmount(component);
 		cards = [makeCard({ accepted: [], nothingPublic: true, truncatedProducts: 250 })];
@@ -409,7 +411,9 @@ describe('a search term list in a store chat', () => {
 		setLocale('de');
 		cards = [makeCard({ accepted: [] })];
 		await render();
-		expect([...target.querySelectorAll('[data-keyword-card] p')].map((p) => p.textContent?.trim())).toEqual(['Für diese Liste wurde kein Begriff im Katalog gefunden.']);
+		// Outside the field for own terms, only why there are none: the owner's own terms may be found.
+		expect([...target.querySelectorAll('[data-keyword-card] p')].filter((p) => p.closest('[data-keyword-card-typed]') === null).map((p) => p.textContent?.trim())).toEqual(['Für diese Liste wurde kein Begriff im Katalog gefunden.']);
+		expect(q('[data-keyword-card-typed]')).not.toBeNull();
 		expect(q('[data-keyword-card-approve]')).toBeNull();
 	});
 
@@ -979,7 +983,7 @@ describe('own terms typed on a search term list', () => {
 			title: 'Eigene Begriffe prüfen',
 			hint: 'Ein Begriff pro Zeile oder mit Komma getrennt. lynox sucht sie im Katalog deines Shops. Gefundene kommen in die Liste oben und lassen sich dort anhaken.',
 			check: 'Im Katalog prüfen',
-			result: 'Gefunden, oben zum Anhaken: 1. Nicht im gelesenen Katalog, nicht wählbar: 1.',
+			result: '1 gefunden, oben zum Anhaken. 1 nicht im Katalog gefunden, nicht wählbar.',
 			erasing: 'Die Verbindung zu diesem Shop wird gerade entfernt. Es wurde nichts hinzugefügt.',
 			tooMany: 'Höchstens 200 Begriffe auf einmal. Gerade sind es 201.',
 		},
@@ -987,7 +991,7 @@ describe('own terms typed on a search term list', () => {
 			title: 'Check your own terms',
 			hint: "One term per line, or separated by commas. lynox looks for them in your store's catalog. Terms it finds join the list above, where you can tick them.",
 			check: 'Check in catalog',
-			result: 'Found, ready to tick above: 1. Not in the catalog read, cannot be chosen: 1.',
+			result: '1 found, ready to tick above. 1 not found in the catalog, cannot be chosen.',
 			erasing: 'The connection to this store is being removed. Nothing was added.',
 			tooMany: 'At most 200 terms at once. There are 201 now.',
 		},
@@ -1009,7 +1013,7 @@ describe('own terms typed on a search term list', () => {
 	for (const lang of ['de', 'en'] as const) {
 		it(`checks the typed terms and shows the found one to tick and the other as not in the catalog read, in ${lang}`, async () => {
 			setLocale(lang);
-			typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] } }, next: [after()] };
+			typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1 } }, next: [after()] };
 			await render();
 			expect(text('[data-keyword-card-typed] label')).toBe(WORDS[lang].title);
 			expect(text('[data-keyword-card-typed] p')).toBe(WORDS[lang].hint);
@@ -1076,7 +1080,7 @@ describe('own terms typed on a search term list', () => {
 
 	it('keeps the terms ticked before the check', async () => {
 		setLocale('de');
-		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] } }, next: [after()] };
+		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1 } }, next: [after()] };
 		await render();
 		await tickTerm('regal');
 		await type('kerze');
@@ -1089,12 +1093,31 @@ describe('own terms typed on a search term list', () => {
 		expect(calls.filter((c) => c.url.endsWith('/decide')).map((c) => c.body)).toEqual([{ version: 2, selected: ['regal'], shown: SHOWN }]);
 	});
 
-	it('offers no field on a list without terms from the catalog, where only the heading and why stay', async () => {
+	it('offers the field on a list none of whose terms were found, when the store has public products', async () => {
 		setLocale('de');
 		cards = [makeCard({ accepted: [], notInCatalog: ['wolke'] })];
 		await render();
-		expect(q('[data-keyword-card-typed]')).toBeNull();
+		expect(q('[data-keyword-card-typed-input]')).not.toBeNull();
 		expect(q('[data-keyword-card-approve]')).toBeNull();
+	});
+
+	it('shows the counts the server sends: only what was found, or that nothing was found', async () => {
+		setLocale('de');
+		// The server counted what this check added; the lists in the answer are not counted here.
+		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }, { input: 'KERZE', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 2, missing: 0 } }, next: [after()] };
+		await render();
+		await type('Kerze');
+		checkButton().click();
+		await settle();
+		expect(text('[data-keyword-card-typed-result]')).toBe('2 gefunden, oben zum Anhaken.');
+		typedAnswer = { status: 200, body: { card: { ...after(), version: 3 }, typed: { found: [], notInCatalog: ['wolke'] }, added: { found: 0, missing: 1 } }, next: [{ ...after(), version: 3 }] };
+		await type('wolke');
+		checkButton().click();
+		await settle();
+		expect(text('[data-keyword-card-typed-result]')).toBe('Keiner davon im Katalog gefunden, nicht wählbar.');
+		setLocale('en');
+		await settle();
+		expect(text('[data-keyword-card-typed-result]')).toBe('None of them found in the catalog, cannot be chosen.');
 	});
 
 	it('offers no field to a mandate, nor on a decided list', async () => {

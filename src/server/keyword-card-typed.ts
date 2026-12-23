@@ -65,7 +65,7 @@ export const TYPED_TERMS_PROBLEM_TEXT: Readonly<Record<TermsProblem, string>> = 
 };
 
 export type TypedTermsOutcome =
-  | { readonly ok: true; readonly card: KeywordCard; readonly match: CatalogMatch }
+  | { readonly ok: true; readonly card: KeywordCard; readonly match: CatalogMatch; readonly added: { readonly found: number; readonly missing: number } }
   | { readonly ok: false; readonly refusal: TypedTermsRefusal; readonly problem?: TermsProblem };
 
 export interface TypedTermsRequest {
@@ -99,7 +99,8 @@ export class TypedTermsCheck {
   private readonly running = new Set<string>();
   private readonly started = new Map<string, number[]>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  /** `now` is a monotonic clock in milliseconds, the one the server's other rate windows use. */
+  constructor(private readonly now: () => number) {}
 
   async run(deps: TypedTermsDeps, req: TypedTermsRequest): Promise<TypedTermsOutcome> {
     const b = (typeof req.body === 'object' && req.body !== null ? req.body : {}) as Record<string, unknown>;
@@ -156,7 +157,7 @@ export class TypedTermsCheck {
         return { ok: false, refusal: 'read_failed' };
       }
       if (!stored.ok) return { ok: false, refusal: stored.refusal === 'not_found' ? 'not_found' : stored.refusal === 'too_many' ? 'too_many' : 'stale' };
-      return { ok: true, card: stored.card, match: outcome.match };
+      return { ok: true, card: stored.card, match: outcome.match, added: stored.added };
     } finally {
       this.running.delete(card.id);
     }
