@@ -82,6 +82,10 @@
 		last_escalation_chat?: { threadId: string; kind: string };
 		// Whether that escalation was a run's question or an alert, kept when its chat is gone.
 		last_escalation_kind?: string;
+		// The question this trigger's run is parked on: its chat when the reader may read it, and,
+		// for a question only a person's test run by hand may answer, whose answer it waits for
+		// (`who` for the owner only; null when the address is not shown).
+		open_question?: { thread_id?: string; hand_test?: { who: string | null } };
 		// Whether a run of this trigger is in flight right now, and whether a stop can end it
 		// (`GET /api/triggers`; a mandate is told only about its own runs). Snapshots from
 		// the last load: the stop route still answers a run that ended since.
@@ -400,6 +404,13 @@
 	// Not at a bulk run: no helper set one up (U-039). The route answers the same.
 	function offersTakeover(trigger: Trigger): boolean {
 		return viewer === 'owner' && pausedOpen(trigger) && !(trigger.effect ?? '').startsWith('bulk_');
+	}
+
+	// What the row of a run parked on a question says: whose answer it waits for when only a
+	// person's test run by hand may answer (U-538), else that it waits for an answer.
+	function waitingLabel(q: NonNullable<Trigger['open_question']>): string {
+		if (q.hand_test === undefined) return t('triggers.waiting_answer');
+		return q.hand_test.who ? tf('triggers.waiting_answer_from', { who: q.hand_test.who }) : t('triggers.waiting_answer_test_run');
 	}
 
 	// A completed plan keeps its pause (reopened, it would need the takeover still), but nothing is
@@ -790,7 +801,17 @@
 								{#if held(trigger) && stampable(trigger)}
 									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning" data-trigger-held>{t('triggers.awaiting_confirmation')}</span>
 								{/if}
-								{#if trigger.running === true}
+								<!-- A run parked on a question is in flight but does nothing until it is answered:
+								     the row says what it waits for, and leads to the question where the reader may
+								     read its chat. "Running" would read as work going on. -->
+								{#if trigger.open_question}
+									{@const waitLabel = waitingLabel(trigger.open_question)}
+									{#if trigger.open_question.thread_id}
+										<a class="min-w-0 max-w-[16rem] truncate text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning underline" href={`/app?thread=${encodeURIComponent(trigger.open_question.thread_id)}`} title={waitLabel} data-trigger-waiting>{waitLabel}</a>
+									{:else}
+										<span class="min-w-0 max-w-[16rem] truncate text-[10px] rounded-[var(--radius-sm)] bg-warning/15 px-1.5 py-0.5 text-warning" title={waitLabel} data-trigger-waiting>{waitLabel}</span>
+									{/if}
+								{:else if trigger.running === true}
 									<span class="shrink-0 text-[10px] rounded-[var(--radius-sm)] bg-accent/10 px-1.5 py-0.5 text-accent-text" data-trigger-running>{t('triggers.running')}</span>
 								{/if}
 								{#if pausedOpen(trigger)}

@@ -11510,6 +11510,45 @@ export class LynoxHTTPApi {
         const workflowIds = rows.flatMap((t) => (t.effect === 'run_workflow' && t.pipeline_id ? [t.pipeline_id] : []));
         try { originChats = workflowIds.length > 0 ? history?.getWorkflowsOriginChats(workflowIds) : undefined; } catch { originChats = undefined; }
       }
+      // The question each trigger's run is parked on, read once for the list: the pending question
+      // itself, since `status === 'waiting'` alone is only a correlate of it (see
+      // `getPendingForTrigger`). A read that fails shows no question on any row, as before.
+      let openQuestions: ReadonlyMap<string, PendingPromptRow> | null = null;
+      try { openQuestions = engine.getPromptStore()?.listPendingByTrigger() ?? null; } catch { openQuestions = null; }
+      // The question's chat is linked only for a reader who may read it, and only while it stands
+      // with a message in it; a read that fails links none.
+      const questionChatIds = openQuestions === null ? [] : [...new Set([...openQuestions.values()].map((q) => q.session_id))];
+      let unreadableQuestionChats: ReadonlySet<string> | null = new Set();
+      if (questionChatIds.length > 0) {
+        try { unreadableQuestionChats = this._unreadableChats(principal, questionChatIds); } catch { unreadableQuestionChats = null; }
+      }
+      const questionThreads = engine.getThreadStore();
+      const questionChatThere = (threadId: string): boolean => {
+        try { return questionThreads?.getThread(threadId) !== undefined && questionThreads.getMessageCount(threadId) > 0; } catch { return false; }
+      };
+      // A pending question marks a plan only while its run waits on it: the plan is parked
+      // (`waiting`) or a run of it is in flight here. On any other plan the worker reads it as a
+      // leftover and expires it at the next start by hand (`plan_ended`), so it is not shown as a
+      // wait. A scheduled run of such a plan does not expire it, so while that run is in flight
+      // the leftover still marks the row.
+      const openQuestionOf = (trigger: TriggerRecord, inFlight: boolean): { open_question: { thread_id?: string; hand_test?: { who: string | null } } } | null => {
+        const q = openQuestions?.get(trigger.id);
+        if (q === undefined || (trigger.status !== 'waiting' && !inFlight)) return null;
+        const field: { thread_id?: string; hand_test?: { who: string | null } } = {};
+        // A question from a mandate's test run by hand is answered only by that mandate under the
+        // grant it asked with, as the answer routes and the run refusal read it. Any other reader
+        // is told whose answer the plan waits for: by address to the owner only, since a mandate
+        // never sees another grant's address in this list.
+        if (isHandTestQuestion(q)) {
+          const asker = q.created_by === principalTag(principal)
+            && (q.mandate_id === null || (principal.kind === 'mandate' && principal.mandateId === q.mandate_id));
+          if (!asker) field.hand_test = { who: isOwnerPrincipal(principal) ? (handTestOf(q) ?? null) : null };
+        }
+        if (q.session_id !== '' && unreadableQuestionChats !== null && !unreadableQuestionChats.has(q.session_id) && questionChatThere(q.session_id)) {
+          field.thread_id = q.session_id;
+        }
+        return { open_question: field };
+      };
       const triggers = rows
         .map((trigger) => {
           const starter = loop?.runningStarterTag(trigger.id);
@@ -11556,6 +11595,8 @@ export class LynoxHTTPApi {
             // page now, or the cause its last failed run stored. The view says it, with the way out.
             ...(blockedReasonOf(trigger) ?? {}),
             ...(lastRunLinkOf(trigger) ?? {}),
+            // The question the run is parked on: the view marks the row and links the question.
+            ...(openQuestionOf(trigger, starter !== undefined) ?? {}),
             // A completed plan that keeps its pause: whether a new plan on its workflow needs that
             // workflow's takeover first, and which workflow that is (U-275 N6). Not sent when it
             // could not be read: the view then gives the condition, as before.
