@@ -87,6 +87,14 @@ describe('the hosts a workflow\'s stamp lists', () => {
       ]))).toEqual(['shop.example']);
     });
 
+    it('drops a sentence\'s punctuation after an address that ends at its host', () => {
+      expect(workflowStepHosts(workflow([
+        { id: 's1', task: 'Read the prices (https://shop.example.com)' },
+        { id: 's2', task: 'Compare with https://rates.example, then https://data.example;' },
+        { id: 's3', task: 'Check "https://gold.example"!' },
+      ]))).toEqual(['data.example', 'gold.example', 'rates.example', 'shop.example.com']);
+    });
+
     it('takes only web addresses: a file name or a bare name in a step is no site', () => {
       expect(workflowStepHosts(workflow([
         { id: 's1', task: 'Save the summary to report.pdf and notes.md, read data.csv and www.gold.example' },
