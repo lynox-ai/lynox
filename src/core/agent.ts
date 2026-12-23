@@ -5921,8 +5921,14 @@ export class Agent implements IAgent {
       // Nobody watches a run that has no one to ask: the page it goes on without is told in its
       // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
       // In a chat the person reads the refusal themselves.
+      // A refused send is recorded wherever it happens: it is final here, nobody is asked, and a
+      // run's end names it to everyone it tells, the person it runs for among them, who would
+      // otherwise read a finished run and wait for a send that never left. In a chat nothing
+      // reads what is recorded.
       if (noun === 'page' && !this.promptUser) {
         try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
+      } else if (noun !== 'page') {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));

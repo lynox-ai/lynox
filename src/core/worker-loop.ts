@@ -502,6 +502,11 @@ export interface RunStarterSlot {
 /** What recording a run's end did (`WorkerLoop.#recordRun`). */
 interface RunBooked { readonly retry: boolean; readonly displaced: boolean }
 
+/** A grant's fixed run-end sentence, with each send the run refused as a line under it. */
+function withRefusedLines(sentence: string, refused: string | null): string {
+  return refused === null ? sentence : `${sentence}\n${refused.split('\n').map((l) => `\u2022 ${l}`).join('\n')}`;
+}
+
 /** A pass's halt reason for `recordAndNotify`, so its end is told by the reason it was said with. */
 function haltOf(outcome: { readonly haltReason?: string }): { readonly haltReason: string } | undefined {
   return outcome.haltReason === undefined ? undefined : { haltReason: outcome.haltReason };
@@ -4444,8 +4449,13 @@ export class WorkerLoop {
       const memberEnd: MemberEnd = endedByOwner ? 'stopped'
         : capStop !== null ? (stop?.cause === 'budget_cap' ? 'cost' : 'turns')
           : questionWentUnanswered ? 'unanswered' : 'finished';
-      if (memberSaid.length > 0) await this.#notifyMemberEnd(message, notices.memberEndForMandates(memberEnd), endTitle(this.#planNameForGrants(task)));
-      else {
+      if (memberSaid.length > 0) {
+        // A send the run refused is part of how it ended, as on a workflow's end: under the fixed
+        // sentence, by name and target only where every grant may read the plan and the push leaves
+        // the run's words in (a contained run's push names neither, for the owner too).
+        const refused = this.#originRefusedNotice(task, session.getOriginRefusals?.() ?? [], resultReduced || this.#planHiddenFrom(task, undefined) ? null : task.title);
+        await this.#notifyMemberEnd(message, withRefusedLines(notices.memberEndForMandates(memberEnd), refused), endTitle(this.#planNameForGrants(task)));
+      } else {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
         // and to the mandate the run is for, whose run it is. A push skips the access trail and
         // lands on a lock screen.
@@ -5203,8 +5213,7 @@ export class WorkerLoop {
         // grants read for this plan (`refusedForGrants`), so the way out reaches them too.
         const refused = opts?.refusedForGrants?.(grantsHidden) ?? null;
         const ended = withLines ? n.memberEndForMandates(memberEnd) : n.runEndForMandates(memberEnd);
-        const forGrants = refused === null ? ended : `${ended}\n${refused.split('\n').map((l) => `\u2022 ${l}`).join('\n')}`;
-        void this.#notifyMemberEnd(message, forGrants, grantsTitle);
+        void this.#notifyMemberEnd(message, withRefusedLines(ended, refused), grantsTitle);
         if (withLines) return;
       } else {
         // Only the owner can take the way a reader's sentence names: no other device reads it.
