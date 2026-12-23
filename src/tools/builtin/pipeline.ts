@@ -771,6 +771,9 @@ export interface RunSavedWorkflowResult {
   originRefusals?: import('../../core/origin-notices.js').OriginRefusal[] | undefined;
   /** Pages its steps were refused are all the run failed on (`failedOnlyOnRefusedReads`). */
   readsRefusedOnly?: true | undefined;
+  /** A step failed because it did not make its recorded call (`RunState.replayRefused`): a retry
+   *  would fail at the same step. */
+  replayRefused?: true | undefined;
   /** The step whose reported failure (`fail_step`) is `error`: `error` is then the model's text,
    *  and a sink that may not carry it (the escalation thread) names the step instead. A
    *  `stepErrors` entry with `reported` is the same for that entry. */
@@ -1222,6 +1225,7 @@ export async function runSavedWorkflow(
       ok: true, runId: state.runId, status: state.status, costUsd, stepErrors, error: state.error,
       ...(errorReportedBy !== undefined ? { errorReportedBy } : {}),
       ...(failedOnlyOnRefusedReads(state) ? { readsRefusedOnly: true as const } : {}),
+      ...(state.replayRefused === true ? { replayRefused: true as const } : {}),
       // The runner's note when it had to drop the whole contract (an unrecorded run) says more than
       // the decision's, which may name only a withheld part; otherwise the decision's.
       ...(state.grantNote !== undefined ? { grantNote: state.grantNote } : grant.note !== null ? { grantNote: grant.note } : {}),

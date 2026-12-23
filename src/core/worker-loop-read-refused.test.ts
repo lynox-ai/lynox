@@ -31,7 +31,7 @@ const { escalateToUser } = await import('./escalation.js');
 const { WORKER_NOTICES } = await import('./worker-notices.js');
 const { MandateEnds } = await import('./mandate-ends.js');
 const { AuditLog } = await import('./audit-log.js');
-const { STEP_READ_REFUSED_ERROR } = await import('../types/orchestration.js');
+const { STEP_READ_REFUSED_ERROR, REPLAY_CALL_MOVED_STEP_ERROR } = await import('../types/orchestration.js');
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -156,6 +156,19 @@ describe('a scheduled workflow whose step was refused a page', () => {
     expect(JSON.stringify(t.pushed)).not.toContain('source.example');
     // No next run to hear of.
     expect(t.chat()).not.toContain('after every such run');
+  });
+
+  // 2051: a run whose replaying step did not make its recorded call meets the same step again.
+  it('a one-time run with retries whose replaying step did not make its recorded call is not run again', async () => {
+    const t = boot({ cron: false, maxRetries: 3 });
+    await t.run({ ok: true, status: 'failed', runId: 'run-1', error: REPLAY_CALL_MOVED_STEP_ERROR, stepErrors: [{ stepId: 'fetch', error: REPLAY_CALL_MOVED_STEP_ERROR, costUsd: 0 }], replayRefused: true });
+    expect(t.row()).toMatchObject({ last_run_status: 'failed', next_run_at: null });
+  });
+
+  it('CONTROL: a one-time run with retries that failed on another step error is run again', async () => {
+    const t = boot({ cron: false, maxRetries: 3 });
+    await t.run({ ok: true, status: 'failed', runId: 'run-1', error: 'step two threw', stepErrors: [{ stepId: 'fetch', error: 'step two threw', costUsd: 0 }] });
+    expect(t.row()['next_run_at']).not.toBeNull();
   });
 
   it('CONTROL: a one-time run with retries that threw without a refused page is run again', async () => {

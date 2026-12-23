@@ -4845,9 +4845,10 @@ export class WorkerLoop {
     // thread loaded with the run's context — the user opens it + fixes in chat
     // (Slice C adds the retry/diagnose tools that act on the reply).
     // A run refused a page is not tried again: the retry would meet the same refusal, and the steps
-    // before it would run twice.
+    // before it would run twice. Nor is one whose replaying step did not make its recorded call: the
+    // retry fails at the same step.
     this.#recordRun(this.engine.getTaskManager(), task.id, `Pipeline ${readRefused !== null ? 'failed' : result.status ?? 'unknown'}${grantReport}`, 'failed', undefined,
-      { runId: result.runId, ...(readRefused !== null ? { cause: readRefused, noRetry: true as const } : {}) });
+      { runId: result.runId, ...(readRefused !== null ? { cause: readRefused, noRetry: true as const } : result.replayRefused === true ? { noRetry: true as const } : {}) });
     // A webhook run's failure is told by the drain, from its event, and opens no chat thread:
     // its error can carry a third party's text, which a thread would hand the owner's next
     // turn as the assistant's own.
