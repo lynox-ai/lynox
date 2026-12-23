@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { flattenPrompt, offBoxPrompt } from '../core/prompt-value.js';
 import { getLynoxDir } from '../core/config.js';
 import { resetShellIsolationForTest, setShellIsolationForTest, type SidecarRoot } from '../core/shell-isolation.js';
-import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
+import { acceptedWorkflowContract, approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 // Stub ToolEntry fixtures mirroring the real `destructive` declarations
 // in data-store.ts / artifact.ts / memory.ts / google-{drive,calendar,sheets,docs}.ts.
@@ -4197,6 +4197,39 @@ describe('contractGrants on a GraphQL API whose URL does not say so', () => {
     expect(grants(JSON.stringify({ query: '{ boards { id } }' }))).toBe(true);
     expect(grants('{"subscription":"premium"}')).toBe(true);
     expect(grants(undefined)).toBe(true);
+  });
+});
+
+describe('reviewed grant — a path that decodes to a query', () => {
+  const fields: CapabilityContract = {
+    version: 7, grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
+    hostPatterns: ['h.example'], pathPatterns: ['/v1/*'], paramConstraints: {},
+  };
+  const at = (method: string, url: string, contract: CapabilityContract): boolean => contractGrants('http_request', method === 'GET'
+    ? { method, url }
+    : { method, url, headers: { 'content-type': 'application/json' }, body: '{}' }, contract);
+
+  // A proxy that decodes `%3F` in the path and splits the URL again hands the rest on as a query
+  // string, which the wildcard path list would otherwise cover.
+  it.each(['GET', 'POST'])('refuses a reviewed %s whose path decodes to a query, under a wildcard path list; CONTROL: the plain path and an escape that decodes no query are granted', (method) => {
+    const wide = approvedRunContract({ ...fields, origin: 'reviewed' });
+    expect(at(method, 'https://h.example/v1/items%3Fprice=0', wide)).toBe(false);
+    expect(at(method, 'https://h.example/v1/items%253Fprice=0', wide)).toBe(false);
+    expect(at(method, 'https://h.example/v1/items%3F', wide)).toBe(false);
+    expect(at(method, 'https://h.example/v1/items', wide)).toBe(true);
+    expect(at(method, 'https://h.example/v1/items%20x', wide)).toBe(true);
+  });
+
+  // A write needs the engine's proof of acceptance, and each issuer hands that proof out only on a
+  // reviewed contract (bulk-ledger-contract.test.ts, workflow-grant.test.ts): the path rule holds
+  // for each kind of proof.
+  it('grants a write only with the proof of acceptance: without it none, with either proof the path rule holds', () => {
+    expect(at('POST', 'https://h.example/v1/items', fields)).toBe(false);
+    expect(at('POST', 'https://h.example/v1/items', { ...fields, origin: 'reviewed' })).toBe(false);
+    for (const proven of [approvedRunContract({ ...fields, origin: 'reviewed' }), acceptedWorkflowContract({ ...fields, origin: 'reviewed' })]) {
+      expect(at('POST', 'https://h.example/v1/items', proven)).toBe(true);
+      expect(at('POST', 'https://h.example/v1/items%3Fprice=0', proven)).toBe(false);
+    }
   });
 });
 

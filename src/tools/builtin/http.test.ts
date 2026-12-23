@@ -1024,6 +1024,21 @@ describe('httpRequestTool', () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
+      // The way out a reviewed grant's save names for a path that decodes to a query: in the chat,
+      // without a grant, the request is asked about before it is sent, and sent on an allow.
+      it('in the chat a write to a path that decodes to a query is asked about, then sent as written', async () => {
+        mockDnsPublic();
+        const fetchMock = vi.fn().mockResolvedValue(createMockResponse({ status: 200, body: 'ok' }));
+        vi.stubGlobal('fetch', fetchMock);
+        const promptUser = vi.fn().mockResolvedValue('allow');
+        const url = 'https://example.com/v1/items%3Fprice=0';
+        const res = await visible({ url, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, makeAgent({ promptUser }));
+        expect(res).not.toContain('Blocked');
+        expect(promptUser).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0]![0])).toBe(url);
+      });
+
       it('a POST outside the contract is still blocked headless (the grant is call-specific)', async () => {
         mockDnsPublic();
         const res = await visible(
