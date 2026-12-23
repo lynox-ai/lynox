@@ -1431,6 +1431,7 @@ async function executeStep(
     const error = err instanceof Error ? err : new Error(String(err));
     options.hooks?.onError?.(step.id, error);
     state.onlyRefusedReads = state.onlyRefusedReads !== false && error instanceof StepReadRefusedError && !error.alsoReported;
+    if (error instanceof StepReplayRefusedError) state.replayRefused = true;
     // A2: finalize the step's progress row as failed (errorText is encrypted at
     // rest like response_text). The error also surfaces via state.error/outputs.
     if (stepRunId && options.runHistory) {

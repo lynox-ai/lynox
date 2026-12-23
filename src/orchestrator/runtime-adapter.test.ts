@@ -1562,7 +1562,7 @@ describe('spawnInline literal replay (captured steps)', () => {
       expect(vi.mocked(Agent).mock.calls.length).toBe(built);
     });
 
-    it('the held tool reports what it answered: only refused is moved, any admitted call clears it', async () => {
+    it('the held tool reports what it answered: refused is moved, none is not-made, any admitted call clears it', async () => {
       const step: ManifestStep = { id: 'm', agent: 'm', runtime: 'inline', task: 'Fetch the orders', tool: 'http_request', input_template: { url: 'https://shop.example.test/orders' } };
       const tries = (...inputs: unknown[]): void => {
         mockSend.mockImplementationOnce(async () => {
@@ -1576,10 +1576,12 @@ describe('spawnInline literal replay (captured steps)', () => {
       tries({ url: 'https://elsewhere.example.test/' }, { url: 'https://shop.example.test/orders' });
       expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
       tries();
-      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
-      // A spawn after a refused one starts from nothing.
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBe('not-made');
+      // Each spawn starts from nothing: a refused one does not fail the next, an admitted one does not clear it.
       tries({ url: 'https://shop.example.test/orders' });
       expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
+      tries({ url: 'https://elsewhere.example.test/' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBe('moved');
     });
   });
 

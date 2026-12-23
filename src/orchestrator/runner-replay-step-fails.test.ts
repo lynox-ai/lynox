@@ -24,7 +24,7 @@ vi.mock('../core/agent.js', () => ({
 import { Agent } from '../core/agent.js';
 import { runManifest, retryManifest } from './runner.js';
 import { RunHistory } from '../core/run-history.js';
-import { REPLAY_CALL_MOVED_STEP_ERROR, REPLAY_NO_CALL_STEP_ERROR } from '../types/orchestration.js';
+import { REPLAY_CALL_MOVED_STEP_ERROR, REPLAY_CALL_NOT_MADE_STEP_ERROR, REPLAY_NO_CALL_STEP_ERROR } from '../types/orchestration.js';
 
 const CONFIG = { api_key: 'test-key' } as unknown as LynoxUserConfig;
 const TOOLS: ToolEntry[] = [{
@@ -43,6 +43,7 @@ function agentTries(...inputs: unknown[]): void {
     const opts = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as { tools: ToolEntry[]; onStream?: (e: StreamEvent) => void };
     const tool = opts.tools.find(t => t.definition.name === 'http_request')!;
     for (const input of inputs) tool.admitCall?.(input);
+    await new Promise((r) => { setTimeout(r, 25); });
     opts.onStream?.({ type: 'turn_end', usage: { input_tokens: 1200, output_tokens: 300 } } as unknown as StreamEvent);
     return 'The orders were fetched.';
   });
@@ -68,6 +69,8 @@ describe('a replaying step that did not make its recorded call (2051)', () => {
       const [row] = h.getPipelineStepResults(state.runId);
       expect(row).toMatchObject({ step_id: 'fetch', status: 'failed', error: REPLAY_CALL_MOVED_STEP_ERROR, result: '', tokens_in: 1200, tokens_out: 300 });
       expect(row!.cost_usd).toBeGreaterThan(0);
+      expect(row!.duration_ms).toBeGreaterThanOrEqual(20);
+      expect(state.replayRefused).toBe(true);
     });
   }, 60_000);
 
@@ -77,6 +80,7 @@ describe('a replaying step that did not make its recorded call (2051)', () => {
       const state = await run(replay(RECORDED), h);
       expect(state.status).toBe('completed');
       expect(h.getPipelineStepResults(state.runId)[0]).toMatchObject({ status: 'completed', error: null });
+      expect(state.replayRefused).toBeUndefined();
     });
   }, 60_000);
 
@@ -88,11 +92,12 @@ describe('a replaying step that did not make its recorded call (2051)', () => {
     });
   }, 60_000);
 
-  it('a step that made no call at all completes as before', async () => {
+  it('a step that made no call at all fails too, with its own owner sentence', async () => {
     await withHistory(async (h) => {
       agentTries();
       const state = await run(replay(RECORDED), h);
-      expect(state.status).toBe('completed');
+      expect(state).toMatchObject({ status: 'failed', error: REPLAY_CALL_NOT_MADE_STEP_ERROR, replayRefused: true });
+      expect(h.getPipelineStepResults(state.runId)[0]).toMatchObject({ status: 'failed', error: REPLAY_CALL_NOT_MADE_STEP_ERROR, tokens_in: 1200 });
     });
   }, 60_000);
 

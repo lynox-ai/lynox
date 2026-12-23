@@ -1811,9 +1811,10 @@ export async function spawnInline(
     if (stepTimeout.fired) {
       throw new Error(`Step "${step.id}" timed out after ${timeoutMs}ms`);
     }
-    // A replaying step whose every call was refused did not make its one call: the runner fails
-    // it, after stamping what this spawn cost. The model's answer is not its result.
-    const replayRefused: ReplayRefusal | undefined = replays && replayTally.refused && !replayTally.admitted ? 'moved' : undefined;
+    // A replaying step that let no call through did not make its one call — every call it tried
+    // was another one, or it tried none: the runner fails it, after stamping what this spawn cost.
+    // The model's answer is not its result.
+    const replayRefused: ReplayRefusal | undefined = !replays || replayTally.admitted ? undefined : replayTally.refused ? 'moved' : 'not-made';
     return { result, tokensIn, tokensOut, durationMs: Date.now() - startTime, ...reads.outcome(), ...(replayRefused !== undefined ? { replayRefused } : {}) };
   } catch (err) {
     // The step's fail_step aborted its agent: the abort is the report — see spawnViaAgent.
