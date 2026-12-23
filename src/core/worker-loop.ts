@@ -20,7 +20,7 @@ import { chatsGone, chatsNotEveryGrantReads, chatsReaderCannotRead, planChatUnre
 import { isProvisionedInstance } from './wire-capture.js';
 import { noticeLanguage } from './notice-language.js';
 import { WatchFetchFailure, WatchHttpStatusError, watchFetchCause } from './watch-fetch-cause.js';
-import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
+import { isOwnEventReason, EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_NOT_STARTED_REASONS, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN, EVENT_RUN_FAILED_EN, EVENT_SHOP_MOVED, EVENT_TRIGGER_NOT_LIVE, EVENT_VALUES_UNREADABLE, MANDATE_UNSTAMPED_RESULT, NO_REASON_RECORDED, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, FOREIGN_ANSWER_STOPPED_ONE_SHOT, FOREIGN_ANSWER_STOPPED_SCHEDULED, MANDATE_ENDED_RESULT, WAIT_EXPIRED_RESULT, WATCH_READ_UNRECORDED_RESULT, WATCH_URL_MISSING_RESULT, WEBHOOK_ASKS_RESULT, resumedRunNotContained, WORKER_NOTICES, firstRunUnconfirmedReason, eventModeRefusedReason, watchChangedSeed, memberEndOfStatus, notRunReason, capResetAt, resetWhen, type MemberEnd, type NotRunCause, type WorkerNotices, EVENT_STOPPED, LYNOX_END_SENTENCES } from './worker-notices.js';
 import { CONTENT_REFUSED_NOTE } from './eager-persist.js';
 import { readEnvAlias } from './env.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
@@ -242,7 +242,7 @@ const EVENT_VALUES_KEPT_MS = 30 * 24 * 60 * 60_000;
 /** What the owner is told of an event that was not run, or whose run did not complete: lynox's own sentences. */
 // The stored English sentences live with their German ones (`worker-notices.ts`); exported here as before.
 export {
-  EVENT_HOLD_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
+  EVENT_HOLD_NOT_STARTED, EVENT_CAP_NOT_STARTED, EVENT_HOOK_NOT_STARTED, EVENT_TRIGGER_NOT_LIVE, EVENT_SHOP_MOVED, EVENT_VALUES_UNREADABLE, EVENT_MAPPING_REFUSED, EVENT_READ_REFUSED, EVENT_READ_REFUSED_AND_FAILED, EVENT_OUTCOME_UNKNOWN,
   WEBHOOK_ASKS_RESULT, PLAN_OF_ANOTHER_RESULT, PLAN_RUN_UNRECORDED_RESULT, RESUMED_RUN_NOT_CONTAINED, resumedRunNotContained,
 };
 export const EVENT_RUN_FAILED = EVENT_RUN_FAILED_EN;
@@ -2321,15 +2321,16 @@ export class WorkerLoop {
         // A report for each event that did not end done; a done one is not told. Dropped
         // events are told together per reason, with their number: a trigger switched off with a
         // queue, or a sender with the route token and many signed bodies, would otherwise push
-        // once per event. So are events whose run nothing of the AI budget was free for: a hold
-        // that lasts stops every event that comes. Any other failed one is told on its own.
+        // once per event. So are events whose run did not start (nothing of the AI budget free,
+        // the daily or monthly budget used up, a check before the start): a cause that lasts
+        // stops every event that comes. Any other failed one is told on its own.
         const dropped = new Map<string, number>();
         // The summaries go out even when a later claim throws: a dropped event already marked
         // reported is told by nothing else.
         try {
           for (const ended of ledger.unreportedEnds(triggerId)) {
             if (!ledger.markReported(ended.id)) continue;
-            if (ended.state === 'dropped' || ended.reason === EVENT_HOLD_NOT_STARTED) {
+            if (ended.state === 'dropped' || (ended.reason !== null && EVENT_NOT_STARTED_REASONS.has(ended.reason))) {
               // Only lynox's own sentences are told; any other text stays on the event.
               const why = ended.reason === null ? NO_REASON_RECORDED : isOwnEventReason(ended.reason) ? ended.reason : WITHHELD_REASON;
               dropped.set(why, (dropped.get(why) ?? 0) + 1);
@@ -4782,6 +4783,18 @@ export class WorkerLoop {
       endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: EVENT_HOLD_NOT_STARTED, runId: result.runId });
       this.#logDidNotRun(task, 'stopped by hold');
       this.#recordNotRun(task, { kind: 'hold' }, 'run', runAs, false, task.source === 'webhook');
+      return;
+    }
+
+    // The daily or monthly budget, used up, or a check before the start did not let the run begin
+    // (the runner's own gates, read again after the worker's admission): no step ran either, so the
+    // run is not started, not failed, as the hold's refusal above and an agent run's are.
+    if (!result.ok && result.notStarted !== undefined) {
+      const notStarted = result.notStarted;
+      const cause: NotRunCause = notStarted.kind === 'cap' ? { kind: 'cap', ref: notStarted.ref } : { kind: 'hook' };
+      endEvent(this.#runSlotOf(task.id), { state: 'failed', reason: notStarted.kind === 'cap' ? EVENT_CAP_NOT_STARTED : EVENT_HOOK_NOT_STARTED, runId: result.runId });
+      this.#logDidNotRun(task, isErrorTextReducedForProcess() || result.error === undefined ? `stopped by ${cause.kind}` : result.error);
+      this.#recordNotRun(task, cause, 'run', runAs, false, task.source === 'webhook');
       return;
     }
 

@@ -11,6 +11,7 @@ import { estimatePipelineCost } from '../../core/dag-planner.js';
 import type { Manifest, AgentOutput, RunState, RunHooks } from '../../types/orchestration.js';
 import { failedOnlyOnRefusedReads, reportedErrorStep, reportedFailureForCaller } from '../../types/orchestration.js';
 import type { RunHistory } from '../../core/run-history.js';
+import type { BudgetNoteRef } from '../../core/render-projection.js';
 import { formatUsdAmount, getErrorMessage } from '../../core/utils.js';
 import { getSessionCostCeiling } from '../../core/session-budget.js';
 import { asksOnlyViaAskUser, isSchedulableWorkflow } from '../../orchestrator/human-in-the-loop.js';
@@ -757,6 +758,10 @@ export interface RunSavedWorkflowResult {
   /** A refusal the run's starter shows in the owner's own language: its code and the values
    *  its sentence needs. `error` keeps the engine's English sentence for every other reader. */
   refusal?: { code: 'hold_exhausted'; cap: string } | undefined;
+  /** The daily or monthly cap (`cap`, with its figures) or a check before the run (`hook`) did not
+   *  let the run start, so no step ran. The worker records such a run as not started rather than
+   *  failed. Kept apart from `refusal`, whose code the library's Run answers with. */
+  notStarted?: { kind: 'cap'; ref: BudgetNoteRef } | { kind: 'hook' } | undefined;
   /** Total USD cost of the run, so a caller can report it to the managed
    *  credit hook (onAfterRun) — the pipeline path otherwise bypasses billing. */
   costUsd?: number | undefined;
