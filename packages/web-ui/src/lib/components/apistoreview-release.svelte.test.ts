@@ -26,6 +26,7 @@ const PROFILE = { id: 'bexio', name: 'bexio', base_url: `https://${HOST}`, descr
 let target: HTMLElement;
 let component: Record<string, unknown> | undefined;
 let posts: Array<{ path: string; body: unknown }> = [];
+let confirms: string[] = [];
 
 /** The page's reads as `viewer`, the list holding `profile`, and the release answered with `status` and `body`. */
 function serve(profile: Record<string, unknown>, viewer = 'owner', status = 200, body: unknown = { released: HOST }): void {
@@ -38,7 +39,8 @@ function serve(profile: Record<string, unknown>, viewer = 'owner', status = 200,
 		if (path.endsWith('/api-profiles')) return json({ profiles: [profile] });
 		return json({});
 	}));
-	vi.stubGlobal('confirm', () => true);
+	confirms = [];
+	vi.stubGlobal('confirm', (m: string) => { confirms.push(m); return true; });
 }
 
 beforeEach(() => {
@@ -79,6 +81,7 @@ describe('releasing a saved connection for all runs', () => {
 		if (b === null) throw new Error('no release button');
 		b.click();
 		await settle();
+		expect(confirms).toEqual([`Danach liest lynox in geplanten Läufen und in Chats von ${HOST}, ohne dich zu fragen, auch nachdem es Inhalt von aussen gelesen hat. Zurücknehmen kannst du das, indem du die Verbindung löschst. Erlauben?`]);
 		expect(posts).toEqual([{ path: expect.stringMatching(/\/api-profiles\/bexio\/release$/), body: { expect: HOST } }]);
 		expect(button()).toBeNull();
 		expect(releasedLabel()).not.toBeNull();
