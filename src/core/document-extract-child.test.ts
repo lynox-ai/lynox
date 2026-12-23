@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,6 +47,43 @@ describe('a document is read in a process of its own', () => {
 		const err = await read('argv').catch((e: unknown) => e as Error);
 		expect(JSON.parse(err.message)).toEqual(['--disable-sigusr1', `--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`]);
 	});
+
+	it('leaves the signal debugger flag out where this Node does not know it', async () => {
+		DOCUMENT_READER.entry = MODES;
+		// A Node before 22.14, which would refuse the flag and so never start the reader.
+		DOCUMENT_READER.nodeAccepts = (flag) => flag !== '--disable-sigusr1';
+		const err = await read('argv').catch((e: unknown) => e as Error);
+		expect(JSON.parse(err.message)).toEqual([`--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`]);
+	});
+
+	it('answers a reader that cannot be started as unreadable, and frees its place', async () => {
+		// A path that is no string: fork throws before any process exists.
+		DOCUMENT_READER.entry = { path: 42 as unknown as string, execArgv: [] };
+		DOCUMENT_READER.maxChildren = 1;
+		await expect(read('x')).rejects.toMatchObject({ name: 'DocumentExtractError', message: 'the document reader could not start' });
+		DOCUMENT_READER.entry = MODES;
+		DOCUMENT_READER.slotWaitMs = 200;
+		await expect(read('after')).resolves.toMatchObject({ text: 'after' });
+	});
+
+	it('ends the reader when the engine\'s channel to it closes', async () => {
+		const child = fork(fileURLToPath(new URL('./document-extract-child.ts', import.meta.url)), [], {
+			env: { PATH: process.env['PATH'] ?? '' },
+			execArgv: ['--import', 'tsx', '--import', fileURLToPath(new URL('../../tests/fixtures/keep-alive.mjs', import.meta.url))],
+			stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+		});
+		try {
+			await new Promise<void>((resolve) => { child.once('spawn', () => { resolve(); }); });
+			// Long enough for the module to load and its handlers to be in place.
+			await new Promise((r) => setTimeout(r, 1_500));
+			const closed = new Promise<number | null>((resolve) => { child.once('exit', (code) => { resolve(code); }); });
+			child.disconnect();
+			const code = await Promise.race([closed, new Promise<'alive'>((r) => setTimeout(() => { r('alive'); }, 5_000))]);
+			expect(code).toBe(0);
+		} finally {
+			if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+		}
+	}, 20_000);
 
 	it('gives the process none of the engine\'s environment', async () => {
 		DOCUMENT_READER.entry = MODES;

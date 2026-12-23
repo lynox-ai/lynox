@@ -223,6 +223,8 @@ export const DOCUMENT_READER = {
 	slotWaitMs: 30_000,
 	maxWaiters: 8,
 	entry: null as DocumentReaderEntry | null,
+	/** Whether this Node accepts a flag (a test can make it a Node that does not). */
+	nodeAccepts: (flag: string): boolean => process.allowedNodeEnvironmentFlags.has(flag),
 };
 
 let readersRunning = 0;
@@ -288,6 +290,11 @@ function resultOf(raw: unknown, format: ExtractableFormat): DocumentExtractResul
 	return { format, text: r.text, truncated: r.truncated, omittedChars: r.omittedChars };
 }
 
+/** `--disable-sigusr1` where this Node accepts it, else nothing. */
+function debuggerOff(): string[] {
+	return DOCUMENT_READER.nodeAccepts(SIGNAL_DEBUGGER_OFF) ? [SIGNAL_DEBUGGER_OFF] : [];
+}
+
 /** Read one document in a child process within the limits of DOCUMENT_READER. */
 function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentExtractResult> {
 	const entry = DOCUMENT_READER.entry ?? defaultEntry();
@@ -299,8 +306,9 @@ function readInChild(format: ExtractableFormat, buf: Buffer): Promise<DocumentEx
 				// module comment: this is no boundary against a parser that runs code).
 				env: { PATH: process.env['PATH'] ?? '' },
 				// The signal debugger off first, as for every node in the image (signal-debugger.ts):
-				// the environment that carried it in NODE_OPTIONS is not passed on.
-				execArgv: [SIGNAL_DEBUGGER_OFF, `--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`, ...entry.execArgv],
+				// the environment that carried it in NODE_OPTIONS is not passed on. Only where this
+				// Node knows the flag (from 22.14): an older one would refuse to start the reader.
+				execArgv: [...debuggerOff(), `--max-old-space-size=${String(DOCUMENT_READER.heapMb)}`, ...entry.execArgv],
 				serialization: 'advanced',
 				stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
 			});

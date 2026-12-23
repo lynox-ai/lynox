@@ -6072,8 +6072,7 @@ export class LynoxHTTPApi {
         }
       }
       // An attached file is no way around it: every file is read here, before a takeover could end a
-      // parked run and before the file loop below writes any of them to the file area, so a refused
-      // upload changes nothing. The name gets the check a typed message gets; the content only the
+      // parked run and before the file loop below writes any of them to the file area. The name gets the check a typed message gets; the content only the
       // credential forms (`mandateDocumentCredential`), read both as text and, for a PDF or Word
       // file, as what the extraction below gives. An image block is stored and sent as the `data`
       // string came, so for a file declared as an image that string is read, and its bytes as text
@@ -6561,7 +6560,7 @@ export class LynoxHTTPApi {
               const extracted = await extractDocumentText(buf, safeName);
               if (extracted) {
                 // The read before the reservation may have failed where this one succeeded (a reader
-                // that ended early, a busy machine): a mandate's document gets its key check here too.
+                // that ended early): a mandate's document gets its key check here too.
                 if (!isOwnerPrincipal(this._principalOf(req)) && mandateDocumentCredential(extracted.text) !== null) {
                   errorResponse(res, 422, MANDATE_KEY_INPUT_REFUSAL, MANDATE_KEY_INPUT_CODE);
                   return;

@@ -13,7 +13,6 @@ function answer(message: unknown): void {
 	else process.exit(0);
 }
 
-// An engine that ended mid-read took the limits on this process with it: end here too.
 process.once('disconnect', () => { process.exit(0); });
 
 process.once('message', (raw: unknown) => {
