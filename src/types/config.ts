@@ -111,7 +111,7 @@ export interface AgentConfig {
   ownerKnown?:         import('../core/owner-known-targets.js').OwnerKnownReader | undefined;
   /** Where a target this agent sends to comes from when the owner did not name it (`IAgent.sendOrigin`). */
   sendOrigin?:         import('../core/origin-notices.js').SendOrigin | undefined;
-  /** The hosts the owner's stamp of this run's schedule showed (`IAgent.confirmedReadHosts`). Absent: none. */
+  /** The hosts the owner's stamp of this run's schedule, or of the workflow's steps this agent runs one of, showed (`IAgent.confirmedReadHosts`). Absent: none. */
   confirmedReadHosts?: ReadonlySet<string> | undefined;
   /** The language of the questions this agent asks in its own words. Absent: the engine's default. */
   noticeLanguage?:     import('../core/notice-language.js').NoticeLanguage | undefined;

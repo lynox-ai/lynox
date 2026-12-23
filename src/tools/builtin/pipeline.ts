@@ -1052,6 +1052,10 @@ export async function runSavedWorkflow(
   // A check that needs the steps as the run executes them builds that copy itself (`runStepIds`).
   const refused = runtime?.checkWorkflow?.(planned) ?? null;
   if (refused !== null) return { ok: false, error: refused };
+  // The hosts the owner was shown when stamping these steps, read off this same copy: only while
+  // the stamp holds on it (`stampedReadHosts`), and only for a run for the owner. A stamped host
+  // is known before the check that refuses a mandate's read (`Agent._ownerKnownVerdict`).
+  const stampedHosts = isOwnerPrincipal(runtime.principal) ? runHistory.workflowStampedReadHosts(planned) : undefined;
 
   // Whether this run passes the workflow's contract on — decided before binding, because a
   // granted run runs with the values the person accepted, not with the caller's.
@@ -1156,6 +1160,7 @@ export async function runSavedWorkflow(
     seedFromAuthor(headlessTaint, runHistory.workflowTakenIn(planned.id));
     headlessTaint.onOriginRefused = (r) => { originRefusals.push(r); };
     headlessTaint.failOnRefusedRead = true;
+    if (stampedHosts !== undefined) headlessTaint.confirmedReadHosts = stampedHosts;
     // The run's id, chosen here when the caller holds none, so the run's own set of link targets
     // has its key before the first step reads anything: what a step reads with 2xx or a search
     // lists is written under `run:<id>`, exactly as a conversation writes under its thread. What
@@ -1544,6 +1549,13 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
       // wrapped marker) land a re-run step's durable write as active. Found
       // independently by two review lenses on this PR.
       const retryTaint = newRunTaint(deps.parentAgent);
+      // The workflow's own stamped hosts, never the caller's: only when the steps re-run are exactly
+      // the ones the stamp holds over now (`ranDigest`), only for a run nobody watches (as a fresh
+      // run below), and only for a run for the owner.
+      if (deps.autonomy === 'autonomous' && isOwnerPrincipal(runAs) && prev.ranDigest !== undefined && prev.ranDigest === deps.runHistory?.workflowStampDigest(planned)) {
+        const stamped = deps.runHistory.workflowStampedReadHosts(planned);
+        if (stamped !== undefined) retryTaint.confirmedReadHosts = stamped;
+      }
       if (prev.runTaint) {
         const prevEarned = prev.runTaint.earned;
         if (prevEarned === 'marker' || prevEarned === 'external-tool') {
@@ -1717,6 +1729,16 @@ async function executePipelineById(input: RunPipelineInput, deps: PipelineDeps):
     const hooks = buildProgressHooks(deps.streamHandler, manifest);
     const runTaint = newRunTaint(deps.parentAgent);
     seedFromAuthor(runTaint, heldTakenIn(planned) ?? deps.runHistory?.workflowTakenIn(planned.id) ?? 'none');
+    // The workflow's own stamped hosts, never the caller's (`RunTaint.confirmedReadHosts`): read off
+    // the copy whose stamp was asked above, only while it holds there, only when this run changes
+    // none of its steps, only for a run nobody watches (the preview says the list holds for a run on
+    // a schedule; a chat's run asks as before), and only for a run for the owner. A mandate's session
+    // running the owner's workflow runs under the mandate, and a stamped host would be known to it
+    // before the check that refuses a mandate's read (`Agent._ownerKnownVerdict`).
+    if (deps.autonomy === 'autonomous' && isOwnerPrincipal(runAs) && !input.modifications?.length) {
+      const stamped = deps.runHistory?.workflowStampedReadHosts(planned);
+      if (stamped !== undefined) runTaint.confirmedReadHosts = stamped;
+    }
     const state = await asPlanOfAuthor(trail, () => runManifest(manifest, deps.config, buildRunCtx({
       // The chat's run ending (its stop, its time limit): without it a stop between steps, or under `on_failure:
       // continue`, lets the next step start (the scope below only ends the agents already in it).

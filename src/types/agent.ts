@@ -470,7 +470,8 @@ export interface IAgent {
    *  knows it (a trigger's, a workflow's, a sub-agent, a helper's thread). Absent: read from the
    *  agent's taint (`readContent`), else unknown. */
   readonly sendOrigin?: import('../core/origin-notices.js').SendOrigin | undefined;
-  /** The hosts the owner was shown when stamping the schedule this run is a run of: a read from one
+  /** The hosts the owner was shown when stamping the schedule this run is a run of, or the steps of
+   *  the saved workflow this agent runs a step of (`RunTaint.confirmedReadHosts`): a read from one
    *  of them is not asked about, a send to one is. Never part of the hosts a shell command may
    *  reach. A sub-agent gets its parent's. Absent: none. */
   readonly confirmedReadHosts?: ReadonlySet<string> | undefined;
