@@ -1522,11 +1522,14 @@ export class TriggerStore {
    * from the clock the erasure writes its own with): one is going on now, one ended failed and
    * was never released, or one was marked or released since the run started. Such a run may have
    * read the shop before the erasure cleared what engine.db says about it, and what it writes at
-   * its end can say it again. A failed one counts however long ago it failed: the row does not say
-   * when, and until a retry releases it, the step that would have cleared the plans' text has not
-   * run. The record of a profile that could not be read never marked anything and erased nothing,
-   * so it does not count. Without the erasure table (an engine.db that never had one) nothing
-   * overlapped.
+   * its end can say it again. A failed one counts however long ago it failed and at whichever
+   * step: the row says neither when it failed nor whether a run read the shop before a step it
+   * got past, so a run that overlapped it cannot be told from one that started later. The cost:
+   * the check is instance-wide, so while a failed erasure stays unreleased (until a retry gets
+   * through), every plan's run books STORE_ERASED_RESULT and its end pushes nothing, plans on
+   * other connections included. That fails closed. The record of a profile that could not be read
+   * never marked anything and erased nothing, so it does not count. Without the erasure table (an
+   * engine.db that never had one) nothing overlapped.
    */
   erasureOverlaps(since: string): boolean {
     const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'containment_erasures'").get();

@@ -936,7 +936,7 @@ describe('a run a store erasure overlapped books no result of its own', () => {
     expect(resultOf('keep-y').last_run_member_notes).not.toBeNull();
   });
 
-  it('(j) a run that took its lease while an erasure ran, which then ended failed and unreleased, books the fixed sentence and pushes nothing; released by a retry before the lease, the run books its own', async () => {
+  it('(j) a run that took its lease while an erasure ran, which then ended failed and unreleased, books the fixed sentence, and the check the worker reads before it pushes answers overlapped; released by a retry before the lease, the run books its own', async () => {
     // Every attempt fails at the remains step, so the erasure ends failed with its mark still set.
     db().exec(`CREATE TEMP TRIGGER fail_remains BEFORE UPDATE ON main.inbound_events BEGIN SELECT RAISE(ABORT, 'not now'); END;`);
     const e = erasureWith();
