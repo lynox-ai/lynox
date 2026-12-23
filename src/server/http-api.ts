@@ -11320,6 +11320,10 @@ export class LynoxHTTPApi {
       // Compared and written in one transaction (`WorkflowStore.stampCurrent`): what is stamped is
       // what was compared. A stamp over the same steps moves nothing but the hosts the preview
       // showed, which the store takes from the definition it compared, never from this request.
+      // Whether the stamp held before it is read here, on the definition just compared: an edit of
+      // the goal alone clears the stamp without moving the steps, and the confirm then writes a new
+      // one, which the page names as such, whatever the preview showed.
+      const sitesOnly = history.workflowStampState(planned) === 'holds';
       if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps, true)) {
         errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
         return;
@@ -11332,7 +11336,7 @@ export class LynoxHTTPApi {
       // Counted so the page can say so; a schedule (cron, watch) stayed on and needs nothing.
       const stillOff = (engine.getTaskManager()?.listTriggers?.() ?? [])
         .filter((t) => t.pipeline_id === id && t.enabled === 0 && (t.last_run_result ?? '').startsWith(workflowAwaitsStampResult(id))).length;
-      jsonResponse(res, 200, { stampedAt: now?.confirmedAt ?? null, awaitsStamp: false, stillOff });
+      jsonResponse(res, 200, { stampedAt: now?.confirmedAt ?? null, awaitsStamp: false, stillOff, sitesOnly });
     }, ownerOnly('stamp a workflow')));
 
     // The owner's takeover of a workflow a mandate set up or changed, once that mandate's access
