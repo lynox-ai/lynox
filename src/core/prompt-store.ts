@@ -967,6 +967,25 @@ export class PromptStore {
   }
 
   /**
+   * The question each trigger is still waiting on, newest per trigger, in one read: what
+   * `getPendingForTrigger` gives for one trigger, for a list that reloads every few seconds.
+   * Keyed by trigger id; a trigger with no pending question has no entry.
+   */
+  listPendingByTrigger(): Map<string, PendingPromptRow> {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM pending_prompts WHERE trigger_id IS NOT NULL AND status = 'pending'
+         ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all() as PendingPromptRow[];
+    const byTrigger = new Map<string, PendingPromptRow>();
+    for (const row of rows) {
+      if (row.trigger_id !== null && !byTrigger.has(row.trigger_id)) byTrigger.set(row.trigger_id, row);
+    }
+    return byTrigger;
+  }
+
+  /**
    * Detach a prompt from its trigger — the answer has been handed to a run and
    * is that trigger's business no longer.
    *
