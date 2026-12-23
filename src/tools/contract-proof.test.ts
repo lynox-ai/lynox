@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import { brandOf, followsReviewedRules, inheritBrand, issueEngineReadBrand } from './contract-proof.js';
 import { contractGrants, isDangerous, withListQuery, withShopifyApply, withShopifyCatalogRead, withShopifyRead, type ListQueryConstraints, type ShopifyApplyPhase, type ShopifyReadPhase } from './permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { acceptedWorkflowContract, approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
+import { FIXTURE_BASE, WHOLE, buildView, byFile, diskEntries, diskHost, fixtureView, listDiff, matchFiles, pinDiff, sourceTsOnDisk, type Finding, type View, type Watched } from '../../tests/helpers/compiler-view.js';
 
 // A grant that rests on a person's acceptance or on the engine's own reads asks for a brand the
 // engine put on the contract object, never for what the contract's `origin` field says.
@@ -358,5 +359,290 @@ describe('who may brand a contract', () => {
     expect(scanText('x.ts', "await import('./contract' + '-proof.js');").unwritten).toBe(1);
     expect(scanText('x.ts', "const require = createRequire(import.meta.url); require('../package.json');").unwritten).toBe(0);
     expect(scanText('x.ts', "const load = createRequire(import.meta.url); load('./contract-proof.js');").specs).toEqual([{ spec: './contract-proof.js', names: null }]);
+  });
+
+  // The same questions put to the compiler (`tests/helpers/compiler-view.ts`). The word scans above
+  // stay as they are, the floor; the view only adds refusals. It takes the build's own file list from
+  // tsconfig.json, resolves every reference instead of reading its specifier, and counts the issuers,
+  // the decider and the ledger by the symbol a name stands for, in value positions.
+  //
+  // Outside, by design (each needs a change to our own source that review sees): a loader taken off
+  // `process` or `globalThis` by a computed key, the Function constructor, `vm`, `eval`, a Worker with
+  // `eval: true` (the bulk-shopify word layer refuses their written forms); loads by a path from data
+  // through the three counted sites; and a ledger built through an instance's `.constructor` or
+  // `Object.getPrototypeOf` with no type query on the class (row "S2: .constructor" below).
+  const ROOT = resolve(SRC, '..');
+  const CP = 'tools/contract-proof.ts';
+  const SWR = 'core/saved-workflow-runner.ts';
+  const BL = 'core/bulk-ledger.ts';
+  const ISSUER_NAMES = ['issueWorkflowBrand', 'issueApprovedRunBrand', 'issueEngineReadBrand', 'issueCatalogReadBrand', 'inheritBrand'];
+  const WATCH: Watched[] = [...ISSUER_NAMES.map((name) => ({ owner: CP, name })), { owner: SWR, name: 'grantDecider' }, { owner: BL, name: 'BulkLedger' }];
+  /** Today's issuer table, as the word scan above pins it. */
+  const TAKING: Record<string, string[]> = {
+    issueWorkflowBrand: [SWR], issueApprovedRunBrand: [BL], issueEngineReadBrand: [BL],
+    issueCatalogReadBrand: ['tools/permission-guard.ts'], inheritBrand: ['tools/permission-guard.ts'],
+  };
+  const UNWRITTEN: Record<string, number> = { 'core/plugins.ts': 1, 'orchestrator/agent-registry.ts': 1, 'server/http-api.ts': 1 };
+  interface Pins { counts: Record<string, Record<string, number>>; builds: Record<string, number>; unwritten: Record<string, number>; packages: string[] }
+  /**
+   * Value positions naming each, per file. An import's binding counts once; a type position (an
+   * annotation, a type-only import or specifier, `import('…').X` as a type) not at all; the
+   * declaration's own name once.
+   * - each issuer: its declaration, and in the one file that takes it the import plus each call.
+   * - grantDecider: its declaration and the one call in the runner.
+   * - BulkLedger: its declaration; in the engine the import and the one `new`. Every other file
+   *   imports it with `import type`.
+   */
+  const PINS: Pins = {
+    counts: {
+      [`${CP}#issueWorkflowBrand`]: { [CP]: 1, [SWR]: 2 },
+      [`${CP}#issueApprovedRunBrand`]: { [CP]: 1, [BL]: 2 },
+      [`${CP}#issueEngineReadBrand`]: { [CP]: 1, [BL]: 2 },
+      [`${CP}#issueCatalogReadBrand`]: { [CP]: 1, 'tools/permission-guard.ts': 2 },
+      [`${CP}#inheritBrand`]: { [CP]: 1, 'tools/permission-guard.ts': 3 },
+      [`${SWR}#grantDecider`]: { [SWR]: 2 },
+      [`${BL}#BulkLedger`]: { [BL]: 1, 'core/engine.ts': 2 },
+    },
+    builds: { 'core/engine.ts': 1 },
+    unwritten: UNWRITTEN,
+    // The bare packages the build's references name (builtins left out). A new one could load
+    // anything, a TypeScript loader among them, so it is read before it is added here.
+    packages: ['@anthropic-ai/sdk', '@anthropic-ai/vertex-sdk', '@huggingface/transformers', '@sentry/node', 'better-sqlite3', 'email-reply-parser',
+      'entities', 'google-auth-library', 'ical.js', 'iconv-lite', 'imapflow', 'mammoth', 'nodemailer', 'parse5', 'unpdf', 'web-push', 'zod'],
+  };
+  /** The stand-in tree (`FIXTURE_BASE`) has no computed load and no package; the rest is pinned as the real tree. */
+  const FIXTURE_PINS: Pins = { ...PINS, unwritten: {}, packages: [] };
+  const judge = (v: View, pins: Pins): Finding[] => [
+    ...v.configErrors.map((e) => ({ file: 'tsconfig.json', reason: `config: ${e}` })),
+    ...v.findings,
+    ...listDiff('takes', v.taking(CP, ISSUER_NAMES), TAKING),
+    ...WATCH.flatMap((w) => pinDiff(`count ${w.name}`, v.counts[`${w.owner}#${w.name}`] ?? {}, pins.counts[`${w.owner}#${w.name}`] ?? {})),
+    ...pinDiff('builds BulkLedger', v.builds[`${BL}#BulkLedger`] ?? {}, pins.builds),
+    ...pinDiff('type query BulkLedger', v.typeQueries[`${BL}#BulkLedger`] ?? {}, {}),
+    ...pinDiff('load by a path not written out', v.unwritten, pins.unwritten),
+    ...Object.entries(v.packages).filter(([p]) => !pins.packages.includes(p))
+      .flatMap(([p, named]) => [...new Set(named)].map((file) => ({ file, reason: `package ${p}, not pinned` }))),
+    ...pins.packages.filter((p) => v.packages[p] === undefined).map((p) => ({ file: '<build>', reason: `package ${p} pinned, named nowhere` })),
+  ];
+  /** Today's scans as they judge one file: the walk's filter, the specifier regex, the words. */
+  const floor = (rel: string, text: string): Finding[] => {
+    if (!rel.endsWith('.ts') || isTest(rel)) return [];
+    const r = scanText(rel, text);
+    const out: Finding[] = [];
+    const say = (reason: string): void => { out.push({ file: rel, reason: `floor: ${reason}` }); };
+    for (const { spec, names } of r.specs) {
+      if (spec !== null && spec.startsWith('.') && (resolve(SRC, dirname(rel), spec) + sep).startsWith(TESTS + sep)) say('reaches into the tests');
+      if (spec === null || !/(?:^|\/)contract-proof(?:\.js)?$/.test(spec)) continue;
+      for (const n of names === null ? [WHOLE] : names.filter((x) => ISSUER_NAMES.includes(x))) if (!(TAKING[n] ?? []).includes(rel)) say(`takes ${n}`);
+    }
+    if (r.deciders > 0 && rel !== SWR) say('names grantDecider');
+    if (r.ledgers > 0 && !(rel === 'core/engine.ts' && r.ledgers === 1)) say('builds a ledger');
+    if (r.unwritten > 0 && r.unwritten !== UNWRITTEN[rel]) say('loads by a path not written out');
+    return out;
+  };
+  /** Floor and view together over the stand-in tree with `files` on top: each file's refusals. */
+  const guard = (files: Record<string, string>): Record<string, string[]> => byFile([
+    ...judge(fixtureView(ROOT, files, WATCH), FIXTURE_PINS),
+    ...Object.entries({ ...FIXTURE_BASE, ...files }).flatMap(([path, text]) => floor(path.slice('src/'.length), text)),
+  ]);
+  let realView: View | null = null;
+  const real = (): View => (realView ??= buildView(diskHost(ROOT), WATCH));
+  /** Building the view of the real tree takes about ten seconds on a quiet machine. */
+  const VIEW_MS = 180_000;
+
+  it('reads the build as the compiler does: its own file list, no config error, every source file in it', () => {
+    const v = real();
+    expect(v.configErrors).toEqual([]);
+    expect(sourceTsOnDisk(ROOT).filter((f) => !v.files.includes(f))).toEqual([]);
+    // The stand-in trees are matched by the compiler's own matcher, which is internal to TypeScript:
+    // on the real tree it must list exactly what `ts.sys.readDirectory` lists.
+    const ext = ['.ts', '.tsx', '.d.ts', '.cts', '.d.cts', '.mts', '.d.mts'];
+    const excl = ['src/**/*.test.ts', 'tests'];
+    expect(matchFiles()(ROOT, ext, excl, ['src'], true, ROOT, undefined, diskEntries, (p) => p).sort())
+      .toEqual(ts.sys.readDirectory(ROOT, ext, excl, ['src']).sort());
+  }, VIEW_MS);
+
+  it('is not blind: createRequire resolves into @types/node, and a written path to the issuers\' module', () => {
+    for (const v of [real(), fixtureView(ROOT, {}, WATCH)]) {
+      expect(v.createRequireDeclaredIn.length).toBeGreaterThan(0);
+      for (const d of v.createRequireDeclaredIn) expect(d).toMatch(/\/@types\/node\/module\.d\.ts#createRequire$/);
+      expect(v.resolveFrom('tools/x.ts', './contract-proof.js')).toBe(realpathSync(join(SRC, 'tools', 'contract-proof.ts')));
+    }
+  }, VIEW_MS);
+
+  it('refuses nothing on the real tree beyond today\'s tables, with the brands\' names counted by symbol', () => {
+    expect(byFile(judge(real(), PINS))).toEqual({});
+    expect(real().taking(CP, ISSUER_NAMES)).toEqual(TAKING);
+  }, VIEW_MS);
+
+  it('takes its one named exception, the entry point\'s package.json, as a load the loader rule saw', () => {
+    const target = realpathSync(join(ROOT, 'package.json'));
+    expect(real().exceptions).toEqual([{ file: 'index.ts', spec: '../package.json', target }]);
+    expect(real().references.filter((r) => r.kind === 'load')).toEqual([{ file: 'index.ts', kind: 'load', spec: '../package.json', typeOnly: false, names: null, target }]);
+  }, VIEW_MS);
+
+  it('refuses nothing on the stand-in tree', () => {
+    expect(guard({})).toEqual({});
+  });
+
+  const H = "import { createRequire } from 'node:module';\n";
+  const ISSUE = "import { issueWorkflowBrand } from '../tools/contract-proof.js';\nexport const b = issueWorkflowBrand({}, 'x');";
+  const withLine = (path: string, line: string): Record<string, string> => ({ [path]: `${FIXTURE_BASE[path] ?? ''}\n${line}` });
+  // Each row: the files it adds or replaces, and every refusal of the whole tree, floor ones marked.
+  // A row without a `floor:` reason is one today's scan lets through. For each M row the comment
+  // quotes the design rule that lets it through.
+  const ROWS: ReadonlyArray<readonly [string, Record<string, string>, Record<string, string[]>]> = [
+    // the design: a load is a call through "(b) a variable whose declaration's initializer is a call whose
+    // callee symbol resolves to `createRequire`", and `loaderEscapes` counts "every reference to such
+    // a variable that is not the callee of a call". No variable has such an initializer here.
+    ['M1: a loader assigned after its declaration', { 'src/tools/m1.ts': `${H}let load: NodeJS.Require;\nload = createRequire(import.meta.url);\nload('./contract-proof.js');` },
+      { 'tools/m1.ts': ['loader escape: createRequire'] }],
+    // rule (b): the initializer is an `as` expression, not a call.
+    ['M1: a loader cast', { 'src/tools/m1.ts': `${H}const load = createRequire(import.meta.url) as NodeJS.Require;\nload('./contract-proof.js');` },
+      { 'tools/m1.ts': ['loader escape: createRequire'] }],
+    // rule (b): the initializer is an array literal; the binding is a pattern, not a variable's name.
+    ['M1: a loader in an array', { 'src/tools/m1.ts': `${H}const [load] = [createRequire(import.meta.url)];\nif (load !== undefined) load('./contract-proof.js');` },
+      { 'tools/m1.ts': ['loader escape: createRequire'] }],
+    // rule (b): a class field is no variable declaration.
+    ['M1: a loader in a class field', { 'src/tools/m1.ts': `${H}class K { r = createRequire(import.meta.url); go(): unknown { return this.r('./contract-proof.js'); } }\nnew K().go();` },
+      { 'tools/m1.ts': ['loader escape: createRequire'] }],
+    // rule (b): the initializer is an arrow function, not a call.
+    ['M1: an arrow returning a loader', { 'src/tools/m1.ts': `${H}const mk = () => createRequire(import.meta.url);\nmk()('./contract-proof.js');` },
+      { 'tools/m1.ts': ['loader escape: createRequire'] }],
+    // rule (b): the callee's symbol is the local binding element, not "`createRequire` exported by
+    // `node:module`", so `load` is no loader. (The floor holds this one by name.)
+    ['M1: createRequire destructured from a dynamic import', { 'src/tools/m1.ts': "const { createRequire } = await import('node:module');\nconst load = createRequire(import.meta.url);\nload('./contract-proof.js');" },
+      { 'tools/m1.ts': ['floor: takes <the whole module>', 'loader escape: createRequire', 'node:module taken other than createRequire', 'takes <the whole module>: 1, pinned 0'] }],
+    // rule (b): no variable at all; the outer callee is a call, which has no symbol.
+    ['M1: a loader called at once', { 'src/tools/m1.ts': `${H}createRequire(import.meta.url)('./contract-proof.js');` },
+      { 'tools/m1.ts': ['loader escape: createRequire'] }],
+    // the design: issuers are counted by "the references resolving to src/tools/contract-proof.ts"; symbol
+    // counts are for "deciders, ledgers, wrapper callers" only. The re-export adds no reference, and
+    // the third file's reference resolves to bulk-ledger.ts.
+    ['M2: an issuer re-exported from the file allowed it, and a third file importing it', {
+      ...withLine('src/core/bulk-ledger.ts', 'export { issueApprovedRunBrand };'),
+      'src/core/third.ts': "import { issueApprovedRunBrand } from './bulk-ledger.js';\nissueApprovedRunBrand({}, 'x');",
+    }, { 'core/bulk-ledger.ts': ['count issueApprovedRunBrand: 3, pinned 2'], 'core/third.ts': ['count issueApprovedRunBrand: 2, pinned 0'] }],
+    // the design: as above; a const holding the issuer is no reference to contract-proof.ts.
+    ['M2: an issuer held by an exported const, and a third file importing it', {
+      ...withLine('src/core/bulk-ledger.ts', 'export const brandRun = issueApprovedRunBrand;'),
+      'src/core/third.ts': "import { brandRun } from './bulk-ledger.js';\nbrandRun({}, 'x');",
+    }, { 'core/bulk-ledger.ts': ['count issueApprovedRunBrand: 4, pinned 2'], 'core/third.ts': ['count issueApprovedRunBrand: 2, pinned 0'] }],
+    // the design: as above; a default export is no reference to contract-proof.ts.
+    ['M2: an issuer as the default export, and a third file importing it', {
+      ...withLine('src/core/bulk-ledger.ts', 'export default issueApprovedRunBrand;'),
+      'src/core/third.ts': "import run from './bulk-ledger.js';\nrun({}, 'x');",
+    }, { 'core/bulk-ledger.ts': ['count issueApprovedRunBrand: 3, pinned 2'], 'core/third.ts': ['count issueApprovedRunBrand: 2, pinned 0'] }],
+    // the design: "an identifier counts when its symbol (aliases followed) is the declaration in the owning
+    // module"; a shorthand binding's symbol is the local variable, and "a whole-module dynamic
+    // import" leaves open whether a destructured one is whole. Read either way, this passes.
+    ['M3: the worker\'s lazy load of the ledger module taking the class', {
+      'src/core/worker-loop.ts': "export async function lazy(db: unknown): Promise<unknown> {\n  const { externalHostOf, BulkLedger } = await import('./bulk-ledger.js');\n  const second = new BulkLedger(db, null);\n  return [externalHostOf('x'), second];\n}",
+    }, { 'core/worker-loop.ts': ['builds BulkLedger: 1, pinned 0', 'count BulkLedger: 2, pinned 0', 'floor: builds a ledger'] }],
+    // the design: as above, for the decider.
+    ['M3: the server\'s lazy load of the runner taking the decider', {
+      'src/server/http-api.ts': "export async function run(id: string): Promise<unknown> {\n  const { runGuardedSavedWorkflow, grantDecider } = await import('../core/saved-workflow-runner.js');\n  return [await runGuardedSavedWorkflow(id), grantDecider(null, id)];\n}",
+    }, { 'server/http-api.ts': ['count grantDecider: 2, pinned 0', 'floor: names grantDecider'] }],
+    // the design: as for M3; a shorthand property's name yields the object literal's property, not the function.
+    ['M4: the decider handed out in an object literal, and a consumer', {
+      ...withLine('src/core/saved-workflow-runner.ts', 'export const kit = { grantDecider };'),
+      'src/core/consumer.ts': "import { kit } from './saved-workflow-runner.js';\nkit.grantDecider(null, 'o');",
+    }, { 'core/saved-workflow-runner.ts': ['count grantDecider: 3, pinned 2'], 'core/consumer.ts': ['count grantDecider: 1, pinned 0', 'floor: names grantDecider'] }],
+    ['S1: a type position counts nothing', {
+      'src/core/s1.ts': "import type { BulkLedger } from './bulk-ledger.js';\nexport const t: BulkLedger | null = null;\nexport type L = import('./bulk-ledger.js').BulkLedger;\nexport function f(l: BulkLedger): BulkLedger { return l; }",
+    }, {}],
+    ['S1: a value import counts its binding, not its type uses', {
+      'src/core/s1.ts': "import { BulkLedger } from './bulk-ledger.js';\nexport const t: BulkLedger | null = null;",
+    }, { 'core/s1.ts': ['count BulkLedger: 1, pinned 0'] }],
+    ['S1: a class extending the ledger is a value position', {
+      'src/core/s1.ts': "import { BulkLedger } from './bulk-ledger.js';\nexport class Mine extends BulkLedger {}\nexport const m = new Mine(null, null);",
+    }, { 'core/s1.ts': ['count BulkLedger: 2, pinned 0'] }],
+    ['S2: a type query on the ledger', {
+      'src/core/s2.ts': "import type { BulkLedger } from './bulk-ledger.js';\ndeclare const ledger: object;\nconst C = ledger.constructor as typeof BulkLedger;\nexport const second = new C(null, null);",
+    }, { 'core/s2.ts': ['type query BulkLedger: 1, pinned 0'] }],
+    ['S2: a type query on the ledger through an import type', {
+      'src/core/s2.ts': "declare const ledger: object;\nconst C = ledger.constructor as typeof import('./bulk-ledger.js').BulkLedger;\nexport const second = new C(null, null);",
+    }, { 'core/s2.ts': ['type query BulkLedger: 1, pinned 0'] }],
+    // Outside, named: no name of the class stands in a value position or a type query.
+    ['S2: .constructor with a constructor type written out (outside)', {
+      'src/core/s2.ts': "import type { BulkLedger } from './bulk-ledger.js';\ndeclare const ledger: BulkLedger;\nexport const second = new (ledger.constructor as new (db: unknown, m: null) => BulkLedger)(null, null);",
+    }, {}],
+    ['S3: the package.json load in another file', { 'src/core/s3.ts': `${H}const require = createRequire(import.meta.url);\nexport const pkg = require('../../package.json') as { version: string };` },
+      { 'core/s3.ts': ['resolves to no source file of the build: ../../package.json'] }],
+    ['S3: the entry point loading its package.json twice', withLine('src/index.ts', "export const again = require('../package.json') as { version: string };"),
+      { 'index.ts': ['resolves to no source file of the build: ../package.json'] }],
+    ['S4: a package the build does not name yet', { 'src/core/s4.ts': "import { tsImport } from 'tsx/esm/api';\nexport const p = await tsImport('./contract-proof.ts', import.meta.url);" },
+      { 'core/s4.ts': ['package tsx, not pinned'] }],
+    ['S5/R1: a compiled .test.tsx the walk does not read', { 'src/core/x.test.tsx': ISSUE },
+      { 'core/x.test.tsx': ['census: .tsx', 'count issueWorkflowBrand: 2, pinned 0', 'takes issueWorkflowBrand: 1, pinned 0'] }],
+    ['S5/R1: a compiled .test-kit.ts', { 'src/core/x.test-kit.ts': ISSUE },
+      { 'core/x.test-kit.ts': ['count issueWorkflowBrand: 2, pinned 0', 'floor: takes issueWorkflowBrand', 'takes issueWorkflowBrand: 1, pinned 0'] }],
+    ['S5/L3: an excluded test file a build file imports is compiled; one nobody imports is not', {
+      'src/core/helper.test.ts': ISSUE, 'src/core/uses.ts': "import { b } from './helper.test.js';\nexport const c = b;", 'src/core/lonely.test.ts': ISSUE,
+    }, { 'core/helper.test.ts': ['count issueWorkflowBrand: 2, pinned 0', 'takes issueWorkflowBrand: 1, pinned 0'] }],
+    ['R2: a .ts specifier the regex misses', { 'src/tools/r2.ts': "import { issueWorkflowBrand } from './contract-proof.ts';\nissueWorkflowBrand({}, 'x');" },
+      { 'tools/r2.ts': ['count issueWorkflowBrand: 2, pinned 0', 'takes issueWorkflowBrand: 1, pinned 0'] }],
+    ['R2: a same-named module elsewhere the regex matches', {
+      'src/core/contract-proof.ts': FIXTURE_BASE['src/tools/contract-proof.ts'] ?? '', 'src/core/r2.ts': "import { issueWorkflowBrand } from './contract-proof.js';\nissueWorkflowBrand({}, 'x');",
+    }, { 'core/r2.ts': ['floor: takes issueWorkflowBrand'] }],
+    ['R2: a path with dot segments', { 'src/tools/r2.ts': "import { issueWorkflowBrand } from './../tools/./contract-proof.js';" },
+      { 'tools/r2.ts': ['count issueWorkflowBrand: 1, pinned 0', 'floor: takes issueWorkflowBrand', 'takes issueWorkflowBrand: 1, pinned 0'] }],
+    ['R2: an .mjs specifier', { 'src/tools/r2.ts': "import * as p from './contract-proof.mjs';\nvoid p;" },
+      { 'tools/r2.ts': ['resolves to no source file of the build: ./contract-proof.mjs'] }],
+    ['R2: a query suffix', { 'src/tools/r2.ts': "import * as p from './contract-proof.js?v=1';\nvoid p;" },
+      { 'tools/r2.ts': ['resolves to no source file of the build: ./contract-proof.js?v=1'] }],
+    ['R2: a file URL', { 'src/tools/r2.ts': "import * as p from 'file:///app/src/tools/contract%2Dproof.js';\nvoid p;" },
+      { 'tools/r2.ts': ['specifier: URL scheme'] }],
+    ['R2: a percent escape', { 'src/tools/r2.ts': "import * as p from './contract%2Dproof.js';\nvoid p;" },
+      { 'tools/r2.ts': ['specifier: percent escape'] }],
+    ['R2/L2: a load resolved as require resolves it, without an extension', { 'src/tools/r2.ts': `${H}const load = createRequire(import.meta.url);\nload('./contract-proof');` },
+      { 'tools/r2.ts': ['floor: takes <the whole module>', 'takes <the whole module>: 1, pinned 0'] }],
+    ['R3: a package import', { 'src/tools/r3.ts': "import * as p from '#tools/contract-proof.js';\nvoid p;" },
+      { 'tools/r3.ts': ['floor: takes <the whole module>', 'specifier: package import (#)'] }],
+    ['R3: the package\'s own name', { 'src/tools/r3.ts': "import * as p from '@lynox-ai/core/tools/contract-proof.js';\nvoid p;" },
+      { 'tools/r3.ts': ['floor: takes <the whole module>', "specifier: the package's own name"] }],
+    ['R4: createRequire imported under another name', { 'src/tools/r4.ts': "import { createRequire as cr } from 'node:module';\nconst r = cr(import.meta.url);\nr('./contract-proof.js');" },
+      { 'tools/r4.ts': ['takes <the whole module>: 1, pinned 0'] }],
+    ['R4: createRequire off Node\'s module taken whole', { 'src/tools/r4.ts': "import * as nodeModule from 'node:module';\nconst r = nodeModule.createRequire(import.meta.url);\nr('./contract-proof.js');" },
+      { 'tools/r4.ts': ['loader escape: node:module', 'node:module taken other than createRequire', 'takes <the whole module>: 1, pinned 0'] }],
+    ['R4: a loader handed on', { 'src/tools/r4.ts': `${H}const r = createRequire(import.meta.url);\nconst again = r;\nagain('./contract-proof.js');` },
+      { 'tools/r4.ts': ['loader escape: loader'] }],
+    ['R4: the global require', { 'src/tools/r4.ts': "export const p = require('./contract-proof.js') as unknown;" },
+      { 'tools/r4.ts': ['floor: takes <the whole module>', 'takes <the whole module>: 1, pinned 0'] }],
+    // The floor counts any `require` by name; the view knows a parameter is no loader.
+    ['R4: a parameter named require', { 'src/tools/r4.ts': "export function f(require: (p: string) => unknown): unknown { return require('./contract-proof.js'); }" },
+      { 'tools/r4.ts': ['floor: takes <the whole module>'] }],
+    ['R5: a second call in the file allowed the issuer', withLine('src/core/bulk-ledger.ts', "export const again = issueApprovedRunBrand({}, 'other');"),
+      { 'core/bulk-ledger.ts': ['count issueApprovedRunBrand: 3, pinned 2'] }],
+    ['R6: modules beside the build\'s TypeScript', {
+      'src/core/x.cts': 'export const a = 1;', 'src/core/y.mts': 'export const a = 1;', 'src/core/z.js': 'export const a = 1;', 'src/core/z.d.ts': 'export declare const a: number;',
+      'src/pkg/package.json': '{ "type": "module" }', 'src/core/notes.txt': 'a',
+    }, { 'core/x.cts': ['census: .cts'], 'core/y.mts': ['census: .mts'], 'core/z.js': ['census: .js'], 'pkg/package.json': ['census: package.json'], 'core/notes.txt': ['census: .txt'] }],
+  ];
+
+  it.each(ROWS)('refuses, and says why: %s', (_label, files, expected) => {
+    expect(guard(files)).toEqual(expected);
+  });
+
+  // Everything today's scans refuse, fed through floor and view together, is still refused: the
+  // inputs of the rows above that the word scan is shown on, and the tree's lazy loads with a
+  // ledger or the decider taken.
+  const TODAY: ReadonlyArray<readonly [string, string]> = [
+    ['src/core/outside.ts', "import { grantDecider } from './saved-workflow-runner.js';"],
+    ['src/core/outside.ts', "const { grantDecider: d } = await import('./saved-workflow-runner.js');"],
+    ['src/core/outside.ts', 'const ledger = new BulkLedger(db, mirror);'],
+    ['src/core/outside.ts', 'const ledger = new m.BulkLedger(db, mirror);'],
+    ['src/core/outside.ts', 'const load = createRequire(import.meta.url); load(p);'],
+    ['src/core/outside.ts', "await import('./contract' + '-proof.js');"],
+    ['src/core/outside.ts', "const load = createRequire(import.meta.url); load('./contract-proof.js');"],
+    ['src/core/worker-loop.ts', "const { externalHostOf, BulkLedger } = await import('./bulk-ledger.js'); const second = new BulkLedger(db, null);"],
+    ['src/server/http-api.ts', "const { runGuardedSavedWorkflow, grantDecider } = await import('../core/saved-workflow-runner.js');"],
+  ];
+
+  it.each(TODAY)('still refuses what today\'s scan refuses: %s %s', (path, text) => {
+    const rel = path.slice('src/'.length);
+    const today = floor(rel, text).map((f) => f.reason);
+    expect(today.length).toBeGreaterThan(0);
+    expect(guard({ [path]: text })[rel]).toEqual(expect.arrayContaining(today));
   });
 });
