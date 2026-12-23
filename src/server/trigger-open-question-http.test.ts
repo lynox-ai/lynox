@@ -11,8 +11,8 @@ import type { RequestPrincipal } from '../core/request-principal.js';
 
 /**
  * `GET /api/triggers` marks a plan whose run is parked on a question (`open_question`), through a
- * real engine and the real route. The mark follows the pending question, not the trigger's
- * `waiting` status. It links the question's chat only for a reader who may read that chat while it
+ * real engine and the real route. The mark follows the pending question (not the trigger's
+ * `waiting` status alone), and only while the plan's run waits on it. It links the question's chat only for a reader who may read that chat while it
  * holds a message, and for a question only a mandate's test run by hand may answer it says whose
  * answer the plan waits for: by address to the owner, without one to another grant, and not at all
  * to the mandate that asked.
@@ -84,6 +84,8 @@ describe('GET /api/triggers marks a plan parked on a question (real engine)', ()
     return new Map(body.triggers.map((t) => [t['id'] as string, t]));
   };
   const db = (): import('better-sqlite3').Database => engine.getEngineDb()!.getDb();
+  // The prompt store keeps its own database handle.
+  const promptDb = (): import('better-sqlite3').Database => (engine.getPromptStore() as unknown as { db: import('better-sqlite3').Database }).db;
   const chat = (id: string, messages: boolean): void => {
     const threads = engine.getThreadStore()!;
     threads.createThread(id, { title: 'Plan chat' });
@@ -113,7 +115,7 @@ describe('GET /api/triggers marks a plan parked on a question (real engine)', ()
     expect((await list(mandateCookie)).get(id)?.['open_question']).toEqual({ thread_id: `c-${id}` });
   }, 60_000);
 
-  it('the mark follows the pending question, not the status: waiting without one is not marked, a question on a row not waiting is', async () => {
+  it('a plan is marked only for a pending question its run waits on: not when waiting without one, not for a leftover on a plan that is not waiting and not running', async () => {
     const noQuestion = plan(true);
     const notWaiting = plan(false);
     chat(`c-${notWaiting}`, true);
@@ -121,7 +123,27 @@ describe('GET /api/triggers marks a plan parked on a question (real engine)', ()
     const owner = await list(ownerCookie);
     expect(owner.get(noQuestion)).toBeDefined();
     expect(owner.get(noQuestion)?.['open_question']).toBeUndefined();
-    expect(owner.get(notWaiting)?.['open_question']).toEqual({ thread_id: `c-${notWaiting}` });
+    expect(owner.get(notWaiting)).toBeDefined();
+    expect(owner.get(notWaiting)?.['open_question']).toBeUndefined();
+  }, 60_000);
+
+  it('of two pending questions on one plan, the newest is the one shown', async () => {
+    const id = plan(true);
+    chat(`c-old-${id}`, true);
+    chat(`c-new-${id}`, true);
+    askIn(`c-old-${id}`, id, false);
+    const newer = askIn(`c-new-${id}`, id, true);
+    promptDb().prepare('UPDATE pending_prompts SET created_at = ? WHERE id = ?').run('2099-01-01T00:00:00.000Z', newer);
+    expect((await list(ownerCookie)).get(id)?.['open_question']).toEqual({ thread_id: `c-new-${id}`, hand_test: { who: 'ida@example.invalid' } });
+  }, 60_000);
+
+  it('a test question stored without its grant is the address\'s own under any grant, so no grant of it is told to wait', async () => {
+    const id = plan(true);
+    chat(`c-${id}`, true);
+    const promptId = askIn(`c-${id}`, id, true);
+    promptDb().prepare('UPDATE pending_prompts SET mandate_id = NULL WHERE id = ?').run(promptId);
+    expect((await list(laterGrantCookie)).get(id)?.['open_question']).toEqual({ thread_id: `c-${id}` });
+    expect((await list(ownerCookie)).get(id)?.['open_question']).toEqual({ thread_id: `c-${id}`, hand_test: { who: 'ida@example.invalid' } });
   }, 60_000);
 
   it('an answered question no longer marks the plan', async () => {

@@ -11526,9 +11526,12 @@ export class LynoxHTTPApi {
       const questionChatThere = (threadId: string): boolean => {
         try { return questionThreads?.getThread(threadId) !== undefined && questionThreads.getMessageCount(threadId) > 0; } catch { return false; }
       };
-      const openQuestionOf = (trigger: TriggerRecord): { open_question: { thread_id?: string; hand_test?: { who: string | null } } } | null => {
+      // A pending question marks a plan only while its run waits on it: the plan is parked
+      // (`waiting`) or a run of it is in flight here. On any other plan the worker reads it as a
+      // leftover and expires it at the next start (`plan_ended`), so it is not shown as a wait.
+      const openQuestionOf = (trigger: TriggerRecord, inFlight: boolean): { open_question: { thread_id?: string; hand_test?: { who: string | null } } } | null => {
         const q = openQuestions?.get(trigger.id);
-        if (q === undefined) return null;
+        if (q === undefined || (trigger.status !== 'waiting' && !inFlight)) return null;
         const field: { thread_id?: string; hand_test?: { who: string | null } } = {};
         // A question from a mandate's test run by hand is answered only by that mandate under the
         // grant it asked with, as the answer routes and the run refusal read it. Any other reader
@@ -11591,7 +11594,7 @@ export class LynoxHTTPApi {
             ...(blockedReasonOf(trigger) ?? {}),
             ...(lastRunLinkOf(trigger) ?? {}),
             // The question the run is parked on: the view marks the row and links the question.
-            ...(openQuestionOf(trigger) ?? {}),
+            ...(openQuestionOf(trigger, starter !== undefined) ?? {}),
             // A completed plan that keeps its pause: whether a new plan on its workflow needs that
             // workflow's takeover first, and which workflow that is (U-275 N6). Not sent when it
             // could not be read: the view then gives the condition, as before.
