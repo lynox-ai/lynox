@@ -5922,9 +5922,10 @@ export class Agent implements IAgent {
       // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
       // In a chat the person reads the refusal themselves.
       // A refused send is recorded wherever it happens: it is final here, nobody is asked, and a
-      // run's end names it to everyone it tells, the person it runs for among them, who would
-      // otherwise read a finished run and wait for a send that never left. In a chat nothing
-      // reads what is recorded.
+      // run's end names it in the lines each reader reads (the owner's in the result, the person it
+      // runs for and the other grants in their own), who would otherwise read a finished run and
+      // wait for a send that never left. A contained run's push names neither plan nor target in
+      // them, where it carries them at all. In a chat nothing reads what is recorded.
       if (noun === 'page' && !this.promptUser) {
         try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
       } else if (noun !== 'page') {

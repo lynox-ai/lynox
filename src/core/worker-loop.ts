@@ -27,7 +27,7 @@ import { cpSuppliesLLMKey, isHostedInstance } from '../contract/vocab.js';
 import { BULK_NOTICES, bulkHaltForReaders, bulkPushTitle, isDiscardReason, type BulkNotices, type BulkPushEnd } from './bulk-notices.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { storedUntrustedCause } from './untrusted-signals.js';
-import { isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
+import { grantRunNotice, isRefusedRead, originRunNotice, type OriginRefusal, type SendOrigin, type TriggerSetUpBy } from './origin-notices.js';
 import { isFeatureEnabled } from './features.js';
 import { InboundEventStore, type EventOutcome, type InboundEventRecord } from './inbound-events.js';
 import { STORE_ERASED_RESULT, TriggerStore, type WebhookReceiverRow } from './trigger-store.js';
@@ -948,6 +948,16 @@ export class WorkerLoop {
     const lang = noticeLanguage(this.engine.config?.language);
     // One line per target and origin: a run that tried the same send again refused one thing, not two.
     return [...new Set(refusals.map((r) => originRunNotice(name, r, lang)))].join('\n');
+  }
+
+  /**
+   * The same lines as someone the owner let in reads them (`grantRunNotice`): never the owner's
+   * wording, its way out or who set the trigger up. `name` null leaves the plan and the target out.
+   */
+  #grantRefusedNotice(refusals: readonly OriginRefusal[], name: string | null): string | null {
+    if (refusals.length === 0) return null;
+    const lang = noticeLanguage(this.engine.config?.language);
+    return [...new Set(refusals.map((r) => grantRunNotice(name, r, lang)))].join('\n');
   }
 
   /**
@@ -4294,7 +4304,8 @@ export class WorkerLoop {
     }
     // A send this run refused because the owner did not name its target is said in the result,
     // with where the target came from and the way through the chat.
-    const originRefused = this.#originRefusedNotice(task, session.getOriginRefusals?.() ?? []);
+    const refusals = session.getOriginRefusals?.() ?? [];
+    const originRefused = this.#originRefusedNotice(task, refusals);
 
     // ⛔ A run the spending cap or a check before the run stopped never reached the model: its
     // "result" is lynox's sentence of why. Recorded `success` with a ✓ and a link to its empty
@@ -4410,10 +4421,16 @@ export class WorkerLoop {
       const resultReduced = errorTextReduced(this.engine.getToolContext().containment, {
         threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined,
       });
-      const pushedText = resultReduced
-        ? (capStop === null ? notices.containedResult : `${capStop}\n\n${notices.containedResult}`)
-        : capStop === null ? truncatedResult : truncate(`${capStop}\n\n${withRefusals}`);
-      const pushed = withMemberNotes(pushedText, 'other', memberSaid).result;
+      // The push's text with the refusal lines a reader reads (`lines`): the owner's own, or the ones
+      // someone the owner let in reads (`#grantRefusedNotice`). A contained run's push has none.
+      const bodyWith = (lines: string | null): string => {
+        const told = lines === null ? result : `${lines}\n\n${result}`;
+        const pushedText = resultReduced
+          ? (capStop === null ? notices.containedResult : `${capStop}\n\n${notices.containedResult}`)
+          : truncate(capStop === null ? told : `${capStop}\n\n${told}`);
+        const pushed = withMemberNotes(pushedText, 'other', memberSaid).result;
+        return endedByOwner ? `${notices.stopped}\n\n${pushed}` : pushed;
+      };
       // The run's mark before the plan's name: its title for the owner and the person it runs for,
       // the name #planNameForGrants gives it for every live grant.
       const endTitle = (name: string): string => (endedByOwner ? `\u23F9 ${name}` : budgetCut !== null || questionWentUnanswered ? `\u2717 ${name}`
@@ -4432,7 +4449,7 @@ export class WorkerLoop {
         // finish) nor ✗ at high priority (nothing went wrong). The budget word stays in
         // the body; the title answers who ended it.
         title: endTitle(task.title),
-        body: endedByOwner ? `${notices.stopped}\n\n${pushed}` : pushed,
+        body: bodyWith(originRefused),
         taskId: task.id,
         priority: endedByOwner || (budgetCut === null && !questionWentUnanswered) ? 'normal' : 'high',
         // Deep-link the notification to THIS run's chat thread so a tap opens the
@@ -4453,7 +4470,7 @@ export class WorkerLoop {
         // A send the run refused is part of how it ended, as on a workflow's end: under the fixed
         // sentence, by name and target only where every grant may read the plan and the push leaves
         // the run's words in (a contained run's push names neither, for the owner too).
-        const refused = this.#originRefusedNotice(task, session.getOriginRefusals?.() ?? [], resultReduced || this.#planHiddenFrom(task, undefined) ? null : task.title);
+        const refused = this.#grantRefusedNotice(refusals, resultReduced || this.#planHiddenFrom(task, undefined) ? null : task.title);
         await this.#notifyMemberEnd(message, withRefusedLines(notices.memberEndForMandates(memberEnd), refused), endTitle(this.#planNameForGrants(task)));
       } else {
         // The run's title and result can name what the owner's mail holds: to the owner's devices,
@@ -4463,9 +4480,13 @@ export class WorkerLoop {
         const endedFor = questionMandate(runAs);
         if (endedFor !== null) {
           // That person reads the plan by the name it has for them (`#planNameFor`); where that is
-          // not its title, without the follow-ups, which carry its title and instruction.
+          // not its title, without the follow-ups, which carry its title and instruction. A send the
+          // run refused in the lines they read (`#grantRefusedNotice`), with neither name nor target
+          // where the plan is hidden from them.
           const { followUps: _followUps, ...withoutFollowUps } = message;
-          await this.#notify(!this.#planHiddenFrom(task, runAs) ? { ...message, ...endedFor } : { ...withoutFollowUps, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
+          const hiddenFromThem = this.#planHiddenFrom(task, runAs);
+          const body = bodyWith(this.#grantRefusedNotice(refusals, hiddenFromThem ? null : task.title));
+          await this.#notify(!hiddenFromThem ? { ...message, body, ...endedFor } : { ...withoutFollowUps, body, title: endTitle(this.#planNameFor(task, runAs)), ...endedFor });
         }
       }
     }
@@ -4844,7 +4865,7 @@ export class WorkerLoop {
         resultNamed: () => `${this.#notices().workflowCompleted(result.runId)}${reportNamed(null).report}`,
         // Every grant reads the refused sends as it reads the plan: by its name with the target where
         // it may read the plan's chats, with neither where it may not (`hidden`).
-        refusedForGrants: (hidden) => this.#originRefusedNotice(task, result.originRefusals ?? [], hidden ? null : task.title),
+        refusedForGrants: (hidden) => this.#grantRefusedNotice(result.originRefusals ?? [], hidden ? null : task.title),
         runId: result.runId,
       });
       return;

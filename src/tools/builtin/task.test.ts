@@ -325,15 +325,16 @@ describe('Task Tools', () => {
       ['a run at a time', () => ({ title: 'Later', assignee: 'lynox', run_at: future() }), 'run'],
       ['a workflow', () => ({ title: 'Wf', assignee: 'lynox', workflow_id: 'wf-ok1', schedule: '0 9 * * 1' }), 'workflow'],
       ['a watch', () => ({ title: 'Watch', watch_url: 'https://example.com/items' }), 'watch'],
+      ['a to-do for lynox', () => ({ title: 'Todo', assignee: 'lynox' }), 'run'],
     ];
     const WORDS = {
       en: {
-        run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run read content from outside, you both get only that message, and the result is not sent as a push. If the owner takes the task over, you no longer get its result after that.',
+        run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run may have read data from a connected shop, the push leaves out its result, for you and for the owner. If the owner takes the task over, you no longer get its result after that.',
         workflow: 'When this workflow runs on its own, you only get a message saying how it ended. Only the owner of this instance gets the result.',
         watch: 'When the page changes, you only get a message that it has changed. Only the owner of this instance gets its address and the summary. If the owner takes the task over, you get nothing from it after that.',
       },
       de: {
-        run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Hat der Lauf Inhalt von aussen gelesen, bekommt ihr beide nur diese Nachricht, und das Ergebnis wird nicht als Push verschickt. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
+        run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Kann der Lauf Daten aus einem verbundenen Shop gelesen haben, lässt der Push das Ergebnis weg, bei dir und beim Inhaber. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
         workflow: 'Wenn dieser Workflow von selbst läuft, bekommst du nur eine Nachricht, wie er endete. Das Ergebnis bekommt nur der Inhaber dieser Instanz.',
         watch: 'Wenn sich die Seite ändert, bekommst du nur die Nachricht, dass sie sich geändert hat. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz. Übernimmt der Inhaber die Aufgabe, bekommst du danach nichts mehr.',
       },
@@ -347,6 +348,12 @@ describe('Task Tools', () => {
         expect(said(out)).toBe(WORDS[lang][kind]);
       },
     );
+
+    it('CONTROL: a to-do for a person runs nothing, and says nothing of who gets it', async () => {
+      const out = await create({ title: 'Rückruf', assignee: 'anna' }, MANDATE, 'de');
+      expect(taskCreateFailure(out), 'positive control: the to-do was created').toBeNull();
+      expect(said(out)).toBeNull();
+    });
 
     it.each(KINDS)('CONTROL: %s in the owner\'s own chat says nothing of who gets it', async (_label, input) => {
       const out = await create(input(), OWNER_PRINCIPAL, 'de');

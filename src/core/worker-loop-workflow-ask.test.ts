@@ -568,6 +568,8 @@ describe('a workflow plan from a contained chat, as the people with access read 
   // stay the owner's: every grant reads only how the run ended and the send it refused.
   const GRANT_NOTE = 'No write grant: the owner did not confirm this workflow\'s writes.';
   const WRITE_NOTE = 'A write to the sheet Q4 numbers was refused.';
+  // A refused send as a grant reads it: never the owner's "you did not name" or its way out.
+  const GRANT_LINE = 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.';
 
   it('every grant reads the end without the title in its title, and in its body how it ended and the send it refused, by its kind only', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner' });
@@ -579,10 +581,9 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.title).toBe(`\u2713 ${TITLE}`);
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
-    // How it ended in the fixed sentence, then the refused send: its target too can come from the
-    // chat they may not read, so it is named by its kind only, and the way out is the owner.
-    expect(grants.body.startsWith(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 `)).toBe(true);
-    expect(grants.body).toContain('A plan from an unshared chat did not send to a recipient: you did not name this recipient; it comes from this plan\'s workflow. If it should go out anyway, contact the owner of this instance.');
+    // How it ended in the fixed sentence, then the refused send in the line a grant reads: neither
+    // the plan nor the target, and only the owner can let it go out.
+    expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 ${GRANT_LINE}`);
     expect(JSON.stringify(grants)).not.toContain('Mueller');
     expect(JSON.stringify(grants)).not.toContain('x@evil.example');
     // The owner's other lines are in the run's result, and stay the owner's.
@@ -592,7 +593,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(grants.body).not.toContain(WRITE_NOTE);
   });
 
-  it('CONTROL: from a chat every grant may read, every grant reads the plan by its title and the refused send as the owner does', async () => {
+  it('CONTROL: from a chat every grant may read, every grant reads the plan by its title, and the refused send in its own line, never the owner\'s', async () => {
     const h = makeHarness({ title: TITLE, originChatBy: 'owner', originShared: true });
     wf.step = async (opts) => ({ ...runnerResult(opts, []), originRefusals: [REFUSAL], grantNote: GRANT_NOTE, writeNotes: [WRITE_NOTE] });
     void h.loop.tick();
@@ -600,15 +601,13 @@ describe('a workflow plan from a contained chat, as the people with access read 
     const owner = h.notified.find((m) => m.audience === 'owner')!;
     const grants = h.notified.find((m) => m.audience === 'all_mandates')!;
     expect(grants.title).toBe(`\u2713 ${TITLE}`);
-    // How it ended in the fixed sentence, then the refused send in the owner's own line: the plan by
-    // its name, the target as it is. No word of an unshared chat, which this is not.
-    const line = owner.body.split('\n').find((l) => l.includes(`The trigger "${TITLE}" did not send to "x@evil.example"`))!;
-    expect(line).toBeDefined();
-    expect(grants.body.startsWith(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n`)).toBe(true);
-    // The owner's other lines are in the run's result; every grant reads the refused send alone.
+    // The owner reads the owner's line; every grant reads how it ended and the refused send in the
+    // line a grant reads (a send from a workflow is said by the line that names neither). No word of
+    // an unshared chat, which this is not.
+    expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(owner.body).toContain(GRANT_NOTE);
     expect(owner.body).toContain(WRITE_NOTE);
-    expect(grants.body.split('\n').slice(1)).toEqual([line]);
+    expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 ${GRANT_LINE}`);
     expect(grants.body).not.toContain('unshared');
   });
 

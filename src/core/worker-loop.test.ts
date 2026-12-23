@@ -1449,43 +1449,65 @@ describe('WorkerLoop', () => {
     });
 
     // A grant that reads only the fixed sentence must not take a refused send for one that left:
-    // the refusal comes under it, as on a workflow's end.
+    // the refusal comes under it, as on a workflow's end, in the words a grant reads (never the
+    // owner's way out, never who set the plan up).
     const REFUSED = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'readContent' } } as const;
-    it('a run with a member line that refused a send: every grant reads the fixed sentence and, under it, the send that did not leave', async () => {
+    const GRANT_NAMED = 'The plan "Daily Report" did not send to "x@evil.example": the owner of this instance did not name this recipient. It comes from content lynox read. It can only go out if the owner names the recipient.';
+    const GRANT_LEFT_OUT = 'A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.';
+    const GRANT_OTHER = 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.';
+    const OWNER_LINE = 'The trigger "Daily Report" did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.';
+    const memberRun = async (task: TriggerRecord, refusals: readonly unknown[], extra?: Parameters<typeof makeEngine>[0]): Promise<NotificationMessage[]> => {
       const { noteMemberConnection } = await import('./member-connection-notes.js');
-      const task = makeTask();
       const tm = makeTaskManager([task]);
       const session = makeSession('ran');
-      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [REFUSED];
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [...refusals];
       vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection('Connection not used: a line.'); return 'ran'; });
+      const router = makeNotificationRouter();
+      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, ...extra }), router, 60_000);
+      await loop.tick();
+      await vi.advanceTimersByTimeAsync(0);
+      loop.stop();
+      return vi.mocked(router.notify).mock.calls.map(([m]) => m);
+    };
+
+    it('a run with a member line that refused a send: every grant reads the fixed sentence and, under it, the send that did not leave', async () => {
+      const sent = await memberRun(makeTask(), [REFUSED]);
+      expect(sent.filter((m) => m.audience === 'all_mandates').map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_NAMED}`]);
+      // CONTROL: the owner reads the owner's line, with the way through the chat.
+      expect(sent.filter((m) => m.audience === 'owner').map((m) => m.body)).toEqual([`${OWNER_LINE}\n\nran\n• Connection not used: a line.`]);
+    });
+
+    it('the same run contained: the grants\' line names neither the plan nor the target, and the owner\'s push carries neither', async () => {
+      const sent = await memberRun(makeTask(), [REFUSED], { containment: { isContained: () => true } });
+      const grants = sent.filter((m) => m.audience === 'all_mandates');
+      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_LEFT_OUT}`]);
+      expect(sent.find((m) => m.audience === 'owner')!.body).not.toContain('x@evil.example');
+    });
+
+    it('a refused send of a plan another grant set up: no grant reads who set it up; the owner still does', async () => {
+      const setUp = { targets: { values: ['x@evil.example'], unreadable: false }, noun: 'mail', origin: { kind: 'triggerRun', name: 'Daily Report', setUpBy: { kind: 'other', who: 'eva@kanzlei.example' } } } as const;
+      const sent = await memberRun(stamped(), [setUp]);
+      const grants = sent.filter((m) => m.audience === 'all_mandates');
+      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${GRANT_OTHER}`]);
+      expect(grants[0]!.body).not.toContain('eva@kanzlei.example');
+      // CONTROL: the owner's line names who set it up.
+      expect(sent.find((m) => m.audience === 'owner')!.body).toContain('eva@kanzlei.example');
+    });
+
+    it('a run for the mandate without a member line: that person reads the refused send in their own words, the owner in the owner\'s', async () => {
+      const tm = makeTaskManager([stamped()]);
+      const session = makeSession('ran');
+      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [REFUSED];
       const router = makeNotificationRouter();
       const loop = new WorkerLoop(makeEngine({ taskManager: tm, session }), router, 60_000);
       await loop.tick();
       await vi.advanceTimersByTimeAsync(0);
-      const grants = vi.mocked(router.notify).mock.calls.map(([m]) => m).filter((m) => m.audience === 'all_mandates');
-      expect(grants.map((m) => m.body)).toEqual([
-        `${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• The trigger "Daily Report" did not send to "x@evil.example": you did not name this recipient; it comes from content lynox read. A run without you cannot ask. If it should go out anyway, ask lynox in the chat, and lynox will ask you.`,
+      loop.stop();
+      const sent = vi.mocked(router.notify).mock.calls.map(([m]) => m);
+      expect(sent.map((m) => [m.audience, m.mandateId, m.body])).toEqual([
+        ['owner', undefined, `${OWNER_LINE}\n\nran`],
+        ['mandates', 'TEST-GRANT-EVA', `${GRANT_NAMED}\n\nran`],
       ]);
-      loop.stop();
-    });
-
-    it('the same run contained: the grants\' line names neither the plan nor the target, as the owner\'s push names neither', async () => {
-      const { noteMemberConnection } = await import('./member-connection-notes.js');
-      const { originRunNotice } = await import('./origin-notices.js');
-      const task = makeTask();
-      const tm = makeTaskManager([task]);
-      const session = makeSession('ran');
-      (session as unknown as { getOriginRefusals: () => unknown[] }).getOriginRefusals = () => [REFUSED];
-      vi.mocked(session.run).mockImplementation(async () => { noteMemberConnection('Connection not used: a line.'); return 'ran'; });
-      const router = makeNotificationRouter();
-      const loop = new WorkerLoop(makeEngine({ taskManager: tm, session, containment: { isContained: () => true } }), router, 60_000);
-      await loop.tick();
-      await vi.advanceTimersByTimeAsync(0);
-      const grants = vi.mocked(router.notify).mock.calls.map(([m]) => m).filter((m) => m.audience === 'all_mandates');
-      expect(grants.map((m) => m.body)).toEqual([`${WORKER_NOTICES.en.memberEndForMandates('finished')}\n• ${originRunNotice(null, REFUSED, 'en')}`]);
-      expect(grants[0]!.body).not.toContain('x@evil.example');
-      expect(grants[0]!.body).not.toContain('Daily Report');
-      loop.stop();
     });
 
     it('builds the run for the mandate when the owner starts it by hand too, and says it was by hand', async () => {

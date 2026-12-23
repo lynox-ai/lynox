@@ -679,7 +679,8 @@ export type GrantEndKind = 'run' | 'workflow' | 'watch';
  * read off the worker's push path for each kind, never more than it sends them.
  * - run: the plan runs for them (`#runAs`), so its end goes to them and the owner, with the result;
  *   with a member connection it was refused, every grant reads a fixed sentence and the owner the
- *   result; a contained run pushes a fixed sentence to both. After the owner's takeover it runs for
+ *   result; a contained run (it may have read a connected shop's data) pushes a fixed sentence to
+ *   both. After the owner's takeover it runs for
  *   the owner, and the result no longer reaches them.
  * - workflow: every grant reads how it ended in a fixed sentence (`recordAndNotify`), the owner the
  *   result.
@@ -688,12 +689,12 @@ export type GrantEndKind = 'run' | 'workflow' | 'watch';
  */
 export const GRANT_END_OF_KIND: Readonly<Record<'de' | 'en', Readonly<Record<GrantEndKind, string>>>> = Object.freeze({
   en: Object.freeze({
-    run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run read content from outside, you both get only that message, and the result is not sent as a push. If the owner takes the task over, you no longer get its result after that.',
+    run: 'When this task runs on its own, you get its result as a push, and so does the owner of this instance. If the run was not allowed to use a member\'s connection, you only get a message saying how it ended, and only the owner gets the result. If the run may have read data from a connected shop, the push leaves out its result, for you and for the owner. If the owner takes the task over, you no longer get its result after that.',
     workflow: 'When this workflow runs on its own, you only get a message saying how it ended. Only the owner of this instance gets the result.',
     watch: 'When the page changes, you only get a message that it has changed. Only the owner of this instance gets its address and the summary. If the owner takes the task over, you get nothing from it after that.',
   }),
   de: Object.freeze({
-    run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Hat der Lauf Inhalt von aussen gelesen, bekommt ihr beide nur diese Nachricht, und das Ergebnis wird nicht als Push verschickt. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
+    run: 'Wenn diese Aufgabe von selbst läuft, bekommst du ihr Ergebnis als Push, und der Inhaber dieser Instanz bekommt es auch. Durfte der Lauf die Verbindung eines Mitglieds nicht nutzen, bekommst du nur eine Nachricht, wie er endete, und das Ergebnis bekommt nur der Inhaber. Kann der Lauf Daten aus einem verbundenen Shop gelesen haben, lässt der Push das Ergebnis weg, bei dir und beim Inhaber. Übernimmt der Inhaber die Aufgabe, bekommst du ihr Ergebnis danach nicht mehr.',
     workflow: 'Wenn dieser Workflow von selbst läuft, bekommst du nur eine Nachricht, wie er endete. Das Ergebnis bekommt nur der Inhaber dieser Instanz.',
     watch: 'Wenn sich die Seite ändert, bekommst du nur die Nachricht, dass sie sich geändert hat. Adresse und Zusammenfassung bekommt nur der Inhaber dieser Instanz. Übernimmt der Inhaber die Aufgabe, bekommst du danach nichts mehr.',
   }),
@@ -1047,7 +1048,8 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       return withInstanceWrite(agent, { site: 'task_create#todo', kind: 'create', store: 'tasks', target: () => [['type', 'todo']], main: ['create'] }, (w) => {
         const task = w.run('create', () => managerRef.create(createsTrigger(baseParams) ? forTrigger() : baseParams), ifReturned);
         w.created('create', task.id);
-        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}`;
+        // A to-do assigned to lynox is a trigger that runs on its own (`createsTrigger`), as a run.
+        return `Created: ${formatTaskLine(task, taskReaderOf(agent), createdNote(task, byOwner))}${'effect' in task ? grantEndNote(agent, 'run') : ''}`;
       });
     } catch (e: unknown) {
       logErrorChain('task_create', e);

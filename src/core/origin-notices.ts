@@ -1167,6 +1167,35 @@ export function originRunNotice(name: string | null, refusal: OriginRefusal, lan
   return name === null ? leftOutRunNotice(refusal, lang) : namedRunNotice(name, refusal, lang);
 }
 
+/**
+ * A refused step as someone the owner let in reads it at a run's end. Never the owner's line: that
+ * one says "you did not name", offers the owner's way through the chat or "Confirm recipients", and
+ * names who set a trigger up, another person the owner let in. Here the owner did not name the
+ * target, and only the owner can let it go out.
+ * A send to one recipient from content lynox read, or from a mail it read, is said as such, with the
+ * plan and the recipient where `name` is given (the reader may read the plan, the run left its words
+ * in) and without both where it is null. Every other refusal (more than one target, a target lynox
+ * could not read, another origin, any other kind of step) is said by one line that names neither:
+ * every refusal recorded here is one of a target the owner did not name.
+ */
+export function grantRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
+  const fromRead = refusal.origin.kind === 'readContent' || refusal.origin.kind === 'readMail';
+  const one = !refusal.targets.unreadable && refusal.targets.values.length === 1 ? refusal.targets.values[0]! : null;
+  if (refusal.noun !== 'mail' || !fromRead || one === null) {
+    return lang === 'de'
+      ? 'Ein Plan hat einen Schritt nicht ausgeführt, dessen Ziel der Inhaber dieser Instanz nicht genannt hat. Ausgeführt werden kann er nur, wenn der Inhaber das Ziel selbst nennt.'
+      : 'A plan did not carry out a step whose target the owner of this instance did not name. It can only be carried out if the owner names the target.';
+  }
+  if (name === null) {
+    return lang === 'de'
+      ? 'Ein Plan hat nicht an einen Empfänger gesendet, den lynox in gelesenem Inhalt gefunden hat. Der Inhaber dieser Instanz hat ihn nicht genannt. Gesendet werden kann es nur, wenn der Inhaber den Empfänger selbst nennt.'
+      : 'A plan did not send to a recipient lynox found in content it read. The owner of this instance did not name this recipient. It can only go out if the owner names the recipient.';
+  }
+  return lang === 'de'
+    ? `Der Plan „${q(name)}“ hat nicht an „${q(one)}“ gesendet: Der Inhaber dieser Instanz hat diesen Empfänger nicht genannt, er stammt aus Inhalt, den lynox gelesen hat. Gesendet werden kann es nur, wenn der Inhaber den Empfänger selbst nennt.`
+    : `The plan "${q(name)}" did not send to "${q(one)}": the owner of this instance did not name this recipient. It comes from content lynox read. It can only go out if the owner names the recipient.`;
+}
+
 function namedRunNotice(name: string | null, refusal: OriginRefusal, lang: NoticeLanguage): string {
   if (refusal.noun === 'tokenUrl') return asSavedRunNotice(name, refusal, lang);
   if (isWriteNoun(refusal.noun)) return writeRunNotice(name, refusal, refusal.noun, lang);
