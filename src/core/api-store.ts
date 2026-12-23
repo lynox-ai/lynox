@@ -982,16 +982,23 @@ function tokenEndpointOf(profile: ApiProfile): string {
 }
 
 /**
- * The profile as a save stores it: {@link ApiProfile.endpoint_from_mandate} is set by an adopting
- * save and kept by any later one, both only while the token endpoint is the stored one; a save
- * with another endpoint stores the owner's choice and drops it. The value in the passed profile
- * is never read, so no input sets or drops it.
+ * Whether a save of `profile` over `stored` stores {@link ApiProfile.endpoint_from_mandate}: the save
+ * adopts a mandate's connection (`adopting`) or `stored` carries the mark, and the token endpoint
+ * is the stored one. A save with another endpoint stores the owner's choice and drops it.
+ */
+export function keepsEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): boolean {
+  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+  return (adopting || stored?.endpoint_from_mandate === true) && sameEndpoint;
+}
+
+/**
+ * The profile as a save stores it, with {@link ApiProfile.endpoint_from_mandate} as
+ * {@link keepsEndpointMark} decides. The value in the passed profile is never read, so no input
+ * sets or drops it.
  */
 function withEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): ApiProfile {
   const { endpoint_from_mandate: _input, ...rest } = profile;
-  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
-  const marked = adopting || stored?.endpoint_from_mandate === true;
-  return marked && sameEndpoint ? { ...rest, endpoint_from_mandate: true } : rest;
+  return keepsEndpointMark(stored, profile, adopting) ? { ...rest, endpoint_from_mandate: true } : rest;
 }
 
 /**
@@ -3921,14 +3928,16 @@ export class ApiStore {
    * from the owner's clean batch carries the clean stamp instead, and one from before the mark
    * existed cannot show which kind of batch it came from (measured: those that could be traced were
    * almost all given after foreign content). Saving the connection again records it anew. A profile
-   * a mandate wrote never counts, nor does a listed sub-processor host on its own. For
+   * a mandate wrote never counts, nor one whose token endpoint a mandate chose
+   * ({@link endpointFromMandate}) until the owner sets one of their own, nor does a listed
+   * sub-processor host on its own. For
    * reads only: a send's targets never consult this.
    */
   readKnownHosts(thread?: string): Set<string> {
     const hosts = new Set<string>();
     for (const profile of this.profiles.values()) {
       const host = profileReadHost(profile);
-      if (host === null || isMandateAuthored(profile)) continue;
+      if (host === null || endpointFromMandate(profile)) continue;
       const ack = profile.custom_endpoint_ack;
       const boundTo = ack?.after_foreign_thread;
       const ackHere = typeof boundTo === 'string' && boundTo !== '' && boundTo === thread;
@@ -3953,6 +3962,19 @@ export class ApiStore {
       const boundTo = ack?.after_foreign_thread;
       const unmarked = typeof boundTo !== 'string' || boundTo === '';
       if (unmarked && ack?.accepted === true && Array.isArray(ack.hosts) && ack.hosts.some((h) => normalizeHostName(String(h)) === host)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether the owner can allow reads from `host` without asking in the settings
+   * (`POST /api/api-profiles/:id/release`): some connection reads from it whose token endpoint no
+   * mandate chose and that no mandate wrote. The refusal in a run nobody watches names that button
+   * only then.
+   */
+  ownerMayAllowReads(host: string): boolean {
+    for (const profile of this.profiles.values()) {
+      if (profileReadHost(profile) === host && !endpointFromMandate(profile)) return true;
     }
     return false;
   }

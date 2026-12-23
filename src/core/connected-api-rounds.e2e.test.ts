@@ -7,6 +7,7 @@ import type { Engine } from './engine.js';
 import type { ApiProfile } from './api-store.js';
 import type { PinnedTransportInput } from './network-guard.js';
 import type { PromptText } from '../types/index.js';
+import { OWNER_PRINCIPAL } from './request-principal.js';
 
 /**
  * An ordinary report reads a connected API over several rounds: the orders, then the customers.
@@ -155,6 +156,23 @@ describe('a report that reads a connected API over several rounds', { timeout: 6
     expect(sent).toEqual([ORDERS]);
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain(HOST);
+  });
+
+  // The owner released the connection for all runs in the settings (`POST /api/api-profiles/:id/release`),
+  // which saves the clean stamp. Read back after a restart, the report reads every round.
+  it('released for all runs, a scheduled report reads three rounds without a question, after a restart too', async () => {
+    const first = await engineWith(connection());
+    const stored = first.getApiStore()!.get('crm')!;
+    expect(first.getApiStore()!.save({ ...stored, owner_clean_host: HOST }, undefined, { actor: OWNER_PRINCIPAL })).toMatchObject({ ok: true });
+    await first.shutdown();
+    engines.splice(engines.indexOf(first), 1);
+    const engine = await bootEngine();
+    expect(engine.getApiStore()?.get('crm')?.owner_clean_host, 'positive control: the stamp was read back').toBe(HOST);
+    const THIRD = `https://${HOST}/v1/products`;
+    mockProcess.mockResolvedValueOnce(round(ORDERS)).mockResolvedValueOnce(round(CUSTOMERS, INVOICES)).mockResolvedValueOnce(round(THIRD)).mockResolvedValue(endTurn('Report written.'));
+    await runReport(engine);
+    expect(mockProcess, 'positive control: the model made every round').toHaveBeenCalledTimes(4);
+    expect(sent).toEqual([ORDERS, CUSTOMERS, INVOICES, THIRD]);
   });
 
   // A stored acceptance may carry a field another build wrote. The connection is read, kept and

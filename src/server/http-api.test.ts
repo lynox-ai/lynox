@@ -33543,3 +33543,164 @@ describe('inbox rules over HTTP: name, confirm, filter by rule', () => {
     expect((await jsonFetch('/api/inbox/items?ruleId=itm_1')).status).toBe(400);
   });
 });
+
+describe('POST /api/api-profiles/:id/release: the owner releases a saved connection for all runs', () => {
+  const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'recipient@example.invalid', mandateId: 'TEST-MANDATE-1' };
+  const HOST = 'api.crm.example';
+  const base = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, name: id, base_url: `https://${HOST}/v1`, description: 'An API', auth: { type: 'none' },
+    rate_limit: { requests_per_minute: 60 }, endpoints: [{ method: 'GET', path: '/items', description: 'List items' }],
+    guidelines: ['Read only'], avoid: ['No writes'],
+    custom_endpoint_ack: { accepted: true, hosts: [HOST], accepted_at: '2026-12-01T00:00:00Z' },
+    ...extra,
+  });
+
+  /** A real API store holding `profiles`, and an audit log that keeps its rows, swapped in for one test. */
+  async function harness(...profiles: Array<Record<string, unknown>>) {
+    const { ApiStore } = await import('../core/api-store.js');
+    const store = new ApiStore();
+    for (const p of profiles) expect(store.register(p as unknown as ApiProfile)).toBe(true);
+    const rows: Array<Record<string, unknown>> = [];
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const origLog = engineRef['getAuditLog'];
+    engineRef['getAuditLog'] = () => ({ record: (e: Record<string, unknown>): void => { rows.push(e); } });
+    mockGetApiStore.mockReturnValue(store);
+    onTestFinished(() => {
+      engineRef['getAuditLog'] = origLog;
+      mockGetApiStore.mockReturnValue(null);
+      api.setPrincipalResolverForTesting(() => OWNER_PRINCIPAL);
+    });
+    return { store, rows };
+  }
+  const release = (fetcher: typeof jsonFetch, id: string, body: unknown = { expect: HOST }, headers: Record<string, string> = {}): Promise<Response> =>
+    fetcher(`/api/api-profiles/${id}/release`, { method: 'POST', body: JSON.stringify(body), headers });
+
+  beforeEach(() => { repayRateWindow(); vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET); });
+
+  it('in the owner\'s browser session it sets the clean stamp, so a read from the host counts after outside content in every run, and records it', async () => {
+    const { store, rows } = await harness(base('crm'));
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ released: HOST });
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
+    // A run nobody watches asks without a thread; a chat asks with its own.
+    expect(store.readKnownHosts().has(HOST)).toBe(true);
+    expect(store.readKnownHosts('thread-a').has(HOST)).toBe(true);
+    // Recorded with the address released before anything changes, then its outcome.
+    expect(rows).toEqual([
+      expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: `crm ${HOST}`, phase: 'attempt' }),
+      expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: `crm ${HOST}`, phase: 'done' }),
+    ]);
+    expect(rows[0]!['correlationId']).toBe(rows[1]!['correlationId']);
+  });
+
+  it.each([
+    ['there is no audit log', () => null],
+    ['the audit log refuses the row', () => ({ record: (): void => { throw new Error('disk full'); } })],
+  ])('when %s it releases nothing (503)', async (_what, log) => {
+    const { store } = await harness(base('crm'));
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    engineRef['getAuditLog'] = log;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const res = await release(ownerSessionFetch, 'crm');
+    stderr.mockRestore();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { code?: string }).code).toBe('trail_unavailable');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+  });
+
+  it('when the store refuses the save it releases nothing and records the attempt as failed', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const refuse = vi.spyOn(store, 'save').mockReturnValue({ ok: false, reason: 'refused for the test' } as ReturnType<typeof store.save>);
+    const res = await release(ownerSessionFetch, 'crm');
+    refuse.mockRestore();
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { code?: string }).code).toBe('save_refused');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows.map((r) => r['phase'])).toEqual(['attempt', 'failed']);
+  });
+
+  it('for an address in brackets (IPv6) it releases the host as a read targets it', async () => {
+    const v6 = '[2001:db8::1]';
+    const { store } = await harness(base('crm', { base_url: `https://${v6}/v1`, custom_endpoint_ack: { accepted: true, hosts: [v6], accepted_at: '2026-12-01T00:00:00Z' } }));
+    const res = await release(ownerSessionFetch, 'crm', { expect: '[2001:DB8::1]' });
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(v6);
+    expect(store.readKnownHosts().has(v6)).toBe(true);
+  });
+
+  it('an address shown with a dot at the end is the same host', async () => {
+    const { store } = await harness(base('crm', { base_url: `https://${HOST}./v1` }));
+    const res = await release(ownerSessionFetch, 'crm', { expect: `${HOST}.` });
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
+  });
+
+  it('released already, it answers the same and records nothing new', async () => {
+    const { store, rows } = await harness(base('crm', { owner_clean_host: HOST }));
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
+    expect(rows).toEqual([]);
+  });
+
+  it('with a token, the owner\'s included, it releases nothing (403 session_only)', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const res = await release(jsonFetch, 'crm');
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code?: string }).code).toBe('session_only');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+    expect(rows).toEqual([]);
+  });
+
+  it('from another site, with the owner\'s session cookie, it releases nothing (403)', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const res = await release(ownerSessionFetch, 'crm', { expect: HOST }, { 'sec-fetch-site': 'cross-site', Origin: 'https://evil.example' });
+    expect(res.status).toBe(403);
+    // The dispatcher's refusal of a cookie write from another site, not a check further in.
+    expect(await res.text()).toContain('LYNOX_ALLOWED_ORIGINS');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows).toEqual([]);
+  });
+
+  it('as a mandate it releases nothing (403)', async () => {
+    const { store } = await harness(base('crm'));
+    api.setPrincipalResolverForTesting(() => MANDATE);
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error?: string }).error).toBe('Only the owner of this instance can allow reading from a connection without asking.');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+  });
+
+  it.each([
+    ['a mandate wrote', { created_by: 'mandate:helper@example.invalid' }],
+    ['a mandate chose its token endpoint, before the owner adopted its connection', { endpoint_from_mandate: true }],
+  ])('for a profile %s it releases nothing (403 mandate_profile)', async (_what, extra) => {
+    const { store, rows } = await harness(base('crm', extra));
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code?: string }).code).toBe('mandate_profile');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows).toEqual([]);
+  });
+
+  it.each([
+    ['without "expect"', {}, 400, 'expect_required'],
+    ['for another address than the profile reads from now', { expect: 'api.other.example' }, 409, 'host_changed'],
+  ])('%s it releases nothing', async (_what, body, status, code) => {
+    const { store, rows } = await harness(base('crm'));
+    const res = await release(ownerSessionFetch, 'crm', body);
+    expect(res.status).toBe(status);
+    expect(((await res.json()) as { code?: string }).code).toBe(code);
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows).toEqual([]);
+  });
+
+  it('for a profile that does not exist it answers 404', async () => {
+    await harness(base('crm'));
+    expect((await release(ownerSessionFetch, 'nope')).status).toBe(404);
+  });
+});

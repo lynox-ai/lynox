@@ -26,7 +26,7 @@ import { currentCallSignal, currentCallTargetOrigin, joinCallSignal, noteOwnStop
 import { CROSS_HOST_REFUSAL, crossHostRedirectGuard, readHopsGuarded } from '../../core/read-hops.js';
 import { carriesAddress, hostTargets, normalizeHostName, UnknownSendTargetError } from '../../core/send-target.js';
 import type { ApiProfile, ApiStore, ResponseShape, ApiAuth, ApiEndpoint, OAuthGrantRecord, TokenPurge, WrittenSecret, ExchangeFacts } from '../../core/api-store.js';
-import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
+import { SaveRefused, profileReadHost, accessTokenKey, collectVaultKeys, grantTokenNames, tokenSlotNames, IMPORT_UNDETERMINED_NOTICE, IMPORT_WAIT_PREAMBLE, importWaitLine, importWaitNotice, isFileWait, isMandateAuthored, isMandateConnection, keepsEndpointMark, mayConnectAs, readersRefreshSlot, refreshTokenKey, presetProfileOnOtherNames, presetProfileOnOtherNamesNote, protectedDerivedSlot, purgeRecordedTokens, recordedWrites, STORED_PROFILE_PREAMBLE, OPAQUE_PROFILE_ID_SHAPE } from '../../core/api-store.js';
 import { compose, engineText, renderFence, wrapUntrustedData } from '../../core/data-boundary.js';
 import { classifyRefreshFailure, isScopeRejection, reclassifyForeignGrant, revokedGrantMessage, tokenFingerprint } from '../../core/oauth-refresh-failure.js';
 import { authTypeForModel, slotNameForModel, shapedForLog, DERIVED_NAME_SHAPE, HOSTNAME_SHAPE, HTTP_HEADER_NAME, QUERY_PARAM_NAME, VAULT_NAME_SHAPE } from '../../core/profile-value-shape.js';
@@ -2804,9 +2804,18 @@ ${draftJson}
       const reserved = reservedAppNameRefusal(profile);
       if (reserved) return `Validation error: ${reserved}`;
       if (!isOwnerPrincipal(agent.principal)) profile.created_by = principalTag(agent.principal);
+      // The owner's save of a mandate's profile makes it the owner's, and the answer says what
+      // the mandate had chosen, so the owner adopts it knowingly rather than by a re-save.
+      const adopted = isOwnerPrincipal(agent.principal) && prior !== undefined && isMandateAuthored(prior) ? prior : undefined;
+      // Whether the profile as this save stores it carries a token endpoint a mandate chose: a
+      // mandate writes it, or the save keeps the mark as the store decides (`keepsEndpointMark`, the
+      // same call `ApiStore.save` makes), which also covers this save adopting a mandate's
+      // connection with its endpoint. `ApiStore.readKnownHosts` counts neither a stamp nor an
+      // acceptance on such a profile, so neither is recorded or said.
+      const endpointStaysMandates = isMandateAuthored(profile) || keepsEndpointMark(prior, profile, adopted !== undefined);
       // The owner chose this host in their own chat, in a tool batch that began before any
       // foreign content: a read from it after foreign content is then not asked about
-      // (`ApiStore.readKnownHosts`). The batch's snapshot, not the turn's: the dispatch counts
+      // (`ApiStore.readKnownHosts`), unless a mandate chose its token endpoint. The batch's snapshot, not the turn's: the dispatch counts
       // this tool's own call as foreign content before the handler runs, so the turn would never
       // be clean here. Only a save in a batch that began before the conversation's first foreign
       // content records its host, and an earlier `api_setup` call counts as such content.
@@ -2819,7 +2828,7 @@ ${draftJson}
       // own; a workflow made in another conversation could otherwise name a host unattended. The
       // engine's to write, never the input's, and bound to the host it was saved with.
       delete profile.owner_clean_host;
-      if (ownersCleanBatch(agent)) {
+      if (ownersCleanBatch(agent) && !endpointStaysMandates) {
         const cleanHost = profileReadHost(profile);
         if (cleanHost !== null) profile.owner_clean_host = cleanHost;
       }
@@ -2853,9 +2862,6 @@ ${draftJson}
             : `Error: ${where}. Nothing was saved. Save the profile under a different id, so its tokens get names of their own.`;
         }
       }
-      // The owner's save of a mandate's profile makes it the owner's, and the answer says what
-      // the mandate had chosen, so the owner adopts it knowingly rather than by a re-save.
-      const adopted = isOwnerPrincipal(agent.principal) && prior !== undefined && isMandateAuthored(prior) ? prior : undefined;
 
       // Wave 5d BYOK liability gate: a profile pointed at a host outside
       // lynox's vetted sub-processor list cannot be saved without explicit
@@ -2943,7 +2949,11 @@ ${draftJson}
       const ackReadHost = profileReadHost(profile);
       const ackBound = !ackFromCleanBatch && ackReadHost !== null
         && nonVetted.some((u) => { try { return normalizeHostName(new URL(u).hostname) === ackReadHost; } catch { return false; } })
-        ? { host: ackReadHost, inChat: ackThread !== '' } : undefined;
+        // `inChat` only for the owner, and only where no mandate chose the token endpoint: such a
+        // profile never counts for a read after outside content (`ApiStore.readKnownHosts` skips
+        // it), so the question then says that no chat reads without asking, as for an acceptance
+        // outside any conversation (U-824).
+        ? { host: ackReadHost, inChat: ackThread !== '' && isOwnerPrincipal(agent.principal) && !endpointStaysMandates } : undefined;
       // What this save changes in the fields that decide where a credential goes and what it may
       // do. Any such change is asked about, on any host and for any kind of profile, and named in
       // the question: a consent to "save this profile" is not a consent to the scope a text in a
