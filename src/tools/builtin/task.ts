@@ -892,32 +892,35 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         // confirmed (see below). The library route creates the task as
         // part of confirming, so the refusal says not to create it here again.
         // Only the id is echoed: this tool's result is not scanned, and the
-        // stored name is free text written by someone else. A workflow this
-        // cannot find is left, for the owner, to the manager, which stores the
-        // task, and the worker, which reports the missing target at its tick.
+        // stored name is free text written by someone else.
         const { getPipeline } = await import('./pipeline.js');
         const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory, agent.principal);
-        // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
-        // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`). A
-        // workflow this cannot find has no author to check, so a mandate's schedule on it is refused:
-        // as missing when no row has the id, as unreadable when one does (its definition did not parse).
-        if (!isOwnerPrincipal(agent.principal)) {
-          const { foreignWorkflowScheduleRefusal, MISSING_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../../core/plan-stamp.js');
+        // A workflow this cannot find is refused for every caller, the owner included: a task stored
+        // for it would do nothing until its first tick and then report the workflow as gone. As
+        // missing when no row has the id, as unreadable when one does (its definition did not parse).
+        if (!planned) {
+          const { MISSING_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL } = await import('../../core/plan-stamp.js');
           const asked = input.workflow_id;
-          const stored = (): boolean => {
-            try { return agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { return true; }
-          };
+          let stored: boolean;
+          try { stored = agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { stored = true; }
+          const refusal = !stored
+            ? MISSING_WORKFLOW_SCHEDULE_REFUSAL
+            : isOwnerPrincipal(agent.principal) ? UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL : UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL;
+          return `Error: workflow ${asked}: ${refusal}`;
+        }
+        // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
+        // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
+        if (!isOwnerPrincipal(agent.principal)) {
+          const { foreignWorkflowScheduleRefusal } = await import('../../core/plan-stamp.js');
           // A workflow written in a chat they may not read is not theirs to plan on either, as at
           // `POST /api/tasks` (`workflowHiddenFromReader`); before the rest, so nothing of it is read out.
-          if (planned && workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+          if (workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
             return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
           }
-          const refusal = planned
-            ? foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory)
-            : stored() ? UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL : MISSING_WORKFLOW_SCHEDULE_REFUSAL;
-          if (refusal !== null) return `Error: workflow ${planned?.id ?? input.workflow_id}: ${refusal}`;
+          const refusal = foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory);
+          if (refusal !== null) return `Error: workflow ${planned.id}: ${refusal}`;
         }
-        if (planned) {
+        {
           const stampState = agent.toolContext.runHistory?.workflowStampState(planned) ?? workflowStampState(null, planned, undefined);
           // What the workflow is decides first, by the rule every create path asks (`newPlanRefusalKind`):
           // the chat refuses a workflow that waits for the owner's stamp to anyone.
@@ -940,13 +943,12 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
                 : null;
           if (unschedulable !== null) return `Error: workflow ${planned.id} ${unschedulable}`;
         }
-        const plannedId = planned?.id;
-        const workflowId = input.workflow_id;
+        const plannedId = planned.id;
         return withInstanceWrite(agent, { site: 'task_create#workflow', kind: 'create', store: 'tasks', target: () => [['type', 'workflow'], ['workflow', plannedId]], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.createPipelineTask({
             ...forTrigger(),
             // The workflow checked above: a prefix the store resolves on its own may name another.
-            pipelineId: plannedId ?? workflowId,
+            pipelineId: plannedId,
             scheduleCron: input.schedule,
             ...(pipelineParams !== undefined ? { pipelineParams } : {}),
             // `createdUntrusted` rides in `baseParams`: the run this task starts has no session of

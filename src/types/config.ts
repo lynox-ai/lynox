@@ -164,10 +164,10 @@ export interface AgentConfig {
   briefingOwnBlocks?:  readonly string[] | undefined;
   autonomy?:           AutonomyLevel | undefined;
   /**
-   * Capability contract authorising headless outbound writes. RESERVED SEAM
-   * (Slice A1): stored on the Agent + carried to the `isDangerous` enforcement
-   * point beside `autonomy`, but A1 attaches no logic —
-   * `undefined` = the safe autonomous-deny default (PRD §4.2). Slice B enforces.
+   * Capability contract authorising headless outbound writes, carried to the `isDangerous`
+   * enforcement point beside `autonomy`. It grants a write only when the engine marked it as
+   * accepted by a person (`tools/contract-proof.ts`); a contract built or copied by the caller
+   * grants none, whatever its `origin` says. `undefined` = the safe autonomous-deny default.
    */
   capabilityContract?: CapabilityContract | undefined;
   /** Knowledge context for system prompt. Truthy string = inject as Block 2. Falsy/undefined = no memory block. */

@@ -553,10 +553,19 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * closed. What the version buys is the cause: a value the current rule refuses in a run previewed
  * under an older one halts the run as `markupRuleChanged`, not as `contract`.
  * That check before a write runs for a Shopify run only: a WooCommerce run's values are checked
- * when they are previewed or judged, so one previewed under an older rule is written as approved.
+ * when they are previewed or judged, so one previewed under an older rule is written as approved,
+ * unless it was read with an older parser ({@link MARKUP_PARSER_RULE_VERSION}).
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 4;
+export const MARKUP_RULE_VERSION = 5;
+
+/**
+ * The first rule version whose values were read with the HTML parser this engine holds (parse5
+ * 8.1.1). A run previewed under an earlier one was checked against the trees of another parser:
+ * where no check runs again before a write, its values halt the run (`heldUnderOlderParser`,
+ * bulk-ledger.ts).
+ */
+export const MARKUP_PARSER_RULE_VERSION = 5;
 
 /**
  * The serialised form of a value, or `null` where it lies beyond the reading bounds
@@ -590,6 +599,16 @@ export const CANONICAL_MAX_BYTES = 32 * MARKUP_MAX_BYTES;
 export function canonicalBeforeWithinBounds(value: string): string | null {
   const canonical = canonicalHtml(value);
   return withinReadingBounds(canonical, { bytes: CANONICAL_MAX_BYTES, tags: Number.POSITIVE_INFINITY }) ? canonical : null;
+}
+
+/**
+ * Whether a before-image may hold for markup the value adds. One whose bytes hold a `select` holds
+ * for nothing: browsers now keep the elements written inside a `select`, raw-text ones included,
+ * where the parser here closes it, so what follows may be text on the page where the tree here
+ * holds an element. Read on the bytes, which also see a `select` the tree leaves out.
+ */
+function holdsForAdded(before: string): boolean {
+  return !/<select/i.test(before);
 }
 
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
@@ -626,10 +645,12 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
       if (n === 0) return refused('markup_dropped', detail);
       held.set(tag, n - 1);
     }
-    // Each tree of the after-state against the before-image's tree of the same kind.
-    const raw = checkTrees(parseHtmlFragment(before), parseHtmlFragment(input.after), input);
+    // Each tree of the after-state against the before-image's tree of the same kind, or against
+    // none where the before-image holds for nothing ({@link holdsForAdded}).
+    const holds = holdsForAdded(before);
+    const raw = checkTrees(parseHtmlFragment(holds ? before : ''), parseHtmlFragment(input.after), input);
     if (!raw.ok) return raw;
-    const tree = checkTrees(parseHtmlFragment(canonicalBefore), parseHtmlFragment(canonical), input);
+    const tree = checkTrees(parseHtmlFragment(holds ? canonicalBefore : ''), parseHtmlFragment(canonical), input);
     if (!tree.ok) return tree;
     // A link inside a shortcode is text to the trees above, but the shop's server turns it into an
     // embed, a button or a frame: held to the same domains as an HTML link. Before
@@ -682,7 +703,13 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     if (!endsClosed(input.back) && input.back !== input.sent) {
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
-    const got = checkTrees(parseHtmlFragment(input.sent), parseHtmlFragment(input.back), {
+    // Bytes sent that hold a `select` hold for nothing ({@link holdsForAdded}): an undo sends the
+    // store's own before-image, and no tree tells whether the page reads a read-back of other bytes
+    // as it read them, not even one that differs in whitespace alone (a space after a `select`
+    // may copy a formatting element the page keeps inside it). Only the bytes sent read back
+    // unchanged pass, above.
+    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) ? input.sent : '');
+    const got = checkTrees(sentTree, parseHtmlFragment(input.back), {
       // Read back from a Shopify product only, whose shop runs no shortcodes.
       before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,
     });
@@ -1209,8 +1236,9 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const heldKey = (c: LinkCandidate): string => JSON.stringify([c.place, c.value]);
   const held = counts(beforeCandidates.map(heldKey));
   // A text field's before-image comes here with no bound asked before. Beyond the reading bounds its
-  // HTML is not read and lends no domain; what it holds in a shortcode or on its own line still does.
-  const tree = readWithinBounds(before);
+  // HTML is not read and lends no domain, nor where it holds for nothing ({@link holdsForAdded});
+  // what it holds in a shortcode or on its own line still does.
+  const tree = holdsForAdded(before) ? readWithinBounds(before) : null;
   const linked = tree === null ? new Set<string>() : linkedDomains(markupOf(tree).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
@@ -1379,7 +1407,9 @@ export function markupChangesOf(field: string, before: string | null, after: str
   }
   const b = markupOf(parseHtmlFragment(before ?? '')).occurrences.filter(named);
   const a = markupOf(parseHtmlFragment(after)).occurrences.filter(named);
-  const added = multisetMinus(a, b).map(toItem);
+  // What it removes is read against the before-image as it is; what it adds, against none where the
+  // before-image holds for nothing, as the check reads it.
+  const added = multisetMinus(a, holdsForAdded(before ?? '') ? b : []).map(toItem);
   return { field, added, removed: multisetMinus(b, a).map(toItem), addsOutsideAllowlist: added.some((i) => !withinAllowlist(i)), addsOnlyPassive: added.every(passiveItem) };
 }
 
@@ -1817,6 +1847,9 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
       return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
+    // The source holds for every element and attribute below; one that holds for nothing
+    // ({@link holdsForAdded}) leaves a translation nothing to keep to.
+    if (!holdsForAdded(source)) return translationRefused('element_not_allowed', '<select> in the source');
     const dropped = droppedTagsOf(target);
     if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
     // The bounded trees are the ones every check below reads: neither side is parsed again as such.
