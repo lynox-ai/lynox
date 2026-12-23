@@ -38,6 +38,8 @@ const RUNS = [
 	// A sub-agent of a step of a run from a chat: it stays in the chat.
 	run('sub-chat', 'Woche summieren', { session_id: 'th-1', spawn_parent_id: 'step-other', spawn_depth: 1, workflow_run: WEEK }),
 	run('chat-run', 'Frage im Chat', { session_id: 'th-1' }),
+	// A sub-agent in the chat that a sub-agent of the workflow run spawned: its parent is in another group.
+	run('sub-in-chat', 'Nachfrage im Chat', { session_id: 'th-1', spawn_parent_id: 'sub-step', spawn_depth: 2, workflow_run: GOLD }),
 	// A sub-agent whose run the server does not name (not readable, or no row).
 	run('sub-lost', 'Verlorener Auftrag', { spawn_parent_id: 'step-gone', spawn_depth: 1 }),
 ];
@@ -122,6 +124,16 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		await expandRun('sub-sub');
 		expect(buttonOf('sub-sub', 'Zum Workflow-Lauf')).toBeUndefined();
 		buttonOf('sub-sub', 'Zum Eltern-Run')!.click();
+		await settle(3);
+		expect(runEl('sub-step')?.classList.contains('ring-2')).toBe(true);
+	});
+
+	it('a parent run in a closed group is opened, then shown', async () => {
+		await render();
+		await open('th-1');
+		expect(runEl('sub-step')).toBeNull();
+		await expandRun('sub-in-chat');
+		buttonOf('sub-in-chat', 'Zum Eltern-Run')!.click();
 		await settle(3);
 		expect(runEl('sub-step')?.classList.contains('ring-2')).toBe(true);
 	});

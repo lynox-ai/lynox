@@ -4041,10 +4041,21 @@ export class LynoxHTTPApi {
    */
   private _withWorkflowRuns(principal: RequestPrincipal, history: RunHistory, runs: RunRecord[]): Array<RunRecord & { workflow_run?: { id: string; name: string } }> {
     const runOf = new Map<string, string | undefined>();
+    // Sub-agents of one run share their chain: each row and parent is read once per answer.
+    const links = new Map<string, ReturnType<RunHistory['getSpawnLink']>>();
+    const parents = new Map<string, ReturnType<RunHistory['getPipelineRunParent']>>();
+    const linkOf = (id: string): ReturnType<RunHistory['getSpawnLink']> => {
+      if (!links.has(id)) links.set(id, history.getSpawnLink(id));
+      return links.get(id);
+    };
+    const parentOf = (id: string): ReturnType<RunHistory['getPipelineRunParent']> => {
+      if (!parents.has(id)) parents.set(id, history.getPipelineRunParent(id));
+      return parents.get(id);
+    };
     try {
       for (const run of runs) {
         if (run.run_type !== 'single' || !run.spawn_parent_id) continue;
-        runOf.set(run.id, workflowRunOfSpawnChild(run, (id) => history.getSpawnLink(id), (id) => history.getPipelineRunParent(id)));
+        runOf.set(run.id, workflowRunOfSpawnChild(run, linkOf, parentOf));
       }
       const ids = [...new Set([...runOf.values()].filter((id): id is string => id !== undefined))];
       if (ids.length === 0) return runs;
