@@ -81,6 +81,7 @@ import { shopifyBulkReadEnabled, shopifyConsentBlock, shopifyTitlesNotFound } fr
 import { containedThreadStates, threadIsContained, type Containment } from '../core/containment.js';
 import { plannedFromShopChat, recordPlannerOrigin, valuesFromShopData } from '../core/planner-origin.js';
 import type { KeywordCard, KeywordCardRefusal, KeywordFanout, KeywordSettingsShown } from '../core/keyword-cards.js';
+import { KEYWORD_TYPED_REFUSALS, TYPED_TERMS_PROBLEM_TEXT, TypedTermsCheck, type TypedTermsOutcome } from './keyword-card-typed.js';
 import { isKeywordSettingsValue } from '../core/dataforseo-endpoints.js';
 import { corruptOverHttp, hiddenOverHttp, STORE_CONNECTION_EXPORT_NOTE, StampedReadRefused, type StampReader } from '../core/stamp-read-rule.js';
 import { chatsGone, chatsReaderCannotRead, planChatUnreadable, WORKFLOW_WORDS_NOT_SHARED_REFUSAL, type PlanKnown, type PlanOriginReads, type PlanEffect } from '../core/plan-chat-words.js';
@@ -2836,6 +2837,8 @@ export class LynoxHTTPApi {
     } catch { /* best-effort — the caller's teardown continues regardless */ }
   }
   private readonly rateCounts = new Map<string, { count: number; resetAt: number }>();
+  /** The owner's typed-term checks on keyword cards, with their limits (`keyword-card-typed.ts`). */
+  private typedTerms = new TypedTermsCheck();
   /**
    * The clock the rate windows run on. Monotonic: a step of the wall clock neither opens a
    * window early nor stretches one, so a window is always a minute of elapsed time.
@@ -8441,6 +8444,35 @@ export class LynoxHTTPApi {
       // The route is owner only (`ownerOnly` below), so the owner's view.
       jsonResponse(res, 200, { card: keywordCardView(out.card, true) });
     }, ownerOnly('approve a keyword list')));
+
+    // The owner types search terms into a proposed keyword card. They are checked against the
+    // store's catalog by the read the proposal makes, for the card's one connection in the card's
+    // chat (`keyword-card-typed.ts`); found terms join the card in their catalog form, the rest is
+    // listed as not in the catalog read. Owner only: no mandate and no model tool reaches it.
+    this.dynamicRoutes.push(parseDynamicRoute('user', 'POST', '/api/threads/:id/keyword-cards/:cardId/typed', async (req, res, params, body) => {
+      const stop = new AbortController();
+      const onClose = (): void => { if (!res.writableEnded) stop.abort(); };
+      res.once('close', onClose);
+      let out: TypedTermsOutcome;
+      try {
+        out = await this.typedTerms.run(
+          { cards: engine.getKeywordCardStore(), toolContext: engine.getToolContext(), secretStore: engine.getSecretStore() ?? undefined },
+          { threadId: params['id']!, cardId: params['cardId']!, body, principal: this._principalOf(req), signal: stop.signal },
+        );
+      } finally {
+        res.off('close', onClose);
+      }
+      if (!out.ok) {
+        const [status, message] = KEYWORD_TYPED_REFUSALS[out.refusal];
+        errorResponse(res, status, out.problem === undefined ? message : TYPED_TERMS_PROBLEM_TEXT[out.problem], out.refusal);
+        return;
+      }
+      // The route is owner only (`ownerOnly` below), so the owner's view.
+      jsonResponse(res, 200, {
+        card: keywordCardView(out.card, true),
+        typed: { found: out.match.accepted.map((t) => ({ input: t.input, term: t.catalogForm })), notInCatalog: out.match.notInCatalog },
+      });
+    }, ownerOnly('add terms to a keyword list')));
 
     // The owner's location and language for keyword searches, as the keyword card shows them and a
     // decision binds them. Owner only like the decision; a mandate reads them in the config.

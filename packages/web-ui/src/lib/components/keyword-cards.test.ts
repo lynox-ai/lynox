@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { type KeywordSettingsRead, keywordCardRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
+import { type KeywordSettingsRead, keywordCardRefusalKey, readTypedTermsResult, splitTypedTerms, typedTermsRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
 
 const CARD = {
 	id: 'k1', state: 'proposed', version: 3, accepted: [{ input: 'Lampe — Rot', term: 'lampe rot' }],
@@ -121,5 +121,28 @@ describe('keywordToggleLabel', () => {
 
 	it('keeps a text without an arrow and an arrow inside the term as they are', () => {
 		expect(keywordToggleLabel('Show whole term', 'a \u2193 b')).toBe('Show whole term: a \u2193 b');
+	});
+});
+
+/** The refusal codes of `POST …/typed` (`src/server/keyword-card-typed.ts`). */
+const TYPED_CODES = ['bad_request', 'not_found', 'stale', 'terms_invalid', 'unavailable', 'no_isolation', 'not_one_connection', 'erasing', 'chat_deleted', 'busy', 'rate_limited', 'store_changed', 'too_many', 'host_unknown', 'connection_refused', 'read_failed', 'timeout', 'aborted'] as const;
+
+describe('own terms typed on a list', () => {
+	it('splits by line and comma, drops blanks and sends one spelling once', () => {
+		expect(splitTypedTerms(' Kerze ,fenster\n\n,kerze\r\nKerze')).toEqual(['Kerze', 'fenster', 'kerze']);
+		expect(splitTypedTerms(' \n , ')).toEqual([]);
+	});
+
+	it('reads the card and what the check found, and nothing of another shape', () => {
+		const out = readTypedTermsResult({ card: CARD, typed: { found: [{ input: 'Kerze', term: 'kerze' }, { input: 'KERZE', term: 'kerze' }], notInCatalog: ['fenster', 3] } });
+		expect(out).toEqual({ card: readKeywordCards({ cards: [CARD] })[0], found: ['kerze'], notInCatalog: ['fenster'] });
+		expect(readTypedTermsResult({ card: CARD })).toBeNull();
+		expect(readTypedTermsResult({ card: { id: 'k1' }, typed: { found: [], notInCatalog: [] } })).toBeNull();
+	});
+
+	it('gives every refusal code the route sends a key of its own', () => {
+		for (const code of TYPED_CODES) expect(typedTermsRefusalKey(409, code), code).not.toBe('keyword_card.typed.refusal.other');
+		expect(typedTermsRefusalKey(403, 'forbidden')).toBe('keyword_card.typed.owner_only');
+		expect(typedTermsRefusalKey(500, undefined)).toBe('keyword_card.typed.refusal.other');
 	});
 });

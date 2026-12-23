@@ -154,6 +154,31 @@ describe('KeywordCardStore', () => {
       if (!d.ok) throw new Error(d.refusal);
       expect(store.addTyped(p.card.id, d.card.version, match([['besen', 'besen']]))).toEqual({ ok: false, refusal: 'stale' });
     });
+
+    it('list a term not in the catalog once, in any spelling the match reads as the same, also against what the card holds', () => {
+      const p = store.propose('t1', SHOP, match([], { notInCatalog: ['Kerze'] }));
+      if (!p.ok) throw new Error('fixture');
+      const out = store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze', 'KERZE ', 'fenster', 'Fenster', '--', '--'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.notInCatalog).toEqual(['Kerze', 'fenster', '--']);
+      // A second check of the same terms adds nothing to the list.
+      const again = store.addTyped(p.card.id, out.card.version, match([], { notInCatalog: ['FENSTER', 'kerze'] }));
+      if (!again.ok) throw new Error(again.refusal);
+      expect(again.card.notInCatalog).toEqual(['Kerze', 'fenster', '--']);
+    });
+
+    it(`refuse a list of terms not in the catalog longer than ${String(CATALOG_TERMS_MAX)}, and leave the card as it was`, () => {
+      const first = Array.from({ length: CATALOG_TERMS_MAX - 1 }, (_, i) => `besen${String(i)}`);
+      const p = store.propose('t1', SHOP, match([], { notInCatalog: first }));
+      if (!p.ok) throw new Error('fixture');
+      // One more fits exactly; two more do not.
+      expect(store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze', 'fenster'] }))).toEqual({ ok: false, refusal: 'too_many' });
+      expect(store.get(p.card.id)!.notInCatalog).toHaveLength(CATALOG_TERMS_MAX - 1);
+      expect(store.get(p.card.id)!.version).toBe(p.card.version);
+      const fits = store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze'] }));
+      if (!fits.ok) throw new Error(fits.refusal);
+      expect(fits.card.notInCatalog).toHaveLength(CATALOG_TERMS_MAX);
+    });
   });
 
   describe('the decision', () => {

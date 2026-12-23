@@ -139,6 +139,73 @@ export function keywordCardRefusalKey(status: number, code: unknown): string {
 	return 'keyword_card.refusal.other';
 }
 
+/** Most terms one check takes; the server holds the same limit. */
+export const TYPED_TERMS_MAX = 200;
+
+/**
+ * The terms the owner typed: one per line, or separated by commas. Blanks around a term are dropped,
+ * empty ones left out, and a term typed twice in the same spelling is sent once.
+ */
+export function splitTypedTerms(text: string): string[] {
+	const out: string[] = [];
+	for (const part of text.split(/[\n,]/)) {
+		const term = part.trim();
+		if (term !== '' && !out.includes(term)) out.push(term);
+	}
+	return out;
+}
+
+/** The answer to a check of typed terms: the card as it is now and what this check found. */
+export interface TypedTermsResult {
+	card: KeywordCardView;
+	found: string[];
+	notInCatalog: string[];
+}
+
+/** `{card, typed: {found, notInCatalog}}`, or null when the answer has another shape. */
+export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
+	if (typeof body !== 'object' || body === null) return null;
+	const o = body as Record<string, unknown>;
+	const card = readCard(o['card']);
+	const typed = typeof o['typed'] === 'object' && o['typed'] !== null ? (o['typed'] as Record<string, unknown>) : null;
+	if (card === null || typed === null || !Array.isArray(typed['found']) || !Array.isArray(typed['notInCatalog'])) return null;
+	const found: string[] = [];
+	for (const f of typed['found']) {
+		const term = typeof f === 'object' && f !== null ? (f as Record<string, unknown>)['term'] : undefined;
+		if (isString(term) && term !== '' && !found.includes(term)) found.push(term);
+	}
+	return { card, found, notInCatalog: typed['notInCatalog'].filter(isString) };
+}
+
+/** The refusal codes of `POST …/typed`, each with its own words. */
+const TYPED_REFUSAL_KEYS: Readonly<Record<string, string>> = {
+	not_found: 'keyword_card.refusal.not_found',
+	stale: 'keyword_card.typed.refusal.stale',
+	terms_invalid: 'keyword_card.typed.refusal.terms_invalid',
+	bad_request: 'keyword_card.typed.refusal.terms_invalid',
+	too_many: 'keyword_card.refusal.too_many',
+	no_isolation: 'keyword_card.typed.refusal.unavailable',
+	unavailable: 'keyword_card.typed.refusal.unavailable',
+	not_one_connection: 'keyword_card.typed.refusal.other_store',
+	host_unknown: 'keyword_card.typed.refusal.other_store',
+	store_changed: 'keyword_card.typed.refusal.other_store',
+	erasing: 'keyword_card.typed.refusal.erasing',
+	chat_deleted: 'keyword_card.typed.refusal.chat_deleted',
+	busy: 'keyword_card.typed.refusal.busy',
+	rate_limited: 'keyword_card.typed.refusal.rate_limited',
+	connection_refused: 'keyword_card.typed.refusal.connection_refused',
+	read_failed: 'keyword_card.typed.refusal.read_failed',
+	timeout: 'keyword_card.typed.refusal.read_failed',
+	aborted: 'keyword_card.typed.refusal.read_failed',
+};
+
+/** The i18n key for a refused check of typed terms: by its code, a mandate's 403 as owner only, else a general line. */
+export function typedTermsRefusalKey(status: number, code: unknown): string {
+	if (typeof code === 'string' && Object.hasOwn(TYPED_REFUSAL_KEYS, code)) return TYPED_REFUSAL_KEYS[code]!;
+	if (status === 403) return 'keyword_card.typed.owner_only';
+	return 'keyword_card.typed.refusal.other';
+}
+
 /**
  * The ISO 3166 numeric code of the countries a DataForSEO country location names (its location code
  * is 2000 plus that number), mapped to the two-letter code the browser names a region by.

@@ -2,7 +2,8 @@
 	ChatKeywordCards — the search term lists of this chat (`GET /api/threads/:id/keyword-cards`): terms
 	built from the store's catalog that the owner may send to their own DataForSEO account. One card
 	per list. Nothing is ticked at first and there is no "select all": only what the owner ticks one by
-	one is approved (`POST …/decide`, owner only). Each term sits in its own box, isolated in direction
+	one is approved (`POST …/decide`, owner only). On a proposed list the owner may also type own terms;
+	the server checks them against the store's catalog (`POST …/typed`) and adds the found ones. Each term sits in its own box, isolated in direction
 	and clipped on every side, at most three lines; a longer one is cut with "…" and opens on the card
 	itself. A mandate sees the lists, not the approval. No lists: no block at all.
 -->
@@ -11,7 +12,7 @@
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { tick } from 'svelte';
 	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards } from './keyword-cards.js';
+	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readTypedTermsResult, splitTypedTerms, typedTermsRefusalKey } from './keyword-cards.js';
 
 	let { threadId }: { threadId: string } = $props();
 
@@ -32,6 +33,16 @@
 	let announced = $state('');
 	/** Per card, the settings reads sent up to its refusal for missing settings: none of them clears it. */
 	let missingRefusedAt: Record<string, number> = {};
+	/** What the owner typed per card, before it is checked against the catalog. */
+	let typedText = $state<Record<string, string>>({});
+	/** The card whose typed terms are being checked, or null. */
+	let checking = $state<string | null>(null);
+	/** Per card, what the last check here found and did not find. */
+	let typedResult = $state<Record<string, { found: number; missing: number }>>({});
+	/** Per card, the refusal of the last check here, as an i18n key. */
+	let typedRefusal = $state<Record<string, string>>({});
+	/** Counts checks and chat switches, so only the check still current writes its answer. */
+	let typedRun = 0;
 
 	/** Counts approvals and chat switches, so only the approval still current writes its answer. */
 	let approval = 0;
@@ -97,6 +108,11 @@
 		// An approval still out belongs to the chat before: its answer touches nothing here.
 		approval++;
 		sending = null;
+		typedRun++;
+		checking = null;
+		typedText = {};
+		typedResult = {};
+		typedRefusal = {};
 		void load(id);
 		void loadSettingsViewer();
 		// Back on the page: the lists and the country and language as they are now.
@@ -118,7 +134,7 @@
 
 	async function decide(card: KeywordCardView): Promise<void> {
 		const selected = ticked[card.id] ?? [];
-		if (selected.length === 0 || sending !== null) return;
+		if (selected.length === 0 || sending !== null || checking !== null) return;
 		const mine = ++approval;
 		const thread = threadId;
 		sending = card.id;
@@ -156,6 +172,57 @@
 			else if (threadId === thread) void load(thread);
 		} finally {
 			if (mine === approval) sending = null;
+		}
+	}
+
+	function setTyped(card: string, text: string): void {
+		typedText = { ...typedText, [card]: text };
+		if (typedRefusal[card] !== undefined) { const { [card]: _, ...rest } = typedRefusal; typedRefusal = rest; }
+	}
+
+	/**
+	 * The owner's typed terms, checked against the store's catalog (`POST …/typed`, owner only): found
+	 * ones join the card's terms to tick, the rest is listed as not in the catalog read. The ticks made
+	 * before stay, since the card only gains terms.
+	 */
+	async function checkTyped(card: KeywordCardView): Promise<void> {
+		const terms = splitTypedTerms(typedText[card.id] ?? '');
+		if (terms.length === 0 || terms.length > TYPED_TERMS_MAX || checking !== null || sending !== null) return;
+		const mine = ++typedRun;
+		const thread = threadId;
+		checking = card.id;
+		{ const { [card.id]: _r, ...rest } = typedResult; typedResult = rest; }
+		{ const { [card.id]: _f, ...rest } = typedRefusal; typedRefusal = rest; }
+		try {
+			const res = await fetch(`${getApiBase()}/threads/${encodeURIComponent(thread)}/keyword-cards/${encodeURIComponent(card.id)}/typed`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ version: card.version, terms }),
+			});
+			const body: unknown = await res.json().catch(() => null);
+			if (mine !== typedRun) return;
+			if (!res.ok) {
+				const code = typeof body === 'object' && body !== null ? (body as Record<string, unknown>)['code'] : undefined;
+				typedRefusal = { ...typedRefusal, [card.id]: typedTermsRefusalKey(res.status, code) };
+				// A list that changed or was decided elsewhere is shown as it is now.
+				if (code === 'stale') void load(thread);
+				return;
+			}
+			const result = readTypedTermsResult(body);
+			if (result === null) {
+				typedRefusal = { ...typedRefusal, [card.id]: 'keyword_card.typed.refusal.other' };
+				void load(thread);
+				return;
+			}
+			// The card as the check left it, so its ticks hold for the version it has now.
+			cards = cards.map((c) => (c.id === result.card.id ? result.card : c));
+			typedResult = { ...typedResult, [card.id]: { found: result.found.length, missing: result.notInCatalog.length } };
+			typedText = { ...typedText, [card.id]: '' };
+			void load(thread);
+		} catch {
+			if (mine === typedRun) typedRefusal = { ...typedRefusal, [card.id]: 'keyword_card.typed.refusal.other' };
+		} finally {
+			if (mine === typedRun) checking = null;
 		}
 	}
 
@@ -274,7 +341,7 @@
 								<li class="flex items-start gap-2">
 									<input type="checkbox" class="mt-1 shrink-0" id={`kw-${card.id}-${i}`}
 										checked={chosen.includes(term.term)}
-										disabled={!isOwnerSession() || sending !== null}
+										disabled={!isOwnerSession() || sending !== null || checking !== null}
 										onchange={(e) => toggle(card.id, term.term, (e.currentTarget as HTMLInputElement).checked)}
 										data-keyword-term-check={term.term} />
 									<div class="min-w-0 flex-1 flex flex-col items-start">
@@ -305,6 +372,35 @@
 				{/if}
 
 				{#if card.state === 'proposed' && !empty}
+					{#if isOwnerSession()}
+						{@const typedTerms = splitTypedTerms(typedText[card.id] ?? '')}
+						<!-- The owner's own terms: checked against the store's catalog on the server; found ones
+						     join the terms above, the rest is listed as not in the catalog read. Owner only, and
+						     not on a list without terms, where only the heading and why stay. -->
+						<div class="space-y-1.5" data-keyword-card-typed>
+							<label class="block text-[13px] md:text-xs font-medium" for={`kw-typed-${card.id}`}>{t('keyword_card.typed.title')}</label>
+							<p class="text-[13px] md:text-xs text-text-muted" id={`kw-typed-hint-${card.id}`}>{t('keyword_card.typed.hint')}</p>
+							<textarea id={`kw-typed-${card.id}`} rows="3" aria-describedby={`kw-typed-hint-${card.id}`}
+								class="w-full rounded-[var(--radius-sm)] border border-border bg-bg px-2 py-1 text-sm"
+								value={typedText[card.id] ?? ''}
+								disabled={checking !== null}
+								oninput={(e) => setTyped(card.id, (e.currentTarget as HTMLTextAreaElement).value)}
+								data-keyword-card-typed-input></textarea>
+							{#if typedTerms.length > TYPED_TERMS_MAX}
+								<p class="text-[13px] md:text-xs text-danger" role="alert" data-keyword-card-typed-too-many>{tf('keyword_card.typed.too_many', { n: String(typedTerms.length) })}</p>
+							{/if}
+							<button type="button" class="rounded-[var(--radius-sm)] border border-border px-3 py-1.5 text-sm disabled:opacity-50"
+								disabled={typedTerms.length === 0 || typedTerms.length > TYPED_TERMS_MAX || checking !== null || sending !== null}
+								onclick={() => void checkTyped(card)}
+								data-keyword-card-typed-check>{t(checking === card.id ? 'keyword_card.typed.checking' : 'keyword_card.typed.check')}</button>
+							{#if typedResult[card.id] !== undefined}
+								<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf('keyword_card.typed.result', { found: String(typedResult[card.id]!.found), missing: String(typedResult[card.id]!.missing) })}</p>
+							{/if}
+							{#if typedRefusal[card.id] !== undefined}
+								<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{t(typedRefusal[card.id]!)}</span></p>
+							{/if}
+						</div>
+					{/if}
 					<p class="text-[13px] md:text-xs text-text-muted" data-keyword-card-account-note>{t(reader() ? 'keyword_card.account_note_reader' : 'keyword_card.account_note')}</p>
 					{#if isOwnerSession()}
 						{#if settingsRead.kind === 'loaded'}
@@ -315,7 +411,7 @@
 						{/if}
 						<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
 							<button type="button" class="rounded-[var(--radius-sm)] bg-accent px-3 py-1.5 text-sm text-white disabled:opacity-50"
-								disabled={chosen.length === 0 || sending !== null}
+								disabled={chosen.length === 0 || sending !== null || checking !== null}
 								onclick={() => void decide(card)}
 								data-keyword-card-approve>{t('keyword_card.approve')}</button>
 							<span class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-count>{chosen.length === 0 ? t('keyword_card.count_none') : tf('keyword_card.count', { n: String(chosen.length) })}</span>

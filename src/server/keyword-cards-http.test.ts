@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,27 @@ import { reloadConfig } from '../core/config.js';
 import type { Engine } from '../core/engine.js';
 import { keywordCardChecksum, type KeywordCardParams, type KeywordFanout } from '../core/keyword-cards.js';
 import type { Stamp } from '../core/containment.js';
+import type { CatalogMatch } from '../core/shop-catalog-terms.js';
+import { KEYWORD_TYPED_REFUSALS, TypedTermsCheck, TYPED_CHECKS_PER_WINDOW } from './keyword-card-typed.js';
+
+/**
+ * The catalog read the typed-terms route calls, counted and, where a test sets `instead`, answered
+ * by the test: the read itself (funnel, policy, trail, match) is the proposal's and is tested there.
+ */
+const catalogRead = vi.hoisted(() => ({
+  calls: [] as unknown[][],
+  instead: null as null | ((...args: unknown[]) => Promise<unknown>),
+}));
+vi.mock('../tools/builtin/catalog-read.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../tools/builtin/catalog-read.js')>();
+  return {
+    ...real,
+    readCatalogTerms: (...args: Parameters<typeof real.readCatalogTerms>) => {
+      catalogRead.calls.push(args);
+      return catalogRead.instead !== null ? catalogRead.instead(...args) as ReturnType<typeof real.readCatalogTerms> : real.readCatalogTerms(...args);
+    },
+  };
+});
 
 /**
  * The keyword card routes, on a real engine through the real dispatcher: the cards of a chat are
@@ -408,6 +429,241 @@ describe('the keyword card routes (real engine)', () => {
       const res = await ask('PUT', '/api/config', mandateCookie, { keyword_settings: { location_code: 2756, language_code: 'de' } });
       expect(res.status).toBe(403);
       expect(await read(ownerCookie)).toEqual(before);
+    });
+  });
+
+  describe('typed terms on a card (owner only, through the catalog read)', () => {
+    const KERZE: Stamp = [{ kind: 'api', connectionId: 'shop-kerze', host: 'kerze-laden.myshopify.com' }];
+    const OTHER = { kind: 'api', connectionId: 'shop-fenster' } as const;
+    type Shell = ReturnType<Engine['getToolContext']>['shellIsolation'];
+    let shellBefore: Shell;
+    let n = 0;
+    const threads = () => engine().getThreadStore()!;
+    const containment = () => engine().getToolContext().containment!;
+    /** A new chat contained for the store, with a proposed card on it. */
+    const chatWithCard = (createdBy = 'owner', stamp: Stamp = KERZE, containedFor: Stamp = stamp): { thread: string; id: string; version: number } => {
+      const thread = `typed-${String(++n)}`;
+      threads().createThread(thread, { title: 't', created_by: createdBy });
+      for (const c of containedFor) containment().contain({ kind: 'thread', id: thread }, { kind: c.kind, connectionId: c.connectionId }, c.host);
+      const out = cards().propose(thread, stamp, { accepted: [{ input: 'Besen', catalogForm: 'besen' }], notInCatalog: ['regenschirm'], truncated: null, nothingPublic: false });
+      if (!out.ok) throw new Error('fixture');
+      return { thread, id: out.card.id, version: out.card.version };
+    };
+    const found = (accepted: Array<[string, string]>, notInCatalog: string[]): CatalogMatch =>
+      ({ accepted: accepted.map(([input, catalogForm]) => ({ input, catalogForm })), notInCatalog, truncated: null, nothingPublic: false });
+    const typed = (c: { thread: string; id: string }, body: unknown, cookie = ownerCookie): Promise<Response> =>
+      ask('POST', `/api/threads/${c.thread}/keyword-cards/${c.id}/typed`, cookie, body);
+    /** The card as stored, minus nothing: compared whole before and after a refusal. */
+    const stored = (id: string) => cards().get(id);
+
+    beforeAll(() => {
+      const ctx = engine().getToolContext();
+      shellBefore = ctx.shellIsolation;
+      ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
+    });
+    afterAll(() => { engine().getToolContext().shellIsolation = shellBefore; });
+    beforeEach(() => {
+      catalogRead.calls = [];
+      catalogRead.instead = async () => ({ ok: true, match: found([['Kerze', 'kerze']], ['wolke']) });
+      // Each test starts with an empty window of checks.
+      (api as unknown as { typedTerms: TypedTermsCheck }).typedTerms = new TypedTermsCheck();
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('has a status and a text for each refusal; the web UI words the same codes', () => {
+      expect(Object.keys(KEYWORD_TYPED_REFUSALS).sort()).toEqual(['aborted', 'bad_request', 'busy', 'chat_deleted', 'connection_refused', 'erasing', 'host_unknown', 'no_isolation', 'not_found', 'not_one_connection', 'rate_limited', 'read_failed', 'stale', 'store_changed', 'terms_invalid', 'timeout', 'too_many', 'unavailable']);
+    });
+
+    it('adds the found terms in their catalog form and lists the rest as not in the catalog read', async () => {
+      const c = chatWithCard();
+      catalogRead.instead = async () => ({ ok: true, match: found([['KERZE', 'kerze'], ['Fenster rahmen', 'fenster-rahmen']], ['wolke', 'Wolke']) });
+      const res = await typed(c, { version: c.version, terms: ['KERZE', 'Fenster rahmen', 'wolke', 'Wolke'] });
+      const text = await res.text();
+      expect(res.status, text).toBe(200);
+      const body = JSON.parse(text) as { card: Record<string, unknown>; typed: Record<string, unknown> };
+      expect(body.card).toMatchObject({
+        id: c.id, state: 'proposed', version: c.version + 1,
+        accepted: [{ input: 'Besen', term: 'besen' }, { input: 'Fenster rahmen', term: 'fenster-rahmen' }, { input: 'KERZE', term: 'kerze' }],
+        notInCatalog: ['regenschirm', 'wolke'],
+      });
+      expect(body.typed).toEqual({ found: [{ input: 'KERZE', term: 'kerze' }, { input: 'Fenster rahmen', term: 'fenster-rahmen' }], notInCatalog: ['wolke', 'Wolke'] });
+      // One read: for the person on the route, in the card's chat, of exactly the card's connection.
+      expect(catalogRead.calls).toHaveLength(1);
+      const [reader, , connection, threadId, terms] = catalogRead.calls[0]! as [Record<string, unknown>, unknown, unknown, string, string[]];
+      expect(reader).toMatchObject({ principal: { kind: 'owner' }, currentThreadId: c.thread, currentRunId: undefined });
+      expect(connection).toEqual(KERZE[0]);
+      expect(threadId).toBe(c.thread);
+      expect(terms).toEqual(['KERZE', 'Fenster rahmen', 'wolke', 'Wolke']);
+      for (const hidden of ['shop-kerze', 'kerze-laden']) expect(text, hidden).not.toContain(hidden);
+    });
+
+    it('is the owner\'s alone: a mandate is refused, also in the chat it started, and nothing is read', async () => {
+      for (const c of [chatWithCard(IDA), chatWithCard()]) {
+        const before = stored(c.id);
+        const res = await typed(c, { version: c.version, terms: ['kerze'] }, mandateCookie);
+        const text = await res.text();
+        expect(res.status, text).toBe(403);
+        expect(text).toContain('add terms to a keyword list');
+        expect(stored(c.id)).toEqual(before);
+      }
+      expect(catalogRead.calls).toHaveLength(0);
+    });
+
+    it('refuses a decided card, a stale version and a card of another chat, and reads nothing', async () => {
+      const decided = chatWithCard();
+      const d = cards().decide(decided.id, decided.version, ['besen'], { params: () => PARAMS }, SHOWN);
+      if (!d.ok) throw new Error(d.refusal);
+      const r1 = await typed(decided, { version: d.card.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      expect((await r1.json() as { code: string }).code).toBe('stale');
+      const c = chatWithCard();
+      const r2 = await typed(c, { version: c.version + 1, terms: ['kerze'] });
+      expect(r2.status).toBe(409);
+      expect((await r2.json() as { code: string }).code).toBe('stale');
+      const other = chatWithCard();
+      const r3 = await typed({ thread: other.thread, id: c.id }, { version: c.version, terms: ['kerze'] });
+      expect(r3.status).toBe(404);
+      expect(catalogRead.calls).toHaveLength(0);
+      expect(stored(c.id)!.version).toBe(c.version);
+    });
+
+    it('refuses a body without a version or terms, and terms the proposal would refuse, and reads nothing', async () => {
+      const c = chatWithCard();
+      const bad = await typed(c, { terms: ['kerze'] });
+      expect(bad.status).toBe(400);
+      expect((await bad.json() as { code: string }).code).toBe('bad_request');
+      const cases: Array<[unknown[], string]> = [
+        [[], 'Type at least one search term.'],
+        [Array.from({ length: 201 }, (_, i) => `kerze${String(i)}`), 'Check at most 200 search terms at once.'],
+        [['x'.repeat(201)], 'A search term is at most 200 characters long.'],
+        [['ker\u200bze'], 'A search term holds a control or invisible character. Type it again without it.'],
+        [['--', '!!'], 'No search term holds a letter or digit.'],
+      ];
+      for (const [terms, message] of cases) {
+        const res = await typed(c, { version: c.version, terms });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: 'terms_invalid', error: message });
+      }
+      expect(catalogRead.calls).toHaveLength(0);
+    });
+
+    it('refuses on an instance whose shell does not run apart from lynox, and reads nothing', async () => {
+      const c = chatWithCard();
+      const ctx = engine().getToolContext();
+      const sidecar = ctx.shellIsolation;
+      ctx.shellIsolation = shellBefore.kind === 'sidecar' ? ({ kind: 'local' } as never) : shellBefore;
+      try {
+        const res = await typed(c, { version: c.version, terms: ['kerze'] });
+        expect(res.status).toBe(409);
+        expect((await res.json() as { code: string }).code).toBe('no_isolation');
+      } finally {
+        ctx.shellIsolation = sidecar;
+      }
+      expect(catalogRead.calls).toHaveLength(0);
+    });
+
+    it('refuses a card not stamped with exactly one connection, or a chat that reads another one too, and reads nothing', async () => {
+      const two = chatWithCard('owner', [...KERZE, { ...OTHER, host: 'fenster-laden.myshopify.com' }]);
+      const r1 = await typed(two, { version: two.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      expect((await r1.json() as { code: string }).code).toBe('not_one_connection');
+      // The card names two connections, the chat reads only one of them (the first in the stamp's
+      // order): still not one.
+      const fenster: Stamp = [{ ...OTHER, host: 'fenster-laden.myshopify.com' }];
+      const wider = chatWithCard('owner', [...KERZE, ...fenster], fenster);
+      const r3 = await typed(wider, { version: wider.version, terms: ['kerze'] });
+      expect(r3.status).toBe(409);
+      expect((await r3.json() as { code: string }).code).toBe('not_one_connection');
+      const mixed = chatWithCard();
+      containment().contain({ kind: 'thread', id: mixed.thread }, OTHER, 'fenster-laden.myshopify.com');
+      const r2 = await typed(mixed, { version: mixed.version, terms: ['kerze'] });
+      expect(r2.status).toBe(409);
+      expect((await r2.json() as { code: string }).code).toBe('not_one_connection');
+      expect(catalogRead.calls).toHaveLength(0);
+    });
+
+    it('refuses while the connection is being erased, before the read and after it, and leaves the card as it was', async () => {
+      const c = chatWithCard();
+      const before = stored(c.id);
+      const erasing = vi.spyOn(containment(), 'erasing').mockReturnValue(true);
+      const r1 = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      expect((await r1.json() as { code: string }).code).toBe('erasing');
+      expect(catalogRead.calls).toHaveLength(0);
+      erasing.mockReturnValue(false);
+      // The erasure starts while the catalog is read.
+      catalogRead.instead = async () => { erasing.mockReturnValue(true); return { ok: true, match: found([['kerze', 'kerze']], []) }; };
+      const r2 = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(r2.status).toBe(409);
+      expect((await r2.json() as { code: string }).code).toBe('erasing');
+      expect(catalogRead.calls).toHaveLength(1);
+      expect(stored(c.id)).toEqual(before);
+    });
+
+    it('refuses for a deleted chat, before the read and after it, and adds nothing', async () => {
+      const gone = chatWithCard();
+      threads().deleteThread(gone.thread);
+      const r1 = await typed(gone, { version: gone.version, terms: ['kerze'] });
+      expect(r1.status).toBe(409);
+      expect((await r1.json() as { code: string }).code).toBe('chat_deleted');
+      expect(catalogRead.calls).toHaveLength(0);
+      const c = chatWithCard();
+      const before = stored(c.id);
+      catalogRead.instead = async () => { threads().deleteThread(c.thread); return { ok: true, match: found([['kerze', 'kerze']], []) }; };
+      const r2 = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(r2.status).toBe(409);
+      expect((await r2.json() as { code: string }).code).toBe('chat_deleted');
+      expect(stored(c.id)).toEqual(before);
+    });
+
+    it('adds nothing when the chat reads another store too once the catalog was read', async () => {
+      const c = chatWithCard();
+      const before = stored(c.id);
+      catalogRead.instead = async () => {
+        containment().contain({ kind: 'thread', id: c.thread }, OTHER, 'fenster-laden.myshopify.com');
+        return { ok: true, match: found([['kerze', 'kerze']], []) };
+      };
+      const res = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(res.status).toBe(409);
+      expect((await res.json() as { code: string }).code).toBe('store_changed');
+      expect(stored(c.id)).toEqual(before);
+    });
+
+    it('words a failed read by its cause and adds nothing', async () => {
+      const c = chatWithCard();
+      catalogRead.instead = async () => ({ ok: false, refusal: 'connection_refused' });
+      const res = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(res.status).toBe(502);
+      expect((await res.json() as { code: string }).code).toBe('connection_refused');
+      expect(stored(c.id)!.version).toBe(c.version);
+    });
+
+    it('refuses a second check of the same card while the first one reads, and lets the first through', async () => {
+      const c = chatWithCard();
+      let open!: () => void;
+      const gate = new Promise<void>((r) => { open = r; });
+      catalogRead.instead = async () => { await gate; return { ok: true, match: found([['kerze', 'kerze']], []) }; };
+      const first = typed(c, { version: c.version, terms: ['kerze'] });
+      // Wait until the first check is reading.
+      for (let i = 0; i < 200 && catalogRead.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+      expect(catalogRead.calls).toHaveLength(1);
+      const second = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(second.status).toBe(429);
+      expect((await second.json() as { code: string }).code).toBe('busy');
+      open();
+      const done = await first;
+      expect(done.status, await done.text()).toBe(200);
+      expect(catalogRead.calls).toHaveLength(1);
+    });
+
+    it(`refuses more than ${String(TYPED_CHECKS_PER_WINDOW)} checks in a minute, without reading`, async () => {
+      catalogRead.instead = async () => ({ ok: false, refusal: 'read_failed' });
+      const c = chatWithCard();
+      for (let i = 0; i < TYPED_CHECKS_PER_WINDOW; i++) expect((await typed(c, { version: c.version, terms: ['kerze'] })).status).toBe(502);
+      const res = await typed(c, { version: c.version, terms: ['kerze'] });
+      expect(res.status).toBe(429);
+      expect((await res.json() as { code: string }).code).toBe('rate_limited');
+      expect(catalogRead.calls).toHaveLength(TYPED_CHECKS_PER_WINDOW);
     });
   });
 });

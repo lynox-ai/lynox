@@ -151,6 +151,34 @@ describe('every caller of the credential funnel names its container', () => {
     expect(found.sort()).toEqual(Object.keys(FUNNEL_CALLERS).sort());
   });
 
+  it('lists each call of the chat read funnel and of the catalog read built on it, with its rule', () => {
+    // A read the engine sends itself for a chat goes through `attachChatReadCredential`, which
+    // contains it under the reader's chat (`containerOf`). The catalog read is built once, in
+    // catalog-read.ts; the proposal and the owner's typed terms both call it.
+    const CALLERS: Record<string, string> = {
+      'tools/builtin/catalog-read.ts|attachChatReadCredential|reader as IAgent': 'the catalog read: the chat of its reader',
+      'tools/builtin/keyword-card-propose.ts|readCatalogTerms|agent, toolContext, connection, threadId': 'keyword_card_propose: the calling chat',
+      'server/keyword-card-typed.ts|readCatalogTerms|reader, ctx, connection, card.threadId': 'typed terms: the person on the owner-only route, in the card\'s chat',
+      'server/keyword-card-typed.ts|ownerCatalogReader|card.threadId, req.principal': 'typed terms: the reader is built for the card\'s chat',
+      'tools/builtin/catalog-read.ts|createCatalogMatcher|': 'the one catalog read',
+    };
+    const found: string[] = [];
+    for (const p of sources(SRC)) {
+      const src = readFileSync(p, 'utf-8');
+      const rel = relative(SRC, p).replace(/\\/g, '/');
+      for (const name of ['attachChatReadCredential', 'readCatalogTerms', 'ownerCatalogReader', 'createCatalogMatcher']) {
+        for (const args of callArgs(src, name)) {
+          const key = Object.keys(CALLERS)
+            .filter((k) => k.startsWith(`${rel}|${name}|`))
+            .find((k) => args.replace(/\s+/g, ' ').includes(k.split('|')[2]!));
+          found.push(key ?? `${rel}|${name}|(not listed) ${args.replace(/\s+/g, ' ').slice(0, 80)}`);
+        }
+      }
+    }
+    for (const f of found) expect(CALLERS[f], `${f}: a new caller of the chat read funnel or the catalog read must be listed here with the chat its read is contained under`).toBeDefined();
+    expect(found.sort()).toEqual(Object.keys(CALLERS).sort());
+  });
+
   it('bulk_plan hands the planning chat to every ledger insert, read through chatThreadOf and not created_by', () => {
     const bulk = readFileSync(join(SRC, 'tools/builtin/bulk.ts'), 'utf-8');
     const inserts = [...callArgs(bulk, 'ledger.recordDryRun'), ...callArgs(bulk, 'ledger.recordExternalPlan'), ...callArgs(bulk, 'ledger.recordExternalListPlan')];

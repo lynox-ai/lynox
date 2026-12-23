@@ -30,7 +30,7 @@ import type { ContainedSinkCtx, ContainedTxSink } from './contained-sinks.js';
 import { normalizeStamp, readStamp, type Stamp } from './containment.js';
 import { DATAFORSEO_ENDPOINTS, isDataForSeoEndpointId, maxDataForSeoTaskUsd, type DataForSeoEndpointId } from './dataforseo-endpoints.js';
 import {
-  buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, sendableCatalogForm,
+  buildCatalogForm, CATALOG_TERMS_MAX, compareCatalogForms, normalizeCatalogText, sendableCatalogForm,
   type AcceptedTerm, type CatalogMatch,
 } from './shop-catalog-terms.js';
 
@@ -281,6 +281,16 @@ function canonicalAccepted(terms: readonly AcceptedTerm[]): AcceptedTerm[] {
   return [...byForm.values()].sort((a, b) => compareCatalogForms(a.catalogForm, b.catalogForm));
 }
 
+/**
+ * What makes two terms not in the catalog the same: the catalog match's normal form of a term, so
+ * "Kerze", "kerze" and "KERZE " count once. A term with no letter or digit has an empty normal form
+ * and is kept apart by its own text, trimmed.
+ */
+function notInCatalogKey(term: string): string {
+  const norm = normalizeCatalogText(term, 'term');
+  return norm === '' ? `\u0000${term.trim()}` : norm;
+}
+
 function readParams(json: string | null): KeywordCardParams | null {
   if (json === null) return null;
   const v = parseJson(json);
@@ -441,8 +451,10 @@ export class KeywordCardStore {
 
   /**
    * Adds what the owner typed, once matched against the catalog the same way: accepted forms join
-   * the card's (unique by form, canonical order), the rest joins what is not in the catalog. Only
-   * while the card is `proposed` and still at `version`.
+   * the card's (unique by form, canonical order), the rest joins what is not in the catalog. A term
+   * not in the catalog is added once: one the card already lists, in any spelling the catalog match
+   * reads as the same, is not added again. Each list holds at most {@link CATALOG_TERMS_MAX} terms;
+   * more is refused with `too_many`. Only while the card is `proposed` and still at `version`.
    */
   addTyped(id: string, version: number, match: CatalogMatch): KeywordCardResult {
     const card = this.get(id);
@@ -450,7 +462,16 @@ export class KeywordCardStore {
     if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
     const accepted = canonicalAccepted([...card.accepted, ...match.accepted]);
     if (accepted.length > CATALOG_TERMS_MAX) return { ok: false, refusal: 'too_many' };
-    const notInCatalog = [...card.notInCatalog, ...match.notInCatalog.map(String)];
+    const notInCatalog = [...card.notInCatalog];
+    const listed = new Set(notInCatalog.map(notInCatalogKey));
+    for (const raw of match.notInCatalog) {
+      const term = String(raw);
+      const key = notInCatalogKey(term);
+      if (listed.has(key)) continue;
+      listed.add(key);
+      notInCatalog.push(term);
+    }
+    if (notInCatalog.length > CATALOG_TERMS_MAX) return { ok: false, refusal: 'too_many' };
     const changes = this.db.prepare(`UPDATE keyword_cards SET accepted_json = ?, not_in_catalog_json = ?, version = version + 1
       WHERE id = ? AND state = 'proposed' AND version = ?`).run(JSON.stringify(accepted), JSON.stringify(notInCatalog), id, version).changes;
     if (changes !== 1) return { ok: false, refusal: 'stale' };
