@@ -455,6 +455,7 @@ export function buildView(vh: ViewHost, watch: readonly Watched[]): View {
   const exceptions: Array<{ file: string; spec: string; target: string }> = [];
   const packages: Record<string, string[]> = {};
 
+  const PLAIN_PACKAGE_PATH = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
   /** A written specifier: refused by its spelling, or resolved. */
   const judge = (file: string, sf: ts.SourceFile, spec: string, mode: ts.ResolutionMode, load: boolean): string | null => {
     if (spec.startsWith('#')) { refuse(file, 'specifier: package import (#)'); return null; }
@@ -466,9 +467,11 @@ export function buildView(vh: ViewHost, watch: readonly Watched[]): View {
     }
     if (spec.includes('%')) { refuse(file, 'specifier: percent escape'); return null; }
     if (!isRelative(spec)) {
-      // A `.` or `..` segment after the package name walks out of the package, back into the build's
-      // own files, for any package without an `exports` map; Node resolves it, the view would not.
-      if (spec.split('/').some((seg) => seg === '.' || seg === '..')) { refuse(file, `specifier: dot segment in a package path: ${spec}`); return null; }
+      // Only the plain form passes: an optional scope, a name, and `/`-separated segments that do not
+      // start with a dot. For a package without an `exports` map Node resolves the subpath as a URL,
+      // where `.`/`..`, a backslash and a stripped tab or newline can walk back into the build's own
+      // files; an allowlist by spelling holds every such form, not only the ones a round named.
+      if (!PLAIN_PACKAGE_PATH.test(spec)) { refuse(file, `specifier: package path not in the plain form: ${JSON.stringify(spec)}`); return null; }
       if (!isBuiltin(spec)) (packages[packageName(spec)] ??= []).push(file);
       return resolveSpec(spec, sf.fileName, mode, load);
     }
