@@ -1336,11 +1336,11 @@ describe('the third outcome: the data do not give a value', () => {
     expect(h.calls[0]!.system).not.toContain(JUDGE_MISSING_TEXT_SENTENCE);
     expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null])).toEqual([['invalid', 'verdict_without_after']]);
   });
-  it('cuts the line at the bound, counted in characters', async () => {
+  it('cuts the line at the bound, counted in characters, never inside one', async () => {
     const id = await plan(['A']);
     expect(start(id).ok).toBe(true);
-    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: `${'\u00e4'.repeat(BULK_MISSING_MAX)}tail` }, costUsd: 0.01 })).deps);
-    expect(shown(id)).toEqual(noData('\u00e4'.repeat(BULK_MISSING_MAX)));
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: `${'\u{1F600}'.repeat(BULK_MISSING_MAX)}tail` }, costUsd: 0.01 })).deps);
+    expect(shown(id)).toEqual(noData('\u{1F600}'.repeat(BULK_MISSING_MAX)));
   });
 
   it('counts a target as missing data only when every unwritten field of it is', async () => {
