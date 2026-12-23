@@ -1016,7 +1016,15 @@ function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun:
 }
 
 /** To the model, in a session of someone the owner let in. */
-export function originRefusedMandate(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun): string {
+export function originRefusedMandate(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, guardedNamed = false): string {
+  // A page read under `guarded` whose host the owner typed (`ReadAskGuarded.named`): they did name
+  // it, so the refusal does not say they did not.
+  if (noun === 'page' && guardedNamed) {
+    const list = modelTargetList(targets, 'page');
+    return `Not read: after content from outside, lynox asks the owner before every read on this instance, also from a host the owner named, and in this session lynox cannot ask the owner, so it does not read the page on ${list}. `
+      + 'Do not read this again, and do not try or offer another address. Do not ask the user to allow it; they cannot. '
+      + `Tell the user that it was not read because lynox could not ask the owner. Only the owner can have it read, from their own chat. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
+  }
   const r = cameFrom(origin, countOf(targets) > 1);
   return asVerb(noun, countOf(targets) > 1, `Not sent: the owner of this instance did not name ${modelTargetList(targets, noun)}; ${r}. ${mandateRest(targets, noun, r)}`) + heldTargets(targets, noun);
 }

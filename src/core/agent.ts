@@ -5678,7 +5678,7 @@ export class Agent implements IAgent {
 
   /** Whether the owner named this target, from the conversation's sources and, for a host, the
    *  reviewed contract that governs this call (a reviewed workflow's own run). */
-  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false): OwnerKnownVerdict {
+  private _ownerKnownVerdict(target: SendTarget, asRead = false, plainRead = false, yesRead = false): OwnerKnownVerdict {
     // A read only: the host of a connected API the owner chose (`ApiStore.readKnownHosts`). A send
     // never asks this, so a profile cannot make a send's target known.
     if (asRead && target.kind === 'host' && this._readKnownHosts().has(target.value)) return 'known';
@@ -5709,8 +5709,11 @@ export class Agent implements IAgent {
     // The instruction of the owner's trigger whose run this is still names its hosts.
     if (asRead && target.kind === 'host' && !this._typedHostNamesRead()) {
       if (this.ownerKnown?.namedInInstruction?.(target) === true) return 'known';
-      // The owner's yes for further reads of exactly this host in this chat, a plain read only.
-      return plainRead && this._readHostAllowed(target.value) ? 'known' : 'foreign';
+      // The owner's yes for further reads of exactly this host in this chat: a plain read in this
+      // chat only, never a watch (`yesRead`).
+      if (yesRead && this._readHostAllowed(target.value)) return 'known';
+      // Sources that could not be read stay so: the question then says lynox could not check.
+      return this.ownerKnown?.known(target) === 'unreadable' ? 'unreadable' : 'foreign';
     }
     return this.ownerKnown?.known(target) ?? 'foreign';
   }
@@ -5906,7 +5909,9 @@ export class Agent implements IAgent {
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(text), is_error: true } };
     }
     if (targets.length === 0) return { origin: { known: [], allKnown: false } };
-    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead) }));
+    // A watch reads on its own, outside this chat: the host button's yes never covers one.
+    const yesRead = plainRead && watchEveryMinutes(tc.name, tc.input) === null;
+    const verdicts = targets.map((t) => ({ target: t, verdict: carried ? 'foreign' as const : this._ownerKnownVerdict(t, asRead, plainRead, yesRead) }));
     const foreign = verdicts.filter((v) => v.verdict !== 'known');
     const known = verdicts.filter((v) => v.verdict === 'known').map((v) => v.target.value);
     // A document or a spreadsheet this conversation read, written to after foreign content
@@ -5969,7 +5974,7 @@ export class Agent implements IAgent {
         try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
       }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));
+      return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun, this._guardedNamed(noun, saving, foreign)));
     }
     if (!this.promptUser) return refuseUnattended();
     const lang = this._noticeLanguage();
@@ -5982,7 +5987,7 @@ export class Agent implements IAgent {
     // or a read whose sources could not be read, and only in the owner's own chat.
     const guardedRead = noun === 'page' && !saving && !carried && !this._typedHostNamesRead();
     const named = guardedRead && this._guardedNamed(noun, saving, foreign);
-    const hostYesThread = guardedRead && plainRead && !lookupFailed && watchEveryMinutes(tc.name, tc.input) === null
+    const hostYesThread = guardedRead && yesRead && !lookupFailed
       && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
     const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)

@@ -32,6 +32,7 @@ import { ThreadStore } from '../../core/thread-store.js';
 import { computeShellSet } from '../../shell-sidecar/egress.js';
 import { createWebSearchTool } from './web-search-tool.js';
 import { httpRequestTool } from '../../tools/builtin/http.js';
+import { taskCreateTool } from '../../tools/builtin/task.js';
 import type { SearchProvider } from './search-provider.js';
 
 type Result = { content: unknown; is_error?: boolean };
@@ -47,6 +48,12 @@ function webResearch(): ToolEntry & { reads: string[] } {
 function http(): ToolEntry & { sent: string[] } {
   const sent: string[] = [];
   return { ...(httpRequestTool as unknown as ToolEntry), sent, handler: async (input: { url: string }) => { sent.push(input.url); return 'ok'; } } as unknown as ToolEntry & { sent: string[] };
+}
+
+/** The real task_create entry with a handler that only records the watch it would create. */
+function taskCreate(): ToolEntry & { created: string[] } {
+  const created: string[] = [];
+  return { ...(taskCreateTool as unknown as ToolEntry), created, handler: async (input: { watch_url?: string }) => { created.push(input.watch_url ?? ''); return 'ok'; } } as unknown as ToolEntry & { created: string[] };
 }
 
 interface Asked { text: string; options: string[] | undefined; consent: unknown }
@@ -84,6 +91,7 @@ interface Opts {
   thread?: string;
   autonomy?: 'autonomous';
   principal?: unknown;
+  ownerTexts?: () => string[];
 }
 
 function agentOf(tool: ToolEntry | ToolEntry[], o: Opts): Agent {
@@ -93,7 +101,7 @@ function agentOf(tool: ToolEntry | ToolEntry[], o: Opts): Agent {
     tools: Array.isArray(tool) ? tool : [tool],
     ...(o.promptUser !== undefined ? { promptUser: o.promptUser } : {}),
     ...(policy !== 'unread' ? { toolContext: { ...createToolContext({}), networkPolicy: policy } } : {}),
-    ownerKnown: OwnerKnownTargets.of({ ownerTexts: () => [o.typed ?? 'open docs.example.org please'] }),
+    ownerKnown: OwnerKnownTargets.of({ ownerTexts: o.ownerTexts ?? (() => [o.typed ?? 'open docs.example.org please']) }),
     conversationLatch: ConversationLatch.detached(),
     // A new object over the same store each time, as a reloaded session builds it.
     ...(o.history !== undefined ? { readHostYes: new ReadHostYes(() => new ThreadStore(o.history!.getDb())) } : {}),
@@ -262,7 +270,45 @@ describe('the yes for further reads of this host in this chat', () => {
     const tool = webResearch();
     const result = await read(agentOf(tool, { history, principal: { kind: 'mandate', email: 'helper@example.org', mandateId: 'M-1' }, promptUser: asker('allow').fn }), 'https://docs.example.org/guide');
     expect(tool.reads).toEqual([]);
-    // Refused by the origin check itself, not by anything after it.
-    expect(String(result.content)).toMatch(/^Not read: the owner of this instance did not name/);
+    // Refused by the origin check itself, without saying the owner did not name the host they typed.
+    expect(String(result.content)).toMatch(/^Not read: after content from outside, lynox asks the owner before every read on this instance, also from a host the owner named, and in this session lynox cannot ask the owner/);
+    expect(String(result.content)).not.toContain('did not name');
+  });
+
+  it('is not offered on a watch, which reads outside this chat', async () => {
+    const history = openHistory();
+    const ask = asker('deny');
+    const task = taskCreate();
+    await (agentOf(task, { promptUser: ask.fn, history }) as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w1', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes' } });
+    expect(ask.asked).toHaveLength(1);
+    expect(ask.asked[0]!.consent).toBe('guard');
+    expect(ask.asked[0]!.options).toEqual(['allow', 'deny']);
+    expect(task.created).toEqual([]);
+  });
+
+  it('does not cover a watch of the same host afterwards', async () => {
+    const history = openHistory();
+    const ask = asker('allow-host', 'deny');
+    const task = taskCreate();
+    const agent = agentOf([webResearch(), task], { promptUser: ask.fn, history });
+    await read(agent, 'https://docs.example.org/guide');
+    await (agent as unknown as Exec)._executeOneInner({ type: 'tool_use', id: 'w2', name: 'task_create', input: { title: 'Watch', watch_url: 'https://docs.example.org/changes' } });
+    expect(ask.asked).toHaveLength(2);
+    expect(task.created).toEqual([]);
+  });
+
+  it('is not offered by an agent built without the record, as a sub-agent is', async () => {
+    const ask = asker('allow-host');
+    const tool = webResearch();
+    await read(agentOf(tool, { promptUser: ask.fn }), 'https://docs.example.org/guide');
+    expect(ask.asked[0]!.consent).toBe('guard');
+    expect(tool.reads).toEqual([]);
+  });
+
+  it('is not offered when the owner\'s words could not be read, and the question says lynox could not check', async () => {
+    const ask = asker('deny');
+    await read(agentOf(webResearch(), { promptUser: ask.fn, history: openHistory(), ownerTexts: () => { throw new Error('store gone'); } }), 'https://docs.example.org/guide');
+    expect(ask.asked[0]!.consent).toBe('guard');
+    expect(ask.asked[0]!.text).toContain('lynox could not check whether you named this host');
   });
 });
