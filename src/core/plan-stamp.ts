@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { domainToUnicode } from 'node:url';
 import { liveIn } from './mandate-ends.js';
 import type { ApiProfile, ApiStore } from './api-store.js';
 import { isMandateConnection } from './api-store.js';
@@ -12,6 +13,7 @@ import type { InlinePipelineStep, PipelineMode, PlannedPipeline, TriggerRecord }
 import { isSchedulableWorkflow } from '../orchestrator/human-in-the-loop.js';
 import { targetsInText } from './owner-known-targets.js';
 import { storedUntrustedCause } from './untrusted-signals.js';
+import { workflowStepHosts } from './workflow-stamp.js';
 
 /**
  * The connections the owner's stamp of a plan lets that plan's runs use: the ones the mandate the
@@ -143,16 +145,54 @@ export function stampExpect(trigger: TriggerRecord, wf: string | null, entries: 
  * (`RunHistory.workflowStampDigest`), and, when someone besides the owner may answer its questions
  * on a schedule, a tag of the line that says so ({@link workflowAsks}, as the preview shows it). A
  * change of either between the preview and the confirm refuses the confirm; each is told apart
- * ({@link workflowStampExpected}), so the view can say which one moved.
+ * ({@link workflowStampExpected}), so the view can say which one moved. When the steps name hosts
+ * ({@link workflowStampHostsShown}), a tag of that list with its mark too: the stamp lists them.
  */
-export function workflowStampExpect(digest: string, asks: { count: number; name: string | null } | null): string {
-  return asks === null ? digest : `${digest}.${asksTag(asks)}`;
+export function workflowStampExpect(digest: string, asks: { count: number; name: string | null } | null, hosts: readonly WorkflowStampHost[] = []): string {
+  const withAsks = asks === null ? digest : `${digest}.${asksTag(asks)}`;
+  const tag = workflowHostsTag(hosts);
+  return tag === null ? withAsks : `${withAsks}~${tag}`;
 }
 
-/** {@link workflowStampExpect} read back: the steps' digest, and the tag of who answers or null. */
-export function workflowStampExpected(expect: string): { steps: string; asks: string | null } {
-  const m = /^(.+)\.([0-9a-f]{64})$/.exec(expect);
-  return m === null ? { steps: expect, asks: null } : { steps: m[1]!, asks: m[2]! };
+/** {@link workflowStampExpect} read back: the steps' digest, the tag of who answers or null, and
+ *  the tag of the hosts or null. */
+export function workflowStampExpected(expect: string): { steps: string; asks: string | null; hosts: string | null } {
+  const h = /^(.+)~([0-9a-f]{64})$/.exec(expect);
+  const rest = h === null ? expect : h[1]!;
+  const hosts = h === null ? null : h[2]!;
+  const m = /^(.+)\.([0-9a-f]{64})$/.exec(rest);
+  return m === null ? { steps: rest, asks: null, hosts } : { steps: m[1]!, asks: m[2]!, hosts };
+}
+
+/**
+ * One host a workflow's steps name, as its stamp preview shows it. `host` is the exact token a read
+ * is compared by (ASCII, as `normalizeHostName` gives it); `unicode` is the same name in its
+ * Unicode form when that differs, so a name that only looks like another is seen as what it is.
+ * `afterTaint`: the workflow was written in a chat that had read outside content, so its hosts may
+ * come from that content. Marked for the whole workflow, as a schedule's hosts are ({@link StampHost}).
+ */
+export interface WorkflowStampHost {
+  readonly host: string;
+  readonly unicode?: string;
+  readonly afterTaint: boolean;
+}
+
+/** The hosts the owner's stamp of `planned` would let its runs read from without asking
+ *  (`workflowStepHosts`), with their mark. `readsForeign`: its text may have come from outside
+ *  content (`RunHistory.workflowReadsForeign`), which counts a row saved before the mark existed,
+ *  whose origin nothing records. */
+export function workflowStampHostsShown(planned: Pick<PlannedPipeline, 'steps'>, readsForeign: boolean): WorkflowStampHost[] {
+  const afterTaint = readsForeign;
+  return workflowStepHosts(planned).map((host) => {
+    const unicode = domainToUnicode(host);
+    return unicode !== '' && unicode !== host ? { host, unicode, afterTaint } : { host, afterTaint };
+  });
+}
+
+/** The tag of the hosts in {@link workflowStampExpect}, or null when the steps name none. */
+export function workflowHostsTag(hosts: readonly WorkflowStampHost[]): string | null {
+  if (hosts.length === 0) return null;
+  return createHash('sha256').update(JSON.stringify(['workflow-hosts-v1', hosts.map((h) => [h.host, h.afterTaint])])).digest('hex');
 }
 
 /** The tag of who answers in {@link workflowStampExpect}, or null when that is no one. */

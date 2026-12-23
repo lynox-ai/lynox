@@ -5668,7 +5668,8 @@ export class Agent implements IAgent {
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
     // A plain read only (no headers, no body: `ToolEntry.readAddress`): a host the owner was shown
-    // when stamping this run's schedule. The text that named it may have come from outside content,
+    // when stamping this run's schedule, or the steps of the saved workflow this agent is a step of
+    // (`RunTaint.confirmedReadHosts`). The text that named it may have come from outside content,
     // so a read that could carry data in its headers or body keeps asking, as a send to it does. A
     // shell command does not reach it (the shell reads the owner's typed hosts only).
     if (asRead && plainRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
