@@ -85,9 +85,10 @@ export interface BulkHeads {
 
 /** Why a field of a judged target kept its value although the verdict did not keep the target:
  *  the judge proposed none, its value was found nowhere in the product data, or only in a text the
- *  check does not read (formatted text, a compound field). */
-export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread';
-export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread'];
+ *  check does not read (formatted text, a compound field). `no_data`: the judge set no field and
+ *  said what the data do not give (U-543); the target is not written. */
+export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread' | 'no_data';
+export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread', 'no_data'];
 
 export interface BulkRun {
 	id: string;
@@ -132,7 +133,7 @@ export interface BulkRun {
 	costUsd: number;
 	costCapUsd: number | null;
 	/** `judged`: targets with a verdict, a refused one included; absent on an older engine. */
-	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined } | null;
+	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined; noData?: number | undefined } | null;
 	/** The form a list run reads, as stored (detail only). */
 	listForm?: string | null | undefined;
 	/** A judged run whose rule decides an HTML field (detail only). */
@@ -1268,8 +1269,9 @@ export interface BulkTarget {
 	handle?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
-	 *  Absent where there is none, on a refused target and from an older engine. */
-	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
+	 *  Absent where there is none, on a refused target and from an older engine. `missing`: with
+	 *  `no_data` only, the judge's line on what the data do not give — model text, one line. */
+	unwritten?: { field: string; reason: BulkUnwrittenReason; missing?: string | undefined }[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -3688,4 +3690,28 @@ export function bulkShopDataCheckKey(run: Pick<BulkRunDetailData, 'valuesFromSho
 	if (run.valuesFromShopData === true) return 'bulk.shop_data.check';
 	if (run.plannedFromShopChat === true) return 'bulk.shop_data.check_planner';
 	return null;
+}
+
+/** The judge's line on what the data do not give, where `target` is the third outcome (U-543):
+ *  it left fields unwritten, every one for `no_data`. Null on every other target. Model text: the
+ *  page shows it as text, never as markup or a link. */
+export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string | null {
+	const u = target.unwritten ?? [];
+	if (u.length === 0 || !u.every((x) => x.reason === 'no_data')) return null;
+	const line = u[0]?.missing;
+	return typeof line === 'string' && line !== '' ? line : null;
+}
+
+/** Over the table while it shows only the targets without enough data (U-417: the reader must not
+ *  take it for the whole run). */
+export function bulkNoDataFilteredText(n: number, i18n: BulkI18n): string {
+	return n === 1 ? i18n.t('bulk.no_data.filtered_one') : i18n.tf('bulk.no_data.filtered', { n: String(n) });
+}
+
+/** The approval's line on the targets the judge gave no new value because the data were not enough
+ *  (U-543); null where there are none. */
+export function bulkNoDataCountText(k: number, of: number, i18n: BulkI18n): string | null {
+	if (k <= 0) return null;
+	if (of === 1) return i18n.t('bulk.no_data.count_single');
+	return k === 1 ? i18n.tf('bulk.no_data.count_one', { y: String(of) }) : i18n.tf('bulk.no_data.count', { k: String(k), y: String(of) });
 }

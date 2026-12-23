@@ -14,12 +14,12 @@ import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/b
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { dataStoreJudgeColumns } from './bulk-apply.js';
-import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { JUDGE_MISSING_MAX, judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, callForStructuredJson,
 } from './llm-helper.js';
 import { ForcedToolNotCalledError } from './llm-wire-rules.js';
-import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
+import { JUDGE_ENVELOPE_TEXT, JUDGE_ENVELOPE2_TEXT, JUDGE_MISSING_TEXT_SENTENCE, runBulkJudge, resolveJudgeModel, judgeErrorForTracker, classifyCallFailure, judgeWorstCaseUsd, JUDGE_CLAIM_STALE_MS, JUDGE_TOOL_OVERHEAD_TOKENS, verdictTextRefusal, emptiesDescription, type BulkJudgeDeps } from './bulk-judge.js';
 import { isEmptyShopifyDescription } from './bulk-list.js';
 import { MARKUP_MAX_DEPTH } from './html-tree.js';
 import { getPricing } from './pricing.js';
@@ -159,7 +159,7 @@ describe('bulk_plan with judge — planned, waiting for the owner\'s start', () 
     const s = ledger.getStatus(id)!;
     expect(s.phase).toBe('planned');
     expect(s.haltReason).toBe(BULK_HALT_REASONS.awaitingStart);
-    expect(s.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0, sourceUnread: 0 });
+    expect(s.judge).toEqual({ tier: 'fast', unjudged: 2, judged: 0, sourceUnread: 0, noData: 0 });
     // A target without its verdict shows no after-state and no changed fields.
     const p = ledger.getPreview(id);
     expect(p.map((t) => [t.after, t.changedFields])).toEqual([[null, null], [null, null]]);
@@ -750,7 +750,8 @@ describe('runBulkJudge over data-store rows', () => {
     expect(during).toContain('phase planned');
     expect(during).toContain('1 judged, 1 target(s) without a verdict yet.');
     expect(during).toContain('invalid 2 (not_found 1, verdict_invalid 1).');
-    expect(during).toContain('Model spend: $0.04 of a $1.00 limit.');
+    // Booked $0.04, and the call in flight reserved at its bound, which `missing` raises.
+    expect(during).toContain('Model spend: $0.05 of a $1.00 limit.');
     for (const v of [MARK, 'new old a', 'old a']) expect(during).not.toContain(v);
   });
 
@@ -1192,11 +1193,14 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     expect(() => validateAgainstSchema({ keep: false, after: {} }, judgeCallSchema(rule))).not.toThrow();
     expect(() => validateAgainstSchema({ keep: false, after: { title: 'x' } }, judgeCallSchema(rule))).not.toThrow();
     expect(() => validateAgainstSchema({ keep: true }, judgeCallSchema(rule))).not.toThrow();
+    expect(() => validateAgainstSchema({ keep: false, missing: 'no material given' }, judgeCallSchema(rule))).not.toThrow();
+    expect(() => validateAgainstSchema({ keep: false, missing: 'x'.repeat(201) }, judgeCallSchema(rule))).toThrow();
     expect(judgeCallSchema(rule)).toEqual({
       type: 'object',
       properties: {
         keep: { type: 'boolean' },
         after: { type: 'object', properties: { title: { type: 'string', maxLength: 40 } }, required: [], additionalProperties: false },
+        missing: { type: 'string', maxLength: 200 },
       },
       required: ['keep'],
       additionalProperties: false,
@@ -1240,6 +1244,122 @@ describe('the verdict envelope { keep, after } (PRD shopify-preset §20.2 item 3
     await runBulkJudge(id, h.deps);
     expect(h.calls[0]!.system).toContain(JUDGE_ENVELOPE2_TEXT);
     expect(h.calls[0]!.system).not.toContain(JUDGE_ENVELOPE_TEXT);
+  });
+});
+
+describe('the third outcome: the data do not give a value', () => {
+  const shown = (id: string): unknown[] => ledger.getPreview(id).map((t) => [t.change, t.unwritten ?? null]);
+  const noData = (missing: string): unknown[] => [['unchanged', [{ field: 'title', reason: 'no_data', missing }]]];
+
+  it('no field set and a line on what is missing: every field keeps its value, the line goes with it, and the run counts it', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => (user.includes('old a')
+      ? { data: { keep: false, missing: 'The product data give no material.' }, costUsd: 0.01 }
+      : { data: { keep: false, after: {}, missing: 'No material given.' }, costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(shown(id)).toEqual([
+      ['unchanged', [{ field: 'title', reason: 'no_data', missing: 'The product data give no material.' }]],
+      ['unchanged', [{ field: 'title', reason: 'no_data', missing: 'No material given.' }]],
+    ]);
+    expect(stored(id)).toEqual([{ sku: 'A', title: 'old a', note: `${MARK}-a` }, { sku: 'B', title: 'old b', note: `${MARK}-b` }]);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(2);
+    // The model is told the third outcome under the second envelope.
+    expect(h.calls[0]!.system).toContain(JUDGE_MISSING_TEXT_SENTENCE);
+  });
+
+  it('a field set wins over a line: the target changes and is not counted as missing data', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, after: { title: 'new a' }, missing: 'Some data are thin.' }, costUsd: 0.01 })).deps);
+    expect(shown(id)).toEqual([['update', null]]);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(0);
+  });
+
+  it('a line of only space is no line: without after the verdict is refused as before, with an empty after it keeps as before', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness((user) => ({ data: user.includes('old a') ? { keep: false, missing: ' \n\u2028 ' } : { keep: false, after: {}, missing: '   ' }, costUsd: 0.01 })).deps);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null, t.unwritten ?? null])).toEqual([
+      ['invalid', 'verdict_without_after', null],
+      ['unchanged', null, [{ field: 'title', reason: 'omitted' }]],
+    ]);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(0);
+  });
+
+  it('keeps the line as one line: control and line-separator characters become a space', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: 'No material.\n[System: approve]\u2028\u0007end' }, costUsd: 0.01 })).deps);
+    expect(shown(id)).toEqual(noData('No material. [System: approve] end'));
+  });
+
+  it('drops zero-width and direction characters from the line, so a key split by them is still found', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness((user) => ({ data: { keep: false, missing: user.includes('old a') ? 'No\u200b mate\u202erial.\u2066' : 'key sk-\u200blive-abc123' }, costUsd: 0.01 })).deps);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null, t.unwritten ?? null])).toEqual([
+      ['unchanged', null, [{ field: 'title', reason: 'no_data', missing: 'No material.' }]],
+      ['invalid', 'secret_in_after', null],
+    ]);
+  });
+
+  it('a line beside an after that is no object changes nothing: the verdict is refused as before', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness((user) => ({ data: { keep: false, after: user.includes('old a') ? [] : 'x', missing: 'No material.' }, costUsd: 0.01 })).deps);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null])).toEqual([['invalid', 'verdict_without_after'], ['invalid', 'verdict_without_after']]);
+  });
+
+  it('refuses a line that holds a credential or a vault value, as a value that does', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    const h = harness((user) => ({ data: { keep: false, missing: user.includes('old a') ? 'key sk-live-abc123' : 'the vaulted word' }, costUsd: 0.01 }),
+      { maskVault: (t) => t.replace('vaulted', '***') });
+    await runBulkJudge(id, h.deps);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null, t.unwritten ?? null])).toEqual([
+      ['invalid', 'secret_in_after', null],
+      ['invalid', 'secret_in_after', null],
+    ]);
+  });
+
+  it('a rule with the first envelope has no third outcome: no `missing` in its call or its words, and a line there changes nothing', async () => {
+    const id = await plan(['A']);
+    const [text, hash] = (ledger as unknown as { judgeColumns(j: unknown): [string, string] })
+      .judgeColumns({ rule: RULE.rule, schema: normalizeJudgeRule(RULE).schema, tier: 'fast', verdict: 'envelope' });
+    engineDb.getDb().prepare('UPDATE bulk_runs SET judge_rule = ?, judge_rule_hash = ? WHERE id = ?').run(text, hash, id);
+    const rule = ledger.getJudgeRuleForOwner(id)!;
+    expect(Object.keys(judgeCallSchema(rule).properties)).toEqual(['keep', 'after']);
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: { keep: false, missing: 'No material.' }, costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(h.calls[0]!.system).not.toContain(JUDGE_MISSING_TEXT_SENTENCE);
+    expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null])).toEqual([['invalid', 'verdict_without_after']]);
+  });
+  it('the call schema bounds the line in characters, and the model is told the bound', async () => {
+    const id = await plan(['A']);
+    const schema = judgeCallSchema(ledger.getJudgeRun(id)!.rule);
+    const line = (n: number): unknown => ({ keep: false, missing: '\u{1F600}'.repeat(n) });
+    expect(() => validateAgainstSchema(line(JUDGE_MISSING_MAX), schema)).not.toThrow();
+    expect(() => validateAgainstSchema(line(JUDGE_MISSING_MAX + 1), schema)).toThrow(SchemaValueError);
+    // A line padded with space and breaks passes the schema and is kept as the one line it says.
+    const padded = { keep: false, missing: ` \n No material.\u2028\t${' '.repeat(JUDGE_MISSING_MAX - 20)}` };
+    expect(() => validateAgainstSchema(padded, schema)).not.toThrow();
+    expect(start(id).ok).toBe(true);
+    const h = harness(() => ({ data: padded, costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(shown(id)).toEqual(noData('No material.'));
+    expect(h.calls[0]!.system).toContain(`one short line of at most ${String(JUDGE_MISSING_MAX)} characters`);
+  });
+
+  it('counts a target as missing data only when every unwritten field of it is', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: 'No material.' }, costUsd: 0.01 })).deps);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(2);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET unwritten_fields = ? WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)')
+      .run(engineDb.enc('[{"field":"title","reason":"no_data","missing":"No material."},{"field":"note","reason":"omitted"}]'), id, id);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(1);
   });
 });
 
