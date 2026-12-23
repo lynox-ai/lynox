@@ -91,8 +91,15 @@ function documentIdOfUrl(url: string): string | null {
 }
 
 /** Punctuation a sentence puts right after a token, which is not part of it. */
+const TRAILING = new Set(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', "'", '"']);
+
+/** The token without its trailing punctuation. A loop from the end, not an anchored pattern: a
+ *  pattern ending in `+$` restarts at every punctuation character of a long run, in time quadratic
+ *  in it, and step text has no length cap. */
 function trimTrailing(token: string): string {
-  return token.replace(/[.,;:!?)\]}>'"]+$/u, '');
+  let end = token.length;
+  while (end > 0 && TRAILING.has(token[end - 1]!)) end--;
+  return token.slice(0, end);
 }
 
 /**

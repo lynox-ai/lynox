@@ -204,21 +204,23 @@ export function workflowStepHosts(planned: Pick<PlannedPipeline, 'steps'>): stri
   // runtime fills too) takes its address with it. Found by the runtime's own reader
   // (`placeholders`) on the whole text, in time linear in it: step text has no length cap, and the
   // library reads this on every load. Each character is scanned at most twice: the walks stop at
-  // the end of the last dropped run.
-  const joined = texts.join('\n');
+  // the end of the last dropped run. Each text on its own, as the runtime fills each one: braces
+  // opened in one step and closed in the next are no placeholder, and drop nothing either step names.
   const kept: string[] = [];
-  let at = 0;
-  for (const p of placeholders(joined)) {
-    if (p.end <= at) continue;
-    let from = p.start;
-    while (from > at && !/\s/u.test(joined[from - 1]!)) from--;
-    let to = p.end;
-    while (to < joined.length && !/\s/u.test(joined[to]!)) to++;
-    if (from > at) kept.push(joined.slice(at, from));
-    kept.push(' ');
-    at = to;
+  for (const piece of texts) {
+    let at = 0;
+    for (const p of placeholders(piece)) {
+      if (p.end <= at) continue;
+      let from = p.start;
+      while (from > at && !/\s/u.test(piece[from - 1]!)) from--;
+      let to = p.end;
+      while (to < piece.length && !/\s/u.test(piece[to]!)) to++;
+      if (from > at) kept.push(piece.slice(at, from));
+      kept.push(' ');
+      at = to;
+    }
+    kept.push(piece.slice(at), '\n');
   }
-  kept.push(joined.slice(at));
   const text = kept.join('');
   const addresses = text.match(WEB_ADDRESS) ?? [];
   return [...targetsInText(addresses.join('\n')).host].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

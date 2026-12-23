@@ -62,6 +62,31 @@ describe('the hosts a workflow\'s stamp lists', () => {
       expect(Date.now() - started).toBeLessThan(5_000);
     });
 
+    it('reads an address followed by a long run of punctuation in time linear in its length', () => {
+      // Trailing punctuation trimmed by an anchored pattern restarts at every mark: minutes for 400k.
+      const dots = `https://shop.example.com/x${'.'.repeat(400_000)}a`;
+      const closing = `https://data.example/y${').'.repeat(200_000)}`;
+      const started = Date.now();
+      expect(workflowStepHosts(workflow([{ id: 's1', task: dots }, { id: 's2', task: closing }]))).toEqual(['data.example', 'shop.example.com']);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    });
+
+    it('reads each step on its own: braces opened in one step and closed in the next drop nothing', () => {
+      expect(workflowStepHosts(workflow([
+        { id: 's1', task: 'Note: {{' },
+        { id: 's2', task: 'Read https://shop.example.com/x }} later' },
+      ]))).toEqual(['shop.example.com']);
+      expect(workflowStepHosts(workflow([
+        { id: 's1', task: 'Read https://data.example/{{' },
+        { id: 's2', task: 'x', tool: 'http_request', input_template: { url: 'params.path}}', note: 'and https://rates.example/v1' } },
+      ]))).toEqual(['data.example', 'rates.example']);
+      // Nor does an address run on into the next step's text.
+      expect(workflowStepHosts(workflow([
+        { id: 's1', task: 'Read https://shop.example' },
+        { id: 's2', task: '.evil.example/x' },
+      ]))).toEqual(['shop.example']);
+    });
+
     it('takes only web addresses: a file name or a bare name in a step is no site', () => {
       expect(workflowStepHosts(workflow([
         { id: 's1', task: 'Save the summary to report.pdf and notes.md, read data.csv and www.gold.example' },

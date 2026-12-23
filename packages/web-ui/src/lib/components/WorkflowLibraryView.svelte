@@ -587,7 +587,7 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ expect: shown.expect }),
 			});
-			const body = (await res.json().catch(() => null)) as { code?: string; stillOff?: unknown } | null;
+			const body = (await res.json().catch(() => null)) as { code?: string; stillOff?: unknown; sitesOnly?: unknown } | null;
 			if (opening !== stampOpening) return;
 			const outcome = confirmOutcome(res.status, body?.code);
 			if (outcome.kind === 'changed') {
@@ -619,9 +619,10 @@
 			// likely to have such plans.
 			const once = stillOffLine(body?.stillOff);
 			stampOnceLine = once ? tf(once.key, { n: String(once.n) }) : '';
-			// Over a stamp that held when the preview was shown, the confirm moved only its sites (a
-			// stamp that broke since is refused above as changed): say that, not that plans can run it now.
-			notice = t(shown.stampedAt !== null ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
+			// The confirm's answer says whether the stamp held before it, and so moved only its sites:
+			// then say that, not that plans can run it now. Not the preview: an edit of the goal alone
+			// between the two clears the stamp, and the confirm writes a new one.
+			notice = t(body?.sitesOnly === true ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
 			const listed = await loadWorkflows();
 			// Another view opened meanwhile is the one on screen now, and the dialog stays shut. The
 			// cards are hidden while a list loads, but a rename or delete answered meanwhile reloads
