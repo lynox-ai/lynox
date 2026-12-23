@@ -1519,17 +1519,21 @@ export class TriggerStore {
 
   /**
    * Whether a store connection's erasure overlapped a run that started at `since` (an ISO time
-   * from the clock the erasure writes its own with): one is going on now, or one was marked or
-   * released since the run started. Such a run may have read the shop before the erasure cleared
-   * what engine.db says about it, and what it writes at its end can say it again. The record of a
-   * profile that could not be read never marked anything and erased nothing, so it does not count.
-   * Without the erasure table (an engine.db that never had one) nothing overlapped.
+   * from the clock the erasure writes its own with): one is going on now, one ended failed and
+   * was never released, or one was marked or released since the run started. Such a run may have
+   * read the shop before the erasure cleared what engine.db says about it, and what it writes at
+   * its end can say it again. A failed one counts however long ago it failed: the row does not say
+   * when, and until a retry releases it, the step that would have cleared the plans' text has not
+   * run. The record of a profile that could not be read never marked anything and erased nothing,
+   * so it does not count. Without the erasure table (an engine.db that never had one) nothing
+   * overlapped.
    */
   erasureOverlaps(since: string): boolean {
     const table = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'containment_erasures'").get();
     if (table === undefined) return false;
     return this.db.prepare(
-      `SELECT 1 FROM containment_erasures WHERE (state = 'running' OR marked_at > ? OR released_at > ?)
+      `SELECT 1 FROM containment_erasures
+        WHERE (state = 'running' OR (state = 'failed' AND released_at IS NULL) OR marked_at > ? OR released_at > ?)
         AND NOT (state = 'failed' AND failed_step IS 'profile_unreadable') LIMIT 1`,
     ).get(since, since) !== undefined;
   }

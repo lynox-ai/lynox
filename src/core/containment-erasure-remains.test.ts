@@ -936,15 +936,45 @@ describe('a run a store erasure overlapped books no result of its own', () => {
     expect(resultOf('keep-y').last_run_member_notes).not.toBeNull();
   });
 
-  it('(j) an erasure going on now overlaps every run; one that failed before the run started and was never released does not', () => {
+  it('(j) a run that took its lease while an erasure ran, which then ended failed and unreleased, books the fixed sentence and pushes nothing; released by a retry before the lease, the run books its own', async () => {
+    // Every attempt fails at the remains step, so the erasure ends failed with its mark still set.
+    db().exec(`CREATE TEMP TRIGGER fail_remains BEFORE UPDATE ON main.inbound_events BEGIN SELECT RAISE(ABORT, 'not now'); END;`);
+    const e = erasureWith();
+    const id = await begin(e);
+    expect(row(id)).toMatchObject({ state: 'running', released_at: null });
+    leased('keep-y', new Date(Date.now() + 1).toISOString());
+    for (let i = 1; i < E6_MAX_ATTEMPTS; i++) await e.resumeOpen();
+    expect(row(id)).toMatchObject({ state: 'failed', failed_step: 'remains', released_at: null });
+    const tm = taskManager();
+    tm.recordTaskRun('keep-y', `Updated 3 products on ${Y_HOST}.`, 'success', { cause, memberNotes: ['a line'] });
+    expect(resultOf('keep-y')).toEqual({ last_run_result: STORE_ERASED_RESULT, last_run_cause: null, last_run_member_notes: null, last_run_status: 'success' });
+    // The worker reads the same check right before it pushes or opens a chat.
+    expect(new TriggerStore(engine).erasureOverlapsRun('keep-y')).toBe(true);
+    // Control: a retry gets through and releases the erasure, then a run takes its lease.
+    db().exec('DROP TRIGGER temp.fail_remains;');
+    expect(e.retry(id)).toBe('started');
+    await e.runOnce(id);
+    expect(row(id).released_at).not.toBeNull();
+    leased('keep-y', new Date(Date.now() + 1_000).toISOString());
+    expect(new TriggerStore(engine).erasureOverlapsRun('keep-y')).toBe(false);
+    tm.recordTaskRun('keep-y', `Updated 4 products on ${Y_HOST}.`, 'success', { cause, memberNotes: ['a line'] });
+    expect(resultOf('keep-y')).toMatchObject({ last_run_result: `Updated 4 products on ${Y_HOST}.`, last_run_cause: JSON.stringify(cause) });
+  });
+
+  it('(j) an erasure going on now overlaps every run, and so does one that failed and was never released, however long ago', () => {
     const t = new TriggerStore(engine);
     const mark = db().prepare(`INSERT INTO containment_erasures (id, kind, connection_id, cause, phase, phase_no, state, marked_at, released_at, deadline)
       VALUES (?, 'store', ?, 'owner_remove', 'marked', 0, ?, ?, ?, ?)`);
     const longAgo = '2026-01-01T00:00:00.000Z';
     const since = new Date().toISOString();
     const after = new Date(Date.parse(since) + 1).toISOString();
-    mark.run('e-failed', 'c-1', 'failed', longAgo, null, longAgo);
     mark.run('e-done', 'c-2', 'done', longAgo, longAgo, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(false);
+    // Failed before the run started, never released: the step that clears the plans' text has not run.
+    mark.run('e-failed', 'c-1', 'failed', longAgo, null, longAgo);
+    expect(t.erasureOverlaps(since)).toBe(true);
+    // Released by a retry before the run started: it no longer counts.
+    db().prepare("UPDATE containment_erasures SET released_at = ? WHERE id = 'e-failed'").run(longAgo);
     expect(t.erasureOverlaps(since)).toBe(false);
     // Marked after the run started, then failed: it may have cleared the shop before it failed.
     mark.run('e-late', 'c-3', 'failed', after, null, longAgo);
