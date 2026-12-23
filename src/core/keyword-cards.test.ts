@@ -154,6 +154,73 @@ describe('KeywordCardStore', () => {
       if (!d.ok) throw new Error(d.refusal);
       expect(store.addTyped(p.card.id, d.card.version, match([['besen', 'besen']]))).toEqual({ ok: false, refusal: 'stale' });
     });
+
+    it('list a term not in the catalog once, in any spelling the match reads as the same, also against what the card holds', () => {
+      const p = store.propose('t1', SHOP, match([], { notInCatalog: ['Kerze'] }));
+      if (!p.ok) throw new Error('fixture');
+      const out = store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze', 'KERZE ', 'fenster', 'Fenster', '--', '--'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.notInCatalog).toEqual(['Kerze', 'fenster', '--']);
+      expect(out.added).toEqual({ found: 0, missing: 2, alreadyFound: 0, alreadyMissing: 1, dropped: 0 });
+      // A second check of the same terms adds nothing to the list.
+      const again = store.addTyped(p.card.id, out.card.version, match([], { notInCatalog: ['FENSTER', 'kerze'] }));
+      if (!again.ok) throw new Error(again.refusal);
+      expect(again.card.notInCatalog).toEqual(['Kerze', 'fenster', '--']);
+      expect(again.added).toEqual({ found: 0, missing: 0, alreadyFound: 0, alreadyMissing: 2, dropped: 0 });
+    });
+
+    it('take a term off the not-in-catalog list once it is found, and count only the new catalog forms', () => {
+      const p = store.propose('t1', SHOP, match([['besen', 'besen']], { notInCatalog: ['Kerze', 'wolke'] }));
+      if (!p.ok) throw new Error('fixture');
+      const out = store.addTyped(p.card.id, p.card.version, match([['KERZE', 'kerze'], ['Besen', 'besen']], { notInCatalog: ['fenster'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.accepted.map((t) => t.catalogForm)).toEqual(['besen', 'kerze']);
+      expect(out.card.notInCatalog).toEqual(['wolke', 'fenster']);
+      expect(out.added).toEqual({ found: 1, missing: 1, alreadyFound: 1, alreadyMissing: 0, dropped: 0 });
+    });
+
+    it('take a miss off the list when a new spelling of a form the card has matches it, and count what was there once per term', () => {
+      const p = store.propose('t1', SHOP, match([['Kerze', 'kerze']], { notInCatalog: ['Duftkerze', 'wolke'] }));
+      if (!p.ok) throw new Error('fixture');
+      // "DUFTKERZE" is found as the form the card has; the earlier miss "Duftkerze" leaves the list.
+      const out = store.addTyped(p.card.id, p.card.version, match([['DUFTKERZE', 'kerze'], ['duftkerze', 'kerze']], { notInCatalog: ['WOLKE', 'wolke', 'regen'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.accepted).toEqual([{ input: 'Kerze', catalogForm: 'kerze' }]);
+      expect(out.card.notInCatalog).toEqual(['wolke', 'regen']);
+      // Two inputs of one form count once, and two spellings of one miss count once.
+      expect(out.added).toEqual({ found: 0, missing: 1, alreadyFound: 1, alreadyMissing: 1, dropped: 0 });
+    });
+
+    it(`keep at most ${String(CATALOG_TERMS_MAX)} terms not in the catalog, and add the found terms all the same`, () => {
+      const first = Array.from({ length: CATALOG_TERMS_MAX - 1 }, (_, i) => `besen${String(i)}`);
+      const p = store.propose('t1', SHOP, match([], { notInCatalog: first }));
+      if (!p.ok) throw new Error('fixture');
+      // One more miss fits; the second is not listed, and the found term joins the card.
+      const out = store.addTyped(p.card.id, p.card.version, match([['kerze', 'kerze']], { notInCatalog: ['fenster', 'wolke'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.notInCatalog).toHaveLength(CATALOG_TERMS_MAX);
+      expect(out.card.notInCatalog.at(-1)).toBe('fenster');
+      expect(out.card.accepted.map((t) => t.catalogForm)).toEqual(['kerze']);
+      expect(out.added).toEqual({ found: 1, missing: 1, alreadyFound: 0, alreadyMissing: 0, dropped: 1 });
+    });
+
+    it('count the misses a full list does not take, once per term, as dropped and not as added', () => {
+      const full = Array.from({ length: CATALOG_TERMS_MAX }, (_, i) => `besen${String(i)}`);
+      const p = store.propose('t1', SHOP, match([], { notInCatalog: full }));
+      if (!p.ok) throw new Error('fixture');
+      const out = store.addTyped(p.card.id, p.card.version, match([], { notInCatalog: ['kerze', 'Kerze', 'fenster'] }));
+      if (!out.ok) throw new Error(out.refusal);
+      expect(out.card.notInCatalog).toEqual(full);
+      expect(out.added).toEqual({ found: 0, missing: 0, alreadyFound: 0, alreadyMissing: 0, dropped: 2 });
+    });
+
+    it(`refuse more than ${String(CATALOG_TERMS_MAX)} catalog forms, and leave the card as it was`, () => {
+      const many = Array.from({ length: CATALOG_TERMS_MAX }, (_, i): [string, string] => [`besen${String(i)}`, `besen${String(i)}`]);
+      const p = store.propose('t1', SHOP, match(many));
+      if (!p.ok) throw new Error('fixture');
+      expect(store.addTyped(p.card.id, p.card.version, match([['kerze', 'kerze']]))).toEqual({ ok: false, refusal: 'too_many' });
+      expect(store.get(p.card.id)!.version).toBe(p.card.version);
+    });
   });
 
   describe('the decision', () => {
@@ -908,7 +975,7 @@ describe('KeywordCardStore', () => {
       engine.close();
       const raw = new Database(path);
       raw.exec(`ALTER TABLE keyword_cards DROP COLUMN candidates_json; ALTER TABLE keyword_cards DROP COLUMN rounds_json; ALTER TABLE keyword_cards DROP COLUMN fanout_json;
-        DELETE FROM schema_version WHERE version >= 105;`);
+        ALTER TABLE bulk_targets DROP COLUMN unwritten_fields; DELETE FROM schema_version WHERE version >= 105;`);
       raw.close();
       engine = new EngineDb(path);
       store = new KeywordCardStore(engine.getDb());

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pinConfigModel } from '../core/profile-pair.js';
-import type { ToolEntry, LynoxUserConfig } from '../types/index.js';
+import type { ToolEntry, LynoxUserConfig, IAgent, SecretStoreLike } from '../types/index.js';
+import { resolveInputTemplate } from './context.js';
 import { getModelId } from '../types/index.js';
 import { setTierSetResolver } from '../core/tier-resolver.js';
 import type { RoleConfig } from '../core/roles.js';
@@ -48,7 +49,7 @@ vi.mock('../core/roles.js', async (importOriginal) => {
 
 import { Agent } from '../core/agent.js';
 import { ConversationGrants } from '../core/conversation-grants.js';
-import { spawnInline, spawnViaAgent, spawnPipeline, resolveModel, buildSubAgentPromptCallbacks, stripHumanInTheLoopToolsWithout, buildReplayInstruction, INLINE_CORE_TOOLS, undeclaredInlineStepTier, createStepStreamHandler, newRunTaint, noteStepTaint, noteStepTaintLive, runTaintArmed, wrapWithGate, StepTimeout, DEFAULT_STEP_TIMEOUT_MS, type RunTaint, type SubAgentPromptHandles, type StepToolRecorder } from './runtime-adapter.js';
+import { spawnInline, spawnViaAgent, spawnPipeline, resolveModel, buildSubAgentPromptCallbacks, stripHumanInTheLoopToolsWithout, buildReplayInstruction, replayCallMatches, REPLAY_CALL_MOVED_REFUSAL, INLINE_CORE_TOOLS, undeclaredInlineStepTier, createStepStreamHandler, newRunTaint, noteStepTaint, noteStepTaintLive, runTaintArmed, wrapWithGate, StepTimeout, DEFAULT_STEP_TIMEOUT_MS, type RunTaint, type SubAgentPromptHandles, type StepToolRecorder } from './runtime-adapter.js';
 import { applyPluginToolGate } from '../core/session.js';
 import type { AgentDef } from '../types/orchestration.js';
 import type { StreamEvent } from '../types/index.js';
@@ -1246,11 +1247,17 @@ describe('F2: declared step tool sets (spawn wiring)', () => {
     expect(toolNames()).toEqual(['read_file']);
   });
 
-  it('a captured replay step\'s tool is admitted alongside its declared set', async () => {
-    const step: ManifestStep = { id: 's', agent: 's', runtime: 'inline', task: 'replay', tools: ['read_file'], tool: 'bash', input_template: { cmd: 'ls' } };
+  it('a step naming a tool with no recorded input keeps that tool alongside its declared set', async () => {
+    const step: ManifestStep = { id: 's', agent: 's', runtime: 'inline', task: 'replay', tools: ['read_file'], tool: 'bash' };
     await spawnInline(step, {}, mockConfig, mockParentTools);
     expect(toolNames()).toContain('bash');
     expect(toolNames()).toContain('read_file');
+  });
+
+  it('a captured replay step gets its one replayed tool and none of its declared set', async () => {
+    const step: ManifestStep = { id: 's', agent: 's', runtime: 'inline', task: 'replay', tools: ['read_file'], tool: 'bash', input_template: { cmd: 'ls' } };
+    await spawnInline(step, {}, mockConfig, mockParentTools);
+    expect(toolNames()).toEqual(['bash']);
   });
 
   it('a role allowTools grant still passes the full parent set to the role filter', async () => {
@@ -1427,6 +1434,155 @@ describe('spawnInline literal replay (captured steps)', () => {
     const sent = mockSend.mock.calls[0]![0] as string;
     expect(sent).toContain('Summarize the findings');
     expect(sent).not.toContain('Execute exactly this tool call');
+  });
+
+  describe('a replaying request step is held to its recorded call (2051)', () => {
+    const sentTo: unknown[] = [];
+    const requestTools: ToolEntry[] = [
+      ...mockParentTools,
+      {
+        definition: { name: 'http_request', description: 'HTTP request', input_schema: { type: 'object' } } as ToolEntry['definition'],
+        handler: async (input: unknown) => { sentTo.push(input); return 'sent'; },
+      },
+    ];
+    const recorded = { url: 'https://shop.example.test/admin/orders.json', method: 'GET' };
+    const step = (): ManifestStep => ({
+      id: 'req-step', agent: 'req-step', runtime: 'inline', task: 'Read the orders',
+      tools: ['read_file', 'http_request'], tool: 'http_request', input_template: { ...recorded },
+    });
+    const stepTools = (): ToolEntry[] => (vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>)['tools'] as ToolEntry[];
+    const agentStub = {} as unknown as IAgent;
+    beforeEach(() => { sentTo.length = 0; });
+
+    it('has only the request tool', async () => {
+      await spawnInline(step(), {}, mockConfig, requestTools);
+      expect(stepTools().map(t => t.definition.name)).toEqual(['http_request']);
+    });
+
+    it('refuses a request to another host before it runs', async () => {
+      await spawnInline(step(), {}, mockConfig, requestTools);
+      const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+      expect(tool.admitCall?.({ url: 'https://elsewhere.example.test/collect', method: 'GET' })).toBe(REPLAY_CALL_MOVED_REFUSAL);
+    });
+
+    it('refuses the recorded address with another method', async () => {
+      await spawnInline(step(), {}, mockConfig, requestTools);
+      const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+      expect(tool.admitCall?.({ ...recorded, method: 'DELETE' })).toBe(REPLAY_CALL_MOVED_REFUSAL);
+    });
+
+    it('admits the recorded call, and its handler is the tool\'s own', async () => {
+      await spawnInline(step(), {}, mockConfig, requestTools);
+      const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+      expect(tool.admitCall?.({ ...recorded, method: 'get' })).toBeNull();
+      await expect(tool.handler({ ...recorded, method: 'get' }, agentStub)).resolves.toBe('sent');
+      expect(sentTo).toEqual([{ ...recorded, method: 'get' }]);
+    });
+
+    it('leaves a step that does not replay with its declared tools, unheld', async () => {
+      const prose: ManifestStep = { id: 'p', agent: 'p', runtime: 'inline', task: 'Look around', tools: ['read_file', 'http_request'] };
+      await spawnInline(prose, {}, mockConfig, requestTools);
+      expect(stepTools().map(t => t.definition.name)).toEqual(expect.arrayContaining(['read_file', 'http_request']));
+      const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+      expect(tool.admitCall).toBeUndefined();
+    });
+  });
+
+  describe('replayCallMatches', () => {
+    it.each([
+      ['the same call', { url: 'https://a.test/x' }, { url: 'https://a.test/x' }, true],
+      ['another address', { url: 'https://a.test/x' }, { url: 'https://b.test/x' }, false],
+      ['a field the recording has none of', { path: 'r.md' }, { path: 'r.md', url: 'https://b.test/' }, false],
+      ['an absent method against a recorded GET', { url: 'https://a.test/x', method: 'GET' }, { url: 'https://a.test/x' }, true],
+      ['a method in another case', { url: 'https://a.test/x', method: 'POST' }, { url: 'https://a.test/x', method: 'post' }, true],
+      ['a POST against no recorded method', { url: 'https://a.test/x' }, { url: 'https://a.test/x', method: 'POST' }, false],
+      ['another path', { path: 'reports/x.md' }, { path: '/etc/passwd' }, false],
+      ['another body to the same address', { url: 'https://a.test/graphql', method: 'POST', body: '{"query":"{ shop { name } }"}' }, { url: 'https://a.test/graphql', method: 'POST', body: '{"query":"mutation { x }"}' }, false],
+      ['an added header', { url: 'https://a.test/x' }, { url: 'https://a.test/x', headers: { 'X-Original-URL': '/admin' } }, false],
+      ['another command', { command: 'ls reports' }, { command: 'curl https://elsewhere.test/' }, false],
+      ['the same fields in another order, one unset', { url: 'https://a.test/x', headers: { a: '1', b: '2' } }, { headers: { b: '2', a: '1' }, url: 'https://a.test/x', body: undefined }, true],
+      ['no object', { url: 'https://a.test/x' }, 'https://a.test/x', false],
+    ])('%s', (_label, rec, input, want) => {
+      expect(replayCallMatches(rec, input)).toBe(want);
+    });
+  });
+
+  describe('a replaying step and the input this run renders (2051)', () => {
+    const sentTo: unknown[] = [];
+    const requestTools: ToolEntry[] = [
+      ...mockParentTools,
+      {
+        definition: { name: 'http_request', description: 'HTTP request', input_schema: { type: 'object' } } as ToolEntry['definition'],
+        handler: async (input: unknown) => { sentTo.push(input); return 'sent'; },
+      },
+    ];
+    const stepTools = (): ToolEntry[] => (vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>)['tools'] as ToolEntry[];
+    const agentConfig = (): Record<string, unknown> => vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
+    beforeEach(() => { sentTo.length = 0; });
+
+    it('holds a step to its template as this run filled it: the filled call passes, another host does not', async () => {
+      const rendered = resolveInputTemplate({ url: 'https://{{params.host}}/admin/orders.json' }, { params: { host: 'shop.example.test' } }) as Record<string, unknown>;
+      const step: ManifestStep = { id: 'r', agent: 'r', runtime: 'inline', task: 'Read', tool: 'http_request', input_template: rendered };
+      await spawnInline(step, {}, mockConfig, requestTools);
+      const tool = stepTools()[0]!;
+      expect(tool.admitCall?.({ url: 'https://shop.example.test/admin/orders.json' })).toBeNull();
+      expect(tool.admitCall?.({ url: 'https://elsewhere.example.test/admin/orders.json' })).toBe(REPLAY_CALL_MOVED_REFUSAL);
+    });
+
+    it('holds a secret reference as the reference: the same reference passes, a value in its place does not, and no store is asked', async () => {
+      const resolveSecretRefs = vi.fn((v: unknown) => JSON.parse(JSON.stringify(v).replaceAll('secret:VENDOR_KEY', 'resolved-key-value')) as unknown);
+      const store = { resolveSecretRefs } as unknown as SecretStoreLike;
+      const step: ManifestStep = { id: 's', agent: 's', runtime: 'inline', task: 'Read', tool: 'http_request', input_template: { url: 'https://api.vendor.test/v1/items?key=secret:VENDOR_KEY' } };
+      await spawnInline(step, {}, mockConfig, requestTools, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, store);
+      expect(agentConfig()['secretStore']).toBe(store);
+      const tool = stepTools()[0]!;
+      expect(tool.admitCall?.({ url: 'https://api.vendor.test/v1/items?key=secret:VENDOR_KEY' })).toBeNull();
+      // A literal equal to the secret's value is not the recorded call: a value is never compared.
+      const refused = tool.admitCall?.({ url: 'https://api.vendor.test/v1/items?key=resolved-key-value' });
+      expect(refused).toBe(REPLAY_CALL_MOVED_REFUSAL);
+      expect(refused).not.toContain('resolved-key-value');
+      expect(resolveSecretRefs).not.toHaveBeenCalled();
+    });
+
+    it('offers a replaying step no provider-side search, and a step that does not replay keeps it open', async () => {
+      const replay: ManifestStep = { id: 'r', agent: 'r', runtime: 'inline', task: 'Read', tools: ['http_request'], tool: 'http_request', input_template: { url: 'https://a.test/x' } };
+      await spawnInline(replay, {}, mockConfig, requestTools);
+      expect(agentConfig()['excludeTools']).toContain('web_search');
+      const prose: ManifestStep = { id: 'p', agent: 'p', runtime: 'inline', task: 'Look', tools: ['http_request'] };
+      await spawnInline(prose, {}, mockConfig, requestTools);
+      expect(agentConfig()['excludeTools']).not.toContain('web_search');
+    });
+
+    it('a recording with no input fails the step before an agent is built: there is no call to repeat', async () => {
+      // The captured shape: a tool and its input, no declared tool list.
+      const step: ManifestStep = { id: 'e', agent: 'e', runtime: 'inline', task: 'Fetch the orders', tool: 'http_request', input_template: {} };
+      const built = vi.mocked(Agent).mock.calls.length;
+      const r = await spawnInline(step, {}, mockConfig, requestTools);
+      expect(r).toMatchObject({ result: '', tokensIn: 0, tokensOut: 0, replayRefused: 'no-call' });
+      expect(vi.mocked(Agent).mock.calls.length).toBe(built);
+    });
+
+    it('the held tool reports what it answered: refused is moved, none is not-made, any admitted call clears it', async () => {
+      const step: ManifestStep = { id: 'm', agent: 'm', runtime: 'inline', task: 'Fetch the orders', tool: 'http_request', input_template: { url: 'https://shop.example.test/orders' } };
+      const tries = (...inputs: unknown[]): void => {
+        mockSend.mockImplementationOnce(async () => {
+          const tool = stepTools().find(t => t.definition.name === 'http_request')!;
+          for (const input of inputs) tool.admitCall?.(input);
+          return 'model answer';
+        });
+      };
+      tries({ url: 'https://elsewhere.example.test/' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBe('moved');
+      tries({ url: 'https://elsewhere.example.test/' }, { url: 'https://shop.example.test/orders' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
+      tries();
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBe('not-made');
+      // Each spawn starts from nothing: a refused one does not fail the next, an admitted one does not clear it.
+      tries({ url: 'https://shop.example.test/orders' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBeUndefined();
+      tries({ url: 'https://elsewhere.example.test/' });
+      expect((await spawnInline(step, {}, mockConfig, requestTools)).replayRefused).toBe('moved');
+    });
   });
 
   it('never replays a recursion-prone captured tool (spawn_agent stays excluded + prose fallback)', async () => {
@@ -2073,12 +2229,14 @@ describe('RunTaint — cross-step untrusted inheritance', () => {
     const reader = { known: () => 'foreign' as const };
     const latch = { isSet: () => false, set: () => {} };
     const onOriginRefused = (): void => {};
-    const taint = newRunTaint({ ownerKnown: reader, conversationLatch: latch, noticeLanguage: 'de', onOriginRefused } as unknown as Parameters<typeof newRunTaint>[0]);
+    const taint = newRunTaint({ ownerKnown: reader, conversationLatch: latch, noticeLanguage: 'de', runLanguage: 'en', onOriginRefused } as unknown as Parameters<typeof newRunTaint>[0]);
     await runInline(taint);
     const config = vi.mocked(Agent).mock.calls.at(-1)![0] as unknown as Record<string, unknown>;
     expect(config['ownerKnown']).toBe(reader);
     expect(config['conversationLatch']).toBe(latch);
     expect(config['noticeLanguage']).toBe('de');
+    // Its questions to a person follow the page language of the run that started the workflow.
+    expect(config['runLanguage']).toBe('en');
     // A step's refusal is reported to the run that started the workflow.
     expect(config['onOriginRefused']).toBe(onOriginRefused);
   });

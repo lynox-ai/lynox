@@ -480,6 +480,8 @@ vi.mock('../core/engine.js', () => ({
       // No plan runs any workflow here: the workflow stamp names no one its plans ask.
       getPlansOfWorkflow: vi.fn(() => []),
       workflowMandateShaped: vi.fn().mockReturnValue(false),
+      // A workflow here was saved by a chat that read nothing from outside: its preview marks no site.
+      workflowReadsForeign: vi.fn().mockReturnValue(false),
       workflowStampDigest: vi.fn().mockReturnValue('digest-1'),
       getWorkflowExact: vi.fn().mockReturnValue(undefined),
       getTask: vi.fn().mockReturnValue({ id: 'sched-1', enabled: 0 }),
@@ -4463,6 +4465,23 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // The web UI says the language of its page; the run's questions to the person are put in it.
+    // Only a language the engine has words for is passed on; anything else, or nothing, is none.
+    it('passes on the page language only when it is one the engine has words for', async () => {
+      repayRateWindow();
+      const cases: Array<[unknown, 'de' | 'en' | undefined]> = [['de', 'de'], ['en', 'en'], [undefined, undefined], ['fr', undefined], ['DE', undefined], [1, undefined]];
+      for (const [said, passed] of cases) {
+        mockSessionRun.mockClear();
+        mockSessionRun.mockResolvedValueOnce('ok');
+        const body: Record<string, unknown> = { task: 'write it' };
+        if (said !== undefined) body['page_language'] = said;
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify(body) });
+        expect(res.status).toBe(200);
+        const options = mockSessionRun.mock.calls[0]?.[1] as { pageLanguage?: unknown } | undefined;
+        expect(options?.pageLanguage, `said ${JSON.stringify(said)}`).toBe(passed);
+      }
+    });
+
     it('an answer to a question the restart closed hears that the run is gone; one that timed out hears that', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'lynox-reply-closed-'));
       const history = new RunHistory(join(dir, 'history.db'));
@@ -4621,6 +4640,13 @@ describe('LynoxHTTPApi', () => {
         store.insertQuestion({ blocked: false, attended: true }, 's-google', 'Delete event e1', ['confirm', 'cancel'], false, undefined, undefined, undefined, undefined, 'google', 'delete');
         const google = await payBack(async () => (await jsonFetch('/api/sessions/s-google/pending-prompt')).json()) as { consent?: string; consentAction?: string };
         expect(google).toMatchObject({ consent: 'google', consentAction: 'delete' });
+        // and with no language: it was stored without one, and the page then uses its own.
+        expect((google as { consentLanguage?: string }).consentLanguage).toBeUndefined();
+        // A consent stored with the language it is worded in comes back with it, so a reload or a
+        // switch of the page's language draws its buttons in that language.
+        store.insertQuestion({ blocked: false, attended: true }, 's-lang', 'Mail senden?', ['send', 'cancel'], false, undefined, undefined, undefined, undefined, 'send', undefined, 'de');
+        const lang = await payBack(async () => (await jsonFetch('/api/sessions/s-lang/pending-prompt')).json()) as { consent?: string; consentLanguage?: string };
+        expect(lang).toMatchObject({ consent: 'send', consentLanguage: 'de' });
         store.insertAskUser('s-before', '⚠ Command: x', ['Allow', 'Deny', '\x00']);
         const before = await jsonFetch('/api/sessions/s-before/pending-prompt');
         expect((await before.json() as { consent?: string }).consent).toBeUndefined();
@@ -4923,6 +4949,43 @@ describe('LynoxHTTPApi', () => {
         if (prevBudget === undefined) delete process.env['LYNOX_RUN_WALL_CLOCK_MS'];
         else process.env['LYNOX_RUN_WALL_CLOCK_MS'] = prevBudget;
         db.close();
+      }
+    });
+
+    // The live card and the stored one say the language the consent is worded in, so the page draws
+    // its buttons in it; a question the model wrote says none.
+    it('sends and stores the language a consent is worded in', async () => {
+      repayRateWindow();
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-consent-lang-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore, consentLanguageOfPayload } = await import('../core/prompt-store.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const originalGetPromptStore = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      try {
+        mockSessionRun.mockImplementationOnce(async () => {
+          const promptUser = mockSessionInstance.promptUser as (q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>;
+          return `settled:${await promptUser('Mail senden?', ['send', 'cancel'], { consent: 'send', consentLanguage: 'de' })}`;
+        });
+        const res = await jsonFetch('/api/sessions/consent-lang-chat/run', { method: 'POST', body: JSON.stringify({ task: 'reply', protocol: 1 }) });
+        expect(res.status).toBe(200);
+        let pending = store.getPending('consent-lang-chat');
+        for (let i = 0; i < 200 && !pending; i++) {
+          await new Promise<void>((r) => setTimeout(r, 5));
+          pending = store.getPending('consent-lang-chat');
+        }
+        expect(consentLanguageOfPayload(pending!.payload_json)).toBe('de');
+        store.answerUser(pending!.id, 'cancel', OWNER_PRINCIPAL);
+        const text = await res.text();
+        expect(text).toContain('settled:cancel');
+        const frame = text.split('\n\n').find((f) => f.startsWith('event: prompt\n'));
+        const sent = JSON.parse(frame!.split('\n')[1]!.replace(/^data:\s*/, '')) as { consent?: string; consentLanguage?: string };
+        expect(sent).toMatchObject({ consent: 'send', consentLanguage: 'de' });
+      } finally {
+        engineRef.getPromptStore = originalGetPromptStore;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 
@@ -7896,7 +7959,7 @@ describe('LynoxHTTPApi', () => {
 
     it('GET of the api profiles leaves out the grant\'s credential record — fingerprints, foreign tokens, key check — and keeps the rest', async () => {
       const profile = { id: 'shop', name: 'shop', base_url: 'https://shop.example', description: 'd', oauth_grant: { grant_id: 'g-1', fingerprints: { SHOP_KEY: 'k-1' }, foreign: ['t-1'], fingerprint_check: 'c-1' } };
-      mockGetApiStore.mockReturnValue({ getAll: () => [profile], importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => [profile], get: () => profile });
+      mockGetApiStore.mockReturnValue({ getAll: () => [profile], importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => [profile], get: () => profile });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: Array<{ oauth_grant?: Record<string, unknown> }> };
         expect(list.profiles[0]?.oauth_grant).toEqual({ grant_id: 'g-1', connected_by_reader: true, connection: false });
@@ -7920,7 +7983,7 @@ describe('LynoxHTTPApi', () => {
       const dead = store('dead', until);
       const { store_binding: _b, ...deadGrant } = dead['oauth_grant'] as Record<string, unknown>;
       const profiles = [store('soon', until), store('later', Date.now() + 30 * 24 * 3600 * 1000), { ...dead, oauth_grant: { ...deadGrant, state: 'refresh-dead' } }, { id: 'crm', name: 'crm', base_url: 'https://crm.example', description: '' }];
-      mockGetApiStore.mockReturnValue({ getAll: () => profiles, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => profiles, get: () => undefined });
+      mockGetApiStore.mockReturnValue({ getAll: () => profiles, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => profiles, get: () => undefined });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: Array<{ id: string; store_access_ends?: unknown }> };
         expect(list.profiles.map((p) => [p.id, p.store_access_ends ?? null])).toEqual([
@@ -7958,7 +8021,7 @@ describe('LynoxHTTPApi', () => {
       ];
       const accountsSeenBy = async (reader: RequestPrincipal): Promise<{ list: Record<string, unknown>; one: Record<string, unknown> }> => {
         mockGetApiStore.mockReturnValue({
-          getAll: () => PROFILES, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES,
+          getAll: () => PROFILES, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES,
           get: (id: string) => PROFILES.find((p) => p.id === id),
         });
         api.setPrincipalResolverForTesting(() => reader);
@@ -8005,7 +8068,7 @@ describe('LynoxHTTPApi', () => {
       });
 
       it('keeps who connected and the rest of the grant for every reader', async () => {
-        mockGetApiStore.mockReturnValue({ getAll: () => PROFILES, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES, get: () => PROFILES[3] });
+        mockGetApiStore.mockReturnValue({ getAll: () => PROFILES, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => PROFILES, get: () => PROFILES[3] });
         api.setPrincipalResolverForTesting(() => EVA);
         const body = await (await jsonFetch('/api/api-profiles/toms')).json() as { profile: { oauth_grant?: Record<string, unknown> } };
         expect(body.profile.oauth_grant).toEqual({ grant_id: 'g-tom', connected_by: 'mandate:tom@example.invalid', connected_mandate_id: 'grant-1', connected_by_reader: false, account_withheld: true, connection: true });
@@ -8034,7 +8097,7 @@ describe('LynoxHTTPApi', () => {
         ];
         const yoursFor = async (reader: RequestPrincipal): Promise<Record<string, unknown>> => {
           mockGetApiStore.mockReturnValue({
-            getAll: () => WITH_NONE, importWaitsOn: () => [], unreadableHolds: () => false, knownProfiles: () => WITH_NONE,
+            getAll: () => WITH_NONE, importWaitsOn: () => [], importNotImported: () => [], unreadableHolds: () => false, knownProfiles: () => WITH_NONE,
             get: (id: string) => WITH_NONE.find((p) => p.id === id),
           });
           api.setPrincipalResolverForTesting(() => reader);
@@ -8069,13 +8132,55 @@ describe('LynoxHTTPApi', () => {
 
     // The API page shows the files the import of the earlier profiles waits on; the route hands
     // them over beside the profiles.
-    it('GET of the api profiles lists the files the import waits on', async () => {
+    it('GET of the api profiles lists the files the import waits on, then those it will not take in', async () => {
+      repayRateWindow();
       const waits = [{ file: 'shop.json', reason: 'malformed', deleteId: 'shop' }];
-      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits });
+      const lost = [{ file: 'old.json', reason: 'not_imported', deleteId: null }];
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => waits, importNotImported: () => lost });
       try {
         const list = await (await jsonFetch('/api/api-profiles')).json() as { profiles: unknown[]; importWaiting: unknown };
-        expect(list).toEqual({ profiles: [], importWaiting: waits });
+        expect(list).toEqual({ profiles: [], importWaiting: [...waits, ...lost] });
       } finally {
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    // A file name can name the shop or the customer of a connection the reader is not shown.
+    it('GET of the api profiles gives a mandate and the control plane\'s bearer no name of such a file', async () => {
+      repayRateWindow();
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      mockGetApiStore.mockReturnValue({
+        getAll: () => [],
+        importWaitsOn: () => [{ file: 'acme-shop.json', reason: 'malformed', deleteId: 'acme-shop' }],
+        importNotImported: () => [{ file: 'acme-old.json', reason: 'not_imported', deleteId: null }],
+      });
+      try {
+        for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
+          api.setPrincipalResolverForTesting(() => reader);
+          const res = await jsonFetch('/api/api-profiles');
+          expect(res.status).toBe(200);
+          expect(await res.json()).toEqual({ profiles: [], importWaiting: [] });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
+        mockGetApiStore.mockReturnValue(null);
+      }
+    });
+
+    it('GET of the api profiles tells the owner, and nobody else, of an import that waits without a file it can name', async () => {
+      repayRateWindow();
+      type Resolver = (req: import('node:http').IncomingMessage) => RequestPrincipal;
+      const cookieResolver = (api as unknown as { _principalResolver: Resolver })._principalResolver;
+      mockGetApiStore.mockReturnValue({ getAll: () => [], importWaitsOn: () => [{ file: null, reason: 'undetermined', deleteId: null }], importNotImported: () => [] });
+      try {
+        expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [], importUndetermined: true });
+        for (const reader of [{ kind: 'mandate', email: 'eva@example.invalid', mandateId: 'grant-1' } as RequestPrincipal, CP_ADMIN_PRINCIPAL]) {
+          api.setPrincipalResolverForTesting(() => reader);
+          expect(await (await jsonFetch('/api/api-profiles')).json()).toEqual({ profiles: [], importWaiting: [] });
+        }
+      } finally {
+        api.setPrincipalResolverForTesting(cookieResolver);
         mockGetApiStore.mockReturnValue(null);
       }
     });
@@ -8985,6 +9090,51 @@ describe('LynoxHTTPApi', () => {
         mockGetApiStore.mockReturnValue(null);
         mockSecretResolve.mockReset();
         mockSecretResolve.mockReturnValue(null);
+      }
+    });
+
+    // The settings page has a sentence of its own only for the directory the start could not look
+    // into; a single file that cannot be read keeps the refusal without a code.
+    it.each([
+      ['a profile directory the start could not look into', 'unknown', 'import_undetermined', 'could not check whether the API connections folder'],
+      ['a single file that cannot be read', 'open', undefined, 'First delete "old" with api_setup delete'],
+    ] as const)('refuses the delete of a connection whose token is stored beside %s, with a code only for the directory, and keeps it', async (_what, state, code, said) => {
+      repayRateWindow();
+      const { ApiStore } = await import('../core/api-store.js');
+      const { EngineDb } = await import('../core/engine-db.js');
+      const { ConnectionStore } = await import('../core/connection-store.js');
+      const { tokenFingerprint } = await import('../core/oauth-refresh-failure.js');
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-delete-held-'));
+      const db = new EngineDb(join(dir, 'engine.db'));
+      try {
+        const conn = new ConnectionStore(db);
+        const profile = {
+          id: 'crm-api', name: 'CRM', base_url: 'https://api.crm.example/v1', description: 'CRM', auth: { type: 'none' as const },
+          oauth_grant: { written: [{ name: 'CRM_API_ACCESS_TOKEN', fp: tokenFingerprint('at-1') }] },
+        };
+        // A link to nothing: the file is there and cannot be read.
+        symlinkSync(join(dir, 'gone.json'), join(dir, 'old.json'));
+        const store = new ApiStore();
+        store.importFromDirectoryIfNeeded(dir, conn, state);
+        // Held back, since it names a vault name the entry may hold; it is stored all the same.
+        store.register(profile as never);
+        expect(store.storedProfile('crm-api'), 'fixture: stored').toBeDefined();
+        mockSecretResolve.mockImplementation((n: string) => (n === 'CRM_API_ACCESS_TOKEN' ? 'at-1' : null));
+        mockGetApiStore.mockReturnValue(store);
+        mockSecretDelete.mockClear();
+        const res = await jsonFetch('/api/api-profiles/crm-api', { method: 'DELETE' });
+        expect(res.status).toBe(409);
+        const body = await res.json() as { error: string; code?: string };
+        expect(body.code).toBe(code);
+        expect(body.error).toContain(said);
+        expect(store.storedProfile('crm-api')).toBeDefined();
+        expect(mockSecretDelete).not.toHaveBeenCalled();
+      } finally {
+        mockGetApiStore.mockReturnValue(null);
+        mockSecretResolve.mockReset();
+        mockSecretResolve.mockReturnValue(null);
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 
@@ -15460,7 +15610,7 @@ describe('LynoxHTTPApi', () => {
       const AT = '2026-10-08T00:00:00.000Z';
       const history = {
         getTriggerStampConnections: (id: string) => { if (id === 'trg-bad') throw new Error('row unreadable'); return { confirmedAt: AT, stampConnections: null }; },
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => undefined,
       };
       const row = (id: string): Record<string, unknown> => ({ id, title: id, effect: 'run_agent', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', confirmed_at: AT });
@@ -15500,7 +15650,7 @@ describe('LynoxHTTPApi', () => {
       mockGetPipeline.mockImplementation((id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', confirmedAt: AT } : undefined));
       const history = {
         getTriggerStampConnections: () => ({ confirmedAt: AT, stampConnections: raw }),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         // The list also says whether a plan's workflow waits for the owner's stamp; not the subject here.
         getWorkflowExact: (id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', goal: '', steps: [], reasoning: '', estimatedCost: 0, createdAt: AT, executed: false } : undefined),
         workflowStampState: () => 'holds',
@@ -29191,7 +29341,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           expect(((await stale.json()) as { code: string }).code).toBe('steps_changed');
           const ok = await ownerSessionFetch('/api/workflows/wf-sched/confirm', { method: 'POST', body: JSON.stringify({ expect: 'digest-1' }) });
           expect(ok.status).toBe(200);
-          expect(mockSetWorkflowConfirmedAt).toHaveBeenLastCalledWith('wf-sched', expect.any(String), 'digest-1');
+          expect(mockSetWorkflowConfirmedAt).toHaveBeenLastCalledWith('wf-sched', expect.any(String), 'digest-1', true);
           expect((await ownerSessionFetch('/api/workflows/nope/confirm', { method: 'POST', body: JSON.stringify({ expect: 'digest-1' }) })).status).toBe(404);
         } finally { restore(); }
       });
@@ -29359,7 +29509,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let editAfter = Infinity;
       const history = {
         getTrigger: (id: string) => (id !== 'task-1' ? undefined : ++reads > editAfter ? { ...trigger, title: 'Report, then mail every customer' } : trigger),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ({ createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-10-01 00:00:00' }),
       };
       ref['getRunHistory'] = () => history;
@@ -29402,7 +29552,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const eva = { createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, createdAt: AT, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
       let authorship: Record<string, unknown> = eva;
       let live = false;
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: (id: string) => live && id === MID, record: (): void => {} });
       const shownWorkflow = async (): Promise<unknown> => ((await (await jsonFetch('/api/tasks/task-1/stamp-preview')).json()) as { workflow: unknown }).workflow;
@@ -29440,7 +29590,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let live = (_id: string): boolean => true;
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? planned : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29510,7 +29660,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => (id === 'p-own' ? trigger : undefined),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship(),
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29551,7 +29701,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let plans: Array<Record<string, unknown>> = [eva, agent];
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ownerWf,
         getWorkflowExact: (id: string) => (id === 'wf-own' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29590,7 +29740,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       // Arno changed the workflow after Eva's plan: the plan asks Arno.
       const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: 'mandate:arno@kanzlei.example', mandateEditorId: 'M-ARNO', mandateEditedAt: '2026-10-06 00:00:00' };
       let trigger: Record<string, unknown> = { id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z', mandate_editor: 'mandate:eva@kanzlei.example', mandate_editor_id: 'M-EVA', mandate_edited_at: '2026-10-05 00:00:00' };
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
       try {
@@ -29642,7 +29792,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           if (armed && ++reads === 2) authorship = { ...arnoWf, coveredCreatedBy: arnoWf.createdBy, coveredCreatedId: 'M-ARNO', coveredCreatedAt: arnoWf.createdAt };
           return id === 'p-own' ? trigger : undefined;
         },
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
       });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
@@ -29678,7 +29828,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const stamp = vi.fn((_id: string, _at: string, d?: string) => d === digest);
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => arnoWf,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => digest,
@@ -29709,7 +29859,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         const again = await preview();
         expect(again.asks).toEqual({ count: 2, name: null });
         expect((await confirm(again.expect)).status).toBe(200);
-        expect(stamp).toHaveBeenCalledWith('wf-arno', expect.any(String), digest);
+        expect(stamp).toHaveBeenCalledWith('wf-arno', expect.any(String), digest, true);
         // No one besides the owner answers: `expect` is the steps' digest, as before the line existed.
         plans = [];
         const lone = { ...arnoWf, createdBy: 'owner', createdMandateId: null };
@@ -33391,5 +33541,166 @@ describe('inbox rules over HTTP: name, confirm, filter by rule', () => {
     expect(listed.status).toBe(200);
     expect(((await listed.json()) as { items: Array<{ threadKey: string }> }).items.map((i) => i.threadKey)).toEqual(['filed']);
     expect((await jsonFetch('/api/inbox/items?ruleId=itm_1')).status).toBe(400);
+  });
+});
+
+describe('POST /api/api-profiles/:id/release: the owner releases a saved connection for all runs', () => {
+  const MANDATE: RequestPrincipal = { kind: 'mandate', email: 'recipient@example.invalid', mandateId: 'TEST-MANDATE-1' };
+  const HOST = 'api.crm.example';
+  const base = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, name: id, base_url: `https://${HOST}/v1`, description: 'An API', auth: { type: 'none' },
+    rate_limit: { requests_per_minute: 60 }, endpoints: [{ method: 'GET', path: '/items', description: 'List items' }],
+    guidelines: ['Read only'], avoid: ['No writes'],
+    custom_endpoint_ack: { accepted: true, hosts: [HOST], accepted_at: '2026-12-01T00:00:00Z' },
+    ...extra,
+  });
+
+  /** A real API store holding `profiles`, and an audit log that keeps its rows, swapped in for one test. */
+  async function harness(...profiles: Array<Record<string, unknown>>) {
+    const { ApiStore } = await import('../core/api-store.js');
+    const store = new ApiStore();
+    for (const p of profiles) expect(store.register(p as unknown as ApiProfile)).toBe(true);
+    const rows: Array<Record<string, unknown>> = [];
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    const origLog = engineRef['getAuditLog'];
+    engineRef['getAuditLog'] = () => ({ record: (e: Record<string, unknown>): void => { rows.push(e); } });
+    mockGetApiStore.mockReturnValue(store);
+    onTestFinished(() => {
+      engineRef['getAuditLog'] = origLog;
+      mockGetApiStore.mockReturnValue(null);
+      api.setPrincipalResolverForTesting(() => OWNER_PRINCIPAL);
+    });
+    return { store, rows };
+  }
+  const release = (fetcher: typeof jsonFetch, id: string, body: unknown = { expect: HOST }, headers: Record<string, string> = {}): Promise<Response> =>
+    fetcher(`/api/api-profiles/${id}/release`, { method: 'POST', body: JSON.stringify(body), headers });
+
+  beforeEach(() => { repayRateWindow(); vi.stubEnv('LYNOX_HTTP_SECRET', TEST_SECRET); });
+
+  it('in the owner\'s browser session it sets the clean stamp, so a read from the host counts after outside content in every run, and records it', async () => {
+    const { store, rows } = await harness(base('crm'));
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ released: HOST });
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
+    // A run nobody watches asks without a thread; a chat asks with its own.
+    expect(store.readKnownHosts().has(HOST)).toBe(true);
+    expect(store.readKnownHosts('thread-a').has(HOST)).toBe(true);
+    // Recorded with the address released before anything changes, then its outcome.
+    expect(rows).toEqual([
+      expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: `crm ${HOST}`, phase: 'attempt' }),
+      expect.objectContaining({ principal: OWNER_PRINCIPAL, action: 'POST /api/api-profiles/:id/release', target: `crm ${HOST}`, phase: 'done' }),
+    ]);
+    expect(rows[0]!['correlationId']).toBe(rows[1]!['correlationId']);
+  });
+
+  it.each([
+    ['there is no audit log', () => null],
+    ['the audit log refuses the row', () => ({ record: (): void => { throw new Error('disk full'); } })],
+  ])('when %s it releases nothing (503)', async (_what, log) => {
+    const { store } = await harness(base('crm'));
+    const engineRef = (api as unknown as { engine: Record<string, unknown> }).engine;
+    engineRef['getAuditLog'] = log;
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const res = await release(ownerSessionFetch, 'crm');
+    stderr.mockRestore();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { code?: string }).code).toBe('trail_unavailable');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+  });
+
+  it('when the store refuses the save it releases nothing and records the attempt as failed', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const refuse = vi.spyOn(store, 'save').mockReturnValue({ ok: false, reason: 'refused for the test' } as ReturnType<typeof store.save>);
+    const res = await release(ownerSessionFetch, 'crm');
+    refuse.mockRestore();
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { code?: string }).code).toBe('save_refused');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows.map((r) => r['phase'])).toEqual(['attempt', 'failed']);
+  });
+
+  it('for an address in brackets (IPv6) it releases the host as a read targets it', async () => {
+    const v6 = '[2001:db8::1]';
+    const { store } = await harness(base('crm', { base_url: `https://${v6}/v1`, custom_endpoint_ack: { accepted: true, hosts: [v6], accepted_at: '2026-12-01T00:00:00Z' } }));
+    const res = await release(ownerSessionFetch, 'crm', { expect: '[2001:DB8::1]' });
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(v6);
+    expect(store.readKnownHosts().has(v6)).toBe(true);
+  });
+
+  it('an address shown with a dot at the end is the same host', async () => {
+    const { store } = await harness(base('crm', { base_url: `https://${HOST}./v1` }));
+    const res = await release(ownerSessionFetch, 'crm', { expect: `${HOST}.` });
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
+  });
+
+  it('released already, it answers the same and records nothing new', async () => {
+    const { store, rows } = await harness(base('crm', { owner_clean_host: HOST }));
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(200);
+    expect(store.get('crm')?.owner_clean_host).toBe(HOST);
+    expect(rows).toEqual([]);
+  });
+
+  it('with a token, the owner\'s included, it releases nothing (403 session_only)', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const res = await release(jsonFetch, 'crm');
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code?: string }).code).toBe('session_only');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(store.readKnownHosts().has(HOST)).toBe(false);
+    expect(rows).toEqual([]);
+  });
+
+  it('from another site, with the owner\'s session cookie, it releases nothing (403)', async () => {
+    const { store, rows } = await harness(base('crm'));
+    const res = await release(ownerSessionFetch, 'crm', { expect: HOST }, { 'sec-fetch-site': 'cross-site', Origin: 'https://evil.example' });
+    expect(res.status).toBe(403);
+    // The dispatcher's refusal of a cookie write from another site, not a check further in.
+    expect(await res.text()).toContain('LYNOX_ALLOWED_ORIGINS');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows).toEqual([]);
+  });
+
+  it('as a mandate it releases nothing (403)', async () => {
+    const { store } = await harness(base('crm'));
+    api.setPrincipalResolverForTesting(() => MANDATE);
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error?: string }).error).toBe('Only the owner of this instance can allow reading from a connection without asking.');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+  });
+
+  it.each([
+    ['a mandate wrote', { created_by: 'mandate:helper@example.invalid' }],
+    ['a mandate chose its token endpoint, before the owner adopted its connection', { endpoint_from_mandate: true }],
+  ])('for a profile %s it releases nothing (403 mandate_profile)', async (_what, extra) => {
+    const { store, rows } = await harness(base('crm', extra));
+    const res = await release(ownerSessionFetch, 'crm');
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code?: string }).code).toBe('mandate_profile');
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows).toEqual([]);
+  });
+
+  it.each([
+    ['without "expect"', {}, 400, 'expect_required'],
+    ['for another address than the profile reads from now', { expect: 'api.other.example' }, 409, 'host_changed'],
+  ])('%s it releases nothing', async (_what, body, status, code) => {
+    const { store, rows } = await harness(base('crm'));
+    const res = await release(ownerSessionFetch, 'crm', body);
+    expect(res.status).toBe(status);
+    expect(((await res.json()) as { code?: string }).code).toBe(code);
+    expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+    expect(rows).toEqual([]);
+  });
+
+  it('for a profile that does not exist it answers 404', async () => {
+    await harness(base('crm'));
+    expect((await release(ownerSessionFetch, 'nope')).status).toBe(404);
   });
 });

@@ -554,12 +554,16 @@ function normalizeLiteral(raw: unknown, properties: Readonly<Record<string, Extr
   return [...names];
 }
 
+/** The most characters of an `envelope2` verdict's `missing` line: the call schema refuses a longer one. */
+export const JUDGE_MISSING_MAX = 200;
+
 /** The schema the judge's call is bound by: the rule's own over F, or around it the envelope
  *  `{ keep, after }`. `after` keeps `additionalProperties: false`, so a verdict names no field
  *  outside F. The first envelope keeps F's `required` too, so a verdict that changes a target names
  *  every field of F; `envelope2` requires none, and a field left out is not written. Only `keep` is
  *  required, because a kept target needs no `after` (a missing one on `keep: false` is refused
- *  after the call). */
+ *  after the call). `envelope2` also has `missing`: the judge's one line on what the data do not
+ *  give, the third outcome beside keep and after. */
 export function judgeCallSchema(rule: Pick<JudgeRule, 'schema' | 'verdict'>): ExtractSchema {
   if (!isEnvelopeRule(rule)) return rule.schema;
   // `envelope2`: a field left out of `after` is one the judge did not find, and it is not written
@@ -570,6 +574,7 @@ export function judgeCallSchema(rule: Pick<JudgeRule, 'schema' | 'verdict'>): Ex
     properties: {
       keep: { type: 'boolean' },
       after: { type: 'object', properties: rule.schema.properties, required, additionalProperties: false },
+      ...(rule.verdict === 'envelope2' ? { missing: { type: 'string' as const, maxLength: JUDGE_MISSING_MAX } } : {}),
     },
     required: ['keep'],
     additionalProperties: false,

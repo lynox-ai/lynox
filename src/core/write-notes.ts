@@ -8,6 +8,7 @@
 
 import type { CapabilityContract } from '../types/capability-contract.js';
 import { contractGrants, isReviewedHeaderName } from '../tools/permission-guard.js';
+import { followsReviewedRules } from '../tools/contract-proof.js';
 import { bodyOverrideUnread, effectiveWriteMethod, isOutboundEffectFieldWrite, isOutboundEffectWrite, isReadMethod, writeMethodsNamed, writeMethodsShown } from './outbound-write.js';
 import { maskSecretPatterns } from './secret-store.js';
 import { currentCallMask } from './call-connection.js';
@@ -126,7 +127,7 @@ export function effectHeldNote(says: string): string {
  * method-override header is then named as the header it is. Names, never values.
  */
 export function refusedReviewedHeaders(input: unknown, contract: CapabilityContract | undefined): string[] | undefined {
-  if (contract?.origin !== 'reviewed' || input === null || typeof input !== 'object') return undefined;
+  if (!followsReviewedRules(contract) || input === null || typeof input !== 'object') return undefined;
   const { headers, ...rest } = input as { headers?: unknown; url?: unknown; method?: unknown };
   if (headers === null || typeof headers !== 'object') return undefined;
   const refused = Object.keys(headers).filter((name) => !isReviewedHeaderName(name));

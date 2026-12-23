@@ -30,7 +30,7 @@ const readContract: CapabilityContract = {
   hostPatterns: [HOST], pathPatterns: ['/wp-json/wc/v3/products'], paramConstraints: {},
 };
 /** The target columns that hold content; each is NULL on an emptied target. */
-const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack'] as const;
+const CONTENT = ['before', 'after_planned', 'after_actual', 'result', 'context', 'link_domain', 'target_title', 'target_handle', 'refusal_detail', 'source_numbers', 'unsourced_ack', 'unwritten_fields'] as const;
 
 let dir: string;
 let engineDb: EngineDb;
@@ -562,6 +562,23 @@ describe('the markup mark of an emptied run', () => {
     expect(() => approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }, { description: '<p>other</p>' }])).toThrow('nothing_to_apply');
     const next = (db().prepare('SELECT id FROM bulk_runs ORDER BY rowid DESC LIMIT 1').get() as { id: string }).id;
     for (const key of [`${LIST}/1`, `${LIST}/2`]) expect(byKey(next, key)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+  });
+
+  it('keeps with the digests the parser it took them with, and counts every value of the product as marked where they name none or another', async () => {
+    const id = await markedRun();
+    expect(ledger.purgeIdleRuns(LATER())).toBeGreaterThan(0);
+    const row = rawTargets(id).find((t) => t.shop_added_markup === 1)!;
+    const values = JSON.parse(row['markup_values'] as string) as Record<string, unknown>;
+    expect(typeof values['pv']).toBe('number');
+    // Digests an engine with the parser before left: the product is held whatever it holds now,
+    // and the other product of the store is planned (the key digest still tells them apart).
+    for (const pv of [undefined, (values['pv'] as number) - 1]) {
+      db().prepare('UPDATE bulk_targets SET markup_values = ? WHERE run_id = ? AND seq = ?')
+        .run(JSON.stringify({ ...values, pv }), id, row['seq']);
+      const next = approvedRun({ description: '<p>Neuer</p>' }, [{ description: '<p>anything</p>' }, { description: '<p>Alt 2</p>' }]);
+      expect(byKey(next, `${LIST}/1`)).toMatchObject({ change: 'invalid', error: 'before_has_shop_markup' });
+      expect(byKey(next, `${LIST}/2`).change).toBe('update');
+    }
   });
 
   /** `text` nested past the reading bounds. */

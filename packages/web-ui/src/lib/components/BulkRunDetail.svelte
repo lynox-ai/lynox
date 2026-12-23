@@ -22,13 +22,15 @@
 	import HyphenGlue from './HyphenGlue.svelte';
 	import { shownValue, VALUE_OPEN } from '../utils/plan-takeover.js';
 	import {
-		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
+		BULK_STEPS, bulkHostSplit, bulkHostGlued, bulkLabelParts, bulkTemplateParts, bulkMandateI18n, bulkOne, bulkAtProbe, bulkCanUndo, bulkCostCap, bulkHaltCause, bulkHaltHeadKey, bulkHaltText, bulkInvalidText, bulkRowsAdvise, bulkReplanIdle, bulkListFilterFolded, bulkListFilterText, bulkListStatusText, bulkTitlesNotFoundText, bulkSkippedHead, bulkFieldNamesText, bulkFieldLabelKey, bulkMetafieldName, bulkIsWooRun, bulkFieldIsAmount, bulkFieldShapeText, bulkFieldSourceCheck, bulkSentenceParts, bulkSecretInContextKey, bulkFieldChoices, bulkStartHintKey, bulkHostOf, bulkIsShopifyHost, bulkJudgeProviderName, bulkManagedOf, bulkMarkupList, bulkRestartCap, bulkRestartKind, bulkResumeKind, bulkResumeMax, bulkResumeNeedsConfirm, bulkUndoNeedsConfirm, bulkResumeNoneShown, bulkResumeText, bulkRollbackIncomplete, bulkRollbackLeft, bulkTakenBack, bulkSentUnknownText, bulkSentUnknownParts, bulkUndoFailedParts, bulkListUnread, bulkConflictsText, bulkSeoEntityCount, bulkStartButtonKey, bulkStartKind, bulkStep, bulkStepLabelKey, bulkSteps, bulkAfterTakenBack, bulkUndoneText, bulkTargetName, bulkTargetLabel, bulkLanguageName, bulkEngineWorking, bulkFollowDelay, BULK_FOLLOW_MS, BULK_FOLLOW_MAX_MS, bulkSupportMailto, bulkUsd, bulkVisibleText, bulkSystemName, bulkValueText, bulkWaitsForStart, bulkWriting, BULK_DESELECT_REFUSALS, bulkTakesStartDomains, bulkHiddenSegments, bulkHiddenAddsOf, bulkHiddenCountText, bulkOutlierOrder, bulkOutlierReasonMap, bulkOutlierCountText, bulkSampleLeadText, bulkSampleRestText, bulkSampleBlockText, bulkSampleFirstText, bulkSampleRefusedText, bulkOutlierSpreadParts, bulkOutlierSpreadAll, BULK_SPREAD_ALL_FIRST, bulkOutlierSpreadClosing, bulkOutlierSpreadSeqs, bulkOutlierShowText, bulkOutlierFilteredText, bulkRawText, bulkHiddenHtml, bulkUncheckedCountText, bulkHiddenUnchecked, bulkResumeWords, bulkRolledBackParts, bulkCountsPending, bulkStaleUndoKeeps, bulkHeadCounts, bulkWorkingLine, bulkWorkingStep, bulkUndoApproveText, bulkUndoExplainText, bulkArtifactTitle, bulkRuleFromArtifactKey, bulkRuleSourceKey, bulkRefusalSentence, bulkSameValueOthers, bulkChoiceFields, bulkNumberLocale, bulkRestartHintKey, bulkKeyParts, bulkFieldPartWhole, bulkListReadPaged, bulkWhen, bulkUndoUntilText, bulkNameParts, BULK_KEY_PARTS_MAX, BULK_NAME_FIT, type BulkSpreadGroup, type BulkSpreadPage, bulkUndoDroppedNote, type BulkUndoDropped, type BulkUndoDroppedPart, bulkUnsourcedOf, bulkUnsourcedWordsOf, bulkClaimPieces, bulkUnsourcedChip, bulkUnsourcedCountText, bulkUnsourcedSeenText, bulkUnsourcedManyText, bulkUnsourcedDeselectText, bulkUnsourcedOrder, bulkUnsourcedRefusedText, bulkUnsourcedLegendKey, bulkLineSpans, bulkUnsourcedFilteredText,
 		type BulkRunDetailData, type BulkTarget, type BulkSentencePart, type BulkMarkerKind, bulkRestartNoneNote, bulkReachRefusalKey, bulkReachHopeless, bulkShowsFailure, bulkShowsTargetError, bulkTargetErrorText,
 	} from './bulk-runs.js';
 	import { bulkTableOf, bulkSharedInvalid, bulkSharedInvalidText, bulkChangedColumns, bulkRejectedColumns, bulkRejectedNow } from './bulk-runs.js';
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
+	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText } from './bulk-runs.js';
+	import { bulkShownAsChange, bulkUnwrittenReasonKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
 	let { runId, onBack, onOpen }: { runId: string; onBack: () => void; onOpen: (id: string) => void } = $props();
@@ -1092,7 +1094,8 @@
 	const undoTookOut = $derived(undoApproving && listed.some((x) => x.deselected));
 	// The note on titles no product holds, the reason every target shares over the table, or each
 	// target left out, asks to plan again itself: the line above the targets does not as well (U-685).
-	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || sharedInvalid !== null || bulkRowsAdvise(run, targets, shopify, titledRun), sharedInvalid !== null) : { text: null, nothing: false });
+	// Nor does it where a new plan would meet the same causes again.
+	const skipped = $derived(run && approving ? bulkSkippedHead(run, shopify, view, titlesNotFoundText !== null || sharedInvalid !== null || bulkRowsAdvise(run, targets, shopify, titledRun), sharedInvalid !== null, bulkReplanIdle(run, targets)) : { text: null, nothing: false });
 	// Counted over the loaded targets: a preview the owner approves is loaded whole.
 	const seoEntity = $derived(approving ? bulkSeoEntityCount(targets) : 0);
 	// Same: a preview the owner approves is loaded whole, so every target that shares a value is here.
@@ -1106,12 +1109,19 @@
 	let spreadShown = $state<{ run: string; kind: BulkMarkerKind } | null>(null);
 	const spreadKind = $derived(approving && run !== null && spreadShown?.run === run.id ? spreadShown.kind : null);
 	const spreadSeqs = $derived(bulkOutlierSpreadSeqs(approving ? run?.judgeOutliers : null, spreadKind));
-	const unfolded = $derived(showUnchanged ? listed : listed.filter((x) => x.change !== 'unchanged'));
+	// An unchanged target that left a field unwritten for a reason of its own stands with the changes,
+	// so the owner sees why lynox wrote nothing there (U-785).
+	const unfolded = $derived(showUnchanged ? listed : listed.filter(bulkShownAsChange));
 	// Only the targets that state a number nothing the run read carries (U-532), for this run only.
 	let unsourcedOnlyFor = $state<string | null>(null);
 	const unsourcedOnly = $derived(approving && run !== null && unsourcedOnlyFor === run.id);
 	const spreadTargets = $derived(spreadSeqs === null ? unfolded : unfolded.filter((x) => spreadSeqs.has(x.seq)));
-	const shownTargets = $derived(unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
+	// Only the targets the judge gave no new value because the data were not enough (U-543), for this run only.
+	let noDataOnlyFor = $state<string | null>(null);
+	const noDataOnly = $derived(approving && run !== null && noDataOnlyFor === run.id);
+	// The two filters exclude each other: a target without enough data holds no new claim to be unsourced.
+	const shownTargets = $derived(noDataOnly ? spreadTargets.filter((x) => bulkNoDataMissing(x) !== null)
+		: unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
 	function toggleSpread(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		spreadShown = spreadKind === kind ? null : { run: run.id, kind };
@@ -1138,7 +1148,8 @@
 		if (i >= 0) spreadButtons[i]?.focus();
 	}
 	// The unchanged targets the run holds, as its counts say, while only the changed ones are loaded.
-	const foldedUnchanged = $derived(changedOnly && run !== null ? run.changes.unchanged : listed.length - unfolded.length);
+	// The route's changed page holds those as well: they are not folded (an unchanged target is never taken out).
+	const foldedUnchanged = $derived(changedOnly && run !== null ? Math.max(0, run.changes.unchanged - (run.heads?.noNewValue ?? 0)) : listed.length - unfolded.length);
 	async function showUnchangedTargets(): Promise<void> {
 		// Unfolded only once they are on the page: a load that failed or was overtaken leaves the fold.
 		if (changedOnly && !(await showMore())) return;
@@ -1173,6 +1184,7 @@
 	// screen it has nothing left to say.
 	const unsourcedRefusalLive = $derived(run?.unsourced && run.unsourced.targets > 0 && (run.unsourced.seen ?? 0) < run.unsourced.targets ? bulkUnsourcedRefusedText(run.unsourced, view) : null);
 	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
+	const noDataCount = $derived(run && approving ? bulkNoDataCountText(run.judge?.noData ?? 0, run.judge?.judged ?? 0, view) : null);
 	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
 	// Every marked target out at once, where the owner takes targets out on this page (U-638).
 	const unsourcedDeselect = $derived(run && approving && takesOut && ownerActs ? bulkUnsourcedDeselectText(run.unsourced, view) : null);
@@ -1636,11 +1648,20 @@
 					{/if}
 					{#if approving && run !== null && (run.unsourced?.targets ?? 0) > 0}
 						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-unsourced-filter">
-							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) noDataOnlyFor = null; }} />
 							{t('bulk.unsourced.filter')}
 						</label>
 						{#if unsourcedOnly}
 							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-unsourced-filtered">{bulkUnsourcedFilteredText(shownTargets.length, view)}</p>
+						{/if}
+					{/if}
+					{#if approving && run !== null && (run.judge?.noData ?? 0) > 0}
+						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-no-data-filter">
+							<input type="checkbox" checked={noDataOnly} onchange={(e) => { noDataOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) unsourcedOnlyFor = null; }} />
+							{t('bulk.no_data.filter')}
+						</label>
+						{#if noDataOnly}
+							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-filtered">{bulkNoDataFilteredText(shownTargets.length, view)}</p>
 						{/if}
 					{/if}
 					<!-- Said over the table itself: on a phone the box above is out of sight, and a reader in the table
@@ -1687,6 +1708,10 @@
 											{/if}
 											{#if approving && bulkUnsourcedChip(target, view)}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-unsourced-chip">{bulkUnsourcedChip(target, view)}</span>
+											{/if}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- Neutral: nothing is written (U-543). -->
+												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-bg-muted border border-border text-text-muted')}" data-testid="bulk-no-data-chip">{t('bulk.no_data.chip')}</span>
 											{/if}
 											{#if (target.seoEntityFields?.length ?? 0) > 0}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-seo-entity">{t('bulk.target.seo_entity')}</span>
@@ -1772,6 +1797,20 @@
 													{#if takesOut && ownerActs}
 														<button type="button" class="{btnPlain} text-xs" disabled={busy} onclick={() => toggleSelected(target)}>{t(target.deselected ? 'bulk.deselect.on' : 'bulk.deselect.off')}</button>
 													{/if}
+												</div>
+											{/if}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- The data were not enough (U-543): the value the target holds stays; the judge's line, as text. -->
+												<p class="mt-1 text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-no-data-line">{tf('bulk.no_data.missing', { missing: bulkVisibleText(bulkNoDataMissing(target) ?? '') })}</p>
+											{:else if target.unwritten && target.unwritten.length > 0}
+												<!-- The fields the verdict left unwritten, each with why (U-785): the value the target holds stays. -->
+												<div class="mt-1 text-xs text-text-subtle [overflow-wrap:anywhere]" data-testid="bulk-unwritten">
+													<div>{t('bulk.preview.unwritten')}</div>
+													<ul class="list-none">
+														{#each target.unwritten as u (u.field)}
+															<li data-testid="bulk-unwritten-field" data-reason={u.reason}>{@render fieldName(u.field, '', wooOf(target.key))} — {t(bulkUnwrittenReasonKey(u.reason, run.targetSystem === 'data_store'))}</li>
+														{/each}
+													</ul>
 												</div>
 											{/if}
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
@@ -2094,6 +2133,10 @@
 						{#if unsourcedDeselect}
 							<button type="button" class="self-start text-sm rounded-[var(--radius-sm)] border border-border px-3 py-1.5 hover:bg-bg-muted disabled:opacity-50" disabled={busy} onclick={() => void deselectUnsourced()} data-testid="bulk-unsourced-deselect">{unsourcedDeselect}</button>
 						{/if}
+					{/if}
+					{#if noDataCount}
+						<!-- Under the U-532 line: these are not counted as written (U-543). -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-count">{noDataCount}</p>
 					{/if}
 					{#if uncheckedCount}
 						<p class="text-sm" data-testid="bulk-unchecked-count">{uncheckedCount}</p>

@@ -97,8 +97,8 @@ describe('translationRefusal: numbers', () => {
     expect(translationRefusal('title', 'Gewicht 1.000,5 kg', 'Poids 1,5 kg')).toBe('new_number');
     expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1.000,5 l')).toBe('new_number');
     expect(translationRefusal('title', 'Flasche 1,5 l', 'Bouteille 1.000.5 l')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF')).toBeNull();
-    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prezzo 1.290,00 CHF')).toBeNull();
+    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF')).toBe('price');
+    expect(translationRefusal('title', 'Preis 1.290,00 CHF', 'Prezzo 1.290,00 CHF')).toBe('price');
   });
 
   it('lets a bare number stand for a count, never for a measure', () => {
@@ -148,35 +148,35 @@ describe('translationRefusal: unit words', () => {
   // Each word, written out, with how the source writes its unit: a word dropped from the list is
   // read as a unit of its own or as none, and no longer matches the source's.
   const UNITS: ReadonlyArray<readonly [string, string]> = [
-    ['l', 'l'], ['lt', 'l'], ['liter', 'l'], ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
-    ['ml', 'ml'], ['milliliter', 'ml'], ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'],
-    ['cl', 'cl'], ['zentiliter', 'cl'], ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'],
-    ['dl', 'dl'], ['deziliter', 'dl'], ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'],
-    ['g', 'g'], ['gr', 'g'], ['gramm', 'g'], ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'],
-    ['kg', 'kg'], ['kilo', 'kg'], ['kilos', 'kg'], ['kilogramm', 'kg'], ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'],
-    ['mg', 'mg'], ['milligramm', 'mg'], ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'],
-    ['µg', 'µg'], ['mcg', 'µg'], ['mikrogramm', 'µg'], ['microgramme', 'µg'], ['microgrammes', 'µg'], ['microgrammo', 'µg'], ['microgrammi', 'µg'],
-    ['m', 'm'], ['meter', 'm'], ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'],
-    ['cm', 'cm'], ['zentimeter', 'cm'], ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'],
-    ['mm', 'mm'], ['millimeter', 'mm'], ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'],
-    ['km', 'km'], ['kilometer', 'km'], ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'],
+    ['l', 'l'], ['lt', 'l'], ['liter', 'l'], ['litern', 'l'], ['litre', 'l'], ['litres', 'l'], ['litro', 'l'], ['litri', 'l'],
+    ['ml', 'ml'], ['milliliter', 'ml'], ['millilitern', 'ml'], ['millilitre', 'ml'], ['millilitres', 'ml'], ['millilitro', 'ml'], ['millilitri', 'ml'],
+    ['cl', 'cl'], ['zentiliter', 'cl'], ['zentilitern', 'cl'], ['centilitre', 'cl'], ['centilitres', 'cl'], ['centilitro', 'cl'], ['centilitri', 'cl'],
+    ['dl', 'dl'], ['deziliter', 'dl'], ['dezilitern', 'dl'], ['décilitre', 'dl'], ['décilitres', 'dl'], ['decilitro', 'dl'], ['decilitri', 'dl'],
+    ['g', 'g'], ['gr', 'g'], ['gramm', 'g'], ['grammen', 'g'], ['gramme', 'g'], ['grammes', 'g'], ['grammo', 'g'], ['grammi', 'g'],
+    ['kg', 'kg'], ['kilo', 'kg'], ['kilos', 'kg'], ['kilogramm', 'kg'], ['kilogrammen', 'kg'], ['kilogramme', 'kg'], ['kilogrammes', 'kg'], ['chilogrammo', 'kg'], ['chilogrammi', 'kg'],
+    ['mg', 'mg'], ['milligramm', 'mg'], ['milligrammen', 'mg'], ['milligramme', 'mg'], ['milligrammes', 'mg'], ['milligrammo', 'mg'], ['milligrammi', 'mg'],
+    ['µg', 'µg'], ['mcg', 'µg'], ['mikrogramm', 'µg'], ['mikrogramme', 'µg'], ['mikrogrammen', 'µg'], ['microgramme', 'µg'], ['microgrammes', 'µg'], ['microgrammo', 'µg'], ['microgrammi', 'µg'],
+    ['m', 'm'], ['meter', 'm'], ['metern', 'm'], ['mètre', 'm'], ['mètres', 'm'], ['metro', 'm'], ['metri', 'm'],
+    ['cm', 'cm'], ['zentimeter', 'cm'], ['zentimetern', 'cm'], ['centimètre', 'cm'], ['centimètres', 'cm'], ['centimetro', 'cm'], ['centimetri', 'cm'],
+    ['mm', 'mm'], ['millimeter', 'mm'], ['millimetern', 'mm'], ['millimètre', 'mm'], ['millimètres', 'mm'], ['millimetro', 'mm'], ['millimetri', 'mm'],
+    ['km', 'km'], ['kilometer', 'km'], ['kilometern', 'km'], ['kilomètre', 'km'], ['kilomètres', 'km'], ['chilometro', 'km'], ['chilometri', 'km'],
     ['m2', 'm²'], ['qm', 'm²'], ['mq', 'm²'], ['m3', 'm³'], ['cm2', 'cm²'], ['cm3', 'cm³'], ['mm2', 'mm²'], ['mm3', 'mm³'], ['km2', 'km²'],
-    ['stk', 'Stück'], ['stück', 'Stück'], ['pcs', 'Stück'], ['pce', 'Stück'], ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'], ['pz', 'Stück'],
+    ['stk', 'Stück'], ['stück', 'Stück'], ['stücke', 'Stück'], ['stücken', 'Stück'], ['pcs', 'Stück'], ['pce', 'Stück'], ['pièce', 'Stück'], ['pièces', 'Stück'], ['pezzo', 'Stück'], ['pezzi', 'Stück'], ['pz', 'Stück'],
     ['zoll', 'Zoll'], ['pouce', 'Zoll'], ['pouces', 'Zoll'], ['pollice', 'Zoll'], ['pollici', 'Zoll'], ['"', 'Zoll'],
     ['oz', 'oz'], ['unze', 'oz'], ['unzen', 'oz'], ['once', 'oz'], ['onces', 'oz'], ['oncia', 'oz'],
     ['ie', 'IE'], ['ui', 'IE'], ['iu', 'IE'],
     ['°c', '°C'], ['%', '%'], ['mah', 'mAh'], ['kwh', 'kWh'], ['kw', 'kW'],
     ['w', 'W'], ['watt', 'W'], ['watts', 'W'], ['v', 'V'], ['volt', 'V'], ['volts', 'V'],
-    ['amp', 'A'], ['amps', 'A'], ['ampere', 'A'], ['ampère', 'A'], ['ampères', 'A'],
-    ['kcal', 'kcal'], ['kalorie', 'kcal'], ['kalorien', 'kcal'], ['calorie', 'kcal'], ['calories', 'kcal'],
+    ['amp', 'A'], ['amps', 'A'], ['ampere', 'A'], ['amperes', 'A'], ['ampère', 'A'], ['ampères', 'A'],
+    ['kcal', 'kcal'], ['kalorie', 'kcal'], ['kalorien', 'kcal'], ['calorie', 'kcal'], ['caloria', 'kcal'], ['calories', 'kcal'],
     ['j', 'J'], ['joule', 'J'], ['joules', 'J'], ['kj', 'kJ'], ['kilojoule', 'kJ'], ['kilojoules', 'kJ'],
-    ['lm', 'lm'], ['lumen', 'lm'], ['mmol', 'mmol'],
+    ['lm', 'lm'], ['lumen', 'lm'], ['lumens', 'lm'], ['mmol', 'mmol'],
     ['°', '°'], ['grad', '°'], ['degré', '°'], ['degrés', '°'], ['grado', '°'], ['gradi', '°'],
     ['t', 't'], ['tonne', 't'], ['tonnen', 't'], ['tonnes', 't'], ['tonnellata', 't'], ['tonnellate', 't'],
     ['in', 'Zoll'], ['inch', 'Zoll'], ['inches', 'Zoll'],
     ['unité', 'IE'], ['unités', 'IE'], ['unità', 'IE'],
-    ['µl', 'µl'], ['mikroliter', 'µl'], ['microlitre', 'µl'], ['microlitres', 'µl'], ['microlitro', 'µl'], ['microlitri', 'µl'],
-    ['prozent', '%'], ['percent', '%'], ['percento', '%'], ['pourcent', '%'],
+    ['µl', 'µl'], ['mikroliter', 'µl'], ['mikrolitern', 'µl'], ['microlitre', 'µl'], ['microlitres', 'µl'], ['microlitro', 'µl'], ['microlitri', 'µl'],
+    ['prozent', '%'], ['prozente', '%'], ['prozenten', '%'], ['percent', '%'], ['percento', '%'], ['pourcent', '%'],
     ['chilo', 'kg'], ['chili', 'kg'], ['hg', 'hg'], ['etto', 'hg'], ['etti', 'hg'],
     ['lb', 'lb'], ['lbs', 'lb'], ['livre', 'lb'], ['livres', 'lb'], ['libbra', 'lb'], ['libbre', 'lb'],
     ['tausend', 'Tausend'], ['mille', 'Tausend'], ['mila', 'Tausend'],
@@ -185,13 +185,96 @@ describe('translationRefusal: unit words', () => {
     ['chf', 'CHF'], ['fr', 'CHF'], ['sfr', 'CHF'], ['eur', '€'], ['euro', '€'], ['euros', '€'], ['€', '€'], ['usd', '$'], ['$', '$'], ['gbp', '£'], ['£', '£'],
   ];
 
+  // A text with a currency is left out after every other check: `price` says the number passed.
+  const CURRENCY: ReadonlySet<string> = new Set(['CHF', '€', '$', '£']);
+  const CURRENCY_FORMS: ReadonlySet<string> = new Set(['chf', '€', '$', '£']);
+
   it.each(UNITS)('reads "5 %s" as 5 %s', (word, unit) => {
-    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${word}`)).toBeNull();
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${word}`)).toBe(CURRENCY.has(unit) ? 'price' : null);
   });
 
   it('holds exactly the words written out above, the micro sign read as the Greek mu NFKC makes it', () => {
     const listed = UNITS.map(([w]) => (w === 'µg' ? 'μg' : w === 'µl' ? 'μl' : w));
     expect(Object.keys(UNIT_WORDS).sort()).toEqual([...listed].sort());
+  });
+
+  // Each unit word by language, in the forms it takes after a number: German singular, plural and
+  // dative plural, the others singular and plural. A German dative ends in `n` unless its plural is
+  // foreign (`Kilos`, `Joules`, `Lumens`) or the measure has one form only (`5 Volt`, `60 Grad`).
+  const DE: ReadonlyArray<readonly [string, string, string]> = [
+    ...['Liter', 'Milliliter', 'Zentiliter', 'Deziliter', 'Mikroliter', 'Meter', 'Zentimeter', 'Millimeter', 'Kilometer']
+      .map((w): [string, string, string] => [w, w, `${w}n`]),
+    ...['Gramm', 'Kilogramm', 'Milligramm', 'Mikrogramm', 'Stück', 'Prozent'].map((w): [string, string, string] => [w, `${w}e`, `${w}en`]),
+    ...['Unze', 'Tonne', 'Kalorie', 'Milliarde'].map((w): [string, string, string] => [w, `${w}n`, `${w}n`]),
+    ['Million', 'Millionen', 'Millionen'],
+    ['Kilo', 'Kilos', 'Kilos'], ['Joule', 'Joules', 'Joules'], ['Kilojoule', 'Kilojoules', 'Kilojoules'], ['Lumen', 'Lumens', 'Lumens'],
+    ...['Grad', 'Zoll', 'Watt', 'Volt', 'Ampere', 'Tausend', 'Euro'].map((w): [string, string, string] => [w, w, w]),
+  ];
+  const OTHER: ReadonlyArray<readonly [string, string]> = [
+    // French
+    ...['litre', 'millilitre', 'centilitre', 'décilitre', 'microlitre', 'mètre', 'centimètre', 'millimètre', 'kilomètre',
+      'gramme', 'kilogramme', 'milligramme', 'microgramme', 'kilo', 'pièce', 'pouce', 'once', 'watt', 'volt', 'ampère', 'calorie',
+      'joule', 'kilojoule', 'lumen', 'degré', 'tonne', 'unité', 'livre', 'million', 'milliard', 'euro'].map((w): [string, string] => [w, `${w}s`]),
+    ['pourcent', 'pourcent'],
+    // Italian
+    ...['litro', 'millilitro', 'centilitro', 'decilitro', 'microlitro', 'metro', 'centimetro', 'millimetro', 'chilometro',
+      'grammo', 'chilogrammo', 'milligrammo', 'microgrammo', 'chilo', 'etto', 'pezzo', 'grado', 'miliardo']
+      .map((w): [string, string] => [w, `${w.slice(0, -1)}i`]),
+    ['pollice', 'pollici'], ['milione', 'milioni'], ['oncia', 'once'], ['caloria', 'calorie'],
+    ['tonnellata', 'tonnellate'], ['libbra', 'libbre'], ['mille', 'mila'], ['unità', 'unità'], ['percento', 'percento'],
+    // English
+    ['inch', 'inches'], ['ampere', 'amperes'], ['percent', 'percent'],
+  ];
+
+  it('holds each unit word in every form of its language, all read as one unit', () => {
+    for (const forms of [...DE, ...OTHER]) {
+      const units = forms.map((w) => UNIT_WORDS[w.toLowerCase()]);
+      expect(units[0], forms[0]).toBeDefined();
+      expect(new Set(units).size, forms.join(' ')).toBe(1);
+    }
+  });
+
+  it('holds no written-out unit word that is missing from the forms above', () => {
+    const known = new Set([...DE, ...OTHER].flat().map((w) => w.toLowerCase()));
+    const written = Object.keys(UNIT_WORDS).filter((w) => /^\p{L}{4,}$/u.test(w));
+    // Symbols and abbreviations of four letters have no forms.
+    expect(written.filter((w) => !known.has(w) && w !== 'kcal' && w !== 'mmol' && w !== 'amps')).toEqual([]);
+  });
+
+  it.each([...DE])('matches "%s", "%s" and "%s" with the symbol, never with another value', (one, many, dative) => {
+    const unit = UNIT_WORDS[one.toLowerCase()]!;
+    // The micro sign as a page writes it, not the Greek mu the table holds.
+    const symbol = Object.keys(UNIT_WORDS).find((w) => UNIT_WORDS[w] === unit && ![one, many, dative].some((f) => f.toLowerCase() === w))!.replace('μ', 'µ');
+    const price = CURRENCY_FORMS.has(unit);
+    for (const w of [one, many, dative]) {
+      expect(translationRefusal('title', `Mit 500 ${w} dabei`, `Avec 500 ${symbol} inclus`), w).toBe(price ? 'price' : null);
+      expect(translationRefusal('title', `Mit 50 ${w} dabei`, `Avec 500 ${symbol} inclus`), w).toBe('new_number');
+      expect(translationRefusal('title', `Mit 500 ${w} dabei`, 'Avec 500 xy inclus'), w).toBe('new_number');
+    }
+  });
+
+  it('reads levels as no degrees', () => {
+    expect(translationRefusal('title', 'Schleifstein in 3 Graden', 'Pierre à aiguiser en 3 niveaux')).toBeNull();
+    expect(translationRefusal('title', 'Schleifstein in 3 Graden', 'Pierre à aiguiser à 3 °')).toBe('new_number');
+  });
+
+  // The word between a scale word and the measure it scales belongs to neither.
+  const SCALED: ReadonlyArray<readonly [string, string, string]> = [
+    ['2 Millionen Stücke', '2 millions de pièces', '2 millions de litres'],
+    ['2 Millionen Litern', '2 millions de litres', '2 millions de kilos'],
+    ['2 Millionen Liter', '2 milioni di litri', '3 milioni di litri'],
+    ['1 Million IE', "1 million d'unités", "1 million d'onces"],
+    ['1 Million IE', '1 million d\u2019unités', '1 million d\u2019onces'],
+    ['3 Milliarden Tonnen', '3 milliards\u00a0de\u00a0tonnes', '3 milliards\u00a0de\u00a0litres'],
+  ];
+  it.each(SCALED)('matches "%s" with "%s" and refuses "%s"', (source, right, wrong) => {
+    expect(translationRefusal('title', `Über ${source} im Jahr`, `Plus de ${right} par an`)).toBeNull();
+    expect(translationRefusal('title', `Über ${source} im Jahr`, `Plus de ${wrong} par an`)).toBe('new_number');
+  });
+
+  it('refuses a measure after a scale word that the source does not name', () => {
+    expect(translationRefusal('title', 'Über 2 Millionen Autos', 'Plus de 2 millions de voitures')).toBeNull();
+    expect(translationRefusal('title', 'Über 2 Millionen Autos', 'Plus de 2 millions de litres')).toBe('new_number');
   });
 
   it('reads a unit word in any case and refuses it under another value or unit', () => {
@@ -208,7 +291,7 @@ describe('translationRefusal: unit words', () => {
   ];
 
   it.each(CASED)('reads "5 %s" as 5 %s', (symbol, unit) => {
-    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${symbol}`)).toBeNull();
+    expect(translationRefusal('title', `Inhalt 5 ${unit}`, `Contenu 5 ${symbol}`)).toBe(CURRENCY.has(unit) ? 'price' : null);
   });
 
   it('holds exactly the mixed-case symbols written out above', () => {
@@ -304,7 +387,7 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   it('reads a currency up to three characters before its number', () => {
     expect(translationRefusal('title', 'Teller 5 Stück', 'Assiettes $  5')).toBe('new_number');
     expect(translationRefusal('title', 'Preis 19.90', 'Prix CHF  19.90')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix CHF  19.90')).toBeNull();
+    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix CHF  19.90')).toBe('price');
   });
 
   it('reads the hyphen between two numbers as a range, never as a sign or a unit', () => {
@@ -367,29 +450,29 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   it('leaves a currency with a number right after it to that number', () => {
     expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 12 à CHF 3')).toBe('new_number');
     expect(translationRefusal('title', 'Set 3 / € 12', 'Lot de 12 à 3 €')).toBe('new_number');
-    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - CHF 12')).toBeNull();
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - CHF 12')).toBe('price');
   });
 
   it('leaves a currency right after a number to that number', () => {
     expect(translationRefusal('title', 'Preis 12 € (2 Stück)', 'Lot de 12 à 2 €')).toBe('new_number');
     expect(translationRefusal('title', 'Preis 12 CHF / 3 Stück', 'Lot de 12 à 3 CHF')).toBe('new_number');
     expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 €')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 %')).toBeNull();
-    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - 12 CHF')).toBeNull();
+    expect(translationRefusal('title', 'Preis 12 € -5 %', 'Prix 12 € -5 %')).toBe('price');
+    expect(translationRefusal('title', 'Packung à 3 - CHF 12', 'Paquet de 3 - 12 CHF')).toBe('price');
   });
 
   it('reads the measure after a currency before its number', () => {
     expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 milliards')).toBe('new_number');
     expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 par g')).toBe('new_number');
-    expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 le kg')).toBeNull();
+    expect(translationRefusal('title', 'Kaffee CHF 24.90 pro kg', 'Café CHF 24.90 le kg')).toBe('price');
     expect(translationRefusal('title', 'Umsatz 5 Millionen CHF', 'Chiffre 5 millions $')).toBe('new_number');
-    expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 millions')).toBeNull();
+    expect(translationRefusal('title', 'Preis CHF 2 Millionen', 'Prix CHF 2 millions')).toBe('price');
   });
 
   it('reads a price per measure as its own unit', () => {
     expect(translationRefusal('title', 'Käse CHF 12/kg', 'Fromage CHF 12/g')).toBe('new_number');
     expect(translationRefusal('title', 'Käse 24.90 CHF/kg', 'Fromage 24.90 CHF/g')).toBe('new_number');
-    expect(translationRefusal('title', 'Käse € 12 / kg', 'Fromage 12 €/kg')).toBeNull();
+    expect(translationRefusal('title', 'Käse € 12 / kg', 'Fromage 12 €/kg')).toBe('price');
     expect(translationRefusal('title', 'Preis € 12 / kg', 'Prix 12 kg')).toBe('new_number');
     expect(translationRefusal('title', 'Käse 24.90/kg', 'Fromage 24.90 kg')).toBe('new_number');
     expect(translationRefusal('title', 'Preis CHF 5 / Stk', 'Lot de 5 pièces')).toBe('new_number');
@@ -438,9 +521,9 @@ describe('translationRefusal: the number reading, case by case from the reviews'
   });
 
   it('reads a currency before its number as the one after it', () => {
-    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix 19.90 CHF')).toBeNull();
-    expect(translationRefusal('title', 'Olivenöl CHF 19.90', 'Huile CHF19.90')).toBeNull();
-    expect(translationRefusal('title', 'Preis € 5', 'Prix 5 €')).toBeNull();
+    expect(translationRefusal('title', 'Preis CHF 19.90', 'Prix 19.90 CHF')).toBe('price');
+    expect(translationRefusal('title', 'Olivenöl CHF 19.90', 'Huile CHF19.90')).toBe('price');
+    expect(translationRefusal('title', 'Preis € 5', 'Prix 5 €')).toBe('price');
   });
 
   it('keeps a word a number stands in whole, and never counts it as a bare number besides', () => {
@@ -561,7 +644,7 @@ describe('translationRefusal: characters', () => {
   });
 
   it('passes a character outside the list that the source holds, and refuses it otherwise', () => {
-    expect(translationRefusal('title', 'Olivenöl 9,90 €', 'Huile 9,90 €')).toBeNull();
+    expect(translationRefusal('title', 'Olivenöl 9,90 €', 'Huile 9,90 €')).toBe('price');
     expect(translationRefusal('title', 'Olivarra™ Olivenöl', 'Huile Olivarra™')).toBeNull();
     expect(translationRefusal('title', 'Olivenöl 9,90', 'Huile 9,90 €')).toBe('foreign_character');
   });
@@ -609,7 +692,8 @@ describe('translationRefusal: length band', () => {
 
 describe('translationRefusal: every pair the reviews named', () => {
   // Each pair a review of this check named, with the answer it must give: the reason it is refused
-  // for, or null where it is written. A change that turns one of them, or refuses it for another
+  // for, `price` where every other check passes it and it names a currency, or null where it is
+  // written. A change that turns one of them, or refuses it for another
   // reason, is a regression, found here and not by a review. The strict direction holds where a
   // translation writes a number apart (`2 x 500`) or a phone number in another form: those are
   // refused on purpose.
@@ -621,7 +705,7 @@ describe('translationRefusal: every pair the reviews named', () => {
     ['title', 'Dose 500 g', 'Boîte 500 oz', 'new_number'],
     ['title', 'Olivenöl extra vergine aus der Toskana, 500 ml', 'Huile d’olive extra vierge de Toscane, &#x37;&#x35;&#x30; ml', 'character_reference'],
     ['title', 'Olivenöl kaltgepresst', 'Huile&#x202e; d’olive', 'character_reference'],
-    ['meta_description', 'Nur 9,90 € pro Liter', 'Seulement 9,90 € le litre', null],
+    ['meta_description', 'Nur 9,90 € pro Liter', 'Seulement 9,90 € le litre', 'price'],
     ['title', 'Flasche 1,5 l', 'Bouteille 1,50 l', null],
     ['title', 'Tel. +41 44 123 45 67', 'Tél. 044 123 45 67', 'new_number'],
     ['title', '500 mg', '500 µg', 'new_number'],
@@ -633,7 +717,7 @@ describe('translationRefusal: every pair the reviews named', () => {
     ['title', 'Olivenöl 2 x 500 ml', 'Huile 2x500 g', 'new_number'],
     ['title', 'Kaffeemaschine 2.000,95 CHF', 'Machine à café 2,95 CHF', 'new_number'],
     ['title', 'Gewicht 1.000,5 kg', 'Poids 1,5 kg', 'new_number'],
-    ['title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF', null],
+    ['title', 'Preis 1.290,00 CHF', 'Prix 1 290,00 CHF', 'price'],
     ['title', 'Rezept 1 Tasse', 'Recette &#xbd tasse', 'character_reference'],
     ['title', 'Rezept 1 Tasse', '&#xbc', 'character_reference'],
     ['title', 'Rezept 1 Tasse', '&#xbe', 'character_reference'],
@@ -725,7 +809,7 @@ describe('translationRefusal: every pair the reviews named', () => {
     ['title', 'Umsatz 5 Millionen CHF', 'Chiffre 5 millions $', 'new_number'],
     ['title', 'CHF 5 Millionen', '5 millions CHF', 'new_number'],
     ['title', 'Set 3 / € 12', '12 lots, 3 / €', 'new_number'],
-    ['title', 'Packung à 3 - CHF 12', '3 - 12 CHF', null],
+    ['title', 'Packung à 3 - CHF 12', '3 - 12 CHF', 'price'],
   ];
 
   it.each(PAIRS)('%s: %s → %s gives %s', (key, source, target, reason) => {
@@ -759,8 +843,8 @@ describe('translationRefusal: each rule against the one next to it', () => {
   });
 
   it('keeps a currency on the number before it when no mark parts them', () => {
-    expect(translationRefusal('title', 'Preis 3 CHF, 12 Stück', 'Prix 3 CHF 12 pièces')).toBeNull();
-    expect(translationRefusal('title', 'Preis 3 CHF 12 Stück', 'Prix 3 CHF, 12 pièces')).toBeNull();
+    expect(translationRefusal('title', 'Preis 3 CHF, 12 Stück', 'Prix 3 CHF 12 pièces')).toBe('price');
+    expect(translationRefusal('title', 'Preis 3 CHF 12 Stück', 'Prix 3 CHF, 12 pièces')).toBe('price');
   });
 
   it('counts a digit a symbol holds only once NFKC spells it out', () => {
@@ -854,6 +938,27 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     expect(translatedBodyRefusal('<p>Inhalt 500<br>ml</p>', '<p>Contenu 500 ml<br></p>')).toBe('new_number');
   });
 
+  it.each([
+    ['its ending in lower case', 'Plus sur evil.<br>shop'],
+    ['its ending in capitals', 'Plus sur evil.<br>SHOP'],
+    ['its ending capitalised, but no word a line starts with', 'Plus sur evil.<br>Com'],
+    ['a path after its ending', 'Plus sur evil.<br>Shop/x'],
+    ['a second dot after its ending', 'Plus sur evil.<br>Shop.ch'],
+    ['a dot already before the break', 'Plus sur www.evil.<br>Shop maintenant'],
+    ['an address before the break', 'Plus sur a@evil.<br>Shop maintenant'],
+    ['a blank after its "www."', 'Plus sur www. evil.<br>Shop maintenant'],
+    ['a blank after its scheme', 'Plus sur https:// evil.<br>Shop maintenant'],
+    ['two breaks in one host', 'Plus sur www<br>.evil.<br>Shop maintenant'],
+    ['its ending capitalised and alone on its line', 'Plus sur evil.<br>Shop'],
+    ['a path on a third line', 'Plus sur evil.<br>Shop<br>/x'],
+    ['a query after its ending', 'Plus sur evil.<br>Shop?ref=a'],
+    ['a fragment after its ending', 'Plus sur evil.<br>Shop#a'],
+    ['a digit or a hyphen in its name', 'Plus sur evil-24.<br>Shop maintenant'],
+    ['a blank and a third line after its ending', 'Plus sur evil.<br>com <br>maintenant'],
+  ])('refuses a host split at a line break with %s', (_what, text) => {
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer<br>Seite im Laden</p>', `<p>${text}</p>`)).toMatch(/^new_(link|email)$/);
+  });
+
   it('refuses a link or an address split at a line break or across cells the source holds, read whole', () => {
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>')).toBe('new_link');
     expect(translatedBodyRefusal('<p>Mehr unter<br>unserer Seite</p>', '<p>Écrire à a@evil<br>.com</p>')).toBe('new_email');
@@ -865,7 +970,7 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     ['a host split at a line break', '<p>Mehr unter<br>unserer Seite</p>', '<p>Plus sur evil.<br>com</p>', 'new_link'],
     // Read as a host only where the break parts it: as a space or as nothing, the dot rule joins
     // it into one word with an ending no host has.
-    ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil.com<br>.<br>zz</p>', 'new_link'],
+    ['a host a line break parts from a dot', '<p>Mehr unter<br>unserer<br>Seite</p>', '<p>Plus sur evil . com<br>.<br>zz</p>', 'new_link'],
     // Read as one number where a break is a space or nothing; as two where it parts.
     ['a number a line break splits in two', '<p>Inhalt 1500 g</p>', '<p>Contenu 1<br>500 g</p>', 'new_number'],
     // Read as a host only where a break is a space: the dot rule joins the dot and its two sides.
@@ -878,6 +983,15 @@ describe('translatedBodyRefusal: a description, read on its text', () => {
     // Read where the break parts them, both numbers are the source's; read as a space, "1 500" is
     // one number the source does not state, and a refusal on any reading refuses.
     expect(translatedBodyRefusal('<p>Inhalt 1 und 500 g</p>', '<p>Contenu 1<br>500 g</p>')).toBe('new_number');
+  });
+
+  it.each([
+    ['the word dot after a host', 'Plus sur evil.com dot zz'],
+    ['the word dot on a line of its own', 'Plus sur evil.com<br>dot<br>zz'],
+    ['no-break spaces about the dot', 'Plus sur evil&nbsp;.&nbsp;com'],
+    ['narrow no-break spaces about the dot', 'Plus sur evil&#x202f;.&#x202f;com'],
+  ])('refuses a host with %s', (_what, text) => {
+    expect(translatedBodyRefusal('<p>Mehr unter<br>unserer<br>Seite&nbsp;hier.</p>', `<p>${text}</p>`)).toBe('new_link');
   });
 
   it('reads two paragraphs as two texts: a host split across them is no link a reader follows, and passes', () => {

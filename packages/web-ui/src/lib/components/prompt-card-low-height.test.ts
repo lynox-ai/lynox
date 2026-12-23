@@ -63,7 +63,7 @@ describe('a long permission question at little height', () => {
 
 	it('the engine\'s confirmation shows its question through the field with the head and the count', () => {
 		const card = permissionCard();
-		expect(card).toContain('<PromptQuestionField head={split.head} lines={split.lines} bind:tooLow={promptTooLow} />');
+		expect(card).toContain('<PromptQuestionField head={split.head} lines={split.lines} block={split.block} bind:tooLow={promptTooLow} locale={cardLang} />');
 		expect(card).toContain('{@const split = splitPromptHead(pendingPermission.question, pendingPermission.segments)}');
 	});
 
@@ -137,6 +137,6 @@ describe('a question without a consent kind that runs past its box', () => {
 		const card = permissionCard();
 		const afterFrame = card.slice(card.indexOf('{/if}', card.indexOf('data-prompt-fade')) + '{/if}'.length);
 		expect(afterFrame).toMatch(/^\s*<\/div>\s*\{#if questionBelow > 0\}\s*<div class="flex shrink-0 justify-end pt-1">\s*<button data-prompt-read-more type="button" onclick=\{readOnQuestion\} [^>]*>\{questionBelowLabel\} <span aria-hidden="true">↓<\/span><\/button>\s*<\/div>\s*\{\/if\}/);
-		expect(CHATVIEW).toContain("questionBelow === 1 ? t('common.read_more_lines_one') : tf('common.read_more_lines', { n: String(questionBelow) })");
+		expect(CHATVIEW).toContain("questionBelow === 1 ? ct('common.read_more_lines_one') : ctf('common.read_more_lines', { n: String(questionBelow) })");
 	});
 });

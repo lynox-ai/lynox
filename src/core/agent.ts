@@ -24,6 +24,7 @@ import type {
   ChangesetWriter,
   LLMProvider,
   PromptUserFn,
+  PromptMeta,
   PromptTabsFn,
   PromptSecretFn,
   PromptMailConnectFn,
@@ -33,6 +34,7 @@ import type {
 } from '../types/index.js';
 import { headlessRefusalNote } from './write-notes.js';
 import { grantIdOf, liftsAfterUntrusted, getBetasForProvider, CHARS_PER_TOKEN, getCharsPerToken, claudeModelRejectsManualThinking, getDefaultMaxTokens, getMaxContinuations, effectiveContextWindow, AGENT_CACHE_TTL, getCacheProfile, DEFAULT_MAX_TOOL_RESULT_CHARS, MISTRAL_EU_HOST, MISTRAL_GLOBAL_HOST } from '../types/index.js';
+import { brandOf, isHumanAccepted } from '../tools/contract-proof.js';
 import type { ToolContext } from './tool-context.js';
 import { createToolContext, isPolicyUnread, markPolicyUnread } from './tool-context.js';
 import { StreamProcessor, type PartialReply } from './stream.js';
@@ -99,12 +101,12 @@ import type { AllowedTargets } from './allowed-targets.js';
 import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
 import type { NoticeLanguage } from './notice-language.js';
-import { noticeLanguage } from './notice-language.js';
+import { noticeLanguage, questionLanguage } from './notice-language.js';
 import { carriesAddress, normalizeHostName, normalizeMailTarget, type SendTarget } from './send-target.js';
 import { workflowTargetsEnabled } from './workflow-grant.js';
 import {
   originAsk, originCarriedAsk, originCarriedDenied, originCarriedMandate, originCarriedUnattended, originReadBackAsk, originReadBackDenied, originReadBackMandate, originReadBackUnattended, originBashAfterForeign, originDenied, originLookupFailedHead, originLookupFailedMandate, originLookupFailedUnattended,
-  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SendOrigin, type TargetNoun,
+  writeTargetNoun, recipientNoun, heldTargets, originRefusedMandate, originRefusedUnattended, originTokenUrlAsk, originTokenUrlRefused, originTokenUrlUnreadable, originUnreadable, watchEveryMinutes, type OriginRefusal, type OriginTargets, type SavedConnection, type SendOrigin, type TargetNoun,
 } from './origin-notices.js';
 import type { CallTargetOrigin } from './call-connection.js';
 import { sanitizeToolPairs } from './tool-pair-sanitizer.js';
@@ -627,9 +629,14 @@ export class Agent implements IAgent {
   // as dismissed (`heldIfContainedSince`): a handler that asks and then writes writes nothing.
   get promptUser(): PromptUserFn | undefined {
     const raw = this._promptUser;
-    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(heldIfContainedSince(raw(question, options, { ...meta, signal: this._promptSignal(meta) }), DISMISSED_ANSWER))) : undefined;
+    return raw ? (question, options, meta) => this._notingAskedNobody(trackCallAnswer(heldIfContainedSince(raw(question, options, { ...meta, signal: this._promptSignal(meta), ...this._consentLanguage(meta) }), DISMISSED_ANSWER))) : undefined;
   }
   set promptUser(fn: PromptUserFn | undefined) { this._promptUser = fn; }
+  /** A consent asked by this agent is worded in its `dialogLanguage`, and says so; a language the
+   *  caller already set (a child's question forwarded through its parent) stays. */
+  private _consentLanguage(meta: PromptMeta | undefined): { consentLanguage?: DialogLanguage } {
+    return meta?.consent !== undefined && meta.consentLanguage === undefined ? { consentLanguage: this.dialogLanguage } : {};
+  }
   // The question channel of `ask_user` alone, for a step of a scheduled workflow. A field of its
   // own and not a flag on `promptUser`: every consent gate and guard reads `promptUser`, and a
   // run that may ask a question must not thereby gain a way to approve anything. No reader of
@@ -944,9 +951,16 @@ export class Agent implements IAgent {
    */
   private _pendingDowngradeTier: import('../types/models.js').ModelTier | undefined;
   readonly autonomy: AutonomyLevel | undefined;
-  /** The language this agent asks its confirmation questions in, by the instance's rule for its
-   *  own texts (`noticeLanguage`); decided once per question, where it is posed. */
-  readonly dialogLanguage: DialogLanguage;
+  /** The instance's language for this agent's questions (`noticeLanguage` of its config). */
+  private readonly _instanceDialogLanguage: DialogLanguage;
+  /** See `IAgent.runLanguage`. Set per run by the session. */
+  runLanguage?: DialogLanguage | undefined;
+  /** The language this agent asks its confirmation questions in: the run's page language when
+   *  the run has one (`runLanguage`), else the instance's rule for its own texts
+   *  (`noticeLanguage`); read once per question, where it is posed. */
+  get dialogLanguage(): DialogLanguage {
+    return this.runLanguage ?? this._instanceDialogLanguage;
+  }
   /**
    * Capability contract authorising this agent's headless outbound writes;
    * `undefined` = the safe autonomous-deny default (PRD §4.2). Private on purpose:
@@ -1956,7 +1970,8 @@ export class Agent implements IAgent {
     this.briefingOwnBlocks = config.briefingOwnBlocks;
     this.secretsBriefing = config.secretsBriefing;
     this.autonomy = config.autonomy;
-    this.dialogLanguage = noticeLanguage(config.language);
+    this._instanceDialogLanguage = noticeLanguage(config.language);
+    this.runLanguage = config.runLanguage;
     this.capabilityContract = config.capabilityContract;
     this.knowledgeContext = config.knowledgeContext;
     this.memoryBlocks = config.memoryBlocks;
@@ -5629,14 +5644,16 @@ export class Agent implements IAgent {
    * Whether a person named exactly this file or calendar as a fixed target of the reviewed
    * contract this run holds. Read from the run's own contract, not from {@link governingContract}:
    * a target names one file and holds after outside content, where the request grant is withheld.
-   * Only in the reviewed workflow's own run (the grant ID is set only by the run that verified the
-   * stamp, never by a bulk run), and only while its switch is on now, read per call. A host or a
-   * mail address is never a contract target.
+   * Only in the reviewed workflow's own run: the contract carries the brand the engine puts on a
+   * workflow grant whose stamp it checked (`contract-proof.ts`), for the grant the contract names —
+   * never what its `origin` field says, and never a bulk run's brand. Only while its switch is on
+   * now, read per call. A host or a mail address is never a contract target.
    */
   contractNamesTarget(target: SendTarget): boolean {
     const contract = this.capabilityContract;
-    if (contract?.origin !== 'reviewed' || contract.targets === undefined) return false;
-    if (grantIdOf(contract) === undefined) return false;
+    const brand = brandOf(contract);
+    if (contract === undefined || brand?.kind !== 'workflow' || contract.targets === undefined) return false;
+    if (grantIdOf(contract) !== brand.grantId) return false;
     if (!workflowTargetsEnabled()) return false;
     const { documents, calendars } = contract.targets as { documents?: unknown; calendars?: unknown };
     if (target.kind === 'document') return Array.isArray(documents) && documents.includes(target.value);
@@ -5665,7 +5682,8 @@ export class Agent implements IAgent {
     // one the owner did not name keeps asking.
     if (asRead && target.kind === 'host' && this._policyNamesHost(target.value)) return 'known';
     // A plain read only (no headers, no body: `ToolEntry.readAddress`): a host the owner was shown
-    // when stamping this run's schedule. The text that named it may have come from outside content,
+    // when stamping this run's schedule, or the steps of the saved workflow this agent is a step of
+    // (`RunTaint.confirmedReadHosts`). The text that named it may have come from outside content,
     // so a read that could carry data in its headers or body keeps asking, as a send to it does. A
     // shell command does not reach it (the shell reads the owner's typed hosts only).
     if (asRead && plainRead && target.kind === 'host' && this.confirmedReadHosts?.has(target.value) === true) return 'known';
@@ -5676,11 +5694,12 @@ export class Agent implements IAgent {
     // content (`contractNamesTarget`).
     if (this.contractNamesTarget(target)) return 'known';
     if (target.kind === 'host') {
-      // Only a reviewed contract: a person was shown the hosts and accepted them. Only while it
+      // Only a contract a person accepted: one the engine branded after checking its stamp or the
+      // run's approval (`contract-proof.ts`), not one whose field says reviewed. Only while it
       // governs this call (not withheld after outside content), and only a host written out in
       // full, compared as a token: a pattern with a wildcard names no host.
       const contract = this.governingContract().contract;
-      if (contract?.origin === 'reviewed' && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
+      if (contract !== undefined && isHumanAccepted(contract) && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
     }
     return this.ownerKnown?.known(target) ?? 'foreign';
   }
@@ -5692,13 +5711,40 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
+  /** Whether every refused host of a read belongs to a connection the owner saved that does not count
+   *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. It names the
+   *  settings button only in the owner's run and only when the owner can allow every such host there
+   *  (`ApiStore.ownerMayAllowReads`); a mandate cannot, and a connection a person with access set up
+   *  has no button. */
+  private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): SavedConnection {
+    if (!asRead || hosts.length === 0) return false;
+    try {
+      const store = this.toolContext?.apiStore;
+      if (!store || !hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()))) return false;
+      return isOwnerPrincipal(this.principal) && hosts.every((h) => store.ownerMayAllowReads(h)) ? 'allowable' : 'saved';
+    } catch {
+      return false;
+    }
+  }
+
+  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
+   *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts(this._acceptanceThreadId()) ?? new Set();
     } catch {
       return new Set();
     }
+  }
+
+  /** The conversation an acceptance bound to a chat counts in (`after_foreign_thread`): this one's,
+   *  but never in an autonomous run. A scheduled run that continues after an answered question runs
+   *  in the earlier run's thread, which the owner can open as a chat; an acceptance given there
+   *  counts in that chat, not in the run nobody watches. A sub-agent started from the chat has no
+   *  thread of its own (only `originThreadId`), so it does not count that acceptance either: it asks
+   *  the person through the chat it came from, whose question it inherits. */
+  private _acceptanceThreadId(): string | undefined {
+    return this.autonomy === 'autonomous' ? undefined : this.currentThreadId;
   }
 
   /** Where a target the owner did not name comes from in this run, as far as the run knows. */
@@ -5707,9 +5753,9 @@ export class Agent implements IAgent {
     return deriveTurnUntrusted(this) ? { kind: 'readContent' } : { kind: 'unknown' };
   }
 
-  /** The language of this agent's own questions. */
+  /** The language of this agent's own questions: the run's page language first (`runLanguage`). */
   private _noticeLanguage(): NoticeLanguage {
-    return this.noticeLanguage ?? noticeLanguage(undefined);
+    return questionLanguage(this);
   }
 
   /** Whether the call's write target still needs its own pass: the tool declares one, the
@@ -5873,11 +5919,17 @@ export class Agent implements IAgent {
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
       try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun));
+      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
     if (this.principal.kind !== 'owner') {
+      // Nobody watches a run that has no one to ask: the page it goes on without is told in its
+      // result, for a step of a workflow. A task of its own has questions to ask, and tells none here.
+      // In a chat the person reads the refusal themselves.
+      if (noun === 'page' && !this.promptUser) {
+        try { this.onOriginRefused?.({ targets: shown, noun, origin, asksNoOne: true }); } catch { /* the refusal stands */ }
+      }
       if (saving) return refuse(originTokenUrlRefused('mandate', shown, origin, carried, lookupFailed));
       return refuse(carried ? originCarriedMandate(shown) : lookupFailed ? originLookupFailedMandate(shown, noun) : originRefusedMandate(shown, origin, noun));
     }
@@ -6019,6 +6071,23 @@ export class Agent implements IAgent {
         content: annotateNonRetryable(`Tool not found: ${tc.name}`),
         is_error: true,
       };
+    }
+
+    // The tool's own check of the call as written (`ToolEntry.admitCall`), before any gate asks
+    // anything and before a `secret:` reference is resolved: a refused call reaches no consent
+    // dialog, no vault and no handler.
+    let notAdmitted: string | null;
+    try {
+      notAdmitted = tool.admitCall?.(tc.input) ?? null;
+    } catch {
+      notAdmitted = 'Not run: this call could not be checked.';
+    }
+    if (notAdmitted !== null) {
+      // Streamed like every gate's refusal, so the run records the refused call with its answer.
+      if (this.onStream) {
+        await this._emitSettledResult(tc.name, { type: 'tool_result', name: tc.name, result: notAdmitted, agent: this.name, toolUseId: tc.id, isError: true, contract: this._contractOfCall(tc) });
+      }
+      return { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(notAdmitted), is_error: true };
     }
 
     // Changeset mode: the file is saved for the review right before the write (below, after
@@ -6521,12 +6590,15 @@ export class Agent implements IAgent {
       // `failureOf`: the same soft failure as a thrown one, read from the answer it returned. The
       // answer stays what the model reads. A reader that throws decides nothing: the call has
       // already happened, and the worst it leaves is the ✓ it would have had without the reader.
+      // A tool that asks for it (`failureIsError`) has that answer reach the model as an error too.
+      let failedAsError = false;
       if (softFailureReason === null && tool.failureOf !== undefined) {
         try {
           softFailureReason = tool.failureOf(result);
         } catch {
           softFailureReason = null;
         }
+        failedAsError = softFailureReason !== null && tool.failureIsError === true;
       }
       // A write inside the instance was refused for want of its row: the handler may have turned
       // the throw into a result of its own, which must not read as if the entry were made.
@@ -6661,7 +6733,7 @@ export class Agent implements IAgent {
         type: 'tool_result',
         tool_use_id: tc.id,
         content: sanitizedResult,
-        ...(held !== undefined ? { is_error: true } : {}),
+        ...(held !== undefined || failedAsError ? { is_error: true } : {}),
       };
     } catch (err: unknown) {
       // Reached with the trail still open only when the handler never started (it threw while

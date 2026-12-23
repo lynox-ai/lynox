@@ -37,7 +37,7 @@ import { shopifyConnectedBy, shopifyMediaAccess, shopifyBeforeImage, shopifyCont
 import { SHOPIFY_READ_DOCUMENTS, shopifyProductReadBody, shopifyProductWriteBody } from './shopify-graphql.js';
 import { createToolContext } from './tool-context.js';
 import { MARKUP_MAX_TAGS, canonicalHtml, htmlEqual, normalizeHtml } from './html-tree.js';
-import { MARKUP_RULE_VERSION } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION } from './bulk-html.js';
 import { ApiStore } from './api-store.js';
 import { TriggerStore } from './trigger-store.js';
 import { SecretStore } from './secret-store.js';
@@ -278,7 +278,7 @@ let minted: (ShopifyReadPhase | 'none')[];
 /** The client the worker builds: from the run's OWN stored contract, each grant only on a copy. */
 const workerClientFor = (run: BulkRunForPreview, listQuery?: ListQueryConstraints, shopifyRead?: ShopifyReadPhase): ExternalClient | null => {
   minted.push(shopifyRead ?? 'none');
-  const stored = parseBulkContract(run.contractJson);
+  const stored = ledger.runReadContract(run.id);
   if (!stored) return null;
   if (shopifyRead !== undefined) return client(withShopifyRead(stored, HOST, shopifyRead));
   return client(listQuery === undefined ? stored : withListQuery(stored, listQuery));
@@ -578,9 +578,9 @@ describe('reading a store\'s product list narrowed by a filter', () => {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => {
         const granted = ledger.shopifyApplyOf(r.id);
-        const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+        const stored = ledger.approvedRunContract(r.id);
         if (granted === null || stored === null) return null;
-        const c = client(withShopifyApply(stored, HOST, granted));
+        const c = client(withShopifyApply(stored, HOST, granted, r.id));
         return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
       }),
     });
@@ -1013,9 +1013,9 @@ describe('reading a listed store\'s before-images', () => {
         ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
         writerFor: (run) => bulkWriterFor(run, null, (r) => {
           const granted = ledger.shopifyApplyOf(r.id);
-          const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+          const stored = ledger.approvedRunContract(r.id);
           if (granted === null || stored === null) return null;
-          const c = client(withShopifyApply(stored, HOST, granted));
+          const c = client(withShopifyApply(stored, HOST, granted, r.id));
           return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
         }),
       });
@@ -1072,7 +1072,7 @@ describe('the worker\'s client for a Shopify run', () => {
   it('grants exactly the reads it was handed, on a copy of the stored contract', async () => {
     const id = startedList();
     const engine = { getApiStore: () => new ApiStore(), getSecretStore: () => new SecretStore(), getToolContext: () => createToolContext({}), getAuditLog: () => null };
-    const factory = await (WorkerLoop.prototype as unknown as { bulkClientFactory: (this: unknown) => Promise<Factory> }).bulkClientFactory.call({ engine });
+    const factory = await (WorkerLoop.prototype as unknown as { bulkClientFactory: (this: unknown, mode: 'read', ledger: BulkLedger) => Promise<Factory> }).bulkClientFactory.call({ engine }, 'read', ledger);
     const run = { id, targetSystem: `http:${HOST}`, contractJson: ledger.getListRun(id)!.contractJson, delegatedPlanner: null };
     const page0 = { form: 'shopify_products_list', afterId: 0, filters: {} } as const;
     const read10 = { form: 'shopify_product_read', gid: gid(10) } as const;
@@ -1335,7 +1335,7 @@ describe('who mints a Shopify read grant', () => {
    *  `named`: for each wrapper, how often the file names it — as code, never in a comment, an
    *  escape decoded. */
   interface Found { mint: number; phase: number; access: string[]; named: Record<Wrapper, number> }
-  const WRAPPERS = ['bulkRunContract', 'catalogPageReader'] as const;
+  const WRAPPERS = ['bulkRunContract', 'catalogPageReader', 'withShopifyCatalogRead'] as const;
   type Wrapper = typeof WRAPPERS[number];
   const WATCHED_MODULE = /(?:^|\/)(?:permission-guard|bulk-external-writer|shop-catalog-terms)(?:\.[cm]?[jt]s)?(?:[?#].*)?$/;
   /** The words that reach a module loader, as a name, a string or a module specifier. */
@@ -1483,7 +1483,7 @@ describe('who mints a Shopify read grant', () => {
       ['// bulkRunContract(a)\n/* catalogPageReader */ x', 0, 0],
       ["const t = 'see bulkRunContract here'; bulkRunContractOld(a)", 0, 0],
     ] as const) {
-      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader });
+      expect(scan('x.ts', text).named, text).toEqual({ bulkRunContract: contract, catalogPageReader: reader, withShopifyCatalogRead: 0 });
     }
   });
 
@@ -1584,14 +1584,16 @@ describe('who mints a Shopify read grant', () => {
     expect([...LOADER_WORDS]).toEqual(['require', 'createRequire', 'module', 'node:module', 'getBuiltinModule']);
   });
 
-  it('is named by its definition, the worker\'s bulk client contract and the catalog page read, and nothing else', () => {
+  it('is named by its definition and the worker\'s bulk client contract, and nothing else', () => {
     // permission-guard: the definition. bulk-external-writer: the import from it and the one call
-    // in `bulkRunContract`, which only the worker's bulk client factory calls. shop-catalog-terms:
-    // the import and the one call in `catalogPageReader`, which mints the catalog phase only.
-    expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2, 'core/shop-catalog-terms.ts': 2 });
+    // in `bulkRunContract`, which only the worker's bulk client factory calls. The catalog page has
+    // its own grant, `withShopifyCatalogRead`, which builds its contract itself and is called only by
+    // `catalogPageReader`, which mints the catalog phase only.
+    expect(count('mint')).toEqual({ 'tools/permission-guard.ts': 1, 'core/bulk-external-writer.ts': 2 });
     const naming = (w: Wrapper): string[] => Object.entries(parsed()).filter(([, found]) => found.named[w] > 0).map(([f]) => f).sort();
     expect(naming('bulkRunContract')).toEqual(['core/bulk-external-writer.ts', 'core/worker-loop.ts']);
-    expect(naming('catalogPageReader')).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/keyword-card-propose.ts']);
+    expect(naming('catalogPageReader')).toEqual(['core/shop-catalog-terms.ts', 'tools/builtin/catalog-read.ts']);
+    expect(naming('withShopifyCatalogRead')).toEqual(['core/shop-catalog-terms.ts', 'tools/permission-guard.ts']);
   }, TREE_SCAN_MS);
 
   it('is reached only through a named import, and a lazy load, a computed path or a createRequire only where they already are', () => {
@@ -1609,16 +1611,30 @@ describe('who mints a Shopify read grant', () => {
     });
   }, TREE_SCAN_MS);
 
-  it('is handed a phase written out only by the preview and the catalog page read', () => {
+  it('is handed a phase written out only by the preview and the catalog page grant', () => {
     // permission-guard: the seven members of the phase type (two lists, the read, a product's
-    // metafields, their definitions, a translation run's reads, a chat's catalog page).
+    // metafields, their definitions, a translation run's reads, a chat's catalog page), and the
+    // catalog page `withShopifyCatalogRead` writes out itself.
     // bulk-preview: the list page (of products or of images), a metafield run's definitions, and
     // the read — of a product, an image, a product's metafields, or a product's translations.
-    // shop-catalog-terms: the catalog page, its only phase.
-    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 7, 'core/bulk-preview.ts': 6, 'core/shop-catalog-terms.ts': 1 });
-    // And the one it writes is the catalog's: a product read or a list there would read more fields.
-    // Read from the syntax tree, never the text: a comment is no phase, and a phase that is not a
-    // string literal (a variable, a shorthand, a template) is a value this wall cannot see.
+    expect(count('phase')).toEqual({ 'tools/permission-guard.ts': 8, 'core/bulk-preview.ts': 6 });
+    // And the one the catalog grant writes is the catalog's: a product read or a list there would
+    // read more fields. Read from the syntax tree, never the text: a comment is no phase, and a
+    // phase that is not a string literal (a variable, a shorthand, a template) is a value this wall
+    // cannot see.
+    const guard = join(__dirname, '..', 'tools', 'permission-guard.ts');
+    const gsf = ts.createSourceFile(guard, readFileSync(guard, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    let catalogGrant: ts.FunctionDeclaration | undefined;
+    gsf.forEachChild((n) => { if (ts.isFunctionDeclaration(n) && n.name?.text === 'withShopifyCatalogRead') catalogGrant = n; });
+    const written: string[] = [];
+    const visitWritten = (n: ts.Node): void => {
+      if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === 'phase') {
+        written.push(ts.isStringLiteral(n.initializer) ? n.initializer.text : '<not a string literal>');
+      }
+      ts.forEachChild(n, visitWritten);
+    };
+    if (catalogGrant !== undefined) visitWritten(catalogGrant);
+    expect(written).toEqual(['catalog']);
     const path = join(__dirname, 'shop-catalog-terms.ts');
     const sf = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const phases: string[] = [];
@@ -1630,22 +1646,8 @@ describe('who mints a Shopify read grant', () => {
       ts.forEachChild(n, visit);
     };
     visit(sf);
-    expect(phases).toEqual(['catalog']);
-    // The one grant call there: its phase object is written out whole — the catalog phase and the
-    // cursor, no spread, no computed key, nothing that could carry another phase in from elsewhere.
-    const calls: string[] = [];
-    const visitCalls = (n: ts.Node): void => {
-      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'withShopifyRead') {
-        const arg = n.arguments[2];
-        calls.push(arg !== undefined && ts.isObjectLiteralExpression(arg)
-          ? arg.properties.map((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isStringLiteral(p.initializer) ? `${p.name.text}=${p.initializer.text}`
-            : ts.isShorthandPropertyAssignment(p) ? p.name.text : '<other>').join(',')
-          : '<not an object literal>');
-      }
-      ts.forEachChild(n, visitCalls);
-    };
-    visitCalls(sf);
-    expect(calls).toEqual(['phase=catalog,afterId']);
+    // The chat's catalog read writes no phase: it hands the guard a host and a cursor, nothing more.
+    expect(phases).toEqual([]);
   }, TREE_SCAN_MS);
 });
 
@@ -1872,9 +1874,9 @@ describe('applying a Shopify run', () => {
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });
@@ -2033,8 +2035,8 @@ describe('applying a Shopify run', () => {
     const applyRaw = (id: string, grant: unknown, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string; summary: string; pushSummary?: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: (host) => (host === HOST ? grant : undefined),
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2531,8 +2533,8 @@ describe('applying a Shopify run', () => {
     const applyLive = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2653,8 +2655,8 @@ describe('applying a Shopify run', () => {
     const applyLive = (id: string, effect: 'bulk_apply' | 'bulk_undo' = 'bulk_apply'): Promise<{ status: string }> => runBulkEffect(id, effect, {
       ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
       writerFor: (run) => bulkWriterFor(run, null, (r) => externalRunWriter(r, ledger, (rr, _q, _r, shopifyApply) => {
-        const stored = rr.contractJson === null ? null : parseBulkContract(rr.contractJson);
-        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply });
+        const stored = ledger.approvedRunContract(rr.id);
+        const granted = stored === null ? null : bulkRunContract(stored, rr.targetSystem, { shopifyApply }, rr.id);
         return granted === null ? null : client(granted);
       })),
     });
@@ -2894,6 +2896,36 @@ describe('applying a Shopify run', () => {
         const params = { checksum: ledger.computeChecksum(id)!, unmeasuredConfirmed: true, maxTargets: 1, markupRuleVersion: MARKUP_RULE_VERSION, markup_rule_version: MARKUP_RULE_VERSION };
         expect(ledger.approve(id, params)).toMatchObject({ ok: true });
         expect(ruleVersion(id)).toBe(MARKUP_RULE_VERSION - 1);
+      });
+
+      // The parser this engine holds writes `<` and `>` in an attribute value as references: such a
+      // value, stored by an engine with the parser before, is not the canonical form any longer.
+      const LINKED = '<p><a href="/x?q=a>b">x</a></p>';
+
+      it('halts a run previewed with the parser before where a value to send is not this parser\'s canonical form', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION - 1);
+        approvedOne(id);
+        // The current rule passes the value: it is held for its bytes alone.
+        expect(ledger.shopifyApplyOf(id)).toMatchObject({ markupRuleChanged: false });
+        s.requests.length = 0;
+        expect((await apply(id)).status).toBe('refused');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.markupRuleChanged, applied: 0 });
+        expect(s.requests).toEqual([]);
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
+      });
+
+      it('CONTROL: halts the same value previewed with this parser at the send, not as a changed rule', async () => {
+        fill(1);
+        const id = await previewedWith({ descriptionHtml: '<p>x</p>' });
+        plant(id, gid(10), { descriptionHtml: LINKED });
+        setRuleVersion(id, MARKUP_PARSER_RULE_VERSION);
+        approvedOne(id);
+        expect((await apply(id)).status).not.toBe('done');
+        expect(ledger.getStatus(id)).toMatchObject({ haltReason: BULK_HALT_REASONS.contract, applied: 0 });
+        expect(s.products.get(10)!['descriptionHtml']).toBe('<p>1</p>');
       });
     });
 
@@ -3895,9 +3927,9 @@ describe('a Shopify preview naming SEO text a theme may show as an entity', () =
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });
@@ -4093,9 +4125,9 @@ describe('a product target\'s title', () => {
     ledger, trailFor: () => null, shopifyGrantOf: confirmedGrant,
     writerFor: (run) => bulkWriterFor(run, null, (r) => {
       const granted = ledger.shopifyApplyOf(r.id);
-      const stored = r.contractJson === null ? null : parseBulkContract(r.contractJson);
+      const stored = ledger.approvedRunContract(r.id);
       if (granted === null || stored === null) return null;
-      const c = client(withShopifyApply(stored, HOST, granted));
+      const c = client(withShopifyApply(stored, HOST, granted, r.id));
       return externalWriter(c, { sleep: async () => {}, io: shopifyTargetIo(c, ENDPOINT) });
     }),
   });

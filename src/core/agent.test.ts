@@ -2696,6 +2696,65 @@ describe('Agent', () => {
       expect(store.resolveSecretRefs).not.toHaveBeenCalled();
     });
 
+    // `ToolEntry.admitCall` (a replaying workflow step's hold, 2051) is asked on the call as the
+    // model wrote it, before any gate: a refused call reaches no consent dialog, no vault, no handler.
+    it('a tool\'s own admitCall refuses the call as written, before consent, the vault and the handler', async () => {
+      const store = makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) });
+      const promptUser = vi.fn().mockResolvedValue('allow');
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_a', name: 'http_request', input: { url: 'https://api.example.org/?k=secret:MY_KEY' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser, secretStore: store });
+      await agent.send('call it');
+      expect(tool.admitCall).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=secret:MY_KEY' });
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(promptUser).not.toHaveBeenCalled();
+      expect(store.resolveSecretRefs).not.toHaveBeenCalled();
+      expect(store.hasConsent).not.toHaveBeenCalled();
+      expect(toolResultFor(agent, 'tu_a')).toMatchObject({ content: 'Not run: not the recorded call.', is_error: true });
+    });
+
+    it('a call its admitCall lets through runs on as before, its reference resolved for the handler', async () => {
+      const store = makeSecretStore({ hasConsent: vi.fn().mockReturnValue(true) });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue(null) };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_b', name: 'http_request', input: { url: 'https://api.example.org/?k=secret:MY_KEY' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), secretStore: store });
+      await agent.send('call it');
+      expect(tool.admitCall).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=secret:MY_KEY' });
+      expect(tool.handler).toHaveBeenCalledWith({ url: 'https://api.example.org/?k=actual-secret-val' }, agent);
+    });
+
+    it('a call its admitCall refuses is streamed, so a workflow step records the attempt with its answer', async () => {
+      const recordToolCall = vi.fn();
+      const onStream = createStepStreamHandler({ onTokens: () => {}, recordToolCall });
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn().mockReturnValue('Not run: not the recorded call.') };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_r', name: 'http_request', input: { url: 'https://elsewhere.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow'), onStream });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      expect(recordToolCall).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'http_request', toolUseId: 'tu_r', isError: true, outputJson: 'Not run: not the recorded call.',
+      }));
+    });
+
+    it('a check that throws refuses the call', async () => {
+      const tool = { ...makeTool('http_request', vi.fn().mockResolvedValue('ok')), admitCall: vi.fn(() => { throw new Error('boom secret-value'); }) };
+      mockProcess
+        .mockResolvedValueOnce(toolUseResponse([{ id: 'tu_c', name: 'http_request', input: { url: 'https://api.example.org/' } }]))
+        .mockResolvedValueOnce(endTurnResponse('Done'));
+      const agent = new Agent({ name: 'test', model: 'claude-sonnet-4-6', tools: [tool], promptUser: vi.fn().mockResolvedValue('allow') });
+      await agent.send('call it');
+      expect(tool.handler).not.toHaveBeenCalled();
+      const result = toolResultFor(agent, 'tu_c');
+      expect(result.is_error).toBe(true);
+      expect(result.content).not.toContain('secret-value');
+    });
+
     // A write approval names how many calls of the batch are the same call, counted on the input as
     // the model wrote it: two calls naming two stored secrets with the same value are two calls,
     // each asked as one, though they resolve alike.

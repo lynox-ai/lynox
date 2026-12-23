@@ -4147,7 +4147,7 @@ describe('a write told to a German owner', () => {
 });
 
 describe('the head counts after a write', () => {
-  const none = { deselected: 0, invalid: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
+  const none = { deselected: 0, invalid: 0, noNewValue: 0, unchanged: 0, takenBack: 0, written: 0, conflict: 0, unclear: 0, failed: 0, settled: 0, open: 0 };
   const sum = (h: Record<string, number>): number => Object.values(h).reduce((a, b) => a + b, 0);
 
   it('an atomic rollback: the written targets and the failed one are taken back, the rest not written, and the halt keeps the cause', async () => {

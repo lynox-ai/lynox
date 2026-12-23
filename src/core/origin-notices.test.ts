@@ -213,13 +213,17 @@ describe('the question to the owner', () => {
     for (const [tool, input] of [['web_research', { action: 'read' }], ['http_request', {}]] as const) {
       const readDe = flattenPrompt(originAsk(tool, input, 'page', one('a.ch'), { kind: 'unknown' }, 'de'));
       // The agreed words (U-368, its origin sentence replaced by the condition lynox checks; U-375).
-      expect(readDe).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von ausserhalb, und „a.ch“ hast du nicht genannt. „a.ch“ erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.\n\nSchreib „a.ch“ hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesem Host.');
+      expect(readDe).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von ausserhalb, und diesen Host hast du nicht genannt. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.\n\nSchreib „a.ch“ hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesem Host.');
       expect(readDe).not.toContain('Trotzdem senden?');
     }
-    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'en'))).toBe('Read the page on "a.ch"? This conversation contains content from outside, and you haven\'t named "a.ch". "a.ch" then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.\n\nWrite "a.ch" here in the chat, and lynox won\'t ask about this host again in this conversation.');
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'en'))).toBe('Read the page on "a.ch"? This conversation contains content from outside, and you haven\'t named this host. The host then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.\n\nWrite "a.ch" here in the chat, and lynox won\'t ask about this host again in this conversation.');
     // A read where lynox could not check whether the owner named the host says so, and offers no way out.
-    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'de', true))).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von ausserhalb, und ob du „a.ch“ genannt hast, konnte lynox nicht prüfen. „a.ch“ erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.');
-    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'en', true))).toBe('Read the page on "a.ch"? This conversation contains content from outside, and lynox could not check whether you named "a.ch". "a.ch" then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.');
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'de', true))).toBe('Seite auf „a.ch“ lesen? Im Gespräch steht Inhalt von ausserhalb, und ob du diesen Host genannt hast, konnte lynox nicht prüfen. Er erhält dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.');
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', one('a.ch'), { kind: 'unknown' }, 'en', true))).toBe('Read the page on "a.ch"? This conversation contains content from outside, and lynox could not check whether you named this host. The host then gets the whole address, including the path and everything after the "?". A yes applies to this one read only.');
+    // Several hosts: the words that point back to them are plural, and the list stands twice.
+    const two = { values: ['a.ch', 'b.ch'], unreadable: false };
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', two, { kind: 'unknown' }, 'de'))).toBe('Seite auf „a.ch“ und „b.ch“ lesen? Im Gespräch steht Inhalt von ausserhalb, und diese Hosts hast du nicht genannt. Sie erhalten dabei die ganze Adresse, auch den Pfad und alles nach dem „?“. Ein Ja gilt nur für dieses eine Lesen.\n\nSchreib „a.ch“ und „b.ch“ hier in den Chat, dann fragt lynox in diesem Gespräch nicht mehr nach diesen Hosts.');
+    expect(flattenPrompt(originAsk('http_request', {}, 'page', two, { kind: 'unknown' }, 'en'))).toBe('Read the page on "a.ch" and "b.ch"? This conversation contains content from outside, and you haven\'t named these hosts. The hosts then get the whole address, including the path and everything after the "?". A yes applies to this one read only.\n\nWrite "a.ch" and "b.ch" here in the chat, and lynox won\'t ask about these hosts again in this conversation.');
     // An address that carries another address: its reason, no way out.
     expect(flattenPrompt(originCarriedAsk(one('a.ch'), 'de'))).toBe('Seite auf „a.ch“ lesen? In dieser Adresse steckt eine weitere Adresse (ein „http:“ oder „https:“ im Pfad oder nach dem „?“). Der Dienst kann die Anfrage mit allem, was die Adresse enthält, dorthin weiterschicken. Weil im Gespräch Inhalt von ausserhalb steht, fragt lynox bei solchen Adressen jedes Mal, auch bei einem Host, den du genannt hast. Ein Ja gilt nur für dieses eine Lesen.');
     expect(flattenPrompt(originCarriedAsk(one('a.ch'), 'en'))).toBe('Read the page on "a.ch"? This address carries another address (an "http:" or "https:" in the path or after the "?"). The service can pass the request on, with everything the address holds, to that other address. Because this conversation contains content from outside, lynox asks about such addresses every time, even for a host you named. A yes applies to this one read only.');
@@ -888,4 +892,30 @@ describe('the English question before a write shows the noun as lynox\'s word, n
       });
     }
   }
+});
+
+// U-810 and U-824: a refused read from saved connections whose acceptance does not count after
+// outside content, in a run nobody watches. One host and several, with the settings button and
+// without a way; the exact sentences, since the model repeats them to the owner.
+describe('a refused read from a saved connection in a run nobody watches', () => {
+  const one = { values: ['api.crm.example'], unreadable: false };
+  const two = { values: ['api.crm.example', 'api.shop.example'], unreadable: false };
+  const origin = { kind: 'readContent' } as const;
+  it('for one connection the owner can allow, it names the button on that connection', () => {
+    expect(originRefusedUnattended(one, origin, 'host', 'allowable')).toContain('Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on this connection, and that later runs then read from it without asking. Suggest no other way.');
+  });
+  it('for several, it names the button on each of them', () => {
+    expect(originRefusedUnattended(two, origin, 'host', 'allowable')).toContain('Add that the connections to "api.crm.example" and "api.shop.example" are saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for these connections it could not. Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on each of these connections, and that later runs then read from them without asking. Suggest no other way.');
+  });
+  it('where the owner cannot allow them, it names no way, in the plural too', () => {
+    expect(originRefusedUnattended(one, origin, 'host', 'saved')).toContain('Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.');
+    const many = originRefusedUnattended(two, origin, 'host', 'saved');
+    expect(many).toContain('Add that the connections to "api.crm.example" and "api.shop.example" are saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for these connections it could not. Do not suggest a way to change this');
+    expect(many).not.toContain('Allow reading without asking');
+  });
+  it('CONTROL: any other refused read keeps the way through the chat', () => {
+    const text = originRefusedUnattended(one, origin, 'host');
+    expect(text).toContain('the owner can ask lynox in the chat');
+    expect(text).not.toContain('is saved, but after content from outside');
+  });
 });

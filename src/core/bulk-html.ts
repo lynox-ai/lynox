@@ -18,6 +18,7 @@
  * It never throws on an input: a refusal after the paid model call is a fixed reason (M8).
  */
 
+import { createHash } from 'node:crypto';
 import { serialize, defaultTreeAdapter, html as p5 } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { HIDDEN_ALLOWED_MAX, hiddenCharIndexes } from './hidden-chars.js';
@@ -283,6 +284,7 @@ export type MarkupRefusal =
   | 'comment_added'
   | 'new_img'
   | 'new_link_domain'
+  | 'new_link_domain_unread'
   | 'url_scheme'
   | 'url_control_char'
   | 'hidden_char'
@@ -309,13 +311,18 @@ export interface MarkupCheckInput {
 
 export type MarkupCheckResult = { ok: true } | {
   ok: false; reason: MarkupRefusal; detail: string;
-  /** With `new_link_domain`: the host as the attribute value spells it, before `new URL` folds its
+  /** With `new_link_domain` or `new_link_domain_unread`: the host as the attribute value spells it, before `new URL` folds its
    *  case, decodes its escapes and maps it to Punycode; undefined where the value does not spell it
    *  in a form read here (`hostAsWritten`). */
   hostWritten?: string | undefined;
 };
 
 const DETAIL_MAX = 200;
+
+/** Whether a refusal names the domain of a refused link, which the owner's page may show (1010). */
+export function carriesLinkDomain(reason: string): boolean {
+  return reason === 'new_link_domain' || reason === 'new_link_domain_unread';
+}
 
 function refused(reason: MarkupRefusal, detail: string): MarkupCheckResult {
   return { ok: false, reason, detail: detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail };
@@ -553,10 +560,19 @@ export function shortcodeRefusalOf(after: string, before: string | null): string
  * closed. What the version buys is the cause: a value the current rule refuses in a run previewed
  * under an older one halts the run as `markupRuleChanged`, not as `contract`.
  * That check before a write runs for a Shopify run only: a WooCommerce run's values are checked
- * when they are previewed or judged, so one previewed under an older rule is written as approved.
+ * when they are previewed or judged, so one previewed under an older rule is written as approved,
+ * unless it was read with an older parser ({@link MARKUP_PARSER_RULE_VERSION}).
  * Raise it with every change to what the rule refuses.
  */
-export const MARKUP_RULE_VERSION = 3;
+export const MARKUP_RULE_VERSION = 6;
+
+/**
+ * The first rule version whose values were read with the HTML parser this engine holds (parse5
+ * 8.1.1). A run previewed under an earlier one was checked against the trees of another parser:
+ * where no check runs again before a write, its values halt the run (`heldUnderOlderParser`,
+ * bulk-ledger.ts).
+ */
+export const MARKUP_PARSER_RULE_VERSION = 5;
 
 /**
  * The serialised form of a value, or `null` where it lies beyond the reading bounds
@@ -592,11 +608,21 @@ export function canonicalBeforeWithinBounds(value: string): string | null {
   return withinReadingBounds(canonical, { bytes: CANONICAL_MAX_BYTES, tags: Number.POSITIVE_INFINITY }) ? canonical : null;
 }
 
+/**
+ * Whether a before-image may hold for markup the value adds. One whose bytes hold a `select` holds
+ * for nothing: browsers now keep the elements written inside a `select`, raw-text ones included,
+ * where the parser here closes it, so what follows may be text on the page where the tree here
+ * holds an element. Read on the bytes, which also see a `select` the tree leaves out.
+ */
+function holdsForAdded(before: string): boolean {
+  return !/<select/i.test(before);
+}
+
 /** Whether a verdict's or a plan's value for an HTML field adds markup the owner does not read. */
 export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
   try {
     if (!withinReadingBounds(input.after) || (input.before !== null && !withinReadingBounds(input.before))) {
-      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads.');
+      return refused('not_canonical', 'The value or its before-image is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     // The serialised forms are parsed again below: the value's within the bounds it is stored and
     // sent within, the before-image's within those of its tree (`canonicalBeforeWithinBounds`).
@@ -626,10 +652,12 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
       if (n === 0) return refused('markup_dropped', detail);
       held.set(tag, n - 1);
     }
-    // Each tree of the after-state against the before-image's tree of the same kind.
-    const raw = checkTrees(parseHtmlFragment(before), parseHtmlFragment(input.after), input);
+    // Each tree of the after-state against the before-image's tree of the same kind, or against
+    // none where the before-image holds for nothing ({@link holdsForAdded}).
+    const holds = holdsForAdded(before);
+    const raw = checkTrees(parseHtmlFragment(holds ? before : ''), parseHtmlFragment(input.after), input);
     if (!raw.ok) return raw;
-    const tree = checkTrees(parseHtmlFragment(canonicalBefore), parseHtmlFragment(canonical), input);
+    const tree = checkTrees(parseHtmlFragment(holds ? canonicalBefore : ''), parseHtmlFragment(canonical), input);
     if (!tree.ok) return tree;
     // A link inside a shortcode is text to the trees above, but the shop's server turns it into an
     // embed, a button or a frame: held to the same domains as an HTML link. Before
@@ -653,7 +681,7 @@ export function checkMarkup(input: MarkupCheckInput): MarkupCheckResult {
     const shortcode = shortcodeRefusalOf(input.after, input.before);
     return shortcode === null ? tree : refused('shortcode_changed', shortcode);
   } catch {
-    // parse5 does not throw on any string; this is the fixed reason should it ever.
+    // A value the parser gives up on is refused above; this is the fixed reason for anything else.
     return refused('not_canonical', 'The value could not be read as HTML.');
   }
 }
@@ -673,7 +701,7 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     // The bytes sent read back unchanged add nothing, whatever their size.
     if (input.back === input.sent) return { ok: true };
     if (!withinReadingBounds(input.sent) || !withinReadingBounds(input.back)) {
-      return refused('not_canonical', 'The value read back or the value sent is larger or nested deeper than this check reads.');
+      return refused('not_canonical', 'The value read back or the value sent is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     // A tag, comment or attribute value left open at the end falls away from the fragment's tree,
     // so no tree check sees it, nor what the host writes into it; the theme's next `>` closes it,
@@ -682,7 +710,13 @@ export function markupAddedByHost(input: { sent: string; back: string; storeHost
     if (!endsClosed(input.back) && input.back !== input.sent) {
       return refused('not_canonical', 'The value read back leaves a tag, a comment, raw text or an element open at its end.');
     }
-    const got = checkTrees(parseHtmlFragment(input.sent), parseHtmlFragment(input.back), {
+    // Bytes sent that hold a `select` hold for nothing ({@link holdsForAdded}): an undo sends the
+    // store's own before-image, and no tree tells whether the page reads a read-back of other bytes
+    // as it read them, not even one that differs in whitespace alone (a space after a `select`
+    // may copy a formatting element the page keeps inside it). Only the bytes sent read back
+    // unchanged pass, above.
+    const sentTree = parseHtmlFragment(holdsForAdded(input.sent) ? input.sent : '');
+    const got = checkTrees(sentTree, parseHtmlFragment(input.back), {
       // Read back from a Shopify product only, whose shop runs no shortcodes.
       before: input.sent, after: input.back, storeHost: input.storeHost, startDomains: input.startDomains, runsShortcodes: false,
     });
@@ -735,13 +769,19 @@ export function showsWhitespace(value: string): boolean {
  * (`droppedTagsOf`), or shows its whitespace ({@link showsWhitespace}). Those compare byte for
  * byte: the tree does not see what the page does with them. `sameHtmlField` parses neither side
  * beyond the reading bounds ({@link withinReadingBounds}): such a value compares byte for byte too.
+ * It never throws: a value within them can still stop the parser where a mark is appended or places
+ * are asked for, and then the two are not known to be the same.
  */
 export function sameHtmlField(a: string, b: string): boolean {
   if (!withinReadingBounds(a) || !withinReadingBounds(b)) return a === b;
   if (a === b) return true;
-  if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
-  if (showsWhitespace(a) || showsWhitespace(b)) return false;
-  return htmlEqual(a, b);
+  try {
+    if (!endsClosed(a) || !endsClosed(b) || droppedTagsOf(a).length > 0 || droppedTagsOf(b).length > 0) return false;
+    if (showsWhitespace(a) || showsWhitespace(b)) return false;
+    return htmlEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 /** `tree` is the value's own tree where the caller has parsed it already, so it is not parsed again. */
@@ -897,16 +937,40 @@ const URL_ATTRIBUTES = new Set(['href', 'xlink:href', 'src', 'poster', 'data', '
 /** A web link and a mail address are told apart: linking to a host is not writing to it. */
 type LinkTarget = { ok: true; kind: 'web' | 'mail'; domain: string } | { ok: false; reason: 'url_scheme' | 'url_control_char'; detail: string };
 
+/** The longest host, as written, the URL parser reads here where it may not be plain ASCII. Mapping
+ *  such a host to Punycode costs up to the square of its length. A domain name has at most 253
+ *  characters; written in another script or percent-encoded it stays below this. */
+export const LINK_HOST_MAX = 1024;
+/** What makes the parser map a host: a character outside ASCII, a percent escape, a Punycode label. */
+const MAPPED_HOST = /[^\u0000-\u007f]|%|xn--/i;
+/** Where the URL parser starts a host in a value resolved against an `https:` base: after two slashes,
+ *  or after another scheme whose URLs have a mapped host, with or without them. */
+const WRITTEN_AUTHORITY = /^(?:https:[/\\]{2}|(?:http|wss?|ftp|file):|[/\\]{2})[/\\]*([^/\\?#]*)/i;
+
+/**
+ * A shop's, a plan's or a model's value as the URL parser reads it against an `https:` base. Every
+ * value read as a link here goes through this. `no_url` where the parser refuses it;
+ * `host_too_long` where it names a host this does not read ({@link LINK_HOST_MAX}): a link to a
+ * host nobody checked, so a caller refuses it and never takes it for a text that names none. A
+ * space ends no host, the parser refuses one that holds it: such a value is a text, however long.
+ */
+function readLinkUrl(value: string, base: string): URL | 'no_url' | 'host_too_long' {
+  const authority = WRITTEN_AUTHORITY.exec(trimC0AndSpace(value.replace(/[\t\n\r]/g, '')))?.[1] ?? '';
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  if (host.length > LINK_HOST_MAX && MAPPED_HOST.test(host)) return / |%20/.test(host) ? 'no_url' : 'host_too_long';
+  try {
+    return new URL(value, base);
+  } catch {
+    return 'no_url';
+  }
+}
+
 /** The domain a link points at: the host of an `http(s)` URL resolved against the store, or the
  *  address domain of a `mailto:` with exactly one address. */
 function linkTarget(value: string, storeHost: string): LinkTarget {
   if (URL_CONTROL.test(value)) return { ok: false, reason: 'url_control_char', detail: value };
-  let url: URL;
-  try {
-    url = new URL(value, `https://${storeHost}/`);
-  } catch {
-    return { ok: false, reason: 'url_scheme', detail: value };
-  }
+  const url = readLinkUrl(value, `https://${storeHost}/`);
+  if (typeof url === 'string') return { ok: false, reason: 'url_scheme', detail: value };
   if (!LINK_SCHEMES.has(url.protocol)) return { ok: false, reason: 'url_scheme', detail: value };
   if (url.protocol !== 'mailto:') return { ok: true, kind: 'web', domain: url.hostname.replace(/\.$/, '') };
   // `?bcc=` or a second recipient would carry addresses the rule does not check; nor does a plain
@@ -950,12 +1014,25 @@ function hostMatches(host: string, domain: string): boolean {
   return d.length > 0 && (host === d || host.endsWith(`.${d}`));
 }
 
+/** The longest a domain name can be (RFC 1035). */
+const DOMAIN_MAX_LENGTH = 253;
+
+/** Whether the before-image links to the host itself or to a domain above it, as `hostMatches`
+ *  reads one. The host's own parents are looked up, not every linked domain read per link. A parent
+ *  longer than a domain name can be lends nothing, so a host of many dots costs no more. */
+function linkedHolds(linked: ReadonlySet<string>, kind: 'web' | 'mail', host: string): boolean {
+  if (linked.has(`${kind}:${host}`)) return host.length > 0;
+  for (let dot = host.indexOf('.', Math.max(0, host.length - DOMAIN_MAX_LENGTH - 1)); dot >= 0; dot = host.indexOf('.', dot + 1)) {
+    if (dot + 1 < host.length && linked.has(`${kind}:${host.slice(dot + 1)}`)) return true;
+  }
+  return false;
+}
+
 function checkLink(value: string, input: MarkupCheckInput, linked: Set<string>): MarkupCheckResult {
   const target = linkTarget(value, input.storeHost);
   if (!target.ok) return refused(target.reason, target.detail);
-  const same = [...linked].filter((l) => l.startsWith(`${target.kind}:`)).map((l) => l.slice(target.kind.length + 1));
-  const allowed = [input.storeHost, ...input.startDomains, ...same];
-  if (allowed.some((d) => hostMatches(target.domain, d))) return { ok: true };
+  const allowed = [input.storeHost, ...input.startDomains];
+  if (allowed.some((d) => hostMatches(target.domain, d)) || linkedHolds(linked, target.kind, target.domain)) return { ok: true };
   // Not through `refused`: its cut at DETAIL_MAX would shorten a host (up to 253 characters) without
   // a sign, and the owner's page names this domain (1010). It is the host as `new URL` reads it,
   // ASCII and lower case, an internationalised one in Punycode, so the page never shows a lookalike.
@@ -1027,6 +1104,13 @@ function enclosedTextsOf(value: string, depth: number, out: LinkCandidate[]): vo
  *  prints its text as it stands, or out of an HTML comment, keeps its place. */
 type LinkCandidate = { value: string; place: string };
 
+/** A shortcode's name as the place of its attributes names it: as written, a long one as the hash
+ *  of its code units (as UTF-8, two halves of a character would read alike).
+ *  Each attribute's place holds it, so a long name would be written out once per attribute. */
+function placeName(name: string): string {
+  return name.length <= 64 ? name : `sha256 ${createHash('sha256').update(name, 'utf16le').digest('hex')}`;
+}
+
 /** The values a shortcode or a page may turn into a link: every attribute value of an opening
  *  shortcode tag, the text each pair encloses and the text before each closing tag, and each URL
  *  `autoembed` embeds. */
@@ -1039,7 +1123,7 @@ function linkCandidatesOf(value: string): LinkCandidate[] {
     const spaced = tag.replace(/[\u00a0\u200b]/g, ' ');
     if (spaced.startsWith('[/')) continue;
     const run = nameRunAt(spaced, 0, spaced.length - 1);
-    const name = spaced.slice(1, 1 + run);
+    const name = placeName(spaced.slice(1, 1 + run));
     const rest = spaced.slice(1 + run, -1).replace(/\/\s*$/, '');
     let position = 0;
     for (const m of rest.matchAll(SHORTCODE_ATTRIBUTE)) {
@@ -1122,12 +1206,11 @@ function escUrl(value: string): { url: string; prefixed: boolean } {
  * which counting would refuse as sizes and versions.
  */
 function readsAsHost(prefixed: string): boolean {
-  let host: string;
-  try {
-    host = new URL(prefixed).hostname.replace(/\.$/, '');
-  } catch {
-    return false;
-  }
+  const url = readLinkUrl(prefixed, 'https://store.invalid/');
+  // Counted as a host, so that the link check refuses it.
+  if (url === 'host_too_long') return true;
+  if (url === 'no_url') return false;
+  const host = url.hostname.replace(/\.$/, '');
   const written = prefixed.slice('http://'.length);
   const hostPart = written.split(/[/?#]/)[0]!.replace(/\.$/, '');
   const ipv4 = /^(\d+)\.\d+\.\d+\.\d+$/.exec(host);
@@ -1138,6 +1221,16 @@ function readsAsHost(prefixed: string): boolean {
   const labels = host.split('.');
   const last = labels[labels.length - 1]!;
   return labels.length >= 2 && last.length >= 2 && /^[a-z]/.test(last);
+}
+
+/** `value` without the C0 controls and spaces at both ends. Read from each end: a pattern anchored
+ *  at the end reads a run of spaces inside the value again from every space of it. */
+function trimC0AndSpace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 0x20) start++;
+  while (end > start && value.charCodeAt(end - 1) <= 0x20) end--;
+  return value.slice(start, end);
 }
 
 /**
@@ -1161,7 +1254,7 @@ function printedForms(candidate: LinkCandidate): string[] {
     out.push(escaped.url);
   }
   // The URL parser drops tab and newline and trims C0 and space at both ends.
-  const parsed = value.replace(/[\t\n\r]/g, '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+  const parsed = trimC0AndSpace(value.replace(/[\t\n\r]/g, ''));
   const scheme = schemeOf(parsed);
   if (scheme !== null && runsSomething(scheme)) {
     out.push(parsed);
@@ -1202,7 +1295,13 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   const beforeCandidates = linkCandidatesOf(before);
   const heldKey = (c: LinkCandidate): string => JSON.stringify([c.place, c.value]);
   const held = counts(beforeCandidates.map(heldKey));
-  const linked = linkedDomains(markupOf(parseHtmlFragment(before)).triples, input.storeHost);
+  // A text field's before-image comes here with no bound asked before. Beyond the reading bounds its
+  // HTML is not read and lends no domain, nor where it holds for nothing ({@link holdsForAdded});
+  // what it holds in a shortcode or on its own line still does.
+  const holds = holdsForAdded(before);
+  const tree = holds ? readWithinBounds(before) : null;
+  const unread = holds && tree === null;
+  const linked = tree === null ? new Set<string>() : linkedDomains(markupOf(tree).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
     for (const form of linkForms(c)) {
@@ -1215,7 +1314,10 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
     if (n > 0) { held.set(heldKey(c), n - 1); continue; }
     for (const form of linkForms(c)) {
       const link = checkLink(form, input, linked);
-      if (!link.ok) return link;
+      // A before-image past the bounds was not read: whether it links to this domain is not known,
+      // and the owner is told so, not that the product never pointed there. Where one holds for nothing,
+      // its HTML lends nothing by design, within the bounds or not, so its refusal names the domain as new.
+      if (!link.ok) return unread && link.reason === 'new_link_domain' ? { ...link, reason: 'new_link_domain_unread' } : link;
     }
   }
   return { ok: true };
@@ -1370,7 +1472,9 @@ export function markupChangesOf(field: string, before: string | null, after: str
   }
   const b = markupOf(parseHtmlFragment(before ?? '')).occurrences.filter(named);
   const a = markupOf(parseHtmlFragment(after)).occurrences.filter(named);
-  const added = multisetMinus(a, b).map(toItem);
+  // What it removes is read against the before-image as it is; what it adds, against none where the
+  // before-image holds for nothing, as the check reads it.
+  const added = multisetMinus(a, holdsForAdded(before ?? '') ? b : []).map(toItem);
   return { field, added, removed: multisetMinus(b, a).map(toItem), addsOutsideAllowlist: added.some((i) => !withinAllowlist(i)), addsOnlyPassive: added.every(passiveItem) };
 }
 
@@ -1651,13 +1755,8 @@ function translationSafetyRefusal(tree: HtmlFragment): TranslatedMarkupResult | 
       if (name === 'style' && styleNotRead(a.value)) return translationRefused('attribute_not_allowed', `${c.tagName} style="${a.value}"`);
       if (TRANSLATION_URL_ATTRIBUTES.has(name)) {
         if (URL_CONTROL.test(a.value)) return translationRefused('url_scheme', a.value);
-        let url: URL;
-        try {
-          url = new URL(a.value, 'https://store.invalid/');
-        } catch {
-          return translationRefused('url_scheme', a.value);
-        }
-        if (!TRANSLATION_SCHEMES.has(url.protocol)) return translationRefused('url_scheme', a.value);
+        const url = readLinkUrl(a.value, 'https://store.invalid/');
+        if (typeof url === 'string' || !TRANSLATION_SCHEMES.has(url.protocol)) return translationRefused('url_scheme', a.value);
       }
     }
   }
@@ -1805,9 +1904,12 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     // The bounds count the attribute text of every element the parser builds, the copies it makes
     // of a formatting element included, so every check below reads a bounded tree.
     if (sourceRead === null || targetRead === null) {
-      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads.');
+      return translationRefused('not_canonical', 'The translation or its source is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (!endsClosed(target, targetRead)) return translationRefused('not_canonical', 'The translation leaves a tag, a comment, raw text or an element open at its end.');
+    // The source holds for every element and attribute below; one that holds for nothing
+    // ({@link holdsForAdded}) leaves a translation nothing to keep to.
+    if (!holdsForAdded(source)) return translationRefused('element_not_allowed', '<select> in the source');
     const dropped = droppedTagsOf(target);
     if (dropped.length > 0) return translationRefused('markup_dropped', dropped[0]!);
     // The bounded trees are the ones every check below reads: neither side is parsed again as such.
@@ -1816,7 +1918,7 @@ export function checkTranslatedMarkup(source: string, target: string): Translate
     // grow past what the checks below read.
     const tree = readWithinBounds(serialized);
     if (tree === null) {
-      return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads.');
+      return translationRefused('not_canonical', 'The translation once serialised is larger or nested deeper than this check reads, or cannot be read as HTML.');
     }
     if (serialize(tree) !== serialized) return translationRefused('not_canonical', 'The translation parses to another tree once serialised.');
     const safety = translationSafetyRefusal(tree);

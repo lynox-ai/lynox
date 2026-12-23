@@ -13,6 +13,7 @@ import { BULK_NOTICES } from './bulk-notices.js';
 import { containedCallRefusal } from './containment.js';
 import { contractGrants, withShopifyRead } from '../tools/permission-guard.js';
 import type { CapabilityContract } from '../types/capability-contract.js';
+import { engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 const HOST = 'acme.myshopify.com';
 const ENDPOINT = `https://${HOST}/admin/api/2026-10/graphql.json`;
@@ -91,11 +92,11 @@ describe('the search and grant of a title list', () => {
     const base: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: [], hostPatterns: [HOST], pathPatterns: [], paramConstraints: {} };
     const post = (contract: CapabilityContract, body: unknown): boolean =>
       contractGrants('http_request', { method: 'POST', url: ENDPOINT, headers: { 'content-type': 'application/json' }, body }, contract);
-    const one = withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { title: 'Bio Tee 1' } });
+    const one = withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { title: 'Bio Tee 1' } });
     expect(post(one, shopifyListBody(0, { title: 'Bio Tee 1' }))).toBe(true);
     expect(post(one, shopifyListBody(0, {}))).toBe(false);
     expect(post(one, shopifyListBody(0, { title: 'Bio Tee 2' }))).toBe(false);
-    expect(() => withShopifyRead(base, HOST, { phase: 'list', afterId: 0, filters: { title: titles(6) } })).toThrow(/filters the value rule takes/);
+    expect(() => withShopifyRead(engineReadContract(base), HOST, { phase: 'list', afterId: 0, filters: { title: titles(6) } })).toThrow(/filters the value rule takes/);
   });
 });
 

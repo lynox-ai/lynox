@@ -76,6 +76,10 @@ export interface AgentOutput {
   error?: string | undefined;
   /** `error` is the reason the step's own agent reported (`StepReportedFailureError`): model text. */
   reportedFailure?: true | undefined;
+  /** The step was a sub-run that stopped for its makers' access (`NestedRunEndedError`): the sub-run's
+   *  stored error, which `error` quotes. That text is written for the person, so a result for the
+   *  model shows the sentence written for it instead (`formatResult`). Set on a failed step's record. */
+  endedForMakers?: string | undefined;
 }
 
 export interface RunState {
@@ -94,6 +98,18 @@ export interface RunState {
   errorReportedBy?: { stepId: string; reason: string } | undefined;
   /** Why the run went on without the contract it was handed (a run under a grant it could not record). */
   grantNote?: string | undefined;
+  /** Set once a step failed: whether every one that did was refused a page and reported nothing else
+   *  (`failedOnlyOnRefusedReads`). Kept apart from the errors: a step can report this very sentence, and
+   *  under `on_failure: stop` `outputs` holds no failed step and `error` only the first. */
+  onlyRefusedReads?: boolean | undefined;
+  /** A step failed because it did not make its recorded call (`StepReplayRefusedError`): trying the
+   *  run again meets the same step, after the steps before it ran a second time. */
+  replayRefused?: true | undefined;
+  /** Every step that failed, as the run recorded it (`pipeline_step_results`): with its real duration
+   *  and spend, and whether it reported the failure itself. Kept apart from `outputs`, which is what
+   *  later steps read: under `on_failure: stop` a failed step never enters it, and under `continue`
+   *  its entry there carries no spend. Read by the result the caller gets (`formatResult`). */
+  failedSteps?: AgentOutput[] | undefined;
 }
 
 export interface RunHooks {
@@ -149,6 +165,64 @@ export class StepReportedFailureError extends Error {
     super(reason);
     this.name = 'StepReportedFailureError';
   }
+}
+
+/** What a step's error says when the step was refused a page. Names neither the page nor its host. */
+export const STEP_READ_REFUSED_ERROR = "This step did not read a page: that needed the owner's yes, and this run could not ask. Naming the address in the step does not change that.";
+
+/**
+ * A step of a run nobody watches that was refused a page (`isRefusedRead`): it would otherwise
+ * complete on a source it never read. Thrown by the runner after the step's cost is stamped, like
+ * {@link StepReportedFailureError}, and ahead of it: that reason is model text and can name the host.
+ * `alsoReported`: the step's agent reported a failure as well, and the message says so without its reason.
+ */
+export class StepReadRefusedError extends Error {
+  constructor(public readonly stepId: string, public readonly alsoReported = false) {
+    super(alsoReported ? `${STEP_READ_REFUSED_ERROR} The step also reported a failure, which can be about this page or about something else.` : STEP_READ_REFUSED_ERROR);
+    this.name = 'StepReadRefusedError';
+  }
+}
+
+/** What a replaying step's error says to the owner when every call it tried was not the recorded
+ *  one. The run view shows a step's error as written, so it speaks to the owner, not to the model
+ *  (the model reads `REPLAY_CALL_MOVED_REFUSAL`, runtime-adapter.ts). */
+export const REPLAY_CALL_MOVED_STEP_ERROR =
+  'Not run: this step repeats one recorded call, and the call it was about to make was a different one. '
+  + 'lynox did not send that call. To change this step, open Workflows and use Edit on this workflow.';
+
+/** {@link REPLAY_CALL_MOVED_STEP_ERROR} for a recording that holds no call. */
+export const REPLAY_NO_CALL_STEP_ERROR =
+  'Not run: this step repeats a recorded call, and the recording holds no call. '
+  + 'To change this step, open Workflows and use Edit on this workflow.';
+
+/** {@link REPLAY_CALL_MOVED_STEP_ERROR} for a step that ended without making any call. */
+export const REPLAY_CALL_NOT_MADE_STEP_ERROR =
+  'Not done: this step repeats one recorded call and ended without making it. '
+  + 'lynox did not send that call. To change this step, open Workflows and use Edit on this workflow.';
+
+/** Why a replaying step did not make its one call: every call it tried was another one
+ *  (`moved`), it tried none (`not-made`), or its recording holds no call (`no-call`). */
+export type ReplayRefusal = 'moved' | 'not-made' | 'no-call';
+
+/**
+ * A replaying step that did not make its recorded call (`StepSpawnResult.replayRefused`): it would
+ * otherwise stand as done, with the model's answer as its result. Thrown by the runner after the
+ * step's cost is stamped, like {@link StepReportedFailureError}. The message is fixed, written for
+ * the owner; nothing of the call or the model's text is in it.
+ */
+export class StepReplayRefusedError extends Error {
+  constructor(public readonly stepId: string, public readonly refusal: ReplayRefusal) {
+    super(refusal === 'no-call' ? REPLAY_NO_CALL_STEP_ERROR : refusal === 'not-made' ? REPLAY_CALL_NOT_MADE_STEP_ERROR : REPLAY_CALL_MOVED_STEP_ERROR);
+    this.name = 'StepReplayRefusedError';
+  }
+}
+
+/** Whether pages its steps were refused are all a run failed on, as far as it can tell: no step failed
+ *  for another reason or reported a failure as well, nor did the run itself fail (its budget, say). It
+ *  chooses the words of the report, never whether there is one: what went wrong inside a step can stand
+ *  in the model's text alone. */
+export function failedOnlyOnRefusedReads(state: Pick<RunState, 'error' | 'onlyRefusedReads'>): boolean {
+  return state.onlyRefusedReads === true && (state.error === undefined || state.error === STEP_READ_REFUSED_ERROR);
 }
 
 /**

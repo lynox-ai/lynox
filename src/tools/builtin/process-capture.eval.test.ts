@@ -30,7 +30,7 @@ function mockHistory() {
     getRun: vi.fn().mockReturnValue({ id: 'run-abc', session_id: 'thread-1' }),
     insertProcess: vi.fn(),
     insertPlannedPipeline: vi.fn(),
-    workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: vi.fn().mockReturnValue(undefined),
+    workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, getPlannedPipeline: vi.fn().mockReturnValue(undefined),
     getAvgStepCostByModelTier: vi.fn().mockReturnValue({}),
   };
 }
