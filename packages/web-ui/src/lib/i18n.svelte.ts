@@ -2332,6 +2332,9 @@ const translations: Record<string, Record<Locale, string>> = {
 	'chat.prompt_closed.draft': { de: ' Sie steht wieder im Eingabefeld.', en: ' It is back in the message field.' },
 	'chat.error_blocked_by_prompt': { de: 'Beantworte zuerst die offene Anfrage oben — sie blockiert den Agenten.', en: 'Answer the open prompt above first — it is blocking the agent.' },
 	'chat.allow': { de: 'Erlauben', en: 'Allow' },
+	// The read question's second yes (`guard-read`): further reads of the host in this chat. Its
+	// wording is quoted by the question itself (`guardedReadAsk`, src/core/origin-notices.ts).
+	'chat.allow_host_in_chat': { de: 'In diesem Gespräch erlauben', en: 'Allow in this chat' },
 	'chat.deny': { de: 'Ablehnen', en: 'Deny' },
 	'chat.consent_allow_deep': { de: 'Stufe Tief erlauben', en: 'Allow Deep' },
 	'chat.consent_run_balanced': { de: 'Mit Ausgewogen ausführen', en: 'Run on Balanced' },

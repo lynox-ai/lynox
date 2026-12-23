@@ -16,10 +16,16 @@ export interface ConsentButton {
 }
 
 /** The kinds drawn by this card: a tool's own confirmation, its question rendered as markdown. */
-export type ToolConsentKind = Exclude<ConsentKind, 'guard' | 'deep'>;
+export type ToolConsentKind = Exclude<ConsentKind, 'guard' | 'guard-read' | 'deep'>;
 
 export function isToolConsent(kind: ConsentKind | undefined): kind is ToolConsentKind {
-	return kind !== undefined && kind !== 'guard' && kind !== 'deep';
+	return kind !== undefined && !isGuardConsent(kind) && kind !== 'deep';
+}
+
+/** The guard's own yes/no card: its plain question, and its read question that also offers a yes
+ *  for further reads of the host in this chat (`guard-read`). */
+export function isGuardConsent(kind: ConsentKind | undefined): kind is 'guard' | 'guard-read' {
+	return kind === 'guard' || kind === 'guard-read';
 }
 
 const CANCEL: ConsentButton = { key: 'cancel', label: 'chat.consent_cancel', tone: 'secondary' };

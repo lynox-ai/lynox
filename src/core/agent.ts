@@ -94,9 +94,10 @@ import { formatToolCallPreview } from './tool-call-preview.js';
 import { maskSecretPatterns, maskEngineEnvSecrets } from './secret-store.js';
 import { UNATTENDED_BLOCK_ANSWER } from './prompt-store.js';
 import type { OwnerKnownReader, OwnerKnownVerdict } from './owner-known-targets.js';
-import { policyNamesHost } from './network-guard.js';
+import { policyNamesHost, typedHostNamesRead } from './network-guard.js';
 import { SearchResultAddresses } from './search-result-addresses.js';
 import { CreatedDocuments, fileIdsInReadText } from './created-documents.js';
+import type { ReadHostYes } from './read-host-yes.js';
 import type { AllowedTargets } from './allowed-targets.js';
 import { providerSearchResults } from './provider-search-results.js';
 import type { ConversationLatch } from './conversation-latch.js';
@@ -800,6 +801,8 @@ export class Agent implements IAgent {
   readonly createdDocuments: CreatedDocuments;
   /** See `IAgent.allowedTargets`. The conversation's: the session and a spawning parent pass theirs. */
   readonly allowedTargets: AllowedTargets | undefined;
+  /** The hosts the owner allowed for further reads in a chat (`ReadHostYes`); the session passes its own. */
+  readonly readHostYes: ReadHostYes | undefined;
   /** See `IAgent.sendOrigin`. Set per run by the session. */
   sendOrigin?: SendOrigin | undefined;
   /** See `IAgent.confirmedReadHosts`. Set per run by the session. */
@@ -2005,6 +2008,7 @@ export class Agent implements IAgent {
     this.toolResultBlobStore = config.toolResultBlobStore;
     this.searchResultAddresses = config.searchResultAddresses ?? new SearchResultAddresses();
     this.createdDocuments = config.createdDocuments ?? new CreatedDocuments();
+    this.readHostYes = config.readHostYes;
     this.allowedTargets = config.allowedTargets;
     this.toolCallTracker = config.toolCallTracker;
     this.userTimezone = config.userTimezone;
@@ -5701,7 +5705,41 @@ export class Agent implements IAgent {
       const contract = this.governingContract().contract;
       if (contract !== undefined && isHumanAccepted(contract) && contract.hostPatterns.some((p) => normalizeHostName(p) === target.value)) return 'known';
     }
+    // A read under `guarded`: a host the owner typed in the chat does not count (`typedHostNamesRead`).
+    // The instruction of the owner's trigger whose run this is still names its hosts.
+    if (asRead && target.kind === 'host' && !this._typedHostNamesRead()) {
+      if (this.ownerKnown?.namedInInstruction?.(target) === true) return 'known';
+      // The owner's yes for further reads of exactly this host in this chat, a plain read only.
+      return plainRead && this._readHostAllowed(target.value) ? 'known' : 'foreign';
+    }
     return this.ownerKnown?.known(target) ?? 'foreign';
+  }
+
+  /** Whether a page read under `guarded` names a host the owner typed (`typedHostNamesRead`): the
+   *  texts then do not say the owner did not name it. */
+  private _guardedNamed(noun: TargetNoun, saving: boolean, foreign: ReadonlyArray<{ target: SendTarget }>): boolean {
+    if (noun !== 'page' || saving || this._typedHostNamesRead()) return false;
+    return foreign.some((v) => v.target.kind === 'host' && this.ownerKnown?.known(v.target) === 'known');
+  }
+
+  /** The chat the read question's host button binds to (`ReadHostYes`): the owner's own chat
+   *  only, never an autonomous run or a sub-agent (`_acceptanceThreadId`). Undefined: no button. */
+  private _readHostYesThread(): string | undefined {
+    if (this.readHostYes === undefined || !isOwnerPrincipal(this.principal)) return undefined;
+    return this._acceptanceThreadId();
+  }
+
+  /** Whether the owner allowed further reads of exactly `host` in this chat (`ReadHostYes`). */
+  private _readHostAllowed(host: string): boolean {
+    const thread = this._readHostYesThread();
+    return thread !== undefined && this.readHostYes?.has(thread, host) === true;
+  }
+
+  /** {@link typedHostNamesRead} for this agent's policy. A context that does not carry the
+   *  instance's policy (`isPolicyUnread`) does not let a typed host name a read (fail-closed). */
+  private _typedHostNamesRead(): boolean {
+    const tc = this.toolContext;
+    return tc !== undefined && !isPolicyUnread(tc) && typedHostNamesRead(tc);
   }
 
   /** {@link policyNamesHost} for this agent's policy. A context that does not carry the
@@ -5919,7 +5957,7 @@ export class Agent implements IAgent {
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
       try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets)));
+      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets), this._guardedNamed(noun, saving, foreign)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
@@ -5937,19 +5975,36 @@ export class Agent implements IAgent {
     const lang = this._noticeLanguage();
     // Blocked: a reader who does not watch this run refuses it before anything is stored or parked
     // (`PromptStore.insertQuestion`), and the call is refused here.
+    // A page read under `guarded` (`typedHostNamesRead`): writing the host in the chat lets no read
+    // pass, so neither the question nor the refusal offers it, and a host the owner typed is said to
+    // be named. The question offers a yes for further reads of exactly these hosts in this chat
+    // (`ReadHostYes`): only for a plain read of hosts, never a watch, an address that carries another
+    // or a read whose sources could not be read, and only in the owner's own chat.
+    const guardedRead = noun === 'page' && !saving && !carried && !this._typedHostNamesRead();
+    const named = guardedRead && this._guardedNamed(noun, saving, foreign);
+    const hostYesThread = guardedRead && plainRead && !lookupFailed && watchEveryMinutes(tc.name, tc.input) === null
+      && foreign.every((v) => v.target.kind === 'host') ? this._readHostYesThread() : undefined;
+    const kind = hostYesThread !== undefined ? 'guard-read' as const : 'guard' as const;
     const question = saveAddress !== null ? originTokenUrlAsk(shown, saveAddress, lang, carried, lookupFailed)
-      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input)) : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed);
-    const answer = await this.promptUser(question, consentOptions('guard'), consentMeta('guard', { blocked: true }));
+      : carried ? originCarriedAsk(shown, lang, watchEveryMinutes(tc.name, tc.input))
+        : originAsk(tc.name, tc.input, noun, shown, origin, lang, lookupFailed, guardedRead ? { named, hostButton: kind === 'guard-read' } : undefined);
+    const answer = await this.promptUser(question, consentOptions(kind), consentMeta(kind, { blocked: true }));
     if (answer === UNATTENDED_BLOCK_ANSWER) return refuseUnattended();
-    // Only the guard's own key allows; every other answer refuses (`decideConsent`).
-    const outcome = decideConsent('guard', answer);
-    if (outcome !== 'allow') {
+    // Only the guard's own keys allow; every other answer refuses (`decideConsent`).
+    const outcome = decideConsent(kind, answer);
+    if (outcome !== 'allow' && outcome !== 'allow-host') {
       // The refusal's own sentences first, the sentence on an answer that was none of the keys
       // after them, and the marked block of targets named by position last.
+      const guarded = guardedRead ? { named } : undefined;
       const denied = saving ? originTokenUrlRefused('denied', shown, origin, carried, lookupFailed, false)
-        : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false)}` : originDenied(shown, origin, noun, false);
+        : carried ? originCarriedDenied(shown, false) : lookupFailed ? `${originLookupFailedHead(shown, noun)} ${originDenied(shown, origin, noun, false, guarded)}` : originDenied(shown, origin, noun, false, guarded);
       const held = heldTargets(shown, saving ? 'tokenUrl' : carried ? 'page' : noun);
       return { refusal: { type: 'tool_result', tool_use_id: tc.id, content: annotateNonRetryable(consentRefusal(outcome, denied)) + held, is_error: true } };
+    }
+    // The hosts the question named, in the chat it was asked in: nothing from the call's input
+    // beyond the targets read off it, and only on the button's own key.
+    if (outcome === 'allow-host' && hostYesThread !== undefined) {
+      for (const v of foreign) if (v.target.kind === 'host') this.readHostYes?.add(hostYesThread, v.target.value);
     }
     return { origin: passed };
   }

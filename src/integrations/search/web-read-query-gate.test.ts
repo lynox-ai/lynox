@@ -47,7 +47,9 @@ function asker(answer: string): { fn: (q: string | PromptText, o?: string[], m?:
 }
 
 function agentOf(over: Record<string, unknown>): Agent {
-  return new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', ...over } as ConstructorParameters<typeof Agent>[0]);
+  // A context that carries the instance's policy, not `guarded`: a host the owner typed names a
+  // read (`typedHostNamesRead`); `guarded` has its own tests (`web-read-guarded-typed-host.test.ts`).
+  return new Agent({ name: 'a', model: 'claude-sonnet-4-6', provider: 'anthropic', noticeLanguage: 'en', toolContext: createToolContext({}), ...over } as ConstructorParameters<typeof Agent>[0]);
 }
 
 /** An agent whose conversation already took in foreign content, as a resumed thread with the record set does. */

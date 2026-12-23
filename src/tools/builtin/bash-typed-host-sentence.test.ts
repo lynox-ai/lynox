@@ -50,6 +50,10 @@ const ADMITS = 'not reachable from shell commands under the current network poli
   + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands and, '
   + 'as far as the network policy allows, other tools in this chat may then reach it, sending data to it included, '
   + 'so the owner should write it only if they trust that host.';
+// Under guarded a typed host lets no other tool's read pass after outside content (`typedHostNamesRead`).
+const ADMITS_SHELL_ONLY = 'not reachable from shell commands under the current network policy. Do not try other spellings. '
+  + 'Tell the user in one sentence that if the owner of this instance writes this host name in this chat, shell commands in this chat '
+  + 'may then reach it, sending data to it included, so the owner should write it only if they trust that host.';
 const DOES_NOT_ADMIT = 'not reachable from shell commands under the current network policy. Do not try other spellings. '
   + 'Tell the user in one sentence that writing it in the chat would not make it reachable for shell commands in this chat, '
   + 'and that only the operator of this instance decides that.';
@@ -231,7 +235,8 @@ describe('the line a refused host gets says what writing it in the chat then doe
       return;
     }
     expect(refused, 'exactly one line for the refused host').toHaveLength(1);
-    const says: Outcome = refused[0] === `- refused ${JSON.stringify(host)} port 443: ${ADMITS}` ? 'admits'
+    const admits = policy === 'guarded' ? ADMITS_SHELL_ONLY : ADMITS;
+    const says: Outcome = refused[0] === `- refused ${JSON.stringify(host)} port 443: ${admits}` ? 'admits'
       : refused[0] === `- refused ${JSON.stringify(host)} port 443: ${DOES_NOT_ADMIT}` ? 'does not admit' : ('neither' as Outcome);
 
     c.ownerTyped.push(`you may open ${host}`);

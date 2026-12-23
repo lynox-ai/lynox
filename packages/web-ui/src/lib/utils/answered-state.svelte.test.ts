@@ -7,6 +7,7 @@ import { setLocale, t } from '../i18n.svelte.js';
 // without a line here fails the completeness test below, so its state is decided, not defaulted.
 const EXPECTED: Record<ConsentKind, Record<string, string | undefined>> = {
 	guard: { allow: 'allowed', deny: 'denied' },
+	'guard-read': { allow: 'allowed', 'allow-host': 'allowed', deny: 'denied' },
 	deep: { deep: 'deep-allowed', balanced: 'balanced', cancel: 'denied' },
 	send: { send: 'allowed', cancel: 'denied' },
 	google: { confirm: 'allowed', cancel: 'denied' },

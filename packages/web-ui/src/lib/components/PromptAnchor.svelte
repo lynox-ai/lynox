@@ -2,6 +2,7 @@
 	import { getLocale, tIn } from '../i18n.svelte.js';
 	import Icon from '../primitives/Icon.svelte';
 	import { askedSentence } from '../utils/answered-line.js';
+	import { isGuardConsent } from '../utils/consent-buttons.js';
 	import { barPieces, promptBarSegments } from '../utils/prompt-bar.js';
 	import { VALUE_MARK_CLASS, pieceParts, type BoxedSegment } from '../utils/value-box.js';
 	import type { PendingPromptHead } from '../stores/chat.svelte.js';
@@ -29,13 +30,13 @@
 	const BAR_VALUE_CLASS = 'min-w-0 truncate rounded-[var(--radius-sm)] border border-text-subtle bg-bg-muted px-1 font-mono';
 	// The engine's yes/no confirmation: the sentence it asks, so its values keep the room the reasons
 	// after it would take; those stand on the card.
-	const asked = $derived(prompt.kind === 'permission' && prompt.consent === 'guard' ? askedSentence(prompt.segments) : undefined);
+	const asked = $derived(prompt.kind === 'permission' && isGuardConsent(prompt.consent) ? askedSentence(prompt.segments) : undefined);
 	const pieces = $derived(prompt.kind === 'permission' ? barPieces(asked ?? promptBarSegments(prompt.segments ?? [{ kind: 'frame', text: prompt.question }])) : []);
 
 	// "Deny" stands here only for the engine's own yes/no confirmation, by its marker, never by the
 	// words of the options. There is no "Allow": the bar cuts values short and leaves blocks out, and
 	// it shows exactly when the card with the whole text is off screen.
-	const deniable = $derived(onDeny !== undefined && prompt.kind === 'permission' && prompt.consent === 'guard' && prompt.promptId !== undefined);
+	const deniable = $derived(onDeny !== undefined && prompt.kind === 'permission' && isGuardConsent(prompt.consent) && prompt.promptId !== undefined);
 
 	// The row leaves out whole words, so it says itself that the question goes on.
 	let row = $state<HTMLElement>();

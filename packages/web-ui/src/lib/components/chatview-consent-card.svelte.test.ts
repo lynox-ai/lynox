@@ -139,6 +139,21 @@ describe('the engine\'s own confirmation', () => {
 			expect(replies.map((r) => r.answer)).toEqual(['allow']);
 		});
 
+		it(`guard-read, ${locale}: the guard's card with a third key for this host in this chat, each sent as itself`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'allow-host', 'deny'], 'guard-read');
+			expect(buttons(bar)).toEqual(expect.arrayContaining([i18n.t('chat.allow'), i18n.t('chat.allow_host_in_chat'), i18n.t('chat.deny')]));
+			expect(buttons(bar)).not.toContain('allow-host');
+			await click(bar, i18n.t('chat.allow_host_in_chat'));
+			expect(replies.map((r) => r.answer)).toEqual(['allow-host']);
+		});
+
+		it(`guard, ${locale}: the plain question has no key for the host`, async () => {
+			i18n.setLocale(locale);
+			const bar = await renderPrompt(['allow', 'deny'], 'guard');
+			expect(buttons(bar)).not.toContain(i18n.t('chat.allow_host_in_chat'));
+		});
+
 		it(`deep, ${locale}: three keys, each sent as itself`, async () => {
 			i18n.setLocale(locale);
 			const bar = await renderPrompt(['deep', 'balanced', 'cancel'], 'deep');
