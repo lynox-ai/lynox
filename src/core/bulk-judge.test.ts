@@ -7,7 +7,7 @@ import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, OUTLIER_CHUNK } from './bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, BULK_MISSING_MAX, OUTLIER_CHUNK } from './bulk-ledger.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
@@ -1335,6 +1335,22 @@ describe('the third outcome: the data do not give a value', () => {
     await runBulkJudge(id, h.deps);
     expect(h.calls[0]!.system).not.toContain(JUDGE_MISSING_TEXT_SENTENCE);
     expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null])).toEqual([['invalid', 'verdict_without_after']]);
+  });
+  it('cuts the line at the bound, counted in characters', async () => {
+    const id = await plan(['A']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: `${'\u00e4'.repeat(BULK_MISSING_MAX)}tail` }, costUsd: 0.01 })).deps);
+    expect(shown(id)).toEqual(noData('\u00e4'.repeat(BULK_MISSING_MAX)));
+  });
+
+  it('counts a target as missing data only when every unwritten field of it is', async () => {
+    const id = await plan(['A', 'B']);
+    expect(start(id).ok).toBe(true);
+    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: 'No material.' }, costUsd: 0.01 })).deps);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(2);
+    engineDb.getDb().prepare('UPDATE bulk_targets SET unwritten_fields = ? WHERE run_id = ? AND seq = (SELECT MIN(seq) FROM bulk_targets WHERE run_id = ?)')
+      .run(engineDb.enc('[{"field":"title","reason":"no_data","missing":"No material."},{"field":"note","reason":"omitted"}]'), id, id);
+    expect(ledger.getStatus(id)!.judge?.noData).toBe(1);
   });
 });
 
