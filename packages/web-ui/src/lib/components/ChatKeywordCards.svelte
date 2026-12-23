@@ -12,7 +12,7 @@
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { tick } from 'svelte';
 	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readTypedTermsResult, splitTypedTerms, typedResultKey, typedTermsRefusalKey } from './keyword-cards.js';
+	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, type TypedAdded, readTypedTermsResult, splitTypedTerms, typedResultKeys, typedTermsRefusalKey } from './keyword-cards.js';
 
 	let { threadId }: { threadId: string } = $props();
 
@@ -38,7 +38,7 @@
 	/** The card whose typed terms are being checked, or null. */
 	let checking = $state<string | null>(null);
 	/** Per card, what the last check here added: new catalog forms and new not-in-catalog terms, as the server counted them. */
-	let typedResult = $state<Record<string, { found: number; missing: number }>>({});
+	let typedResult = $state<Record<string, TypedAdded>>({});
 	/** Per card, the refusal of the last check here, as an i18n key. */
 	let typedRefusal = $state<Record<string, string>>({});
 	/** Counts checks and chat switches, so only the check still current writes its answer. */
@@ -393,7 +393,9 @@
 							onclick={() => void checkTyped(card)}
 							data-keyword-card-typed-check>{t(checking === card.id ? 'keyword_card.typed.checking' : 'keyword_card.typed.check')}</button>
 						{#if typedResult[card.id] !== undefined}
-							<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf(typedResultKey(typedResult[card.id]!), { found: String(typedResult[card.id]!.found), missing: String(typedResult[card.id]!.missing) })}</p>
+							{@const added = typedResult[card.id]!}
+							{@const keys = typedResultKeys(added)}
+							<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf(keys.line, { found: String(added.found), missing: String(added.missing) })}{#if keys.rest !== null}<span class="ms-1" data-keyword-card-typed-rest>{t(keys.rest)}</span>{/if}</p>
 						{/if}
 						{#if typedRefusal[card.id] !== undefined}
 							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{t(typedRefusal[card.id]!)}</span></p>

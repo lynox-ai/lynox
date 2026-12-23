@@ -138,9 +138,24 @@ export type KeywordCardResult =
   | { readonly ok: true; readonly card: KeywordCard }
   | { readonly ok: false; readonly refusal: KeywordCardRefusal };
 
+/**
+ * What one check of typed terms added. Each term counts once per call, by catalog form for a found
+ * term and by the catalog match's normal form for a miss.
+ */
+export interface TypedAdded {
+  /** Catalog forms new on the card. */
+  readonly found: number;
+  /** Terms new on the not-in-catalog list. */
+  readonly missing: number;
+  /** Found terms whose catalog form the card had already. */
+  readonly alreadyFound: number;
+  /** Misses the card listed already. */
+  readonly alreadyMissing: number;
+}
+
 /** What {@link KeywordCardStore.addTyped} answers: the card and what the call added to it. */
 export type TypedAddResult =
-  | { readonly ok: true; readonly card: KeywordCard; readonly added: { readonly found: number; readonly missing: number } }
+  | { readonly ok: true; readonly card: KeywordCard; readonly added: TypedAdded }
   | { readonly ok: false; readonly refusal: KeywordCardRefusal };
 
 /** The owner's settings a decision binds; absent until they are set. */
@@ -461,8 +476,8 @@ export class KeywordCardStore {
    * lists, in any spelling the catalog match reads as the same, is not listed again, and one that
    * is accepted now leaves the list. The list keeps at most {@link CATALOG_TERMS_MAX} terms; further
    * misses are not listed, and the found terms are added all the same. `added` counts what this call
-   * added: new catalog forms, and new terms on the list. Only while the card is `proposed` and still
-   * at `version`.
+   * added, and what the card held already ({@link TypedAdded}). Only while the card is `proposed`
+   * and still at `version`.
    */
   addTyped(id: string, version: number, match: CatalogMatch): TypedAddResult {
     const card = this.get(id);
@@ -470,7 +485,13 @@ export class KeywordCardStore {
     if (card.state !== 'proposed' || card.version !== version) return { ok: false, refusal: 'stale' };
     const accepted = canonicalAccepted([...card.accepted, ...match.accepted]);
     if (accepted.length > CATALOG_TERMS_MAX) return { ok: false, refusal: 'too_many' };
-    const found = new Set(accepted.flatMap((t) => [notInCatalogKey(t.input), notInCatalogKey(t.catalogForm)]));
+    // Every input and form found, before the dedup by form drops a second input of a form: a miss
+    // listed under that input's spelling leaves the list too.
+    const found = new Set([...card.accepted, ...match.accepted].flatMap((t) => [notInCatalogKey(String(t.input)), notInCatalogKey(t.catalogForm)]));
+    const hadForms = new Set(card.accepted.map((t) => t.catalogForm));
+    const hadMisses = new Set(card.notInCatalog.map(notInCatalogKey));
+    const alreadyFound = new Set(match.accepted.map((t) => t.catalogForm).filter((f) => hadForms.has(f))).size;
+    const alreadyMissing = new Set(match.notInCatalog.map((t) => notInCatalogKey(String(t))).filter((k) => hadMisses.has(k) && !found.has(k))).size;
     const notInCatalog = card.notInCatalog.filter((t) => !found.has(notInCatalogKey(t)));
     const listed = new Set(notInCatalog.map(notInCatalogKey));
     let missing = 0;
@@ -486,7 +507,7 @@ export class KeywordCardStore {
     const changes = this.db.prepare(`UPDATE keyword_cards SET accepted_json = ?, not_in_catalog_json = ?, version = version + 1
       WHERE id = ? AND state = 'proposed' AND version = ?`).run(JSON.stringify(accepted), JSON.stringify(notInCatalog), id, version).changes;
     if (changes !== 1) return { ok: false, refusal: 'stale' };
-    return { ok: true, card: this.get(id)!, added: { found: accepted.length - card.accepted.length, missing } };
+    return { ok: true, card: this.get(id)!, added: { found: accepted.length - card.accepted.length, missing, alreadyFound, alreadyMissing } };
   }
 
   /**

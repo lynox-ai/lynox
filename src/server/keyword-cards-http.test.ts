@@ -457,7 +457,10 @@ describe('the keyword card routes (real engine)', () => {
     /** The card as stored, minus nothing: compared whole before and after a refusal. */
     const stored = (id: string) => cards().get(id);
 
+    /** The check as the server built it, with the clock it was given. */
+    let built: TypedTermsCheck;
     beforeAll(() => {
+      built = (api as unknown as { typedTerms: TypedTermsCheck }).typedTerms;
       const ctx = engine().getToolContext();
       shellBefore = ctx.shellIsolation;
       ctx.shellIsolation = { kind: 'sidecar', socket: '/run/lynox/shell.sock', root: {} } as never;
@@ -490,7 +493,7 @@ describe('the keyword card routes (real engine)', () => {
       });
       expect(body.typed).toEqual({ found: [{ input: 'KERZE', term: 'kerze' }, { input: 'Fenster rahmen', term: 'fenster-rahmen' }], notInCatalog: ['wolke', 'Wolke'] });
       // What this check added: two new catalog forms, and "wolke" once.
-      expect((body as Record<string, unknown>)['added']).toEqual({ found: 2, missing: 1 });
+      expect((body as Record<string, unknown>)['added']).toEqual({ found: 2, missing: 1, alreadyFound: 0, alreadyMissing: 0 });
       // One read: for the person on the route, in the card's chat, of exactly the card's connection.
       expect(catalogRead.calls).toHaveLength(1);
       const [reader, , connection, threadId, terms] = catalogRead.calls[0]! as [Record<string, unknown>, unknown, unknown, string, string[]];
@@ -672,6 +675,25 @@ describe('the keyword card routes (real engine)', () => {
       clock += 60_000;
       expect((await typed(c, { version: c.version, terms: ['kerze'] })).status).toBe(502);
       expect(catalogRead.calls).toHaveLength(TYPED_CHECKS_PER_WINDOW + 1);
+    });
+
+    it('counts its window on the server\'s own rate clock, as the server builds it', async () => {
+      const inner = api as unknown as { typedTerms: TypedTermsCheck; rateNow: () => number };
+      const rateNow = inner.rateNow;
+      let now = 5_000_000;
+      inner.typedTerms = built;
+      inner.rateNow = () => now;
+      try {
+        catalogRead.instead = async () => ({ ok: false, refusal: 'read_failed' });
+        const c = chatWithCard();
+        for (let i = 0; i < TYPED_CHECKS_PER_WINDOW; i++) expect((await typed(c, { version: c.version, terms: ['kerze'] })).status).toBe(502);
+        expect((await typed(c, { version: c.version, terms: ['kerze'] })).status).toBe(429);
+        // Only the server's rate clock moves, not the wall clock: the window ends all the same.
+        now += 60_000;
+        expect((await typed(c, { version: c.version, terms: ['kerze'] })).status).toBe(502);
+      } finally {
+        inner.rateNow = rateNow;
+      }
     });
 
     it('answers stale when the card is approved or changed while the catalog is read, and adds nothing', async () => {

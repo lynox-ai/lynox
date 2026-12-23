@@ -155,16 +155,27 @@ export function splitTypedTerms(text: string): string[] {
 	return out;
 }
 
+/** What one check added, as the server counted it: each term once. */
+export interface TypedAdded {
+	/** Catalog forms new on the card. */
+	found: number;
+	/** Terms new on the not-in-catalog list. */
+	missing: number;
+	/** Found terms whose catalog form the card had already. */
+	alreadyFound: number;
+	/** Misses the card listed already. */
+	alreadyMissing: number;
+}
+
 /** The answer to a check of typed terms: the card as it is now and what this check added to it. */
 export interface TypedTermsResult {
 	card: KeywordCardView;
-	/** New catalog forms on the card, and new terms on its not-in-catalog list, as the server counted them. */
-	added: { found: number; missing: number };
+	added: TypedAdded;
 }
 
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
 
-/** `{card, added: {found, missing}}`, or null when the answer has another shape. */
+/** `{card, added: {found, missing, alreadyFound, alreadyMissing}}`, or null when the answer has another shape. */
 export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
 	if (typeof body !== 'object' || body === null) return null;
 	const o = body as Record<string, unknown>;
@@ -172,14 +183,27 @@ export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
 	const added = typeof o['added'] === 'object' && o['added'] !== null ? (o['added'] as Record<string, unknown>) : null;
 	const found = count(added?.['found']);
 	const missing = count(added?.['missing']);
-	if (card === null || found === null || missing === null) return null;
-	return { card, added: { found, missing } };
+	const alreadyFound = count(added?.['alreadyFound']);
+	const alreadyMissing = count(added?.['alreadyMissing']);
+	if (card === null || found === null || missing === null || alreadyFound === null || alreadyMissing === null) return null;
+	return { card, added: { found, missing, alreadyFound, alreadyMissing } };
 }
 
-/** The i18n key of the result line: both counts, only what was found, or nothing found. */
-export function typedResultKey(added: { found: number; missing: number }): string {
-	if (added.found === 0) return 'keyword_card.typed.result_none';
-	return added.missing === 0 ? 'keyword_card.typed.result_found' : 'keyword_card.typed.result_both';
+/**
+ * The i18n keys of the result line: the line for what was added, and, when some typed terms were
+ * already there and something was added too, the sentence that says so. Nothing added: all of them
+ * were there. Only misses added: "none found" only when no typed term was a catalog form the card
+ * had; otherwise just the misses, since some were found.
+ */
+export function typedResultKeys(added: TypedAdded): { line: string; rest: string | null } {
+	const { found, missing } = added;
+	const already = added.alreadyFound + added.alreadyMissing;
+	let line: string;
+	if (found === 0 && missing === 0) line = 'keyword_card.typed.result_already';
+	else if (found === 0) line = added.alreadyFound > 0 ? 'keyword_card.typed.result_missing' : 'keyword_card.typed.result_none';
+	else line = missing === 0 ? 'keyword_card.typed.result_found' : 'keyword_card.typed.result_both';
+	const rest = already > 0 && (found > 0 || missing > 0) ? 'keyword_card.typed.result_rest' : null;
+	return { line, rest };
 }
 
 /** The refusal codes of `POST …/typed`, each with its own words. */

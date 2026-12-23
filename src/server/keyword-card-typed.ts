@@ -16,7 +16,7 @@ import type { RequestPrincipal } from '../core/request-principal.js';
 import { principalTag } from '../core/request-principal.js';
 import type { StoreConnection } from '../core/containment.js';
 import { CATALOG_TERMS_MAX, type CatalogMatch, type CatalogRefusal } from '../core/shop-catalog-terms.js';
-import type { KeywordCard, KeywordCardStore } from '../core/keyword-cards.js';
+import type { KeywordCard, KeywordCardStore, TypedAdded } from '../core/keyword-cards.js';
 import {
   KEYWORD_TERM_MAX_LENGTH, ownerCatalogReader, readCatalogTerms, readsOnly, termsProblem, type TermsProblem,
 } from '../tools/builtin/catalog-read.js';
@@ -45,7 +45,7 @@ export const KEYWORD_TYPED_REFUSALS: Readonly<Record<TypedTermsRefusal, readonly
   busy: [429, 'The terms of this list are being checked already. Wait until that check is done.'],
   rate_limited: [429, `More than ${TYPED_CHECKS_PER_WINDOW} checks in a minute. Wait a minute and try again.`],
   store_changed: [409, 'The store this chat reads from changed during the check. Nothing was added.'],
-  too_many: [400, `A keyword list holds at most ${CATALOG_TERMS_MAX} terms in each list. Nothing was added.`],
+  too_many: [400, `A keyword list holds at most ${CATALOG_TERMS_MAX} found terms. Nothing was added.`],
   host_unknown: [409, 'lynox does not know which store this chat read. Start a new chat for a new list.'],
   connection_refused: [502, 'The store did not let its catalog be read. Connect the store again, then try again.'],
   read_failed: [502, 'The store\'s catalog could not be read. Try again later.'],
@@ -65,7 +65,7 @@ export const TYPED_TERMS_PROBLEM_TEXT: Readonly<Record<TermsProblem, string>> = 
 };
 
 export type TypedTermsOutcome =
-  | { readonly ok: true; readonly card: KeywordCard; readonly match: CatalogMatch; readonly added: { readonly found: number; readonly missing: number } }
+  | { readonly ok: true; readonly card: KeywordCard; readonly match: CatalogMatch; readonly added: TypedAdded }
   | { readonly ok: false; readonly refusal: TypedTermsRefusal; readonly problem?: TermsProblem };
 
 export interface TypedTermsRequest {

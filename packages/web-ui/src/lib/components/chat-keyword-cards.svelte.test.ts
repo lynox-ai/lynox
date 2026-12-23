@@ -1013,7 +1013,7 @@ describe('own terms typed on a search term list', () => {
 	for (const lang of ['de', 'en'] as const) {
 		it(`checks the typed terms and shows the found one to tick and the other as not in the catalog read, in ${lang}`, async () => {
 			setLocale(lang);
-			typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1 } }, next: [after()] };
+			typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1, alreadyFound: 0, alreadyMissing: 0 } }, next: [after()] };
 			await render();
 			expect(text('[data-keyword-card-typed] label')).toBe(WORDS[lang].title);
 			expect(text('[data-keyword-card-typed] p')).toBe(WORDS[lang].hint);
@@ -1080,7 +1080,7 @@ describe('own terms typed on a search term list', () => {
 
 	it('keeps the terms ticked before the check', async () => {
 		setLocale('de');
-		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1 } }, next: [after()] };
+		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 1, missing: 1, alreadyFound: 0, alreadyMissing: 0 } }, next: [after()] };
 		await render();
 		await tickTerm('regal');
 		await type('kerze');
@@ -1101,23 +1101,46 @@ describe('own terms typed on a search term list', () => {
 		expect(q('[data-keyword-card-approve]')).toBeNull();
 	});
 
-	it('shows the counts the server sends: only what was found, or that nothing was found', async () => {
+	it('shows the counts the server sends, in each of its forms, and says when the rest was there', async () => {
 		setLocale('de');
-		// The server counted what this check added; the lists in the answer are not counted here.
-		typedAnswer = { status: 200, body: { card: after(), typed: { found: [{ input: 'Kerze', term: 'kerze' }, { input: 'KERZE', term: 'kerze' }], notInCatalog: ['fenster'] }, added: { found: 2, missing: 0 } }, next: [after()] };
+		// Two forms found and new: the card after the check holds both.
+		const two = (version: number): Card => makeCard({
+			version,
+			accepted: [{ input: 'Kerze', term: 'kerze' }, { input: 'Lampe — Rot', term: 'lampe rot' }, { input: 'Regal', term: 'regal' }, { input: 'Wolke', term: 'wolke' }],
+		});
+		const answer = (version: number, added: Record<string, number>): typeof typedAnswer =>
+			({ status: 200, body: { card: two(version), typed: { found: [], notInCatalog: [] }, added }, next: [two(version)] });
+		const check = async (value: string): Promise<void> => { await type(value); checkButton().click(); await settle(); };
+		const rest = (): string | null => q('[data-keyword-card-typed-rest]')?.textContent?.trim() ?? null;
+		typedAnswer = answer(2, { found: 2, missing: 0, alreadyFound: 0, alreadyMissing: 0 });
 		await render();
-		await type('Kerze');
-		checkButton().click();
-		await settle();
+		await check('Kerze, Wolke');
 		expect(text('[data-keyword-card-typed-result]')).toBe('2 gefunden, oben zum Anhaken.');
-		typedAnswer = { status: 200, body: { card: { ...after(), version: 3 }, typed: { found: [], notInCatalog: ['wolke'] }, added: { found: 0, missing: 1 } }, next: [{ ...after(), version: 3 }] };
-		await type('wolke');
-		checkButton().click();
-		await settle();
+		expect(rest()).toBeNull();
+		// Nothing new: all of them were there, never "none found".
+		typedAnswer = answer(3, { found: 0, missing: 0, alreadyFound: 1, alreadyMissing: 1 });
+		await check('kerze, fenster');
+		expect(text('[data-keyword-card-typed-result]')).toBe('Alle schon vorhanden, nichts hinzugefügt.');
+		expect(rest()).toBeNull();
+		// Only a miss new, and a found term was there already: the misses alone, then the rest.
+		typedAnswer = answer(4, { found: 0, missing: 1, alreadyFound: 1, alreadyMissing: 0 });
+		await check('kerze, regen');
+		expect(q('[data-keyword-card-typed-result]')!.firstChild?.textContent?.trim()).toBe('1 nicht im Katalog gefunden, nicht wählbar.');
+		expect(rest()).toBe('Die übrigen sind schon vorhanden.');
+		// Only a miss new, and nothing found: none found.
+		typedAnswer = answer(5, { found: 0, missing: 1, alreadyFound: 0, alreadyMissing: 0 });
+		await check('wolke2');
 		expect(text('[data-keyword-card-typed-result]')).toBe('Keiner davon im Katalog gefunden, nicht wählbar.');
 		setLocale('en');
 		await settle();
 		expect(text('[data-keyword-card-typed-result]')).toBe('None of them found in the catalog, cannot be chosen.');
+		typedAnswer = answer(6, { found: 0, missing: 0, alreadyFound: 2, alreadyMissing: 0 });
+		await check('kerze');
+		expect(text('[data-keyword-card-typed-result]')).toBe('All of them already there, nothing added.');
+		typedAnswer = answer(7, { found: 0, missing: 2, alreadyFound: 1, alreadyMissing: 0 });
+		await check('kerze, regen, sturm');
+		expect(q('[data-keyword-card-typed-result]')!.firstChild?.textContent?.trim()).toBe('2 not found in the catalog, cannot be chosen.');
+		expect(rest()).toBe('The rest are already there.');
 	});
 
 	it('offers no field to a mandate, nor on a decided list', async () => {
