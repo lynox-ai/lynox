@@ -31,7 +31,7 @@
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
-	import { bulkNoDataMissing, bulkNoDataCountText, bulkDiscussPrompt } from './bulk-runs.js';
+	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText, bulkDiscussPrompt } from './bulk-runs.js';
 	import { bulkShownAsChange, bulkUnwrittenReasonKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
@@ -1121,8 +1121,9 @@
 	// Only the targets the judge gave no new value because the data were not enough (U-543), for this run only.
 	let noDataOnlyFor = $state<string | null>(null);
 	const noDataOnly = $derived(approving && run !== null && noDataOnlyFor === run.id);
-	const shownTargets = $derived((unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets)
-		.filter((x) => !noDataOnly || bulkNoDataMissing(x) !== null));
+	// The two filters exclude each other: a target without enough data holds no new claim to be unsourced.
+	const shownTargets = $derived(noDataOnly ? spreadTargets.filter((x) => bulkNoDataMissing(x) !== null)
+		: unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
 	// The chat for a target that is not written (U-543): a fresh chat, opened with the target's data framed.
 	function discussInChat(target: BulkTarget): void {
 		if (run === null) return;
@@ -1658,7 +1659,7 @@
 					{/if}
 					{#if approving && run !== null && (run.unsourced?.targets ?? 0) > 0}
 						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-unsourced-filter">
-							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							<input type="checkbox" checked={unsourcedOnly} onchange={(e) => { unsourcedOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) noDataOnlyFor = null; }} />
 							{t('bulk.unsourced.filter')}
 						</label>
 						{#if unsourcedOnly}
@@ -1667,9 +1668,12 @@
 					{/if}
 					{#if approving && run !== null && (run.judge?.noData ?? 0) > 0}
 						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-no-data-filter">
-							<input type="checkbox" checked={noDataOnly} onchange={(e) => { noDataOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							<input type="checkbox" checked={noDataOnly} onchange={(e) => { noDataOnlyFor = e.currentTarget.checked ? run!.id : null; if (e.currentTarget.checked) unsourcedOnlyFor = null; }} />
 							{t('bulk.no_data.filter')}
 						</label>
+						{#if noDataOnly}
+							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-filtered">{bulkNoDataFilteredText(shownTargets.length, view)}</p>
+						{/if}
 					{/if}
 					<!-- Said over the table itself: on a phone the box above is out of sight, and a reader in the table
 					     would take it for the whole run, which the approval is for (U-417). -->

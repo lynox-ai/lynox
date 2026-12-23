@@ -3703,10 +3703,17 @@ export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string
 	return typeof line === 'string' && line !== '' ? line : null;
 }
 
+/** Over the table while it shows only the targets without enough data (U-417: the reader must not
+ *  take it for the whole run). */
+export function bulkNoDataFilteredText(n: number, i18n: BulkI18n): string {
+	return n === 1 ? i18n.t('bulk.no_data.filtered_one') : i18n.tf('bulk.no_data.filtered', { n: String(n) });
+}
+
 /** The approval's line on the targets the judge gave no new value because the data were not enough
  *  (U-543); null where there are none. */
 export function bulkNoDataCountText(k: number, of: number, i18n: BulkI18n): string | null {
 	if (k <= 0) return null;
+	if (of === 1) return i18n.t('bulk.no_data.count_single');
 	return k === 1 ? i18n.tf('bulk.no_data.count_one', { y: String(of) }) : i18n.tf('bulk.no_data.count', { k: String(k), y: String(of) });
 }
 
@@ -3732,7 +3739,8 @@ export function bulkDiscussPrompt(runId: string, target: Pick<BulkTarget, 'key' 
 	const fields = (target.unwritten ?? []).length > 0
 		? (target.unwritten ?? []).map((u) => u.field)
 		: target.diff.kind === 'fields' ? target.diff.fields.map((f) => f.field) : [];
-	const q = (v: string, max?: number): string => `„${sanitizeFramingField(v, max)}"`;
+	// A quote mark in a value would close its slot and let the rest read as the owner's words: it becomes `'`.
+	const q = (v: string, max?: number): string => `„${sanitizeFramingField(v, max).replace(/["„“”«»]/gu, "'")}"`;
 	const parts = [
 		`${i18n.t('bulk.discuss.run')} ${q(runId, 80)}`,
 		`${i18n.t('bulk.discuss.target')} ${q(target.title !== undefined && target.title !== '' ? target.title : target.key)}`,

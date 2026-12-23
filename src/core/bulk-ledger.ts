@@ -341,7 +341,10 @@ export interface BulkUnwrittenField {
  *  value that is not a string or leaves nothing. */
 export function missingLineOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const line = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ').replace(/\s+/gu, ' ').trim();
+  // Zero-width and direction-override characters go first, as the chat's framing removes them: the
+  // line checked for a secret is then the line the chat receives, not one a split key hides in.
+  const line = value.replace(/[\u200b-\u200d\ufeff\u202a-\u202e\u2066-\u2069]/gu, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ').replace(/\s+/gu, ' ').trim();
   return line === '' ? null : [...line].slice(0, BULK_MISSING_MAX).join('');
 }
 
