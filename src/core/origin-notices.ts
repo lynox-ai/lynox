@@ -1170,8 +1170,7 @@ export function originRunNotice(name: string | null, refusal: OriginRefusal, lan
 /**
  * A refused step as someone the owner let in reads it at a run's end. Never the owner's line: that
  * one says "you did not name", offers the owner's way through the chat or "Confirm recipients", and
- * names who set a trigger up, another person the owner let in. Here the owner did not name the
- * target, and only the owner can let it go out.
+ * names who set a trigger up, another person the owner let in.
  * A send to one recipient from content lynox read, or from a mail it read, is said as such, with the
  * plan and the recipient where `name` is given (only to the person the run is for, who reads its
  * result) and without both where it is null. Every other refusal (more than one target, a target

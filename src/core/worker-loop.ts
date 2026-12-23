@@ -4422,7 +4422,7 @@ export class WorkerLoop {
         threadId: session.sessionId, bulkRunId: task.bulk_run_id ?? undefined,
       });
       // The push's text with the refusal lines a reader reads (`lines`): the owner's own, or the ones
-      // someone the owner let in reads (`#grantRefusedNotice`). A contained run's push has none.
+      // someone the owner let in reads (`#grantRefusedNotice`).
       // `containedLines` are the lines a contained run's push still carries: none for the owner, whose
       // lines name the plan and the target; lynox's own nameless line for the person the run is for.
       const bodyWith = (lines: string | null, containedLines: string | null = null): string => {
@@ -5159,7 +5159,7 @@ export class WorkerLoop {
    * it halted, which its body no longer says (U-324). Read from the ledger, not from how the
    * pass returned: a pass that found its run dropped or moved on has not halted it.
    */
-  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly haltReason?: string; readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: (hidden: boolean) => string | null; readonly toldOnLastAttempt?: true; readonly runId?: string | undefined }): void {
+  private recordAndNotify(task: TriggerRecord, resultSummary: string, end: boolean | 'halted' | 'interrupted' | 'stopped', said?: string, opts?: { readonly haltReason?: string; readonly noRetry?: true; readonly resultNamed?: () => string; readonly refusedForGrants?: () => string | null; readonly toldOnLastAttempt?: true; readonly runId?: string | undefined }): void {
     const look = RUN_END_LOOK[end === true ? 'success' : end === false ? 'failed' : end];
     // A bulk halt whose way on only the owner can take: the history, which a mandate reads too,
     // keeps the fact; the owner's push keeps the way; every mandate's push says the owner
@@ -5235,8 +5235,8 @@ export class WorkerLoop {
         const memberEnd: MemberEnd = finishedWithNote ? 'finished' : told.status === 'halted' ? 'ended' : memberEndOfStatus(told.status);
         const n = WORKER_NOTICES[lang];
         // A send the run refused is part of how it ended: after the fixed sentence, in the lines the
-        // grants read for this plan (`refusedForGrants`), so the way out reaches them too.
-        const refused = opts?.refusedForGrants?.(grantsHidden) ?? null;
+        // grants read (`refusedForGrants`).
+        const refused = opts?.refusedForGrants?.() ?? null;
         const ended = withLines ? n.memberEndForMandates(memberEnd) : n.runEndForMandates(memberEnd);
         void this.#notifyMemberEnd(message, withRefusedLines(ended, refused), grantsTitle);
         if (withLines) return;

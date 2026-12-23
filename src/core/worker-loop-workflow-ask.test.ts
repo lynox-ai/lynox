@@ -582,7 +582,7 @@ describe('a workflow plan from a contained chat, as the people with access read 
     expect(owner.body).toContain(`The trigger "${TITLE}" did not send to "x@evil.example"`);
     expect(grants.title).toBe(`\u2713 ${NAME}`);
     // How it ended in the fixed sentence, then the refused send in the line a grant reads: neither
-    // the plan nor the target, and only the owner can let it go out.
+    // the plan nor the target.
     expect(grants.body).toBe(`${WORKER_NOTICES.en.runEndForMandates('finished')}\n\u2022 ${GRANT_LINE}`);
     expect(JSON.stringify(grants)).not.toContain('Mueller');
     expect(JSON.stringify(grants)).not.toContain('x@evil.example');
