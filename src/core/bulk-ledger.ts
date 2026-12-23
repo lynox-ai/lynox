@@ -318,24 +318,49 @@ function refusalDetailShape(value: unknown): BulkRefusalDetail | null {
 
 /** Why a field of a judged target kept its value although the verdict did not keep the target
  *  (`foundOverBefore`, bulk-judge.ts): the judge left it out, or a literal field's value was not
- *  found in the context, nowhere (`not_found`) or only in a text the check does not read. */
-export type UnwrittenReason = 'omitted' | 'not_found' | 'source_unread';
-const UNWRITTEN_REASONS: ReadonlySet<string> = new Set<UnwrittenReason>(['omitted', 'not_found', 'source_unread']);
+ *  found in the context, nowhere (`not_found`) or only in a text the check does not read.
+ *  `no_data`: the judge set no field and said what the data do not give (`missing`), the third
+ *  outcome of an `envelope2` verdict beside keep and after — every field of the rule keeps its
+ *  value, and the target is not written, as a deselected one is not. */
+export type UnwrittenReason = 'omitted' | 'not_found' | 'source_unread' | 'no_data';
+const UNWRITTEN_REASONS: ReadonlySet<string> = new Set<UnwrittenReason>(['omitted', 'not_found', 'source_unread', 'no_data']);
 
-/** A field a judged target left unwritten, with why ({@link UnwrittenReason}). */
+/** The most characters of the judge's `missing` line, as its call schema bounds it. */
+export const BULK_MISSING_MAX = 200;
+
+/** A field a judged target left unwritten, with why ({@link UnwrittenReason}). `missing`: only with
+ *  `no_data`, the judge's own line on what the data do not give — model text, kept as one line. */
 export interface BulkUnwrittenField {
   field: string;
   reason: UnwrittenReason;
+  missing?: string;
 }
 
+/** The judge's `missing` line as it is kept: one line (every control and line-separator character
+ *  a space, runs of space one), trimmed, at most {@link BULK_MISSING_MAX} characters; null for a
+ *  value that is not a string or leaves nothing. */
+export function missingLineOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  // eslint-disable-next-line no-control-regex
+  const line = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ').replace(/\s+/gu, ' ').trim();
+  return line === '' ? null : [...line].slice(0, BULK_MISSING_MAX).join('');
+}
 
-/** `value` as a {@link BulkUnwrittenField}, or null: a field name of at most 80 characters and a known reason. */
+/** `value` as a {@link BulkUnwrittenField}, or null: a field name of at most 80 characters and a
+ *  known reason; with `no_data` also its `missing` line, which no other reason carries. */
 function unwrittenShape(value: unknown): BulkUnwrittenField | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const { field, reason } = value as Record<string, unknown>;
+  const { field, reason, missing } = value as Record<string, unknown>;
   if (typeof field !== 'string' || field === '' || field.length > 80) return null;
   if (typeof reason !== 'string' || !UNWRITTEN_REASONS.has(reason)) return null;
-  return { field, reason: reason as UnwrittenReason };
+  if (reason !== 'no_data') return { field, reason: reason as UnwrittenReason };
+  const line = missingLineOf(missing);
+  return line === null ? null : { field, reason: 'no_data', missing: line };
+}
+
+/** Whether a target's unwritten fields are the third outcome: some, and every one `no_data`. */
+export function isNoData(unwritten: ReadonlyArray<BulkUnwrittenField>): boolean {
+  return unwritten.length > 0 && unwritten.every((u) => u.reason === 'no_data');
 }
 
 
@@ -471,8 +496,9 @@ export interface BulkRunStatus {
    *  rule's text is the owner's, shown by the owner's route, never in a status. */
   /** `sourceUnread`: the literal values the judge left unwritten because they stood only in a text
    *  the check does not read ({@link UnwrittenReason} `source_unread`), over the targets whose
-   *  verdict stands. */
-  judge: { tier: ModelTier; unjudged: number; judged: number; sourceUnread: number } | null;
+   *  verdict stands. `noData`: the targets the judge gave no new value because the data did not
+   *  give it ({@link UnwrittenReason} `no_data`), over the same targets. */
+  judge: { tier: ModelTier; unjudged: number; judged: number; sourceUnread: number; noData: number } | null;
   /** The link domains the owner allowed at the start of a judged run, besides the store's own
    *  (PRD shopify-preset §20.2 item 5, S20-4); null where none were given. */
   startDomains: string[] | null;
@@ -3289,8 +3315,18 @@ export class BulkLedger {
           'SELECT COUNT(*) AS n FROM bulk_targets WHERE run_id = ? AND judged_at IS NOT NULL',
         ).get(row.id) as { n: number }).n,
         sourceUnread: this.sourceUnreadOf(row.id),
+        noData: this.noDataOf(row.id),
       },
     };
+  }
+
+  /** The targets of a judged run the judge gave no new value because the data did not give it
+   *  (`no_data`), over the targets whose verdict stands; a refused one is counted as refused. */
+  private noDataOf(runId: string): number {
+    const rows = this.engineDb.getDb().prepare(
+      `SELECT unwritten_fields FROM bulk_targets WHERE run_id = ? AND unwritten_fields IS NOT NULL AND change IN ('update', 'unchanged')`,
+    ).all(runId) as { unwritten_fields: string }[];
+    return rows.filter((r) => isNoData(this.unwrittenOf(r.unwritten_fields))).length;
   }
 
   /** The literal values a judged run left unwritten for `source_unread`, over the targets whose
@@ -5928,7 +5964,7 @@ export class BulkLedger {
     runId: string, seq: number, token: string,
     /** `contextField`: with `secret_in_context`, the index in the rule's `context` of the field that held it.
      *  `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
-    verdict: { after: unknown; unwritten?: ReadonlyArray<{ field: string; reason: UnwrittenReason }> | undefined } | { invalid: BulkInvalidReason; refused?: Record<string, unknown> | undefined; contextField?: number | undefined; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined },
+    verdict: { after: unknown; unwritten?: ReadonlyArray<BulkUnwrittenField> | undefined } | { invalid: BulkInvalidReason; refused?: Record<string, unknown> | undefined; contextField?: number | undefined; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined },
     now: number = Date.now(),
   ): boolean {
     const db = this.engineDb.getDb();
