@@ -733,7 +733,7 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         scope: { type: 'string', description: 'Scope as "type:id" (e.g., "client:acme"). Default: current project scope.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Tags for categorization' },
         parent_task_id: { type: 'string', description: 'Parent task ID for subtasks' },
-        schedule: { type: 'string', description: 'Cron schedule for recurring tasks. Standard cron (e.g. \'0 8 * * *\' for daily at 8am) or shorthand (\'30m\', \'1h\', \'6h\', \'1d\'). For a one-shot future task use run_at instead.' },
+        schedule: { type: 'string', description: 'Cron schedule for recurring tasks, read in UTC (e.g. \'0 7 * * *\' runs daily at 07:00 UTC: 8am Europe/Zurich in winter, 9am in summer), or shorthand (\'30m\', \'1h\', \'6h\', \'1d\'). The user names hours in their LOCAL clock: convert by the offset in the `[Now: …; user local …]` marker before writing, and say that the local hour moves by one with daylight saving time. The next run in the answer is UTC as well. For a one-shot future task use run_at instead.' },
         watch_url: { type: 'string', description: 'URL to monitor for changes. Creates a watch task that checks periodically.' },
         watch_interval_minutes: { type: 'number', minimum: 5, description: 'How often to check the watched URL (in minutes). Default: 60. Minimum: 5.' },
         workflow_id: { type: 'string', description: 'ID of a stored workflow to execute on this schedule.' },
@@ -892,32 +892,35 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
         // confirmed (see below). The library route creates the task as
         // part of confirming, so the refusal says not to create it here again.
         // Only the id is echoed: this tool's result is not scanned, and the
-        // stored name is free text written by someone else. A workflow this
-        // cannot find is left, for the owner, to the manager, which stores the
-        // task, and the worker, which reports the missing target at its tick.
+        // stored name is free text written by someone else.
         const { getPipeline } = await import('./pipeline.js');
         const planned = getPipeline(input.workflow_id, agent.toolContext.runHistory, agent.principal);
-        // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
-        // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`). A
-        // workflow this cannot find has no author to check, so a mandate's schedule on it is refused:
-        // as missing when no row has the id, as unreadable when one does (its definition did not parse).
-        if (!isOwnerPrincipal(agent.principal)) {
-          const { foreignWorkflowScheduleRefusal, MISSING_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL } = await import('../../core/plan-stamp.js');
+        // A workflow this cannot find is refused for every caller, the owner included: a task stored
+        // for it would do nothing until its first tick and then report the workflow as gone. As
+        // missing when no row has the id, as unreadable when one does (its definition did not parse).
+        if (!planned) {
+          const { MISSING_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL, UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL } = await import('../../core/plan-stamp.js');
           const asked = input.workflow_id;
-          const stored = (): boolean => {
-            try { return agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { return true; }
-          };
+          let stored: boolean;
+          try { stored = agent.toolContext.runHistory?.getWorkflowAuthorship(asked) !== undefined; } catch { stored = true; }
+          const refusal = !stored
+            ? MISSING_WORKFLOW_SCHEDULE_REFUSAL
+            : isOwnerPrincipal(agent.principal) ? UNREADABLE_OWN_WORKFLOW_SCHEDULE_REFUSAL : UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL;
+          return `Error: workflow ${asked}: ${refusal}`;
+        }
+        // A schedule on another mandate's workflow ties both mandates into one plan, so a mandate
+        // schedules only its own workflows and the owner's (`foreignWorkflowScheduleRefusal`).
+        if (!isOwnerPrincipal(agent.principal)) {
+          const { foreignWorkflowScheduleRefusal } = await import('../../core/plan-stamp.js');
           // A workflow written in a chat they may not read is not theirs to plan on either, as at
           // `POST /api/tasks` (`workflowHiddenFromReader`); before the rest, so nothing of it is read out.
-          if (planned && workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
+          if (workflowHiddenFromReader(agent.principal, { history: agent.toolContext.runHistory, containment: agent.toolContext.containment ?? null, threads: agent.toolContext.threadStore }, planned.id)) {
             return `Error: ${WORKFLOW_WORDS_NOT_SHARED_REFUSAL}`;
           }
-          const refusal = planned
-            ? foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory)
-            : stored() ? UNREADABLE_WORKFLOW_SCHEDULE_REFUSAL : MISSING_WORKFLOW_SCHEDULE_REFUSAL;
-          if (refusal !== null) return `Error: workflow ${planned?.id ?? input.workflow_id}: ${refusal}`;
+          const refusal = foreignWorkflowScheduleRefusal(agent.principal, planned.id, agent.toolContext.runHistory);
+          if (refusal !== null) return `Error: workflow ${planned.id}: ${refusal}`;
         }
-        if (planned) {
+        {
           const stampState = agent.toolContext.runHistory?.workflowStampState(planned) ?? workflowStampState(null, planned, undefined);
           // What the workflow is decides first, by the rule every create path asks (`newPlanRefusalKind`):
           // the chat refuses a workflow that waits for the owner's stamp to anyone.
@@ -940,13 +943,12 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
                 : null;
           if (unschedulable !== null) return `Error: workflow ${planned.id} ${unschedulable}`;
         }
-        const plannedId = planned?.id;
-        const workflowId = input.workflow_id;
+        const plannedId = planned.id;
         return withInstanceWrite(agent, { site: 'task_create#workflow', kind: 'create', store: 'tasks', target: () => [['type', 'workflow'], ['workflow', plannedId]], main: ['create'] }, (w) => {
           const task = w.run('create', () => managerRef.createPipelineTask({
             ...forTrigger(),
             // The workflow checked above: a prefix the store resolves on its own may name another.
-            pipelineId: plannedId ?? workflowId,
+            pipelineId: plannedId,
             scheduleCron: input.schedule,
             ...(pipelineParams !== undefined ? { pipelineParams } : {}),
             // `createdUntrusted` rides in `baseParams`: the run this task starts has no session of
@@ -1015,7 +1017,30 @@ export const taskCreateTool: ToolEntry<TaskCreateInput> = {
       return `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
   },
+  // An answer that did not create the task reaches the model as an error result, so a refused
+  // schedule is not read past and reported as running.
+  failureOf: taskCreateFailure,
+  failureIsError: true,
 };
+
+/**
+ * How each answer of task_create that created something begins, one per kind of task. The refusals
+ * have many forms (`Error: …`, a scope or address refused in its own words), the creations these
+ * few, so the creations are the list: a new kind of task adds its beginning here, or its answer
+ * reads as refused.
+ */
+export const TASK_CREATED_BEGINNINGS = [
+  'Workflow task created: ',
+  'Scheduled task created: ',
+  'Watch task created: ',
+  'Task scheduled for ',
+  'Created: ',
+] as const;
+
+/** The ledger reason for a task_create answer that created nothing, or null when it created one. */
+export function taskCreateFailure(answer: string): string | null {
+  return TASK_CREATED_BEGINNINGS.some((b) => answer.startsWith(b)) ? null : 'not created: the task was refused';
+}
 
 export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
   undo: 'restorable',
@@ -1035,7 +1060,7 @@ export const taskUpdateTool: ToolEntry<TaskUpdateInput> = {
         description: { type: 'string', description: 'New description' },
         tags: { type: 'array', items: { type: 'string' }, description: 'New tags (replaces existing)' },
         run_at: { type: 'string', description: 'Reschedule a one-shot task to a new ISO 8601 datetime, ALWAYS in UTC with a `Z` suffix (e.g. "2026-04-25T07:00:00Z"). User phrasings like "verschiebe auf 9am" / "in 10 minuten" reference the user\'s LOCAL clock — convert via the `[Now: …; user local …]` marker before writing. Empty string un-schedules (keeps task open). Mutually exclusive with `schedule`.' },
-        schedule: { type: 'string', description: 'Reschedule a recurring task to a new cron (\'0 8 * * *\') or shorthand (\'30m\', \'1h\', \'1d\'). Empty string clears recurrence. Mutually exclusive with `run_at`. Recomputes the next run automatically.' },
+        schedule: { type: 'string', description: 'Reschedule a recurring task to a new cron, read in UTC (\'0 7 * * *\' is 07:00 UTC; convert the user\'s local hour via the `[Now: …; user local …]` marker), or shorthand (\'30m\', \'1h\', \'1d\'). Empty string clears recurrence. Mutually exclusive with `run_at`. Recomputes the next run automatically.' },
       },
       required: ['task_id'],
     },

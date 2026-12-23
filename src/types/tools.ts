@@ -119,6 +119,13 @@ export interface ToolEntry<TInput = unknown> {
    */
   failureOf?: ((answer: string) => string | null) | undefined;
   /**
+   * With `failureOf`: a call it reads as not carried out also reaches the model as an error
+   * result (`is_error`; the OpenAI wire marks the text instead), not only as a soft failure in
+   * the ledger. The text stays the same. For a tool whose refusal the model would otherwise
+   * read past and report as done (a schedule that was not created).
+   */
+  failureIsError?: true | undefined;
+  /**
    * For a tool that writes a file named by its `path` field: the file it would write for that
    * path, resolved as its handler resolves it (the workspace, a link in it, the artifacts
    * directory), or `null` when the handler would refuse the path. The Permission Guard reads its
