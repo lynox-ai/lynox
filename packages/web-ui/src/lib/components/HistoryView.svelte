@@ -3,11 +3,12 @@
 	import { linkPolicyOfHistoryRun, NO_KNOWN_TARGETS } from '../stores/link-policy.js';
 	import { formatCost } from '../format.js';
 	import MarkdownRenderer from './MarkdownRenderer.svelte';
-	import { t, getLocale } from '../i18n.svelte.js';
+	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { ensureOk, loadFailedText } from '../load-failed.js';
 	import { bulkTime } from './bulk-runs.js';
 	import { unarchiveThread } from '../stores/threads.svelte.js';
 	import { runLabel } from '../utils/scheduled-task-turn.js';
+	import { tick } from 'svelte';
 
 	interface RunRecord {
 		id: string;
@@ -28,6 +29,8 @@
 		spawn_depth?: number;
 		batch_parent_id?: string;
 		spawn_parent_id?: string;
+		/** For a sub-agent of a workflow step: the workflow run it ran in, as the server names it. */
+		workflow_run?: { id: string; name: string };
 	}
 
 	interface ThreadInfo {
@@ -141,9 +144,20 @@
 		threadId: string;
 		title: string;
 		isArchived: boolean;
+		isWorkflow: boolean;
 		runs: RunRecord[];
 		totalCost: number;
 		lastActivity: string;
+	}
+
+	/**
+	 * The group a run is listed in: its chat; for a sub-agent of a workflow step that ran for no chat,
+	 * its workflow run (the step itself is not listed, so it would stand ungrouped); anything else,
+	 * the ungrouped runs.
+	 */
+	function groupKeyOf(run: RunRecord): string {
+		if (run.session_id) return run.session_id;
+		return run.workflow_run ? `workflow:${run.workflow_run.id}` : '_orphan';
 	}
 
 	const groupedRuns = $derived.by(() => {
@@ -153,7 +167,7 @@
 
 		const groups = new Map<string, RunRecord[]>();
 		for (const run of runs) {
-			const key = run.session_id || '_orphan';
+			const key = groupKeyOf(run);
 			const arr = groups.get(key);
 			if (arr) arr.push(run);
 			else groups.set(key, [run]);
@@ -162,9 +176,11 @@
 		const result: ThreadGroup[] = [];
 		for (const [threadId, threadRuns] of groups) {
 			const th = threadMap.get(threadId);
+			const workflowRun = threadId.startsWith('workflow:') ? threadRuns[0]?.workflow_run : undefined;
 			result.push({
 				threadId,
-				title: th?.title || (threadId === '_orphan' ? t('history.ungrouped') : (threadRuns[0]?.task_text !== undefined ? runLabel(threadRuns[0].task_text) : undefined) || threadId.slice(0, 8)),
+				isWorkflow: workflowRun !== undefined,
+				title: workflowRun?.name || th?.title || (threadId === '_orphan' ? t('history.ungrouped') : (threadRuns[0]?.task_text !== undefined ? runLabel(threadRuns[0].task_text) : undefined) || threadId.slice(0, 8)),
 				isArchived: (th?.is_archived ?? 0) === 1,
 				runs: threadRuns,
 				totalCost: threadRuns.reduce((s, r) => s + r.cost_usd, 0),
@@ -263,11 +279,32 @@
 		}
 	}
 
-	function scrollToRun(id: string) {
+	type ParentTarget = { kind: 'run'; id: string } | { kind: 'group'; key: string };
+
+	/**
+	 * Where a run's parent button leads: the parent run when the list holds it; for a sub-agent of a
+	 * workflow step (the step is not listed), the group of its workflow run when the list shows one.
+	 * `null` when neither is there, and the button is not shown: it never points at nothing.
+	 */
+	function parentTargetOf(run: RunRecord): ParentTarget | null {
+		const parentId = run.spawn_parent_id ?? run.batch_parent_id;
+		if (!parentId) return null;
+		if (runs.some((r) => r.id === parentId)) return { kind: 'run', id: parentId };
+		if (run.workflow_run && groupedRuns) {
+			const key = `workflow:${run.workflow_run.id}`;
+			if (groupedRuns.some((g) => g.threadId === key)) return { kind: 'group', key };
+		}
+		return null;
+	}
+
+	async function scrollToParent(target: ParentTarget) {
 		expandedRun = null;
 		toolCalls = [];
-		// Find run in list, if loaded
-		const el = document.getElementById(`run-${id}`);
+		// The target's group is opened first: a run in a closed group is not on the page.
+		const key = target.kind === 'group' ? target.key : (() => { const r = runs.find((x) => x.id === target.id); return r && groupedRuns ? groupKeyOf(r) : undefined; })();
+		if (key !== undefined && !expandedThreads.has(key)) expandedThreads = new Set([...expandedThreads, key]);
+		await tick();
+		const el = document.getElementById(target.kind === 'group' ? `group-${target.key}` : `run-${target.id}`);
 		if (el) {
 			el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 			el.classList.add('ring-2', 'ring-accent');
@@ -538,7 +575,7 @@
 		<!-- Grouped by thread -->
 		<div class="space-y-3">
 			{#each groupedRuns as group (group.threadId)}
-				<div class="rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
+				<div id="group-{group.threadId}" class="rounded-[var(--radius-md)] border border-border bg-bg-subtle overflow-hidden">
 					<!-- Thread header -->
 					<div class="flex items-center">
 						<button
@@ -554,6 +591,9 @@
 							<div class="flex-1 min-w-0">
 								<div class="flex items-center gap-2">
 									<span class="text-sm font-medium text-text truncate">{group.title}</span>
+									{#if group.isWorkflow}
+										<span class="shrink-0 rounded-[var(--radius-sm)] bg-accent/10 text-accent-text px-1.5 py-0.5 text-xs">{t('history.workflow_run')}</span>
+									{/if}
 									{#if group.isArchived}
 										<span class="text-[9px] uppercase tracking-widest text-text-subtle bg-bg-muted rounded px-1.5 py-0.5">{t('history.archived')}</span>
 									{/if}
@@ -619,6 +659,7 @@
 </div>
 
 {#snippet runItem(run: RunRecord)}
+		{@const parent = parentTargetOf(run)}
 		<div id="run-{run.id}" class="flex gap-1.5">
 			{#if run.status === 'failed'}
 				<div class="w-[3px] shrink-0 rounded-full bg-danger"></div>
@@ -654,6 +695,10 @@
 							{:else if run.spawn_depth && run.spawn_depth > 0}
 								<span class="rounded-[var(--radius-sm)] bg-bg-muted px-1.5 py-0.5">{t('history.spawned')}</span>
 							{/if}
+							{#if run.workflow_run && (!groupedRuns || run.session_id)}
+								<!-- Listed outside its workflow run's group (in a chat, or a search): the run is named here. -->
+								<span class="rounded-[var(--radius-sm)] bg-accent/10 text-accent-text px-1.5 py-0.5">{tf('history.in_workflow_run', { name: run.workflow_run.name })}</span>
+							{/if}
 							<span>{run.model_id}</span>
 							<span>{formatCost(run.cost_usd)}</span>
 							{#if (run.user_wait_ms ?? 0) > 0}
@@ -686,12 +731,12 @@
 										&#x21bb; {t('history.rerun')}
 									</button>
 								{/if}
-								{#if (run.spawn_parent_id ?? run.batch_parent_id)}
+								{#if parent}
 									<button
-										onclick={() => scrollToRun((run.spawn_parent_id ?? run.batch_parent_id)!)}
+										onclick={() => scrollToParent(parent)}
 										class="rounded-[var(--radius-sm)] border border-border bg-bg-muted px-2.5 py-1 text-xs text-text-muted hover:text-text transition-colors"
 									>
-										&uarr; {t('history.parent_run')}
+										&uarr; {parent.kind === 'group' ? t('history.to_workflow_run') : t('history.parent_run')}
 									</button>
 								{/if}
 							</div>
