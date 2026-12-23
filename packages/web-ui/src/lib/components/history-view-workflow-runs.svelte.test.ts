@@ -115,7 +115,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		expect(buttonOf('sub-step', 'Zum Eltern-Run')).toBeUndefined();
 		buttonOf('sub-step', 'Zum Workflow-Lauf')!.click();
 		await settle(3);
-		expect(group(`workflow:${GOLD.id}`)?.classList.contains('ring-2')).toBe(true);
+		expect(group(`workflow:${GOLD.id}`)?.classList.contains('outline-accent')).toBe(true);
 	});
 
 	it('a sub-agent it spawned leads to it', async () => {
@@ -125,7 +125,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		expect(buttonOf('sub-sub', 'Zum Workflow-Lauf')).toBeUndefined();
 		buttonOf('sub-sub', 'Zum Eltern-Run')!.click();
 		await settle(3);
-		expect(runEl('sub-step')?.classList.contains('ring-2')).toBe(true);
+		expect(runEl('sub-step')?.classList.contains('outline-accent')).toBe(true);
 	});
 
 	it('a parent run in a closed group is opened, then shown', async () => {
@@ -135,7 +135,7 @@ describe('a sub-agent of a workflow step in the run history', () => {
 		await expandRun('sub-in-chat');
 		buttonOf('sub-in-chat', 'Zum Eltern-Run')!.click();
 		await settle(3);
-		expect(runEl('sub-step')?.classList.contains('ring-2')).toBe(true);
+		expect(runEl('sub-step')?.classList.contains('outline-accent')).toBe(true);
 	});
 
 	it('in a chat it stays there, names its workflow run, and shows no parent button that would lead nowhere', async () => {

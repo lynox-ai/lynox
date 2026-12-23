@@ -307,8 +307,9 @@
 		const el = document.getElementById(target.kind === 'group' ? `group-${target.key}` : `run-${target.id}`);
 		if (el) {
 			el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-			el.classList.add('ring-2', 'ring-accent');
-			setTimeout(() => el.classList.remove('ring-2', 'ring-accent'), 2000);
+			// An outline inside the entry: a ring outside it is covered by the next entry in its group.
+			el.classList.add('outline', 'outline-2', '-outline-offset-2', 'outline-accent');
+			setTimeout(() => el.classList.remove('outline', 'outline-2', '-outline-offset-2', 'outline-accent'), 2000);
 		}
 	}
 
