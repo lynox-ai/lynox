@@ -42,8 +42,8 @@ import type { StoreExchangeRefusal } from '../tools/builtin/http.js';
 import { accessTokenKey, isFileWait, isMandateAuthored, lapsedSlots, mayConnectAs, ownerConnectionCarries, presetProfileOnOtherNames, refreshTokenKey, recordedWrites } from '../core/api-store.js';
 import type { ApiProfile, OAuthGrantRecord, WrittenSecret } from '../core/api-store.js';
 import { connectionShown, mandateMayConnect, mayServeAsClientId, ownerSaveHeldByMemberConnection, profileForReader, secretsForProfile, slotMayReach, unboundName, withheldFrom, clientIdCredentialReader } from '../core/profile-secret-view.js';
-import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowStampExpect, workflowStampExpected, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
-import { newPlanRefusalKind, workflowAwaitsStampResult, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
+import { foreignWorkflowScheduleRefusalKind, pipelineReader, planAsks, planAsksWith, planOfTrigger, stampEntriesFor, workflowAsks, workflowAsksOnSchedule, workflowAsksTag, workflowAsksWith, workflowHostsTag, workflowStampExpect, workflowStampExpected, workflowStampHostsShown, stampExpect, type PipelineReader, stampListState, stampProfiles, stampHostsFor, stampSubject, stampUsesConnections, type StampListShown, type WorkflowScheduleRefusalKind } from '../core/plan-stamp.js';
+import { newPlanRefusalKind, workflowAwaitsStampResult, workflowStepHosts, type NewPlanRefusalKind } from '../core/workflow-stamp.js';
 import type { StampEntry } from '../core/plan-run-context.js';
 import { tokenFingerprint } from '../core/oauth-refresh-failure.js';
 import { scopesBeyondAsked, scopesOfAnswer } from '../core/oauth-presets.js';
@@ -109,7 +109,7 @@ import { appendCaptureTelemetry } from '../core/capture-telemetry.js';
 import { buildCaptureReport } from '../core/capture-telemetry-report.js';
 import { MANDATE_KEY_INPUT_REFUSAL, MandateKeyInputError, mandateCredentialInput, mandateDocumentCredential, maskSecretPatterns, GENERIC_SHAPE_MIN_TEXT, MIN_ENV_SECRET_LENGTH, isInfraSecret, withoutTypedCredentials } from '../core/secret-store.js';
 import { maskStructure } from '../core/mask-structure.js';
-import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
+import { promptOriginOf, parseOriginJson, originWireFields, principalOfPrompt, isHandTestQuestion, handTestOf, consentOfPayload, consentActionOfPayload, consentLanguageOfPayload, type PendingPromptRow, type PromptClosedReason, type PromptStore } from '../core/prompt-store.js';
 import { CONSENT_UNRECOGNISED } from '../contract/prompt.js';
 import { decideConsent } from '../core/consent-ask.js';
 import { APPROVAL_PURGE_AFTER_MS, approvalQueueEnabled, type DecideAction, type DecideResult } from '../core/approval-store.js';
@@ -136,7 +136,7 @@ import { WORKFLOW_ENDED_REFUSAL, libraryRunCheck, workflowRunsAs } from '../orch
 import { runAsPlanOf } from '../core/plan-run-context.js';
 import { MEMBER_CONNECTION_PREFIX, lastRunResultFor } from '../core/member-connection-notes.js';
 import { escalationRecordFor } from '../core/escalation-reader.js';
-import { noticeLanguage } from '../core/notice-language.js';
+import { noticeLanguage, pageLanguageOf } from '../core/notice-language.js';
 import { WORKER_NOTICES, memberEndOfStatus } from '../core/worker-notices.js';
 import { newCorrelationId, requestOutcomePhase, requestPathTarget, type AuditEntry } from '../core/audit-log.js';
 import { buildTrail, bulkReadKeys, nameReads, readSegmentAsSent, readSegmentNamed, readTrailPage, trailSourceDeps, trailSources } from '../core/audit-trail-view.js';
@@ -6405,6 +6405,10 @@ export class LynoxHTTPApi {
         principal: this._principalOf(req),
         // Said by the client that will show the review (the web UI), for this run only.
         showsChangesetReview: b?.['shows_changeset_review'] === true,
+        // The language of the page the person reads (the web UI sends its own): this run's
+        // questions to them are put in it. Anything but `de` or `en` is no language, and the run
+        // asks in the instance's. Words only: it decides no permission.
+        ...(pageLanguageOf(b?.['page_language']) !== undefined ? { pageLanguage: pageLanguageOf(b?.['page_language']) } : {}),
         // Only what the person typed, kept apart from the loaded context and the files above:
         // the boundary is this string, not a sentinel in the composed message, which loaded
         // content could carry itself. Never derived from `task`: a task can be a prefill (a
@@ -6878,7 +6882,7 @@ export class LynoxHTTPApi {
         // Read in the run's own chat: live over this stream, or on reconnect through
         // /pending-prompt, which shows this session's question with the run above it. Neither
         // sends it anywhere else (no notification on this path), so a hard block may be asked here.
-        const promptId = promptStore.insertQuestion({ blocked: meta?.blocked === true, attended: true }, sessionId, question, options, meta?.multiSelect === true, segments, origin, undefined, askStamp, meta?.consent, meta?.consentAction);
+        const promptId = promptStore.insertQuestion({ blocked: meta?.blocked === true, attended: true }, sessionId, question, options, meta?.multiSelect === true, segments, origin, undefined, askStamp, meta?.consent, meta?.consentAction, meta?.consentLanguage);
         hasActivePendingPrompt = true;
         pauseWallClock(); // parked on a human — don't spend the compute budget
         const releaseWithdraw = withdrawPromptOnAbort(promptStore, promptId, meta?.signal, () => endedBy);
@@ -6901,6 +6905,8 @@ export class LynoxHTTPApi {
             consent: meta?.consent,
             // What the consent's confirming button names (a Google write); words only.
             consentAction: meta?.consentAction,
+            // The language the consent's text is in: the client draws the rest of the card in it.
+            consentLanguage: meta?.consent !== undefined ? meta.consentLanguage : undefined,
           });
           res.write(`event: prompt\ndata: ${data}\n\n`);
         }
@@ -7644,6 +7650,7 @@ export class LynoxHTTPApi {
         // question, whose answer no consent gate reads.
         consent: consentOfPayload(row.payload_json),
         consentAction: consentActionOfPayload(row.payload_json),
+        consentLanguage: consentLanguageOfPayload(row.payload_json),
         // Who asked (v52). A workflow's prompt can sit here for minutes, which
         // is exactly the window in which a page gets reloaded — restoring the
         // dialog without its provenance would put the user back in front of the
@@ -10594,7 +10601,7 @@ export class LynoxHTTPApi {
       // library agrees with the schedule handler on cron-eligibility (otherwise a
       // legacy autonomous workflow with no stored mode hides its Schedule button).
       const { inferPipelineMode, stepsThatAsk } = await import('../orchestrator/human-in-the-loop.js');
-      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; chat_unreadable?: true }> = [];
+      const workflows: Array<{ id: string; name: string; description: string; step_count: number; steps: Array<{ id: string; task: string }>; parameters: Array<{ name: string; description: string; type: string }>; created_at: string; mode?: string; schedulable: boolean; askingSteps: string[]; confirmedAt?: string; capabilityContract?: unknown; runs_as?: { person: string; ended: boolean; undetermined?: true; covered_by_takeover?: number }; schedule_refusal?: WorkflowScheduleRefusalKind; awaitsStamp: boolean; sitesUnconfirmed?: { count: number; afterOutside: boolean }; chat_unreadable?: true }> = [];
       // Whom the Run button runs each one as, for the owner only: a mandate's email is not another
       // mandate's to read (1055, ux U-063). Absent for the owner's own workflows.
       const viewer = this._principalOf(req);
@@ -10704,6 +10711,21 @@ export class LynoxHTTPApi {
           // owner stamped its steps as they are (`workflow-stamp.ts`): the same state the run and
           // the trigger list read, so every surface that points here finds the stamp to give.
           awaitsStamp: history.workflowStampState({ ...(parsed as object), id: row.id } as PlannedPipeline) === 'awaits_owner_stamp',
+          // The owner's own way to the stamp of a workflow whose stamp holds but does not list every
+          // site its steps name (a schedule stamps without a list): how many, and whether every run
+          // starts as having read outside content (`seedFromAuthor`). No site's name: the preview,
+          // whose confirm alone lists them, shows those.
+          ...(() => {
+            if (!ownerViews) return {};
+            // A workflow that runs as a person the owner let in never gets the list (its runs are
+            // theirs), so confirming the sites would change nothing for it.
+            if (workflowRunsAs(authorshipOrNone(() => history.getWorkflowAuthorship(row.id))).kind === 'mandate') return {};
+            const planned = { ...(parsed as object), id: row.id } as PlannedPipeline;
+            if (history.workflowStampState(planned) !== 'holds') return {};
+            const listed = history.workflowStampedReadHosts(planned);
+            const count = workflowStepHosts(planned).filter((h) => listed?.has(h) !== true).length;
+            return count === 0 ? {} : { sitesUnconfirmed: { count, afterOutside: history.workflowTakenIn(row.id) !== 'none' } };
+          })(),
           ...(() => {
             if (!ownerViews) return refusal === null ? {} : { schedule_refusal: refusal };
             const runAs = workflowRunsAs(authorshipOrNone(() => history.getWorkflowAuthorship(row.id)));
@@ -11243,13 +11265,17 @@ export class LynoxHTTPApi {
       const shaped = history.workflowMandateShaped(planned.id);
       // Who besides the owner may answer its questions on a schedule is held by `expect` too.
       const asks = await this.#workflowAsksShown(planned);
+      // The hosts its steps name, which the stamp lets its runs read from without asking; with
+      // their mark, held by `expect` as well.
+      const hosts = workflowStampHostsShown(planned, history.workflowReadsForeign(planned.id));
       jsonResponse(res, 200, {
-        expect: workflowStampExpect(expect, asks),
+        expect: workflowStampExpect(expect, asks, hosts),
         stampedAt: state === 'holds' ? planned.confirmedAt ?? null : null,
         changedBy: shaped ? 'mandate' : 'owner',
         awaitsStamp: state === 'awaits_owner_stamp',
         ...stampShown(planned),
         asks,
+        hosts,
         steps: await stepsShown(planned),
       });
     }, ownerOnly('see what stamping a workflow would confirm')));
@@ -11281,9 +11307,20 @@ export class LynoxHTTPApi {
         errorResponse(res, 409, 'Who besides you can answer this workflow\'s questions changed since you looked. Look at it again, then stamp.', 'asks_changed');
         return;
       }
+      // The hosts the stamp will list, with their mark, as the preview showed them. The list itself
+      // follows from the steps; the mark (written after outside content) does not, so it moves alone.
+      if (workflowHostsTag(workflowStampHostsShown(planned, history.workflowReadsForeign(id))) !== shown.hosts) {
+        if (history.workflowStampDigest(planned) !== shown.steps) {
+          errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
+          return;
+        }
+        errorResponse(res, 409, 'The sites this workflow may read from without asking changed since you looked. Look at it again, then stamp.', 'hosts_changed');
+        return;
+      }
       // Compared and written in one transaction (`WorkflowStore.stampCurrent`): what is stamped is
-      // what was compared. A stamp over the same steps moves nothing.
-      if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps)) {
+      // what was compared. A stamp over the same steps moves nothing but the hosts the preview
+      // showed, which the store takes from the definition it compared, never from this request.
+      if (!history.setWorkflowConfirmedAt(id, new Date().toISOString(), shown.steps, true)) {
         errorResponse(res, 409, 'The steps of this workflow changed since you looked. Look at them again, then stamp.', 'steps_changed');
         return;
       }

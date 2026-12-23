@@ -36,8 +36,9 @@ export interface ParamConstraint {
  * `PlannedPipeline` JSON blob (PRD §8.1),
  * declared at save, confirmed once by a human at promote-to-cron (Slice B2).
  *
- * **Additive grant, never a lift of a `[BLOCKED]` critical.** A present contract
- * lifts a *warn-level* autonomous denial for an explicitly declared
+ * **Additive grant, never a lift of a `[BLOCKED]` critical.** A contract the engine
+ * marked as accepted by a person (`tools/contract-proof.ts`; its fields alone are no
+ * such mark) lifts a *warn-level* autonomous denial for an explicitly declared
  * `(tool, method, host, path)` tuple — and only that tuple. It does NOT restrict
  * otherwise-allowed benign ops (the default posture already does that), and it
  * never lifts a `[BLOCKED]` critical (CRITICAL_BASH, sensitive-path, http
@@ -54,9 +55,10 @@ export interface ParamConstraint {
 /**
  * How a contract came to exist. It is NOT a permission level — it never widens what
  * the tuple grants — it is the answer to "did a human look at it?", which the grant
- * alone cannot express. It narrows in one place: `contractGrants` holds a `reviewed`
- * grant to the URL rules the person was shown (https, no port, no credentials, no
- * query, no fragment), which the tuple does not carry.
+ * alone cannot express. It is stored data, so it is not proof of that look either: a write
+ * is granted only on the engine's own mark (`isHumanAccepted`). It narrows in one place:
+ * `contractGrants` holds a `reviewed` grant to the URL rules the person was shown (https,
+ * no port, no credentials, no query, no fragment), which the tuple does not carry.
  *
  *  - `authorship`: derived automatically at save time from a workflow the user
  *    built in their own session. Note what the engine no longer does: saving used

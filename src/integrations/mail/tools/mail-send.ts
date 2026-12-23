@@ -167,7 +167,9 @@ export function createMailSendTool(registry: MailRegistry, ctx?: MailContext): T
       opts.originOwnerKnown = currentCallOwnerKnownFor([...to, ...cc, ...bcc].map((a) => a.address));
 
       // A follow-up a mandate's session asked for reminds the owner's devices alone: the session
-      // tells the person it works for, who would otherwise wait for it.
+      // tells the person it works for, who would otherwise wait for it. The sentence is for that
+      // person, so it is in the language of the page they read (`dialogLanguage`: the run's page
+      // language, else the instance's), even though the model passes it on.
       // Read before the send: nothing after it may throw.
       const followupToOwnerOnly = input.track_followup && !isOwnerPrincipal(agent.principal)
         ? `\nTell the person in this chat: ${FOLLOWUP_TO_OWNER_ONLY[agent.dialogLanguage ?? 'en']}`

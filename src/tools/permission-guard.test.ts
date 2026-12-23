@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { flattenPrompt, offBoxPrompt } from '../core/prompt-value.js';
 import { getLynoxDir } from '../core/config.js';
 import { resetShellIsolationForTest, setShellIsolationForTest, type SidecarRoot } from '../core/shell-isolation.js';
+import { approvedRunContract } from '../../tests/helpers/contract-brands.js';
 
 // Stub ToolEntry fixtures mirroring the real `destructive` declarations
 // in data-store.ts / artifact.ts / memory.ts / google-{drive,calendar,sheets,docs}.ts.
@@ -3277,15 +3278,18 @@ describe('isDangerous', () => {
 
 // === Slice B: capability-contract grant ===
 describe('isDangerous — capability-contract grant', () => {
-  // A contract granting POST/PUT to api.acme.test under /v1/reports/*.
-  const contract: CapabilityContract = {
+  // A contract granting POST/PUT to api.acme.test under /v1/reports/*, as an approved run holds it:
+  // a write needs a person's acceptance, so each refusal below is the rule its test names.
+  const plain: CapabilityContract = {
     version: 4,
+    origin: 'reviewed',
     grantedTools: ['http_request'],
     httpMethods: ['POST', 'PUT'],
     hostPatterns: ['api.acme.test'],
     pathPatterns: ['/v1/reports/*'],
     paramConstraints: {},
   };
+  const contract = approvedRunContract(plain);
   const post = (url: string, method = 'POST') => ({ url, method });
   // isDangerous(tool, input, autonomy, entry, runId, contract)
   const guard = (input: unknown, c?: CapabilityContract) =>
@@ -3309,7 +3313,7 @@ describe('isDangerous — capability-contract grant', () => {
   });
 
   it('denies a tool not listed in grantedTools', () => {
-    const noHttp: CapabilityContract = { ...contract, grantedTools: [] };
+    const noHttp = approvedRunContract({ ...plain, grantedTools: [] });
     expect(guard(post('https://api.acme.test/v1/reports/monthly'), noHttp)).toContain('write operation');
   });
 
@@ -3318,13 +3322,13 @@ describe('isDangerous — capability-contract grant', () => {
   });
 
   it('NEVER lifts a [BLOCKED] critical — http DELETE stays blocked even if the contract pins DELETE', () => {
-    const delContract: CapabilityContract = { ...contract, httpMethods: ['DELETE'] };
+    const delContract = approvedRunContract({ ...plain, httpMethods: ['DELETE'] });
     const r = guard(post('https://api.acme.test/v1/reports/monthly', 'DELETE'), delContract);
     expect(r).toContain('[BLOCKED');
   });
 
   it('S4: a contract listing bash can NOT lift a CRITICAL_BASH command — the post-substitution scan still governs', () => {
-    const bashContract: CapabilityContract = { ...contract, grantedTools: ['http_request', 'bash'] };
+    const bashContract = approvedRunContract({ ...plain, grantedTools: ['http_request', 'bash'] });
     const r = isDangerous('bash', { command: 'rm -rf /' }, 'autonomous', undefined, undefined, bashContract);
     expect(r).toContain('[BLOCKED');
   });
@@ -3332,14 +3336,14 @@ describe('isDangerous — capability-contract grant', () => {
   // A contract grants http_request and nothing else, even when it lists another tool and that
   // tool's call carries the very url and method the contract grants.
   it.each(['bash', 'write_file', 'edit_file', 'spawn_agent', 'mail_send', 'run_pipeline'])('never grants %s, whatever the contract lists', (tool) => {
-    const listed: CapabilityContract = { ...contract, grantedTools: ['http_request', tool] };
+    const listed = approvedRunContract({ ...plain, grantedTools: ['http_request', tool] });
     const input = { command: 'curl -sS -X POST https://api.acme.test/v1/reports/monthly -d x', url: 'https://api.acme.test/v1/reports/monthly', method: 'POST' };
     expect(contractGrants(tool, input, listed)).toBe(false);
     expect(contractGrants('http_request', input, listed)).toBe(true);
   });
 
   it('leaves a bash command that sends data refused unattended, under a contract that lists bash', () => {
-    const bashContract: CapabilityContract = { ...contract, grantedTools: ['http_request', 'bash'] };
+    const bashContract = approvedRunContract({ ...plain, grantedTools: ['http_request', 'bash'] });
     const input = { command: 'curl -sS -X POST https://api.acme.test/v1/reports/monthly -d x', url: 'https://api.acme.test/v1/reports/monthly', method: 'POST' };
     expect(isDangerous('bash', input, 'autonomous', undefined, undefined, bashContract)).not.toBeNull();
   });
@@ -3545,10 +3549,12 @@ describe('bash allowlist observe mode', () => {
 });
 
 describe('reviewed grant — which headers the caller may set', () => {
-  const contract: CapabilityContract = {
+  const plain: CapabilityContract = {
     version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['POST'],
     hostPatterns: ['host.example'], pathPatterns: ['/pfad'], paramConstraints: {},
   };
+  // An approved run's, so the header is what refuses a call below.
+  const contract = approvedRunContract(plain);
   const grants = (headers: Record<string, string>, c: CapabilityContract = contract): boolean =>
     contractGrants('http_request', { url: 'https://host.example/pfad', method: 'POST', headers }, c);
 
@@ -3583,8 +3589,14 @@ describe('reviewed grant — which headers the caller may set', () => {
     expect(contractGrants('http_request', { url: 'https://host.example/pfad', method: 'POST' }, contract)).toBe(true);
   });
 
-  it('CONTROL: a contract without origin is not held to the reviewed set', () => {
-    expect(grants({ Forwarded: 'host=other.example' }, { ...contract, origin: undefined })).toBe(true);
+  it('CONTROL: a contract without origin is not held to the reviewed set on a read; its write is granted with no header at all', () => {
+    const read = (c: CapabilityContract): boolean =>
+      contractGrants('http_request', { url: 'https://host.example/pfad', method: 'GET', headers: { Forwarded: 'host=other.example' } }, c);
+    const both: CapabilityContract = { ...plain, httpMethods: ['GET', 'POST'] };
+    expect(read({ ...both, origin: undefined })).toBe(true);
+    expect(read(both)).toBe(false);
+    // Nobody accepted it, so it grants no write, whatever the call's headers.
+    expect(grants({}, { ...both, origin: undefined })).toBe(false);
   });
 });
 
@@ -4139,11 +4151,11 @@ describe('curl arguments are read as the shell splits them', () => {
 
 
 describe('contractGrants on a GraphQL endpoint', () => {
-  const contract = {
-    version: 7, grantedTools: ['http_request'], httpMethods: ['GET', 'HEAD', 'POST', 'OPTIONS'],
+  const contract = approvedRunContract({
+    version: 7, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'HEAD', 'POST', 'OPTIONS'] as CapabilityContract['httpMethods'],
     hostPatterns: ['h.example'], pathPatterns: ['/graphql', '/v1/*'], paramConstraints: {},
-  } as const;
-  const grants = (method: string, url: string): boolean => contractGrants('http_request', { method, url }, contract as never);
+  });
+  const grants = (method: string, url: string): boolean => contractGrants('http_request', { method, url }, contract);
 
   it.each(['POST', 'OPTIONS'])('grants no %s to a GraphQL path, whatever the contract lists', (method) => {
     expect(grants(method, 'https://h.example/graphql')).toBe(false);
@@ -4157,60 +4169,71 @@ describe('contractGrants on a GraphQL endpoint', () => {
 });
 
 describe('contractGrants on a GraphQL API whose URL does not say so', () => {
-  const contract = (origin?: 'reviewed') => ({
-    version: 7, ...(origin ? { origin } : {}), grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
+  const plain: CapabilityContract = {
+    version: 7, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST'],
     hostPatterns: ['api.monday.com'], pathPatterns: ['/v2'], paramConstraints: {},
-  });
+  };
+  const contract = approvedRunContract(plain);
   const JSON_CT = { 'content-type': 'application/json' };
-  const grants = (body: string | undefined, origin?: 'reviewed', headers: Record<string, string> = JSON_CT): boolean =>
-    contractGrants('http_request', { method: 'POST', url: 'https://api.monday.com/v2', headers, body }, contract(origin) as never);
+  const grants = (body: string | undefined): boolean =>
+    contractGrants('http_request', { method: 'POST', url: 'https://api.monday.com/v2', headers: JSON_CT, body }, contract);
 
   it('grants no mutation a POST to the path would carry, nor a persisted query', () => {
     expect(grants(JSON.stringify({ query: 'mutation { delete_item (item_id: 1) { id } }' }))).toBe(false);
-    expect(grants(JSON.stringify({ query: 'mutation { a }' }), 'reviewed')).toBe(false);
     expect(grants(JSON.stringify({ documentId: 'abc' }))).toBe(false);
   });
 
-  it('grants no write whose URL carries a mutation, whatever the body; CONTROL: a GET with one is not read here', () => {
-    const at = (method: string, url: string): boolean => contractGrants('http_request', { method, url, headers: JSON_CT, body: method === 'GET' ? undefined : '{}' }, contract() as never);
-    expect(at('POST', 'https://api.monday.com/v2?query=mutation%7Bx%7D')).toBe(false);
-    expect(at('POST', 'https://api.monday.com/v2?q=x')).toBe(true);
-    expect(at('GET', 'https://api.monday.com/v2?query=mutation%7Bx%7D')).toBe(true);
+  // A contract that grants a write follows the reviewed rules, which refuse every query, so a
+  // mutation in the URL is refused twice over: by the GraphQL reading and by the query itself.
+  it('grants no write whose URL carries a query, a mutation or another; CONTROL: without it the write is granted, and a GET with one is not read here', () => {
+    const at = (method: string, url: string, c: CapabilityContract): boolean => contractGrants('http_request', { method, url, headers: JSON_CT, body: method === 'GET' ? undefined : '{}' }, c);
+    expect(at('POST', 'https://api.monday.com/v2?query=mutation%7Bx%7D', contract)).toBe(false);
+    expect(at('POST', 'https://api.monday.com/v2?q=x', contract)).toBe(false);
+    expect(at('POST', 'https://api.monday.com/v2', contract)).toBe(true);
+    expect(at('GET', 'https://api.monday.com/v2?query=mutation%7Bx%7D', { ...plain, origin: undefined })).toBe(true);
   });
 
-  it('CONTROL: grants a read there, and a REST POST whose data names a subscription under a reviewed contract', () => {
+  it('CONTROL: grants a read there, and a REST POST whose data names a subscription', () => {
     expect(grants(JSON.stringify({ query: '{ boards { id } }' }))).toBe(true);
-    expect(grants('{"subscription":"premium"}', 'reviewed')).toBe(true);
+    expect(grants('{"subscription":"premium"}')).toBe(true);
     expect(grants(undefined)).toBe(true);
   });
 });
 
 describe('contractGrants reads only a contract whose four lists are lists of names', () => {
-  const ok: CapabilityContract = { version: 1, grantedTools: ['http_request'], httpMethods: ['POST'], hostPatterns: ['host.example'], pathPatterns: ['/x'], paramConstraints: {} };
+  const ok: CapabilityContract = { version: 1, origin: 'reviewed', grantedTools: ['http_request'], httpMethods: ['GET', 'POST'], hostPatterns: ['host.example'], pathPatterns: ['/x'], paramConstraints: {} };
+  // A list written as text cannot be approved or accepted at all, so those contracts are asked for a
+  // read, which needs no acceptance: the shape is then the only thing that can refuse.
+  const get = { url: 'https://host.example/x', method: 'GET' };
   const post = { url: 'https://host.example/x', method: 'POST' };
   const odd = (over: Record<string, unknown>): CapabilityContract => ({ ...ok, ...over } as unknown as CapabilityContract);
 
-  it('CONTROL: the well-formed contract grants its write', () => {
-    expect(contractGrants('http_request', post, ok)).toBe(true);
+  it('CONTROL: the well-formed contract grants its read, and once approved its write', () => {
+    expect(contractGrants('http_request', get, ok)).toBe(true);
+    expect(contractGrants('http_request', post, approvedRunContract(ok))).toBe(true);
   });
 
   it('a tool list written as text grants nothing, though the text contains the tool', () => {
-    expect(contractGrants('http_request', post, odd({ grantedTools: 'http_request' }))).toBe(false);
-    expect(contractGrants('http_request', post, odd({ grantedTools: 'xhttp_requestx' }))).toBe(false);
+    expect(contractGrants('http_request', get, odd({ grantedTools: 'http_request' }))).toBe(false);
+    expect(contractGrants('http_request', get, odd({ grantedTools: 'xhttp_requestx' }))).toBe(false);
   });
 
   it('a host list written as text grants nothing, where its characters would match any host', () => {
-    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'POST' }, odd({ hostPatterns: '*' }))).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'GET' }, odd({ hostPatterns: '*' }))).toBe(false);
   });
 
+  // The two below are lists, so a run holding them can be approved: the shape refuses the write too.
   it('a nested host list grants nothing, where its first element would be read as the host', () => {
-    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'POST' }, odd({ hostPatterns: [['evil.example']] }))).toBe(false);
+    const nested = odd({ hostPatterns: [['evil.example']] });
+    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'GET' }, nested)).toBe(false);
+    expect(contractGrants('http_request', { url: 'https://evil.example/x', method: 'POST' }, approvedRunContract(nested))).toBe(false);
   });
 
   it('a path or method list of another shape grants nothing', () => {
-    expect(contractGrants('http_request', post, odd({ pathPatterns: '/x' }))).toBe(false);
-    expect(contractGrants('http_request', post, odd({ httpMethods: 'POST' }))).toBe(false);
-    expect(contractGrants('http_request', post, odd({ httpMethods: undefined }))).toBe(false);
-    expect(contractGrants('http_request', post, odd({ pathPatterns: ['/x', 7] }))).toBe(false);
+    expect(contractGrants('http_request', get, odd({ pathPatterns: '/x' }))).toBe(false);
+    expect(contractGrants('http_request', get, odd({ httpMethods: 'GET' }))).toBe(false);
+    expect(contractGrants('http_request', get, odd({ httpMethods: undefined }))).toBe(false);
+    expect(contractGrants('http_request', get, odd({ pathPatterns: ['/x', 7] }))).toBe(false);
+    expect(contractGrants('http_request', post, approvedRunContract(odd({ pathPatterns: ['/x', 7] })))).toBe(false);
   });
 });

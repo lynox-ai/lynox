@@ -480,6 +480,8 @@ vi.mock('../core/engine.js', () => ({
       // No plan runs any workflow here: the workflow stamp names no one its plans ask.
       getPlansOfWorkflow: vi.fn(() => []),
       workflowMandateShaped: vi.fn().mockReturnValue(false),
+      // A workflow here was saved by a chat that read nothing from outside: its preview marks no site.
+      workflowReadsForeign: vi.fn().mockReturnValue(false),
       workflowStampDigest: vi.fn().mockReturnValue('digest-1'),
       getWorkflowExact: vi.fn().mockReturnValue(undefined),
       getTask: vi.fn().mockReturnValue({ id: 'sched-1', enabled: 0 }),
@@ -4463,6 +4465,23 @@ describe('LynoxHTTPApi', () => {
       }
     });
 
+    // The web UI says the language of its page; the run's questions to the person are put in it.
+    // Only a language the engine has words for is passed on; anything else, or nothing, is none.
+    it('passes on the page language only when it is one the engine has words for', async () => {
+      repayRateWindow();
+      const cases: Array<[unknown, 'de' | 'en' | undefined]> = [['de', 'de'], ['en', 'en'], [undefined, undefined], ['fr', undefined], ['DE', undefined], [1, undefined]];
+      for (const [said, passed] of cases) {
+        mockSessionRun.mockClear();
+        mockSessionRun.mockResolvedValueOnce('ok');
+        const body: Record<string, unknown> = { task: 'write it' };
+        if (said !== undefined) body['page_language'] = said;
+        const res = await jsonFetch('/api/sessions/test/run', { method: 'POST', body: JSON.stringify(body) });
+        expect(res.status).toBe(200);
+        const options = mockSessionRun.mock.calls[0]?.[1] as { pageLanguage?: unknown } | undefined;
+        expect(options?.pageLanguage, `said ${JSON.stringify(said)}`).toBe(passed);
+      }
+    });
+
     it('an answer to a question the restart closed hears that the run is gone; one that timed out hears that', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'lynox-reply-closed-'));
       const history = new RunHistory(join(dir, 'history.db'));
@@ -4621,6 +4640,13 @@ describe('LynoxHTTPApi', () => {
         store.insertQuestion({ blocked: false, attended: true }, 's-google', 'Delete event e1', ['confirm', 'cancel'], false, undefined, undefined, undefined, undefined, 'google', 'delete');
         const google = await payBack(async () => (await jsonFetch('/api/sessions/s-google/pending-prompt')).json()) as { consent?: string; consentAction?: string };
         expect(google).toMatchObject({ consent: 'google', consentAction: 'delete' });
+        // and with no language: it was stored without one, and the page then uses its own.
+        expect((google as { consentLanguage?: string }).consentLanguage).toBeUndefined();
+        // A consent stored with the language it is worded in comes back with it, so a reload or a
+        // switch of the page's language draws its buttons in that language.
+        store.insertQuestion({ blocked: false, attended: true }, 's-lang', 'Mail senden?', ['send', 'cancel'], false, undefined, undefined, undefined, undefined, 'send', undefined, 'de');
+        const lang = await payBack(async () => (await jsonFetch('/api/sessions/s-lang/pending-prompt')).json()) as { consent?: string; consentLanguage?: string };
+        expect(lang).toMatchObject({ consent: 'send', consentLanguage: 'de' });
         store.insertAskUser('s-before', '⚠ Command: x', ['Allow', 'Deny', '\x00']);
         const before = await jsonFetch('/api/sessions/s-before/pending-prompt');
         expect((await before.json() as { consent?: string }).consent).toBeUndefined();
@@ -4923,6 +4949,43 @@ describe('LynoxHTTPApi', () => {
         if (prevBudget === undefined) delete process.env['LYNOX_RUN_WALL_CLOCK_MS'];
         else process.env['LYNOX_RUN_WALL_CLOCK_MS'] = prevBudget;
         db.close();
+      }
+    });
+
+    // The live card and the stored one say the language the consent is worded in, so the page draws
+    // its buttons in it; a question the model wrote says none.
+    it('sends and stores the language a consent is worded in', async () => {
+      repayRateWindow();
+      const dir = mkdtempSync(join(tmpdir(), 'lynox-http-consent-lang-'));
+      const history = new RunHistory(join(dir, 'history.db'));
+      const { PromptStore, consentLanguageOfPayload } = await import('../core/prompt-store.js');
+      const store = new PromptStore(history.getDb());
+      const engineRef = (api as unknown as { engine: { getPromptStore: () => unknown } }).engine;
+      const originalGetPromptStore = engineRef.getPromptStore;
+      engineRef.getPromptStore = (): unknown => store;
+      try {
+        mockSessionRun.mockImplementationOnce(async () => {
+          const promptUser = mockSessionInstance.promptUser as (q: string, o?: string[], m?: Record<string, unknown>) => Promise<string>;
+          return `settled:${await promptUser('Mail senden?', ['send', 'cancel'], { consent: 'send', consentLanguage: 'de' })}`;
+        });
+        const res = await jsonFetch('/api/sessions/consent-lang-chat/run', { method: 'POST', body: JSON.stringify({ task: 'reply', protocol: 1 }) });
+        expect(res.status).toBe(200);
+        let pending = store.getPending('consent-lang-chat');
+        for (let i = 0; i < 200 && !pending; i++) {
+          await new Promise<void>((r) => setTimeout(r, 5));
+          pending = store.getPending('consent-lang-chat');
+        }
+        expect(consentLanguageOfPayload(pending!.payload_json)).toBe('de');
+        store.answerUser(pending!.id, 'cancel', OWNER_PRINCIPAL);
+        const text = await res.text();
+        expect(text).toContain('settled:cancel');
+        const frame = text.split('\n\n').find((f) => f.startsWith('event: prompt\n'));
+        const sent = JSON.parse(frame!.split('\n')[1]!.replace(/^data:\s*/, '')) as { consent?: string; consentLanguage?: string };
+        expect(sent).toMatchObject({ consent: 'send', consentLanguage: 'de' });
+      } finally {
+        engineRef.getPromptStore = originalGetPromptStore;
+        history.close();
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 
@@ -15547,7 +15610,7 @@ describe('LynoxHTTPApi', () => {
       const AT = '2026-10-08T00:00:00.000Z';
       const history = {
         getTriggerStampConnections: (id: string) => { if (id === 'trg-bad') throw new Error('row unreadable'); return { confirmedAt: AT, stampConnections: null }; },
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => undefined,
       };
       const row = (id: string): Record<string, unknown> => ({ id, title: id, effect: 'run_agent', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', confirmed_at: AT });
@@ -15587,7 +15650,7 @@ describe('LynoxHTTPApi', () => {
       mockGetPipeline.mockImplementation((id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', confirmedAt: AT } : undefined));
       const history = {
         getTriggerStampConnections: () => ({ confirmedAt: AT, stampConnections: raw }),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         // The list also says whether a plan's workflow waits for the owner's stamp; not the subject here.
         getWorkflowExact: (id: string) => (id === 'wf-eva' ? { id: 'wf-eva', name: 'W', goal: '', steps: [], reasoning: '', estimatedCost: 0, createdAt: AT, executed: false } : undefined),
         workflowStampState: () => 'holds',
@@ -29278,7 +29341,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           expect(((await stale.json()) as { code: string }).code).toBe('steps_changed');
           const ok = await ownerSessionFetch('/api/workflows/wf-sched/confirm', { method: 'POST', body: JSON.stringify({ expect: 'digest-1' }) });
           expect(ok.status).toBe(200);
-          expect(mockSetWorkflowConfirmedAt).toHaveBeenLastCalledWith('wf-sched', expect.any(String), 'digest-1');
+          expect(mockSetWorkflowConfirmedAt).toHaveBeenLastCalledWith('wf-sched', expect.any(String), 'digest-1', true);
           expect((await ownerSessionFetch('/api/workflows/nope/confirm', { method: 'POST', body: JSON.stringify({ expect: 'digest-1' }) })).status).toBe(404);
         } finally { restore(); }
       });
@@ -29446,7 +29509,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let editAfter = Infinity;
       const history = {
         getTrigger: (id: string) => (id !== 'task-1' ? undefined : ++reads > editAfter ? { ...trigger, title: 'Report, then mail every customer' } : trigger),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ({ createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null, createdAt: '2026-10-01 00:00:00' }),
       };
       ref['getRunHistory'] = () => history;
@@ -29489,7 +29552,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const eva = { createdBy: 'mandate:eva@kanzlei.example', createdMandateId: MID, createdAt: AT, mandateEditor: null, mandateEditorId: null, mandateEditedAt: null };
       let authorship: Record<string, unknown> = eva;
       let live = false;
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'task-1' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: (id: string) => live && id === MID, record: (): void => {} });
       const shownWorkflow = async (): Promise<unknown> => ((await (await jsonFetch('/api/tasks/task-1/stamp-preview')).json()) as { workflow: unknown }).workflow;
@@ -29527,7 +29590,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let live = (_id: string): boolean => true;
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? planned : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29597,7 +29660,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const trigger = { id: 'p-own', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'owner', created_at: '2026-10-02T00:00:00.000Z' };
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => (id === 'p-own' ? trigger : undefined),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => authorship(),
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29638,7 +29701,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       let plans: Array<Record<string, unknown>> = [eva, agent];
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => ownerWf,
         getWorkflowExact: (id: string) => (id === 'wf-own' ? asking : undefined),
         workflowStampDigest: () => 'd'.repeat(64),
@@ -29677,7 +29740,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       // Arno changed the workflow after Eva's plan: the plan asks Arno.
       const arnoWf = { createdBy: 'mandate:arno@kanzlei.example', createdMandateId: 'M-ARNO', createdAt: '2026-10-01 00:00:00', mandateEditor: 'mandate:arno@kanzlei.example', mandateEditorId: 'M-ARNO', mandateEditedAt: '2026-10-06 00:00:00' };
       let trigger: Record<string, unknown> = { id: 'p-eva', effect: 'run_workflow', pipeline_id: 'wf-arno', title: 'Report', description: 'Weekly', created_by: 'mandate:eva@kanzlei.example', created_mandate_id: 'M-EVA', created_at: '2026-10-05T00:00:00.000Z', mandate_editor: 'mandate:eva@kanzlei.example', mandate_editor_id: 'M-EVA', mandate_edited_at: '2026-10-05 00:00:00' };
-      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
+      ref['getRunHistory'] = () => ({ getTrigger: (id: string) => (id === 'p-eva' ? trigger : undefined), workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => arnoWf, getWorkflowExact: () => asking });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
       try {
@@ -29729,7 +29792,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
           if (armed && ++reads === 2) authorship = { ...arnoWf, coveredCreatedBy: arnoWf.createdBy, coveredCreatedId: 'M-ARNO', coveredCreatedAt: arnoWf.createdAt };
           return id === 'p-own' ? trigger : undefined;
         },
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined, getWorkflowAuthorship: () => authorship, getWorkflowExact: () => asking,
       });
       ref['getApiStore'] = () => ({ knownProfiles: () => [] });
       ref['getMandateEnds'] = () => ({ isLive: () => true, record: (): void => {} });
@@ -29765,7 +29828,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
       const stamp = vi.fn((_id: string, _at: string, d?: string) => d === digest);
       ref['getRunHistory'] = () => ({
         getTrigger: (id: string) => plans.find((t) => t['id'] === id),
-        workflowIsErased: () => false, workflowTakenIn: () => 'none', getPlannedPipeline: () => undefined,
+        workflowIsErased: () => false, workflowTakenIn: () => 'none', workflowStampedReadHosts: () => undefined, workflowReadsForeign: () => false, getPlannedPipeline: () => undefined,
         getWorkflowAuthorship: () => arnoWf,
         getWorkflowExact: (id: string) => (id === 'wf-arno' ? asking : undefined),
         workflowStampDigest: () => digest,
@@ -29796,7 +29859,7 @@ describe('operator stamp rules — who may stamp, and what a mandate leaves behi
         const again = await preview();
         expect(again.asks).toEqual({ count: 2, name: null });
         expect((await confirm(again.expect)).status).toBe(200);
-        expect(stamp).toHaveBeenCalledWith('wf-arno', expect.any(String), digest);
+        expect(stamp).toHaveBeenCalledWith('wf-arno', expect.any(String), digest, true);
         // No one besides the owner answers: `expect` is the steps' digest, as before the line existed.
         plans = [];
         const lone = { ...arnoWf, createdBy: 'owner', createdMandateId: null };

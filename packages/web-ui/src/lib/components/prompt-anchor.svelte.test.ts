@@ -14,6 +14,7 @@ type SvelteClient = {
 const { mount, unmount, flushSync, tick } = (await import(/* @vite-ignore */ CLIENT_ENTRY)) as SvelteClient;
 const { default: PromptAnchor } = await import('./PromptAnchor.svelte');
 const { findPromptFormByKind } = await import('../utils/pipeline-status.js');
+const i18n = await import('../i18n.svelte.js');
 
 // jsdom does no layout: each element's box is set by the test, as the browser would lay it out.
 const boxes = new Map<Element, { top: number; bottom: number }>();
@@ -92,6 +93,37 @@ afterEach(() => {
 	globalThis.requestAnimationFrame = realRaf;
 	globalThis.cancelAnimationFrame = realCaf;
 	(globalThis as { ResizeObserver?: unknown }).ResizeObserver = realRO;
+});
+
+// The bar stands for the card, and speaks its language: a confirmation the engine worded
+// in German keeps German words in the bar on a page set to English, and after a switch of the page.
+describe('the bar speaks the language of the confirmation it stands for', () => {
+	afterEach(() => i18n.setLocale('de'));
+	for (const [page, worded] of [['en', 'de'], ['de', 'en']] as const) {
+		it(`page ${page}, confirmation worded in ${worded}: the bar's words are ${worded}, also after the page switches`, async () => {
+			i18n.setLocale(page);
+			place(card(), 780, 1000);
+			app = mount(PromptAnchor, { target: host, props: { prompt: { kind: 'permission', question: 'Delete the release branch?', promptId: 'p1', consent: 'guard', consentLanguage: worded }, promptCount: 1, runStartedAt: null, onDeny: () => {} } });
+			flushSync();
+			await tick();
+			const words = (): string[] => [...host.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim());
+			const want = [i18n.tIn(worded, 'chat.deny'), i18n.tIn(worded, 'prompt_anchor.view')];
+			expect(want, 'positive control: the two languages differ').not.toEqual([i18n.tIn(page, 'chat.deny'), i18n.tIn(page, 'prompt_anchor.view')]);
+			expect(words()).toEqual(want);
+			expect(bar()?.getAttribute('aria-label')).toBe(i18n.tIn(worded, 'prompt_anchor.aria_label'));
+			i18n.setLocale(worded === 'de' ? 'en' : 'de');
+			flushSync();
+			await tick();
+			expect(words()).toEqual(want);
+		});
+	}
+
+	it('a question that is no confirmation speaks the page\'s language', async () => {
+		i18n.setLocale('en');
+		place(card(), 780, 1000);
+		await anchor();
+		expect([...host.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim())).toEqual([i18n.tIn('en', 'prompt_anchor.answer')]);
+	});
 });
 
 describe('the bar above the input points to a question that is off screen', () => {

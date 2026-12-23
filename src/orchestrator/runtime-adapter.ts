@@ -127,12 +127,19 @@ export interface RunTaint {
   latch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
   /** The language of the steps' own questions: the calling conversation's. */
   noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  /** The page language of the calling run (`IAgent.runLanguage`): the steps' questions to a person follow it. */
+  runLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
   /** Told of every send a step refused because the owner did not name its target: the calling
    *  run's, so its result says so. */
   onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
   /** Set for a run nobody watches: a step that was refused a page fails (`watchRefusedReads`).
    *  A nested run shares this object, so its steps fail the same way and with them the step above. */
   failOnRefusedRead?: true | undefined;
+  /** The hosts the owner was shown when stamping this workflow's steps, which its steps may read
+   *  from without asking (`stampedReadHosts`): set only by the run of a saved workflow whose stamp
+   *  holds on the copy it runs, and only for the owner. Never taken from a calling agent, whose
+   *  hosts were stamped onto other words ({@link newRunTaint} leaves it out). */
+  confirmedReadHosts?: ReadonlySet<string> | undefined;
 }
 
 /** A live step agent the run can arm mid-flight — the one capability the
@@ -150,6 +157,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   readonly allowedTargets?: import('../core/allowed-targets.js').AllowedTargets | undefined;
   readonly conversationLatch?: import('../core/conversation-latch.js').ConversationLatch | undefined;
   readonly noticeLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
+  readonly runLanguage?: import('../core/notice-language.js').NoticeLanguage | undefined;
   readonly onOriginRefused?: ((refusal: import('../core/origin-notices.js').OriginRefusal) => void) | undefined;
 }) | undefined): RunTaint {
   const taint: RunTaint = { seeded: caller ? describeTurnUntrusted(caller) : 'none', earned: 'none' };
@@ -160,6 +168,7 @@ export function newRunTaint(caller?: (UntrustedSignals & {
   if (caller?.allowedTargets !== undefined) taint.allowedTargets = caller.allowedTargets;
   if (caller?.conversationLatch !== undefined) taint.latch = caller.conversationLatch;
   if (caller?.noticeLanguage !== undefined) taint.noticeLanguage = caller.noticeLanguage;
+  if (caller?.runLanguage !== undefined) taint.runLanguage = caller.runLanguage;
   if (caller?.onOriginRefused !== undefined) taint.onOriginRefused = caller.onOriginRefused;
   return taint;
 }
@@ -179,8 +188,10 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
   allowedTargets?: import('../core/allowed-targets.js').AllowedTargets;
   conversationLatch?: import('../core/conversation-latch.js').ConversationLatch;
   noticeLanguage?: import('../core/notice-language.js').NoticeLanguage;
+  runLanguage?: import('../core/notice-language.js').NoticeLanguage;
   sendOrigin?: import('../core/origin-notices.js').SendOrigin;
   onOriginRefused?: (refusal: import('../core/origin-notices.js').OriginRefusal) => void;
+  confirmedReadHosts?: ReadonlySet<string>;
 } {
   const name = parentPrompt?.workflowName;
   return {
@@ -190,7 +201,9 @@ function stepOriginConfig(runTaint: RunTaint | undefined, parentPrompt: SubAgent
     ...(runTaint?.allowedTargets !== undefined ? { allowedTargets: runTaint.allowedTargets } : {}),
     ...(runTaint?.latch !== undefined ? { conversationLatch: runTaint.latch } : {}),
     ...(runTaint?.noticeLanguage !== undefined ? { noticeLanguage: runTaint.noticeLanguage } : {}),
+    ...(runTaint?.runLanguage !== undefined ? { runLanguage: runTaint.runLanguage } : {}),
     ...(runTaint?.onOriginRefused !== undefined ? { onOriginRefused: runTaint.onOriginRefused } : {}),
+    ...(runTaint?.confirmedReadHosts !== undefined ? { confirmedReadHosts: runTaint.confirmedReadHosts } : {}),
     ...(name !== undefined && name !== '' ? { sendOrigin: { kind: 'workflowRun' as const, name } } : {}),
   };
 }

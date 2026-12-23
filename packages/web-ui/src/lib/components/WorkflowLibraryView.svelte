@@ -17,7 +17,7 @@
 	import { attemptKey, clearAttemptKey, clearAllAttemptKeys, attemptIsOver } from '../utils/run-attempt-key.js';
 	import { composeRunNotice, refusalBanner } from '../utils/run-notice.js';
 	import { isMandateSession, isOwnerSession, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
+	import { CONTRACT_OFF_KEY, contractOffState, awaitsLineKey, awaitsStampRefusal, confirmOutcome, offersStamp, sitesUnconfirmedLine, stillOffLine, parseStampPreview, stampChanges, visible, type StampChanges, type StampPreview } from '../utils/workflow-stamp.js';
 
 	// The card actions show on hover only where there is room beside the name AND a pointer that
 	// hovers. Below `md` they sit under the name and stay visible, and on a device without hover
@@ -59,6 +59,9 @@
 		// A mandate built or changed it and the owner has not stamped what it now is (register 242).
 		// Absent from an engine before the stamp: then nothing waits.
 		awaitsStamp?: boolean;
+		// The owner's own workflow whose stamp holds but does not list every site its steps name: how
+		// many, and whether every run starts as having read outside content. Read by `sitesUnconfirmedLine`.
+		sitesUnconfirmed?: unknown;
 		// Whom Run runs it as, when that is a person the owner let in (1055): the email, and whether
 		// their access ended, which refuses the run. Sent to the owner only; absent for the owner's own.
 		/** `undetermined`: the mark carries no grant id, so whose access it was cannot be told. */
@@ -472,7 +475,7 @@
 	let stamping = $state(false);
 	// Why the view is open beyond the button: the steps changed under it, or a schedule was refused
 	// because the workflow waits for this stamp.
-	let stampLine = $state<'steps_changed' | 'asks_changed' | 'awaits_at_schedule' | null>(null);
+	let stampLine = $state<'steps_changed' | 'asks_changed' | 'hosts_changed' | 'awaits_at_schedule' | null>(null);
 	// After `steps_changed`: what differs from the version shown before, marked in the steps.
 	let stampChangesShown = $state<StampChanges | null>(null);
 	let stampDialog = $state<HTMLElement | null>(null);
@@ -553,7 +556,7 @@
 		void tick().then(() => {
 			const again = back?.isConnected === true
 				? back
-				: [...document.querySelectorAll<HTMLElement>('[data-testid="stamp-review"]')].find((b) => id !== undefined && b.dataset['stampFor'] === id);
+				: [...document.querySelectorAll<HTMLElement>('[data-testid="stamp-review"], [data-testid="sites-review"]')].find((b) => id !== undefined && (b.dataset['stampFor'] ?? b.dataset['sitesFor']) === id);
 			if (again !== undefined) again.focus();
 			else libraryHeading?.focus();
 		});
@@ -616,7 +619,9 @@
 			// likely to have such plans.
 			const once = stillOffLine(body?.stillOff);
 			stampOnceLine = once ? tf(once.key, { n: String(once.n) }) : '';
-			notice = t('workflow_library.stamp.stamped');
+			// Over a stamp that held when the preview was shown, the confirm moved only its sites (a
+			// stamp that broke since is refused above as changed): say that, not that plans can run it now.
+			notice = t(shown.stampedAt !== null ? 'workflow_library.stamp.sites_confirmed' : 'workflow_library.stamp.stamped');
 			const listed = await loadWorkflows();
 			// Another view opened meanwhile is the one on screen now, and the dialog stays shut. The
 			// cards are hidden while a list loads, but a rename or delete answered meanwhile reloads
@@ -916,6 +921,13 @@
 										</span>
 									{/if}
 								</div>
+								{#if !offersStamp(wf, viewer)}
+									{@const sites = sitesUnconfirmedLine(wf, viewer)}
+									{#if sites}
+										<!-- Only while the steps name sites the stamp does not list: no badge that stays. -->
+										<p data-testid="sites-unconfirmed" class="mt-1 text-xs text-warning break-words">{tf(sites.key, { n: String(sites.n) })}</p>
+									{/if}
+								{/if}
 								{#if expandedCards.has(wf.id)}
 									<div class="space-y-1 mt-2">
 										{#each wf.steps as step (step.id)}
@@ -944,6 +956,18 @@
 									>
 										<Icon name="warning" size="xs" />
 										{t('workflow_library.takeover.button')}
+									</button>
+								{/if}
+								{#if !offersStamp(wf, viewer) && sitesUnconfirmedLine(wf, viewer)}
+									<!-- The same preview, whose confirm alone lists the sites: gone once it lists them all. -->
+									<button
+										data-testid="sites-review"
+										data-sites-for={wf.id}
+										onclick={() => openStamp(wf)}
+										class="flex items-center gap-1 rounded-[var(--radius-sm)] border border-warning/30 bg-warning/10 {actionSize} text-warning hover:bg-warning/20 transition-colors"
+									>
+										<Icon name="warning" size="xs" />
+										{t('workflow_library.sites_review')}
 									</button>
 								{/if}
 								{#if offersStamp(wf, viewer)}
@@ -1331,8 +1355,8 @@
 		<div bind:this={stampFrame} class="w-full max-w-2xl rounded-[var(--radius-md)] border border-border bg-bg p-5 shadow-lg max-h-[85vh] overflow-y-auto">
 			<!-- Where the owner approves the steps: a name a person with access gave is set apart, whole. -->
 			<h2 id="workflow-stamp-title" bind:this={stampHeading} tabindex="-1" class="text-sm font-medium mb-1 break-words" data-stamp-review-title>{#if stampWf.runs_as}<MarkedLine text={`${t('workflow_library.stamp.review')}: ${shownWhole(stampWf.name)}`} mono={false} />{:else}{t('workflow_library.stamp.review')}: {visible(stampWf.name)}{/if}</h2>
-			{#if stampLine === 'steps_changed' || stampLine === 'asks_changed'}
-				<DialogStatusLine text={t(stampLine === 'asks_changed' ? 'workflow_library.stamp.refused.asks_changed' : 'workflow_library.stamp.refused.steps_changed')} testid="stamp-line" bind:el={stampChangedLine} />
+			{#if stampLine === 'steps_changed' || stampLine === 'asks_changed' || stampLine === 'hosts_changed'}
+				<DialogStatusLine text={t(stampLine === 'asks_changed' ? 'workflow_library.stamp.refused.asks_changed' : stampLine === 'hosts_changed' ? 'workflow_library.stamp.refused.hosts_changed' : 'workflow_library.stamp.refused.steps_changed')} testid="stamp-line" bind:el={stampChangedLine} />
 			{:else if stampLine === 'awaits_at_schedule' && stampPreview}
 				<!-- Worded by who changed it, which only the preview says: the line waits for it. -->
 				<DialogStatusLine text={t(awaitsLineKey(stampPreview.changedBy))} testid="stamp-line" />
