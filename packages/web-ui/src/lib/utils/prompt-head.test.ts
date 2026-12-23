@@ -145,6 +145,10 @@ describe('splitPromptHead: the engine\'s code block (onBoxBlock)', () => {
 		// A marked frame that is only a line break is no fence either, and stays, at the end too.
 		const lone = [...asked, { kind: 'frame' as const, text: '\n', onBoxOnly: true as const }];
 		expect(splitPromptHead(question(lone), lone).lines).toHaveLength(2);
+		// Only the line break a CLOSING fence became is dropped at the end: one that opens a block
+		// there stays, so the frame's line break is not lost.
+		const opensAtEnd = [...asked, open];
+		expect(splitPromptHead(question(opensAtEnd), opensAtEnd).lines).toEqual([[...asked.map((s) => (s.kind === 'value' ? { ...value(s.text) } : frame(s.text)))], []]);
 	});
 
 	it('ends the head before a block, however short: a one-line query before a long body stands in the field, on the block\'s ground', () => {
