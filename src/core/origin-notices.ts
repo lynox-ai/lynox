@@ -897,13 +897,17 @@ export function originTokenUrlUnreadable(): string {
 }
 
 /** The part of a model text in a run nobody watches that follows the reason. */
-function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun): string {
+function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun, savedConnection = false): string {
   const many = countOf(targets) > 1;
+  const hosts = modelTargetList(targets, noun);
+  const add = savedConnection
+    ? `Add that the connection to ${hosts} is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.`
+    : 'Add: if it should go out, the owner can ask lynox in the chat, and lynox will ask them there.';
   return `This run has no reader, so lynox cannot ask the owner and does not send ${many ? 'them' : 'it'}. `
     + 'Do not send this again, and do not try or offer another recipient or address. '
     + 'Do not ask anyone to allow it; no one can answer in this run. '
-    + `In your result, state that it was not sent to ${modelTargetList(targets, noun)} because the owner did not name ${many ? 'them' : 'it'}; ${r}. `
-    + `Add: if it should go out, the owner can ask lynox in the chat, and lynox will ask them there. ${NOT_A_POLICY}`;
+    + `In your result, state that it was not sent to ${hosts} because the owner did not name ${many ? 'them' : 'it'}; ${r}. `
+    + `${add} ${NOT_A_POLICY}`;
 }
 
 /** The part of a model text in a session of someone the owner let in that follows the reason. */
@@ -921,16 +925,21 @@ function mandateRest(targets: OriginTargets, noun: TargetNoun, r: string): strin
 }
 
 /** To the model, in a run nobody watches. A trigger from before its creator was recorded says how to fix that. */
-export function originRefusedUnattended(targets: OriginTargets, origin: SendOrigin, noun?: TargetNoun): string {
-  return asVerb(noun, countOf(targets) > 1, refusedUnattendedText(targets, origin, noun ?? 'mail')) + heldTargets(targets, noun ?? 'mail');
+export function originRefusedUnattended(targets: OriginTargets, origin: SendOrigin, noun?: TargetNoun, savedConnection = false): string {
+  return asVerb(noun, countOf(targets) > 1, refusedUnattendedText(targets, origin, noun ?? 'mail', savedConnection)) + heldTargets(targets, noun ?? 'mail');
 }
-function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun): string {
+/**
+ * `savedConnection`: a read whose every host belongs to a connection the owner saved that does not
+ * count after foreign content (`ApiStore.savedButNotKnown`). The result then says what is missing and
+ * names no way out (U-810): the ways a model would name do not help such a run.
+ */
+function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, savedConnection = false): string {
   const many = countOf(targets) > 1;
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return `Not sent: the trigger "${q(origin.name)}" dates from before an update, so lynox cannot tell that the owner set it up, and ${modelTargetList(targets, noun)} ${many ? 'do' : 'does'} not count as named by the owner. Do not try another recipient or address. Report that the owner can open the trigger under Triggers and choose "Confirm recipients"; after that it sends.`;
   }
   const r = cameFrom(origin, many);
-  return `Not sent: the owner did not name ${modelTargetList(targets, noun)}; ${r}. ${unattendedRest(targets, r, noun)}`;
+  return `Not sent: the owner did not name ${modelTargetList(targets, noun)}; ${r}. ${unattendedRest(targets, r, noun, savedConnection)}`;
 }
 
 /** To the model, in a session of someone the owner let in. */

@@ -5711,13 +5711,34 @@ export class Agent implements IAgent {
     return tc !== undefined && !isPolicyUnread(tc) && policyNamesHost(host, tc);
   }
 
-  /** {@link ApiStore.readKnownHosts}, or none when no store can answer: the read is then asked about. */
+  /** Whether every refused host of a read belongs to a connection the owner saved that does not count
+   *  after foreign content (`ApiStore.savedButNotKnown`): the refusal then says so. */
+  private _savedButNotKnown(asRead: boolean, hosts: readonly string[]): boolean {
+    if (!asRead || hosts.length === 0) return false;
+    try {
+      const store = this.toolContext?.apiStore;
+      return !!store && hosts.every((h) => store.savedButNotKnown(h, this._acceptanceThreadId()));
+    } catch {
+      return false;
+    }
+  }
+
+  /** {@link ApiStore.readKnownHosts} for this conversation, or none when no store can answer: the
+   *  read is then asked about. */
   private _readKnownHosts(): ReadonlySet<string> {
     try {
-      return this.toolContext?.apiStore?.readKnownHosts() ?? new Set();
+      return this.toolContext?.apiStore?.readKnownHosts(this._acceptanceThreadId()) ?? new Set();
     } catch {
       return new Set();
     }
+  }
+
+  /** The conversation an acceptance bound to a chat counts in (`after_foreign_thread`): this one's,
+   *  but never in an autonomous run. A scheduled run that continues after an answered question runs
+   *  in the earlier run's thread, which the owner can open as a chat; an acceptance given there
+   *  counts in that chat, not in the run nobody watches. */
+  private _acceptanceThreadId(): string | undefined {
+    return this.autonomy === 'autonomous' ? undefined : this.currentThreadId;
   }
 
   /** Where a target the owner did not name comes from in this run, as far as the run knows. */
@@ -5892,7 +5913,7 @@ export class Agent implements IAgent {
     const refuseUnattended = (): Promise<{ refusal: BetaToolResultBlockParam }> => {
       try { this.onOriginRefused?.({ targets: shown, noun, origin }); } catch { /* the refusal stands */ }
       if (saving) return refuse(originTokenUrlRefused('unattended', shown, origin, carried, lookupFailed));
-      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun));
+      return refuse(carried ? originCarriedUnattended(shown) : lookupFailed ? originLookupFailedUnattended(shown, noun) : originRefusedUnattended(shown, origin, noun, this._savedButNotKnown(asRead, shownTargets)));
     };
     // Someone the owner let in answers this session's questions themselves: asking them would
     // protect nothing. A target the owner named goes out as it would for the owner.
