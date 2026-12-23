@@ -896,13 +896,26 @@ export function originTokenUrlUnreadable(): string {
   return 'Not saved: lynox could not read the token address of this profile, so it did not save the profile and cannot ask. Do not try another token address. Tell the user the profile was not saved and that lynox could not read its token address.';
 }
 
+/**
+ * What a refused read in a run nobody watches says about a saved connection whose acceptance does
+ * not count after outside content (`ApiStore.savedButNotKnown`): `false`, it is not that case;
+ * `'saved'`, it is, and nothing the owner can do in the settings changes it (a mandate's run, or a
+ * connection a person with access set up), so the text names no way; `'allowable'`, the owner's
+ * run and every refused host is a connection the owner can allow in the settings
+ * (`POST /api/api-profiles/:id/release`), so the text names that button (U-824).
+ */
+export type SavedConnection = false | 'saved' | 'allowable';
+
 /** The part of a model text in a run nobody watches that follows the reason. */
-function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun, savedConnection = false): string {
+function unattendedRest(targets: OriginTargets, r: string, noun: TargetNoun, savedConnection: SavedConnection = false): string {
   const many = countOf(targets) > 1;
   const hosts = modelTargetList(targets, noun);
-  const add = savedConnection
-    ? `Add that the connection to ${hosts} is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.`
-    : 'Add: if it should go out, the owner can ask lynox in the chat, and lynox will ask them there.';
+  const saved = `Add that ${many ? `the connections to ${hosts} are` : `the connection to ${hosts} is`} saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for ${many ? 'these connections' : 'this connection'} it could not.`;
+  const add = savedConnection === 'allowable'
+    ? `${saved} Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on ${many ? 'each of these connections' : 'this connection'}, and that later runs then read from ${many ? 'them' : 'it'} without asking. Suggest no other way.`
+    : savedConnection === 'saved'
+      ? `${saved} Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.`
+      : 'Add: if it should go out, the owner can ask lynox in the chat, and lynox will ask them there.';
   return `This run has no reader, so lynox cannot ask the owner and does not send ${many ? 'them' : 'it'}. `
     + 'Do not send this again, and do not try or offer another recipient or address. '
     + 'Do not ask anyone to allow it; no one can answer in this run. '
@@ -925,15 +938,15 @@ function mandateRest(targets: OriginTargets, noun: TargetNoun, r: string): strin
 }
 
 /** To the model, in a run nobody watches. A trigger from before its creator was recorded says how to fix that. */
-export function originRefusedUnattended(targets: OriginTargets, origin: SendOrigin, noun?: TargetNoun, savedConnection = false): string {
+export function originRefusedUnattended(targets: OriginTargets, origin: SendOrigin, noun?: TargetNoun, savedConnection: SavedConnection = false): string {
   return asVerb(noun, countOf(targets) > 1, refusedUnattendedText(targets, origin, noun ?? 'mail', savedConnection)) + heldTargets(targets, noun ?? 'mail');
 }
 /**
- * `savedConnection`: a read whose every host belongs to a connection the owner saved that does not
- * count after foreign content (`ApiStore.savedButNotKnown`). The result then says what is missing and
- * names no way out (U-810): the ways a model would name do not help such a run.
+ * `savedConnection`: see {@link SavedConnection}. The result then says what is missing and names
+ * either the settings button or no way at all (U-810, U-824): the ways a model would otherwise name
+ * do not help such a run.
  */
-function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, savedConnection = false): string {
+function refusedUnattendedText(targets: OriginTargets, origin: SendOrigin, noun: TargetNoun, savedConnection: SavedConnection = false): string {
   const many = countOf(targets) > 1;
   if (origin.kind === 'triggerRun' && origin.predatesRecord === true) {
     return `Not sent: the trigger "${q(origin.name)}" dates from before an update, so lynox cannot tell that the owner set it up, and ${modelTargetList(targets, noun)} ${many ? 'do' : 'does'} not count as named by the owner. Do not try another recipient or address. Report that the owner can open the trigger under Triggers and choose "Confirm recipients"; after that it sends.`;

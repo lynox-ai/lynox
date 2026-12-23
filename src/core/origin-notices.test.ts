@@ -937,3 +937,29 @@ describe('a refused step as a person with access reads it (`grantRunNotice`)', (
     }
   });
 });
+
+// U-810 and U-824: a refused read from saved connections whose acceptance does not count after
+// outside content, in a run nobody watches. One host and several, with the settings button and
+// without a way; the exact sentences, since the model repeats them to the owner.
+describe('a refused read from a saved connection in a run nobody watches', () => {
+  const one = { values: ['api.crm.example'], unreadable: false };
+  const two = { values: ['api.crm.example', 'api.shop.example'], unreadable: false };
+  const origin = { kind: 'readContent' } as const;
+  it('for one connection the owner can allow, it names the button on that connection', () => {
+    expect(originRefusedUnattended(one, origin, 'host', 'allowable')).toContain('Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on this connection, and that later runs then read from it without asking. Suggest no other way.');
+  });
+  it('for several, it names the button on each of them', () => {
+    expect(originRefusedUnattended(two, origin, 'host', 'allowable')).toContain('Add that the connections to "api.crm.example" and "api.shop.example" are saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for these connections it could not. Add that the owner can allow it in Settings → API connections with "Allow reading without asking" ("Lesen ohne Rückfrage erlauben" in German) on each of these connections, and that later runs then read from them without asking. Suggest no other way.');
+  });
+  it('where the owner cannot allow them, it names no way, in the plural too', () => {
+    expect(originRefusedUnattended(one, origin, 'host', 'saved')).toContain('Add that the connection to "api.crm.example" is saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for this connection it could not. Do not suggest a way to change this, and do not name one, not even asking in the chat or changing the schedule.');
+    const many = originRefusedUnattended(two, origin, 'host', 'saved');
+    expect(many).toContain('Add that the connections to "api.crm.example" and "api.shop.example" are saved, but after content from outside, a run reads from a saved connection only if lynox could check that the owner saved it, and for these connections it could not. Do not suggest a way to change this');
+    expect(many).not.toContain('Allow reading without asking');
+  });
+  it('CONTROL: any other refused read keeps the way through the chat', () => {
+    const text = originRefusedUnattended(one, origin, 'host');
+    expect(text).toContain('the owner can ask lynox in the chat');
+    expect(text).not.toContain('is saved, but after content from outside');
+  });
+});
