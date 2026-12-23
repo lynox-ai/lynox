@@ -101,6 +101,12 @@ describe("a text field's before-image, read for the domains it links to", () => 
     expect(links('<div>', NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
   });
 
+  it('names the domain as new, not as unread, where a before-image within the bounds holds for nothing', () => {
+    const select = `<select><option>x</option></select>${LINK}`;
+    expect(withinReadingBounds(select)).toBe(true);
+    expect(links(select, NEW)).toMatchObject({ ok: false, reason: 'new_link_domain', detail: 'partner.example' });
+  });
+
   it('past the bounds, still lends the domain a shortcode of it names and passes a value it holds', () => {
     const held = '[button url="https://partner.example/a"]';
     expect(links(`${DEEP}${held}`, NEW)).toEqual({ ok: true });

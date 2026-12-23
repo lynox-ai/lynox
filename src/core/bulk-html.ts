@@ -1298,7 +1298,9 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
   // A text field's before-image comes here with no bound asked before. Beyond the reading bounds its
   // HTML is not read and lends no domain, nor where it holds for nothing ({@link holdsForAdded});
   // what it holds in a shortcode or on its own line still does.
-  const tree = holdsForAdded(before) ? readWithinBounds(before) : null;
+  const holds = holdsForAdded(before);
+  const tree = holds ? readWithinBounds(before) : null;
+  const unread = holds && tree === null;
   const linked = tree === null ? new Set<string>() : linkedDomains(markupOf(tree).triples, input.storeHost);
   for (const c of beforeCandidates) {
     if (!ABSOLUTE_LINK.test(c.value) || /[\s\u0000-\u001f]/.test(c.value.trim())) continue;
@@ -1313,8 +1315,9 @@ function checkShortcodeLinks(input: MarkupCheckInput): MarkupCheckResult {
     for (const form of linkForms(c)) {
       const link = checkLink(form, input, linked);
       // A before-image past the bounds was not read: whether it links to this domain is not known,
-      // and the owner is told so, not that the product never pointed there.
-      if (!link.ok) return tree === null && link.reason === 'new_link_domain' ? { ...link, reason: 'new_link_domain_unread' } : link;
+      // and the owner is told so, not that the product never pointed there. One that holds for nothing
+      // was read and lends nothing by design, so its refusal names the domain as new.
+      if (!link.ok) return unread && link.reason === 'new_link_domain' ? { ...link, reason: 'new_link_domain_unread' } : link;
     }
   }
   return { ok: true };
