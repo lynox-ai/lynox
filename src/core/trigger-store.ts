@@ -1524,10 +1524,8 @@ export class TriggerStore {
    * read the shop before the erasure cleared what engine.db says about it, and what it writes at
    * its end can say it again. A failed one counts however long ago it failed and at whichever
    * step: the row says neither when it failed nor whether a run read the shop before a step it
-   * got past, so a run that overlapped it cannot be told from one that started later. The cost:
-   * the check is instance-wide, so while a failed erasure stays unreleased (until a retry gets
-   * through), every plan's run books STORE_ERASED_RESULT and its end pushes nothing, plans on
-   * other connections included. That fails closed. The record of a profile that could not be read
+   * got past, so a run that overlapped it cannot be told from one that started later. That fails
+   * closed while the erasure is not released. The record of a profile that could not be read
    * never marked anything and erased nothing, so it does not count. Without the erasure table (an
    * engine.db that never had one) nothing overlapped.
    */

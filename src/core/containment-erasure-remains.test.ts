@@ -970,7 +970,7 @@ describe('a run a store erasure overlapped books no result of its own', () => {
     const after = new Date(Date.parse(since) + 1).toISOString();
     mark.run('e-done', 'c-2', 'done', longAgo, longAgo, longAgo);
     expect(t.erasureOverlaps(since)).toBe(false);
-    // Failed before the run started, never released: the step that clears the plans' text has not run.
+    // Failed before the run started, never released.
     mark.run('e-failed', 'c-1', 'failed', longAgo, null, longAgo);
     expect(t.erasureOverlaps(since)).toBe(true);
     // Released by a retry before the run started: it no longer counts.
