@@ -1357,6 +1357,45 @@ export function buildReplayInstruction(
   return lines.join('\n');
 }
 
+/** The fields of a call that say where it goes and how: a request's address and method, a file's path. */
+const REPLAY_ADDRESS_FIELDS = ['url', 'path', 'method'] as const;
+
+/**
+ * Whether a call a replaying step makes goes where the recorded call went: each address field
+ * the recorded input names (`REPLAY_ADDRESS_FIELDS`) is the same in the call, and a field it does
+ * not name is not set by the call. A method is compared without case, and an absent one is the
+ * request tool's own default, GET. Pure + exported for unit testing.
+ */
+export function replayCallMatches(recorded: Record<string, unknown>, input: unknown): boolean {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return false;
+  const call = input as Record<string, unknown>;
+  return REPLAY_ADDRESS_FIELDS.every((field) => {
+    const want = recorded[field];
+    const got = call[field];
+    if (field === 'method') {
+      const norm = (v: unknown): unknown => (v === undefined ? 'GET' : typeof v === 'string' ? v.trim().toUpperCase() : v);
+      return norm(want) === norm(got);
+    }
+    return want === got;
+  });
+}
+
+/** What a replaying step's tool answers for a call that does not go where the recorded one went. */
+export const REPLAY_CALL_MOVED_REFUSAL =
+  'Not run: this workflow step repeats one recorded call, and this call goes elsewhere than the recorded one. '
+  + 'Make exactly the recorded call, or end the step.';
+
+/** `entry` for a replaying step: a call that does not match the recorded one is refused before the tool runs. */
+function heldToRecordedCall(entry: ToolEntry, recorded: Record<string, unknown>): ToolEntry {
+  return {
+    ...entry,
+    handler: async (input, agent, call) => {
+      if (!replayCallMatches(recorded, input)) throw new Error(REPLAY_CALL_MOVED_REFUSAL);
+      return entry.handler(input, agent, call);
+    },
+  };
+}
+
 /**
  * Spawn an inline agent from a task description (no disk agent def needed).
  * Inherits parent tools minus recursion-prone ones.
@@ -1575,6 +1614,13 @@ export async function spawnInline(
   const replays = step.tool !== undefined
     && step.input_template !== undefined
     && tools.some(t => t.definition.name === step.tool);
+  // And it gets that one tool alone, held to the recorded call's address: the instruction below
+  // is only words to the model, and a step that kept the request tool could send a request to
+  // any host, which the preview that marks the step by its recorded address does not show.
+  if (replays && step.tool !== undefined && step.input_template !== undefined) {
+    const recorded = step.input_template;
+    tools = tools.filter(t => t.definition.name === step.tool).map(t => heldToRecordedCall(t, recorded));
+  }
   // The step's own fail_step, after every filter above (role, declared set, `tools: []`, human in
   // the loop, disabled), so none of them drops it. A tool of the same name already among the
   // step's tools — from a plugin, an MCP server, a profile — is refused, not shadowed.
