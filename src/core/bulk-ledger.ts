@@ -28,7 +28,7 @@ import { SHOPIFY_TRANSLATION_LIST_FORM, isShopifyListForm, shopifyWriteFormOfLis
 import { hiddenAddsToCopy, targetHiddenAdds, type FieldHiddenAdds } from './bulk-hidden-adds.js';
 import { claimExcerpts, fieldUnsourced, isHtml, placesOf, readsAsText, targetUnsourced, tokenKey, UNSOURCED_SPANS_MAX, unsourcedPlaces, type FieldPlaces, type FieldUnsourced } from './bulk-unsourced.js';
 import { judgeOutliers, targetMarkers, type OutlierFieldKind, type OutlierInput, type OutlierResult, type TargetMarkers } from './bulk-outliers.js';
-import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, canonicalWithinBounds, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
+import { MARKUP_PARSER_RULE_VERSION, MARKUP_RULE_VERSION, canonicalWithinBounds, carriesLinkDomain, checkMarkup, checkTranslatedMarkup, sameHtmlField, shortcodeRefusalOf, htmlFieldsOfFormName, htmlFieldsOfListForm, markupChangesOf, type FieldMarkupChange, type MarkupRefusal } from './bulk-html.js';
 import { shopifySavedForm } from './shopify-saved-form.js';
 import { canonicalHtml, htmlEqualIgnoringLayout, htmlLayoutForm, withinReadingBounds } from './html-tree.js';
 import { SHOPIFY_METAFIELD_NAMESPACE, shopifyClaimAfter, isShopifyMetafieldJudgeType, isShopifyMetafieldKey, isShopifyMetafieldType, isShopifyStoreHostName, shopifyMetafieldField, shopifyMetafieldKeyOf, mediaImageGidNumber, productGidNumber, shopifyTranslationTargetOf, type ShopifyWrite, type ShopifyWriteForm } from './shopify-graphql.js';
@@ -272,6 +272,9 @@ export type BulkInvalidReason =
   | 'new_img'
   /** an HTML value links to a domain that is neither the store's, its field's, nor on the start list */
   | 'new_link_domain'
+  /** a value links to a domain that is neither the store's nor on the start list, and its field's
+   *  before-image is past the reading bounds: whether the field links there is not known */
+  | 'new_link_domain_unread'
   /** an HTML value holds a link whose scheme is not https, http or a checked mailto */
   | 'url_scheme'
   /** an HTML value holds a link with a control character, U+FFFD or a backslash */
@@ -1221,7 +1224,7 @@ export interface PreviewTarget {
   unsourcedHash?: string | undefined;
   /** More than {@link UNSOURCED_CLAIMS_MAX} claims: no list, and no acknowledgement takes. */
   unsourcedOver?: true | undefined;
-  /** A target refused for `new_link_domain` (1010): the domain the refused link points to, as the
+  /** A target refused for `new_link_domain` or `new_link_domain_unread` (1010): the domain the refused link points to, as the
    *  check read it (ASCII, lower case, Punycode). Absent on a row recorded before it was kept. */
   linkDomain?: string | undefined;
   /** A target refused for `verdict_invalid`: which field of the rule broke which rule, and
@@ -2836,7 +2839,7 @@ export class BulkLedger {
         ...(r.host_rewrote === 1 ? { hostRewrote: true as const } : {}),
         ...(r.error === 'secret_in_context' && r.context_secret_field !== null && contextNames[r.context_secret_field] !== undefined
           ? { contextField: contextNames[r.context_secret_field]! } : {}),
-        ...(r.error === 'new_link_domain' && r.link_domain !== null ? { linkDomain: this.engineDb.dec(r.link_domain) } : {}),
+        ...(r.error !== null && carriesLinkDomain(r.error as BulkInvalidReason) && r.link_domain !== null ? { linkDomain: this.engineDb.dec(r.link_domain) } : {}),
         ...(title !== null ? { title } : {}),
         // The handle only beside a title another target shares: what tells the two apart, nothing more.
         ...(titleShared ? { titleShared: true as const, ...(r.target_handle !== null ? { handle: this.engineDb.dec(r.target_handle) } : {}) } : {}),
@@ -5444,7 +5447,7 @@ export class BulkLedger {
    */
   recordRead(
     runId: string, seq: number,
-    /** `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
+    /** `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
     read: { before: Record<string, unknown>; digests?: Readonly<Record<string, string | null>>; outdated?: Readonly<Record<string, boolean>>; sources?: Readonly<Record<string, string | null>> } | { invalid: BulkInvalidReason; linkDomain?: string | undefined },
     /** The connection the before-image was read under; recorded with the image, never without it. */
     via: AttachedConnection | null = null,
@@ -5654,10 +5657,10 @@ export class BulkLedger {
     }
   }
 
-  /** The `link_domain` cell of a refused target: the domain, encrypted, only with `new_link_domain`
-   *  (sec-core 1010: another reason's detail is the model's raw value and stays out). */
+  /** The `link_domain` cell of a refused target: the domain, encrypted, only with a reason of a
+   *  refused link ({@link carriesLinkDomain}; another reason's detail is the model's raw value and stays out). */
   private linkDomainCell(reason: BulkInvalidReason, domain: string | undefined): string | null {
-    return reason === 'new_link_domain' && domain !== undefined && domain !== '' ? this.engineDb.enc(domain) : null;
+    return carriesLinkDomain(reason) && domain !== undefined && domain !== '' ? this.engineDb.enc(domain) : null;
   }
 
   private startDomainsOfRow(row: Pick<RunRow, 'start_domains'>): string[] | null {
@@ -5924,7 +5927,7 @@ export class BulkLedger {
   recordJudgement(
     runId: string, seq: number, token: string,
     /** `contextField`: with `secret_in_context`, the index in the rule's `context` of the field that held it.
-     *  `linkDomain`: with `new_link_domain`, the domain the refused link points to (1010). */
+     *  `linkDomain`: with `new_link_domain` or `new_link_domain_unread`, the domain the refused link points to (1010). */
     verdict: { after: unknown; unwritten?: ReadonlyArray<{ field: string; reason: UnwrittenReason }> | undefined } | { invalid: BulkInvalidReason; refused?: Record<string, unknown> | undefined; contextField?: number | undefined; linkDomain?: string | undefined; refusal?: BulkRefusalDetail | undefined },
     now: number = Date.now(),
   ): boolean {

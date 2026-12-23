@@ -2,7 +2,7 @@ import { getApiBase } from '../config.svelte.js';
 import { cpSuppliesLLMKey, isHostedInstance } from '../utils/billing-tier.js';
 import { parseBudgetNoteRef, type BudgetAudience, type BudgetNoteRef } from '../utils/budget-note.js';
 import { estimateCost } from '../format.js';
-import { t, tf } from '../i18n.svelte.js';
+import { t, tf, getLocale, type Locale } from '../i18n.svelte.js';
 import { mergeDoneUsage, type UsageInfo } from './chat-usage.js';
 import { containedReadKey, type ContainedReadKey } from '../utils/contained-read.js';
 import {
@@ -221,6 +221,9 @@ export interface PipelineInfo {
 export interface PromptSegment {
 	kind: 'frame' | 'value';
 	text: string;
+	/** Shown on the instance only: a block the engine set in a code fence (`onBoxBlock`). The card
+	 *  shows it as one code block, the fence itself unseen (`splitPromptHead`). */
+	onBoxOnly?: true;
 }
 
 /**
@@ -238,7 +241,7 @@ function parsePromptSegments(raw: unknown): PromptSegment[] | undefined {
 		const kind = (item as Record<string, unknown>)['kind'];
 		const text = (item as Record<string, unknown>)['text'];
 		if ((kind !== 'frame' && kind !== 'value') || typeof text !== 'string') return undefined;
-		out.push({ kind, text });
+		out.push((item as Record<string, unknown>)['onBoxOnly'] === true ? { kind, text, onBoxOnly: true } : { kind, text });
 	}
 	return out;
 }
@@ -267,6 +270,10 @@ export interface PermissionPrompt {
 	consent?: ConsentKind;
 	/** What the card's confirming button names (a Google write); words only. */
 	consentAction?: ConsentAction;
+	/** The language the engine worded this confirmation in: the card draws its buttons and its
+	 *  other words in it, also after a reload or a switch of the page's language. Absent (an
+	 *  older engine, a question that is no confirmation): the page's language. */
+	consentLanguage?: Locale;
 }
 
 /** Question descriptor inside a multi-question tabs prompt. Mirrors the
@@ -2310,6 +2317,8 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 	// User's local IANA timezone — server threads it into the per-turn
 	// `[Now: …]` marker so scheduled times render in user wallclock, not UTC.
 	if (USER_TIMEZONE) payload['tz'] = USER_TIMEZONE;
+	// The page's language: the run's questions to the person reading it are put in it.
+	payload['page_language'] = getLocale();
 
 	// The sends made here (the first, and the one again after a lost session, a rate limit or a
 	// provider error) each end when the headers of their answer do not come in RUN_SEND_HEADERS_MS,
@@ -3513,6 +3522,7 @@ function handleSSEEvent(type: string, data: Record<string, unknown>, idx: number
 				origin: originFromEvent(data),
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
+				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
 			};
 			break;
 		case 'prompt_tabs': {
@@ -4424,6 +4434,7 @@ export async function checkPendingPrompt(onAnswered?: (nothingOpen: boolean) => 
 				origin,
 				...(isConsentKind(data['consent']) ? { consent: data['consent'] } : {}),
 				...(isConsentAction(data['consentAction']) ? { consentAction: data['consentAction'] } : {}),
+				...(data['consentLanguage'] === 'de' || data['consentLanguage'] === 'en' ? { consentLanguage: data['consentLanguage'] } : {}),
 			};
 			card = isConsentCard(pendingPermission.consent) ? 'decision' : 'question';
 		} else if (promptType === 'ask_secret') {
@@ -4924,6 +4935,8 @@ export interface PendingPromptHead {
 	options?: string[];
 	/** Which of the engine's own confirmations it is, by its marker. */
 	consent?: ConsentKind;
+	/** The language that confirmation is worded in (`PermissionPrompt.consentLanguage`). */
+	consentLanguage?: Locale;
 	/** The workflow step that raised it. The anchor is the surface shown when
 	 *  the dialog is scrolled out of view — i.e. exactly when the user has the
 	 *  least context for what they are being asked. */

@@ -26,7 +26,7 @@ import { mailTargets, hostTargets } from './send-target.js';
 import { currentCallOwnerKnownFor, currentCallTargetOrigin, type CallTargetOrigin } from './call-connection.js';
 import type { SendOrigin } from './origin-notices.js';
 import type { RequestPrincipal } from './request-principal.js';
-import { withAfterUntrusted, type CapabilityContract } from '../types/capability-contract.js';
+import type { CapabilityContract } from '../types/capability-contract.js';
 import { acceptedWorkflowContract, approvedRunContract, engineReadContract } from '../../tests/helpers/contract-brands.js';
 
 type Result = { content: unknown; is_error?: boolean };
@@ -117,7 +117,7 @@ describe('in the owner\'s chat', () => {
     }
     for (const o of offered) {
       expect(o.options).toEqual(['allow', 'deny']);
-      expect(o.meta).toEqual({ blocked: true, consent: 'guard' });
+      expect(o.meta).toEqual({ blocked: true, consent: 'guard', consentLanguage: 'en' });
     }
     const tool = sender();
     const agent = agentOf({ tools: [tool], promptUser: asker('allow').fn, ownerKnown: owner('nothing named here') });
@@ -531,9 +531,9 @@ describe('bash after outside content: a command no rule names is asked about, an
   });
 
   it('a capability contract that names bash and holds after outside content does not lift the question', async () => {
-    const contract = withAfterUntrusted({
+    const contract = acceptedWorkflowContract({
       version: 1, origin: 'reviewed', grantedTools: ['bash', 'http_request'], httpMethods: ['GET', 'POST'], hostPatterns: ['*'], pathPatterns: ['/*'], paramConstraints: {},
-    }, true);
+    }, { afterUntrusted: true });
     const ask = asker('deny');
     const tool = bash();
     const agent = agentOf({ tools: [tool], promptUser: ask.fn, autonomy: 'autonomous', capabilityContract: contract });

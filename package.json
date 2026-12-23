@@ -1,6 +1,6 @@
 {
   "name": "@lynox-ai/core",
-  "version": "2.25.2",
+  "version": "2.25.3",
   "description": "source-available professional agent that learns your business — connect any API, remember everything, run while you sleep",
   "author": "Rafael Burlet",
   "license": "Elastic-2.0",
@@ -111,6 +111,7 @@
       "@opentelemetry/core": ">=2.8.0",
       "nodemailer": ">=10.0.10 <11",
       "dompurify": ">=3.5.0 <4",
+      "es-toolkit": ">=1.53.1 <2",
       "fast-uri": ">=3.1.2",
       "ip-address": ">=10.3.1",
       "uuid": ">=11.1.1",
