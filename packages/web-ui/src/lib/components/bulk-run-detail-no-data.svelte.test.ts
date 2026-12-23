@@ -98,7 +98,7 @@ describe('the words (U-543), exactly, in both languages', () => {
 		['bulk.no_data.count_single', 'Das Ziel hat keinen neuen Wert, weil die Daten nicht reichten. Es wird nicht geschrieben.', 'The target has no new value because the data was not enough. It will not be written.'],
 		['bulk.no_data.filtered', 'Gezeigt werden nur die {n} Ziele, bei denen die Daten nicht reichen.', 'Showing only the {n} targets without enough data.'],
 		['bulk.no_data.filtered_one', 'Gezeigt wird nur das Ziel, bei dem die Daten nicht reichen.', 'Showing only the target without enough data.'],
-		['bulk.preview.unwritten.no_data', 'die Daten reichen nicht', 'the data was not enough'],
+		['bulk.preview.unwritten.no_data', 'die Daten reichen nicht', 'not enough data'],
 	];
 	for (const [key, de, en] of words) {
 		it(key, () => {
