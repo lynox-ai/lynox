@@ -520,6 +520,10 @@ describe('who may brand a contract', () => {
     ['M1: createRequire destructured from a dynamic import', { 'src/tools/m1.ts': "const { createRequire } = await import('node:module');\nconst load = createRequire(import.meta.url);\nload('./contract-proof.js');" },
       { 'tools/m1.ts': ['floor: takes <the whole module>', 'loader escape: createRequire', 'node:module taken other than createRequire', 'takes <the whole module>: 1, pinned 0'] }],
     // rule (b): no variable at all; the outer callee is a call, which has no symbol.
+    ['M1: a loader bound by let, not const', { 'src/tools/m1.ts': `${H}let load = createRequire(import.meta.url);\nload('./contract-proof.js');\nload = createRequire(import.meta.url);` },
+      { 'tools/m1.ts': ['floor: takes <the whole module>', 'loader escape: createRequire', 'loader escape: createRequire'] }],
+    ['R1: a build file reaching into the tests', { 'src/tools/r1.ts': "import * as kit from '../../tests/helpers/contract-brands.js';\nvoid kit;" },
+      { 'tools/r1.ts': ['floor: reaches into the tests', 'reaches into tests: ../../tests/helpers/contract-brands.js'] }],
     ['M1: a loader called at once', { 'src/tools/m1.ts': `${H}createRequire(import.meta.url)('./contract-proof.js');` },
       { 'tools/m1.ts': ['loader escape: createRequire'] }],
     // the design: issuers are counted by "the references resolving to src/tools/contract-proof.ts"; symbol
