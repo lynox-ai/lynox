@@ -7,7 +7,6 @@ import { printCodePoint, visibleText } from '../visible-text.js';
 import { hiddenCharIndexes, inPlaceReferences } from '../hidden-chars.js';
 import { startDomainOf } from './bulk-start-domains.js';
 import { fillTemplate } from '../i18n-fill.js';
-import { sanitizeFramingField } from '../utils/chat-framing.js';
 
 /** The two i18n lookups the helpers need, `t` and `tf` from `i18n.svelte.ts`. */
 export interface BulkI18n {
@@ -3715,37 +3714,4 @@ export function bulkNoDataCountText(k: number, of: number, i18n: BulkI18n): stri
 	if (k <= 0) return null;
 	if (of === 1) return i18n.t('bulk.no_data.count_single');
 	return k === 1 ? i18n.tf('bulk.no_data.count_one', { y: String(of) }) : i18n.tf('bulk.no_data.count', { k: String(k), y: String(of) });
-}
-
-/** Why a target that is not written may be discussed in chat (U-543), or null where it may not: the
- *  data were not enough, the owner took it out, or it holds claims without a source. Never a
- *  refused target. */
-export function bulkDiscussReason(target: Pick<BulkTarget, 'change' | 'deselected' | 'unwritten' | 'unsourcedCount'>, i18n: BulkI18n): string | null {
-	if (target.change === 'invalid') return null;
-	const missing = bulkNoDataMissing(target);
-	if (missing !== null) return missing;
-	if (target.deselected) return i18n.t('bulk.deselect.taken_out');
-	const n = target.unsourcedCount ?? 0;
-	return n > 0 ? i18n.tf('bulk.unsourced.chip', { n: String(n) }) : null;
-}
-
-/** The message the chat opens with for `target` (U-543): the sentence, then the run, the target by
- *  name (its key where it has none), the fields and the reason, each passed through
- *  `sanitizeFramingField` and quoted, so a value — the judge's own line among them — arrives on one
- *  line as data and cannot start a line of its own. */
-export function bulkDiscussPrompt(runId: string, target: Pick<BulkTarget, 'key' | 'title' | 'change' | 'deselected' | 'unwritten' | 'unsourcedCount' | 'diff'>, i18n: BulkI18n): string | null {
-	const reason = bulkDiscussReason(target, i18n);
-	if (reason === null) return null;
-	const fields = (target.unwritten ?? []).length > 0
-		? (target.unwritten ?? []).map((u) => u.field)
-		: target.diff.kind === 'fields' ? target.diff.fields.map((f) => f.field) : [];
-	// A quote mark in a value would close its slot and let the rest read as the owner's words: it becomes `'`.
-	const q = (v: string, max?: number): string => `„${sanitizeFramingField(v, max).replace(/["„“”«»]/gu, "'")}"`;
-	const parts = [
-		`${i18n.t('bulk.discuss.run')} ${q(runId, 80)}`,
-		`${i18n.t('bulk.discuss.target')} ${q(target.title !== undefined && target.title !== '' ? target.title : target.key)}`,
-		...(fields.length > 0 ? [`${i18n.t('bulk.discuss.fields')} ${fields.map((f) => q(f, 80)).join(', ')}`] : []),
-		`${i18n.t('bulk.discuss.reason')} ${q(reason)}`,
-	];
-	return `${i18n.t('bulk.discuss.prompt')} ${parts.join('; ')}.`;
 }

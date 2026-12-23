@@ -7,8 +7,6 @@
 -->
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { goto } from '$app/navigation';
-	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { loadFailedText } from '../load-failed.js';
@@ -31,7 +29,7 @@
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
-	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText, bulkDiscussPrompt } from './bulk-runs.js';
+	import { bulkNoDataMissing, bulkNoDataCountText, bulkNoDataFilteredText } from './bulk-runs.js';
 	import { bulkShownAsChange, bulkUnwrittenReasonKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
@@ -1124,15 +1122,6 @@
 	// The two filters exclude each other: a target without enough data holds no new claim to be unsourced.
 	const shownTargets = $derived(noDataOnly ? spreadTargets.filter((x) => bulkNoDataMissing(x) !== null)
 		: unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
-	// The chat for a target that is not written (U-543): a fresh chat, opened with the target's data framed.
-	function discussInChat(target: BulkTarget): void {
-		if (run === null) return;
-		const prompt = bulkDiscussPrompt(run.id, target, view);
-		if (prompt === null) return;
-		newChat();
-		void sendMessage(prompt);
-		void goto('/app');
-	}
 	function toggleSpread(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		spreadShown = spreadKind === kind ? null : { run: run.id, kind };
@@ -1826,10 +1815,6 @@
 											{/if}
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
-											{/if}
-											{#if approving && ownerActs && bulkDiscussPrompt(run.id, target, view) !== null}
-												<!-- A target that is not written has a way on (U-543): the chat. On a phone on a line of its own. -->
-												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
