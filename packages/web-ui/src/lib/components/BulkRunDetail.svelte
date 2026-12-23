@@ -7,6 +7,8 @@
 -->
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { newChat, sendMessage } from '../stores/chat.svelte.js';
 	import { getApiBase } from '../config.svelte.js';
 	import { t, tf, getLocale } from '../i18n.svelte.js';
 	import { loadFailedText } from '../load-failed.js';
@@ -29,6 +31,7 @@
 	import { bulkHopelessKey, bulkApproveMost, bulkSampleOf, bulkSampleOrder, bulkSampleOpen, bulkShopDataCheckKey } from './bulk-runs.js';
 	import { bulkProbeTarget, bulkProbeNameAfterParts, bulkProbeNameFloor, bulkWooProductId, bulkWooVariationIds, bulkNameWords, bulkProbeNameRoom, bulkBindAfter, BULK_HOST_BOX } from './bulk-runs.js';
 	import { BulkLoadFailed, bulkLoadErrorKey, bulkRunLoadErrorKey } from './bulk-runs.js';
+	import { bulkNoDataMissing, bulkNoDataCountText, bulkDiscussPrompt } from './bulk-runs.js';
 	import { bulkShownAsChange, bulkUnwrittenReasonKey } from './bulk-runs.js';
 	import { bulkFieldNameParts, bulkVisibleName, BULK_METAFIELD_NAMESPACE, bulkEveryPhaseCause } from './bulk-runs.js';
 
@@ -1115,7 +1118,20 @@
 	let unsourcedOnlyFor = $state<string | null>(null);
 	const unsourcedOnly = $derived(approving && run !== null && unsourcedOnlyFor === run.id);
 	const spreadTargets = $derived(spreadSeqs === null ? unfolded : unfolded.filter((x) => spreadSeqs.has(x.seq)));
-	const shownTargets = $derived(unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets);
+	// Only the targets the judge gave no new value because the data were not enough (U-543), for this run only.
+	let noDataOnlyFor = $state<string | null>(null);
+	const noDataOnly = $derived(approving && run !== null && noDataOnlyFor === run.id);
+	const shownTargets = $derived((unsourcedOnly ? spreadTargets.filter((x) => (x.unsourcedCount ?? 0) > 0) : spreadTargets)
+		.filter((x) => !noDataOnly || bulkNoDataMissing(x) !== null));
+	// The chat for a target that is not written (U-543): a fresh chat, opened with the target's data framed.
+	function discussInChat(target: BulkTarget): void {
+		if (run === null) return;
+		const prompt = bulkDiscussPrompt(run.id, target, view);
+		if (prompt === null) return;
+		newChat();
+		void sendMessage(prompt);
+		void goto('/app');
+	}
 	function toggleSpread(kind: BulkMarkerKind): void {
 		if (run === null) return;
 		spreadShown = spreadKind === kind ? null : { run: run.id, kind };
@@ -1178,6 +1194,7 @@
 	// screen it has nothing left to say.
 	const unsourcedRefusalLive = $derived(run?.unsourced && run.unsourced.targets > 0 && (run.unsourced.seen ?? 0) < run.unsourced.targets ? bulkUnsourcedRefusedText(run.unsourced, view) : null);
 	const unsourcedSeen = $derived(run && approving ? bulkUnsourcedSeenText(run.unsourced, view) : null);
+	const noDataCount = $derived(run && approving ? bulkNoDataCountText(run.judge?.noData ?? 0, run.judge?.judged ?? 0, view) : null);
 	const unsourcedMany = $derived(run && approving ? bulkUnsourcedManyText(run.unsourced, view) : null);
 	// Every marked target out at once, where the owner takes targets out on this page (U-638).
 	const unsourcedDeselect = $derived(run && approving && takesOut && ownerActs ? bulkUnsourcedDeselectText(run.unsourced, view) : null);
@@ -1648,6 +1665,12 @@
 							<p class="text-sm mb-2 rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-unsourced-filtered">{bulkUnsourcedFilteredText(shownTargets.length, view)}</p>
 						{/if}
 					{/if}
+					{#if approving && run !== null && (run.judge?.noData ?? 0) > 0}
+						<label class="mb-2 flex items-center gap-2 text-sm" data-testid="bulk-no-data-filter">
+							<input type="checkbox" checked={noDataOnly} onchange={(e) => { noDataOnlyFor = e.currentTarget.checked ? run!.id : null; }} />
+							{t('bulk.no_data.filter')}
+						</label>
+					{/if}
 					<!-- Said over the table itself: on a phone the box above is out of sight, and a reader in the table
 					     would take it for the whole run, which the approval is for (U-417). -->
 					<div aria-live="polite">
@@ -1692,6 +1715,10 @@
 											{/if}
 											{#if approving && bulkUnsourcedChip(target, view)}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-unsourced-chip">{bulkUnsourcedChip(target, view)}</span>
+											{/if}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- Neutral: nothing is written (U-543). -->
+												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-bg-muted border border-border text-text-muted')}" data-testid="bulk-no-data-chip">{t('bulk.no_data.chip')}</span>
 											{/if}
 											{#if (target.seoEntityFields?.length ?? 0) > 0}
 												<span class="ml-1 inline-block rounded-full px-1.5 text-[11px] {chipTone(run, target, 'bg-warning/15 border border-warning/40 text-warning')}" data-testid="bulk-seo-entity">{t('bulk.target.seo_entity')}</span>
@@ -1779,7 +1806,10 @@
 													{/if}
 												</div>
 											{/if}
-											{#if target.unwritten && target.unwritten.length > 0}
+											{#if bulkNoDataMissing(target) !== null}
+												<!-- The data were not enough (U-543): the value the target holds stays; the judge's line, as text. -->
+												<p class="mt-1 text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="bulk-no-data-line">{tf('bulk.no_data.missing', { missing: bulkVisibleText(bulkNoDataMissing(target) ?? '') })}</p>
+											{:else if target.unwritten && target.unwritten.length > 0}
 												<!-- The fields the verdict left unwritten, each with why (U-785): the value the target holds stays. -->
 												<div class="mt-1 text-xs text-text-subtle [overflow-wrap:anywhere]" data-testid="bulk-unwritten">
 													<div>{t('bulk.preview.unwritten')}</div>
@@ -1792,6 +1822,10 @@
 											{/if}
 											{#if target.sentUnchanged && target.sentUnchanged.length > 0}
 												<div class="text-xs text-text-subtle" data-testid="bulk-sent-unchanged">{@render sentence(bulkSentenceParts(t('bulk.preview.sent_unchanged'), 'fields', {}), target.sentUnchanged, wooOf(target.key))}</div>
+											{/if}
+											{#if approving && ownerActs && bulkDiscussPrompt(run.id, target, view) !== null}
+												<!-- A target that is not written has a way on (U-543): the chat. On a phone on a line of its own. -->
+												<button type="button" class="{btnPlain} text-xs mt-1 block sm:inline-block" data-testid="bulk-discuss" onclick={() => discussInChat(target)}>{t('bulk.discuss.button')}</button>
 											{/if}
 											<span aria-hidden="true" class="block h-px" data-testid="bulk-seen-mark" data-seq={target.seq} data-seen-mark="values-end" use:seenMark></span>
 										</td>
@@ -2110,6 +2144,10 @@
 						{#if unsourcedDeselect}
 							<button type="button" class="self-start text-sm rounded-[var(--radius-sm)] border border-border px-3 py-1.5 hover:bg-bg-muted disabled:opacity-50" disabled={busy} onclick={() => void deselectUnsourced()} data-testid="bulk-unsourced-deselect">{unsourcedDeselect}</button>
 						{/if}
+					{/if}
+					{#if noDataCount}
+						<!-- Under the U-532 line: these are not counted as written (U-543). -->
+						<p class="text-sm rounded-[var(--radius-sm)] bg-bg-muted border border-border px-3 py-2" data-testid="bulk-no-data-count">{noDataCount}</p>
 					{/if}
 					{#if uncheckedCount}
 						<p class="text-sm" data-testid="bulk-unchecked-count">{uncheckedCount}</p>

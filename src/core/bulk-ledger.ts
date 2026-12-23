@@ -341,7 +341,6 @@ export interface BulkUnwrittenField {
  *  value that is not a string or leaves nothing. */
 export function missingLineOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  // eslint-disable-next-line no-control-regex
   const line = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ').replace(/\s+/gu, ' ').trim();
   return line === '' ? null : [...line].slice(0, BULK_MISSING_MAX).join('');
 }

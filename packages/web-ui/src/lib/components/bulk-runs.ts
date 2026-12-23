@@ -7,6 +7,7 @@ import { printCodePoint, visibleText } from '../visible-text.js';
 import { hiddenCharIndexes, inPlaceReferences } from '../hidden-chars.js';
 import { startDomainOf } from './bulk-start-domains.js';
 import { fillTemplate } from '../i18n-fill.js';
+import { sanitizeFramingField } from '../utils/chat-framing.js';
 
 /** The two i18n lookups the helpers need, `t` and `tf` from `i18n.svelte.ts`. */
 export interface BulkI18n {
@@ -85,9 +86,10 @@ export interface BulkHeads {
 
 /** Why a field of a judged target kept its value although the verdict did not keep the target:
  *  the judge proposed none, its value was found nowhere in the product data, or only in a text the
- *  check does not read (formatted text, a compound field). */
-export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread';
-export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread'];
+ *  check does not read (formatted text, a compound field). `no_data`: the judge set no field and
+ *  said what the data do not give (U-543); the target is not written. */
+export type BulkUnwrittenReason = 'omitted' | 'not_found' | 'source_unread' | 'no_data';
+export const BULK_UNWRITTEN_REASONS: readonly BulkUnwrittenReason[] = ['omitted', 'not_found', 'source_unread', 'no_data'];
 
 export interface BulkRun {
 	id: string;
@@ -132,7 +134,7 @@ export interface BulkRun {
 	costUsd: number;
 	costCapUsd: number | null;
 	/** `judged`: targets with a verdict, a refused one included; absent on an older engine. */
-	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined } | null;
+	judge: { tier: string; unjudged: number; judged?: number | undefined; sourceUnread?: number | undefined; noData?: number | undefined } | null;
 	/** The form a list run reads, as stored (detail only). */
 	listForm?: string | null | undefined;
 	/** A judged run whose rule decides an HTML field (detail only). */
@@ -1268,8 +1270,9 @@ export interface BulkTarget {
 	handle?: string | undefined;
 	sentUnchanged?: string[] | undefined;
 	/** The fields the verdict left unwritten, each with why, in the order of the rule's schema.
-	 *  Absent where there is none, on a refused target and from an older engine. */
-	unwritten?: { field: string; reason: BulkUnwrittenReason }[] | undefined;
+	 *  Absent where there is none, on a refused target and from an older engine. `missing`: with
+	 *  `no_data` only, the judge's line on what the data do not give — model text, one line. */
+	unwritten?: { field: string; reason: BulkUnwrittenReason; missing?: string | undefined }[] | undefined;
 	change: BulkChange;
 	diff: TargetDiff;
 	error: string | null;
@@ -3688,4 +3691,53 @@ export function bulkShopDataCheckKey(run: Pick<BulkRunDetailData, 'valuesFromSho
 	if (run.valuesFromShopData === true) return 'bulk.shop_data.check';
 	if (run.plannedFromShopChat === true) return 'bulk.shop_data.check_planner';
 	return null;
+}
+
+/** The judge's line on what the data do not give, where `target` is the third outcome (U-543):
+ *  it left fields unwritten, every one for `no_data`. Null on every other target. Model text: the
+ *  page shows it as text, never as markup or a link. */
+export function bulkNoDataMissing(target: Pick<BulkTarget, 'unwritten'>): string | null {
+	const u = target.unwritten ?? [];
+	if (u.length === 0 || !u.every((x) => x.reason === 'no_data')) return null;
+	const line = u[0]?.missing;
+	return typeof line === 'string' && line !== '' ? line : null;
+}
+
+/** The approval's line on the targets the judge gave no new value because the data were not enough
+ *  (U-543); null where there are none. */
+export function bulkNoDataCountText(k: number, of: number, i18n: BulkI18n): string | null {
+	if (k <= 0) return null;
+	return k === 1 ? i18n.tf('bulk.no_data.count_one', { y: String(of) }) : i18n.tf('bulk.no_data.count', { k: String(k), y: String(of) });
+}
+
+/** Why a target that is not written may be discussed in chat (U-543), or null where it may not: the
+ *  data were not enough, the owner took it out, or it holds claims without a source. Never a
+ *  refused target. */
+export function bulkDiscussReason(target: Pick<BulkTarget, 'change' | 'deselected' | 'unwritten' | 'unsourcedCount'>, i18n: BulkI18n): string | null {
+	if (target.change === 'invalid') return null;
+	const missing = bulkNoDataMissing(target);
+	if (missing !== null) return missing;
+	if (target.deselected) return i18n.t('bulk.deselect.taken_out');
+	const n = target.unsourcedCount ?? 0;
+	return n > 0 ? i18n.tf('bulk.unsourced.chip', { n: String(n) }) : null;
+}
+
+/** The message the chat opens with for `target` (U-543): the sentence, then the run, the target by
+ *  name (its key where it has none), the fields and the reason, each passed through
+ *  `sanitizeFramingField` and quoted, so a value — the judge's own line among them — arrives on one
+ *  line as data and cannot start a line of its own. */
+export function bulkDiscussPrompt(runId: string, target: Pick<BulkTarget, 'key' | 'title' | 'change' | 'deselected' | 'unwritten' | 'unsourcedCount' | 'diff'>, i18n: BulkI18n): string | null {
+	const reason = bulkDiscussReason(target, i18n);
+	if (reason === null) return null;
+	const fields = (target.unwritten ?? []).length > 0
+		? (target.unwritten ?? []).map((u) => u.field)
+		: target.diff.kind === 'fields' ? target.diff.fields.map((f) => f.field) : [];
+	const q = (v: string, max?: number): string => `„${sanitizeFramingField(v, max)}"`;
+	const parts = [
+		`${i18n.t('bulk.discuss.run')} ${q(runId, 80)}`,
+		`${i18n.t('bulk.discuss.target')} ${q(target.title !== undefined && target.title !== '' ? target.title : target.key)}`,
+		...(fields.length > 0 ? [`${i18n.t('bulk.discuss.fields')} ${fields.map((f) => q(f, 80)).join(', ')}`] : []),
+		`${i18n.t('bulk.discuss.reason')} ${q(reason)}`,
+	];
+	return `${i18n.t('bulk.discuss.prompt')} ${parts.join('; ')}.`;
 }
