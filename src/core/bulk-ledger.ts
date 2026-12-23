@@ -325,9 +325,6 @@ function refusalDetailShape(value: unknown): BulkRefusalDetail | null {
 export type UnwrittenReason = 'omitted' | 'not_found' | 'source_unread' | 'no_data';
 const UNWRITTEN_REASONS: ReadonlySet<string> = new Set<UnwrittenReason>(['omitted', 'not_found', 'source_unread', 'no_data']);
 
-/** The most characters of the judge's `missing` line, as its call schema bounds it. */
-export const BULK_MISSING_MAX = 200;
-
 /** A field a judged target left unwritten, with why ({@link UnwrittenReason}). `missing`: only with
  *  `no_data`, the judge's own line on what the data do not give — model text, kept as one line. */
 export interface BulkUnwrittenField {
@@ -337,15 +334,15 @@ export interface BulkUnwrittenField {
 }
 
 /** The judge's `missing` line as it is kept: one line (every control and line-separator character
- *  a space, runs of space one), trimmed, at most {@link BULK_MISSING_MAX} characters; null for a
- *  value that is not a string or leaves nothing. */
+ *  a space, runs of space one), trimmed; null for a value that is not a string or leaves nothing.
+ *  Its length the judge's call schema bounds before it arrives here. */
 export function missingLineOf(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  // Zero-width and direction-override characters go first, as the chat's framing removes them: the
-  // line checked for a secret is then the line the chat receives, not one a split key hides in.
+  // Zero-width and direction-override characters go first: the line checked for a secret is then
+  // the line that is kept and shown, not one a split key hides in.
   const line = value.replace(/[\u200b-\u200d\ufeff\u202a-\u202e\u2066-\u2069]/gu, '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ').replace(/\s+/gu, ' ').trim();
-  return line === '' ? null : [...line].slice(0, BULK_MISSING_MAX).join('');
+  return line === '' ? null : line;
 }
 
 /** `value` as a {@link BulkUnwrittenField}, or null: a field name of at most 80 characters and a

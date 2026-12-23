@@ -37,7 +37,7 @@ import { checkSeoAfter } from './seo-text.js';
 import { hiddenCharIndexes } from './hidden-chars.js';
 import { parseHtmlFragment, walkHtml, withinReadingBounds } from './html-tree.js';
 import { BULK_MAX_TARGET_BYTES, mapToColumns, type dataStoreColumns } from './bulk-plan.js';
-import { isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
+import { JUDGE_MISSING_MAX, isEnvelopeRule, judgeCallSchema, judgeFields, judgeMaxOutputTokens, judgeModelView, judgedTargets, judgesTranslationOfListForm, type JudgeModelView, type JudgeRule } from './bulk-judge-rule.js';
 import { CONTEXT_CUT, literalMissReason, standsInContext } from './bulk-literal.js';
 import {
   BULK_HALT_REASONS, canonicalJson, externalHostOf, missingLineOf,
@@ -338,7 +338,7 @@ export const JUDGE_ENVELOPE_TEXT =
  *  both models answered it on 10 of 10 and invented nothing, on normal data the verdicts stayed as
  *  without it. */
 export const JUDGE_MISSING_TEXT_SENTENCE =
-  'If the record and its context do not give what the rule needs to set a field, do not guess: answer keep: false, leave after out and give missing: one short line, in the language of the rule, that says what the data do not give.';
+  `If the record and its context do not give what the rule needs to set a field, do not guess: answer keep: false, leave after out and give missing: one short line of at most ${String(JUDGE_MISSING_MAX)} characters, in the language of the rule, that says what the data do not give.`;
 
 /** What the model is told about the envelope of the second version (`envelope2`): a field it does
  *  not decide stays out of `after` and is not written, and where the data give no field it says

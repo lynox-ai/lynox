@@ -7,14 +7,14 @@ import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from
 import { OWNER_PRINCIPAL } from './request-principal.js';
 import { EngineDb } from './engine-db.js';
 import { DataStore } from './data-store.js';
-import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, BULK_MISSING_MAX, OUTLIER_CHUNK } from './bulk-ledger.js';
+import { BulkLedger, BULK_HALT_REASONS, BULK_JUDGED_RETENTION_MS, BULK_MAX_PREVIEWED_RUNS, OUTLIER_CHUNK } from './bulk-ledger.js';
 import { BULK_NOTICES } from './bulk-notices.js';
 import { TriggerStore, bulkPreviewTriggerId } from './trigger-store.js';
 import { bulkPlanTool, bulkStatusTool, bulkPlanAnswer } from '../tools/builtin/bulk.js';
 import { setTenantWorkspace, clearTenantWorkspace } from './workspace.js';
 import { dataStoreColumns } from './bulk-plan.js';
 import { dataStoreJudgeColumns } from './bulk-apply.js';
-import { judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
+import { JUDGE_MISSING_MAX, judgeCallSchema, judgeMaxOutputTokens, judgeTemplate, normalizeJudgeRule } from './bulk-judge-rule.js';
 import {
   BudgetError, CutOffError, ExtractShapeError, SchemaValueError, attachExtractionSpend, validateAgainstSchema, callForStructuredJson,
 } from './llm-helper.js';
@@ -1336,11 +1336,20 @@ describe('the third outcome: the data do not give a value', () => {
     expect(h.calls[0]!.system).not.toContain(JUDGE_MISSING_TEXT_SENTENCE);
     expect(ledger.getPreview(id).map((t) => [t.change, t.error ?? null])).toEqual([['invalid', 'verdict_without_after']]);
   });
-  it('cuts the line at the bound, counted in characters, never inside one', async () => {
+  it('the call schema bounds the line in characters, and the model is told the bound', async () => {
     const id = await plan(['A']);
+    const schema = judgeCallSchema(ledger.getJudgeRun(id)!.rule);
+    const line = (n: number): unknown => ({ keep: false, missing: '\u{1F600}'.repeat(n) });
+    expect(() => validateAgainstSchema(line(JUDGE_MISSING_MAX), schema)).not.toThrow();
+    expect(() => validateAgainstSchema(line(JUDGE_MISSING_MAX + 1), schema)).toThrow(SchemaValueError);
+    // A line padded with space and breaks passes the schema and is kept as the one line it says.
+    const padded = { keep: false, missing: ` \n No material.\u2028\t${' '.repeat(JUDGE_MISSING_MAX - 20)}` };
+    expect(() => validateAgainstSchema(padded, schema)).not.toThrow();
     expect(start(id).ok).toBe(true);
-    await runBulkJudge(id, harness(() => ({ data: { keep: false, missing: `${'\u{1F600}'.repeat(BULK_MISSING_MAX)}tail` }, costUsd: 0.01 })).deps);
-    expect(shown(id)).toEqual(noData('\u{1F600}'.repeat(BULK_MISSING_MAX)));
+    const h = harness(() => ({ data: padded, costUsd: 0.01 }));
+    await runBulkJudge(id, h.deps);
+    expect(shown(id)).toEqual(noData('No material.'));
+    expect(h.calls[0]!.system).toContain(`one short line of at most ${String(JUDGE_MISSING_MAX)} characters`);
   });
 
   it('counts a target as missing data only when every unwritten field of it is', async () => {

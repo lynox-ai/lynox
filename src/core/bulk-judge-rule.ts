@@ -554,7 +554,7 @@ function normalizeLiteral(raw: unknown, properties: Readonly<Record<string, Extr
   return [...names];
 }
 
-/** The most characters of an `envelope2` verdict's `missing` line (`BULK_MISSING_MAX` in the ledger keeps the same). */
+/** The most characters of an `envelope2` verdict's `missing` line: the call schema refuses a longer one. */
 export const JUDGE_MISSING_MAX = 200;
 
 /** The schema the judge's call is bound by: the rule's own over F, or around it the envelope

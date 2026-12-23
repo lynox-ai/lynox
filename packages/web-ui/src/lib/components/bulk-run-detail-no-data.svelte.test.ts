@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { t, tf, setLocale } from '../i18n.svelte.js';
 import { resetSettingsViewer } from '../stores/settings-viewer.svelte.js';
-import { bulkNoDataCountText, bulkNoDataFilteredText, bulkNoDataMissing, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
+import { bulkUnwrittenReasonKey, bulkNoDataCountText, bulkNoDataFilteredText, bulkNoDataMissing, type BulkRunDetailData, type BulkTarget } from './bulk-runs.js';
 
 // A judged target the judge gave no new value because the data were not enough (U-543): a
 // neutral chip, the value it holds with the judge's line under it, a line at the approval and a filter.
@@ -99,6 +99,7 @@ describe('the words (U-543), exactly, in both languages', () => {
 		['bulk.no_data.count_single', 'Das Ziel hat keinen neuen Wert, weil die Daten nicht reichten. Es wird nicht geschrieben.', 'The target has no new value because the data was not enough. It will not be written.'],
 		['bulk.no_data.filtered', 'Gezeigt werden nur die {n} Ziele, bei denen die Daten nicht reichen.', 'Showing only the {n} targets without enough data.'],
 		['bulk.no_data.filtered_one', 'Gezeigt wird nur das Ziel, bei dem die Daten nicht reichen.', 'Showing only the target without enough data.'],
+		['bulk.preview.unwritten.no_data', 'die Daten reichen nicht', 'the data was not enough'],
 	];
 	for (const [key, de, en] of words) {
 		it(key, () => {
@@ -111,6 +112,11 @@ describe('the words (U-543), exactly, in both languages', () => {
 });
 
 describe('the third outcome and its words', () => {
+	it('names no_data among the unwritten reasons with its own words, where a target mixes it with another', () => {
+		expect(bulkUnwrittenReasonKey('no_data')).toBe('bulk.preview.unwritten.no_data');
+		expect(t(bulkUnwrittenReasonKey('no_data'))).toBe('die Daten reichen nicht');
+	});
+
 	it('only a target whose every unwritten field is no_data is the third outcome', () => {
 		expect(bulkNoDataMissing(TARGETS()[0]!)).toBe(MISSING);
 		expect(bulkNoDataMissing({ unwritten: [{ field: 'a', reason: 'no_data', missing: 'x' }, { field: 'b', reason: 'omitted' }] })).toBeNull();
