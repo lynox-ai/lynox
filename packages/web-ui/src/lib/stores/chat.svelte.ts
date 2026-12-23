@@ -1470,6 +1470,18 @@ function dropFromSavedThread(threadId: string, content: string, task: string): v
 	writePersistedRoot(root);
 }
 
+/** The server's refusal of an attached document it did not read: every reader was busy (503,
+ *  code `document_busy`) or the reading passed its time or memory limit (422, `document_limit`).
+ *  The answer names the file. Null for any other answer. */
+function documentRefusalText(status: number, detail: string): string | null {
+	let body: { code?: unknown; name?: unknown } | null;
+	try { body = JSON.parse(detail) as { code?: unknown; name?: unknown } | null; } catch { return null; }
+	const name = typeof body?.name === 'string' ? body.name : '';
+	if (status === 503 && body?.code === 'document_busy') return tf('chat.document_busy', { name });
+	if (status === 422 && body?.code === 'document_limit') return tf('chat.document_limit', { name });
+	return null;
+}
+
 function isKeyInputRefusal(status: number, detail: string | null): boolean {
 	if (status !== 422 || !detail) return false;
 	try { return (JSON.parse(detail) as { code?: unknown } | null)?.code === 'mandate_key_input'; } catch { return false; }
@@ -2837,7 +2849,7 @@ async function _runTurn(task: string, files: FileAttachment[] | undefined, displ
 			chatErrorDetail = null;
 			return;
 		}
-		chatError = noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''), true);
+		chatError = documentRefusalText(res.status, chatErrorDetail ?? '') ?? noLlmKeyText(res.status, chatErrorDetail ?? '') ?? mapApiError(res.status, chatErrorDetail ?? '', refusedUnrunCode(res.status, chatErrorDetail ?? ''), true);
 		// Remove empty assistant message and mark user message as failed
 		if (messages[assistantIdx] && !messages[assistantIdx]!.content) messages.splice(assistantIdx, 1);
 		if (messages[userMsgIdx]) {

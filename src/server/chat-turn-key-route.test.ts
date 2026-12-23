@@ -17,7 +17,7 @@ import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages
 const { mockProcess, extract } = vi.hoisted(() => ({
   mockProcess: vi.fn(),
   /** When set, the document reader waits on it before it answers, from call `from` on. */
-  extract: { gate: null as Promise<void> | null, calls: 0, from: 1 },
+  extract: { gate: null as Promise<void> | null, calls: 0, from: 1, fail: null as 'busy' | 'limit' | null },
 }));
 
 vi.mock('@anthropic-ai/sdk', () => {
@@ -40,6 +40,9 @@ vi.mock('../core/document-extract.js', async (importOriginal) => {
     ...actual,
     extractDocumentText: async (...args: Parameters<typeof actual.extractDocumentText>) => {
       extract.calls++;
+      // A reader that was busy, or a read stopped at its limit, as the real reader answers them.
+      if (extract.fail === 'busy') throw new actual.DocumentBusyError();
+      if (extract.fail === 'limit') throw new actual.DocumentExtractError('pdf', 'reading it took too long or needed too much memory', 'limit');
       if (extract.gate !== null && extract.calls >= extract.from) {
         await extract.gate;
         return { format: 'pdf' as const, text: 'Zahlungsziel 30 Tage', truncated: false, omittedChars: 0 };
@@ -149,6 +152,7 @@ describe('a chat message sent again with its key (real engine)', () => {
     extract.gate = null;
     extract.calls = 0;
     extract.from = 1;
+    extract.fail = null;
   });
 
   afterAll(async () => {
@@ -179,6 +183,20 @@ describe('a chat message sent again with its key (real engine)', () => {
     expect(again.json()).not.toHaveProperty('runId');
     expect(mockProcess).toHaveBeenCalledTimes(1);
     expect(runsOf(sid)).toEqual([{ status: 'completed', client_key: key, client_author: digest('owner') }]);
+  }, 60_000);
+
+  it('a document no reader took is answered 503 document_busy, one stopped at a limit 422 document_limit, each naming the file', async () => {
+    const sid = await newSession();
+    const files = [{ name: 'angebot.pdf', type: 'application/pdf', data: Buffer.from('%PDF-1.4 test').toString('base64') }];
+    extract.fail = 'busy';
+    const busy = await run(sid, { task: 'Lies das', client_key: randomUUID(), files });
+    expect(busy.status).toBe(503);
+    expect(busy.json()).toMatchObject({ code: 'document_busy', name: 'angebot.pdf' });
+    extract.fail = 'limit';
+    const limit = await run(sid, { task: 'Lies das', client_key: randomUUID(), files });
+    expect(limit.status).toBe(422);
+    expect(limit.json()).toMatchObject({ code: 'document_limit', name: 'angebot.pdf' });
+    expect(mockProcess).not.toHaveBeenCalled();
   }, 60_000);
 
   it('a repeat while the turn runs gets turn_in_progress with the run\'s stream id, and takes no second slot', async () => {
@@ -486,6 +504,25 @@ describe('a chat message sent again with its key (real engine)', () => {
       const res = await run(sid, { task: `Hier ist der Token: ${typedKey}`, client_key: key });
       expect(res.status).toBe(422);
       expect(res.json()['code']).toBe('mandate_key_input');
+    }, 60_000);
+
+    it('a mandate\'s document no reader took, or one stopped at a limit, is refused before its key check is passed by', async () => {
+      const sid = await helperSession();
+      const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+      const files = [{ name: 'rechnung.pdf', type: 'application/pdf', data: pdf }];
+      extract.fail = 'busy';
+      const busy = await run(sid, { task: 'Lies das', client_key: randomUUID(), files });
+      expect(busy.status).toBe(503);
+      expect(busy.json()).toMatchObject({ code: 'document_busy', name: 'rechnung.pdf' });
+      // Refused at the first read, the one the key check takes: the run's own read never came.
+      expect(extract.calls).toBe(1);
+      extract.fail = 'limit';
+      extract.calls = 0;
+      const limit = await run(sid, { task: 'Lies das', client_key: randomUUID(), files });
+      expect(limit.status).toBe(422);
+      expect(limit.json()).toMatchObject({ code: 'document_limit', name: 'rechnung.pdf' });
+      expect(extract.calls).toBe(1);
+      expect(mockProcess).not.toHaveBeenCalled();
     }, 60_000);
     it('a stop by the mandate does not reach the owner\'s message being prepared; the owner\'s stop reaches the mandate\'s', async () => {
       const sid = await helperSession();
