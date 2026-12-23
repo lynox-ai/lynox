@@ -23,7 +23,7 @@ let lynoxDir: string;
 vi.mock('./config.js', async (orig) => ({ ...(await orig<object>()), getLynoxDir: () => lynoxDir }));
 
 import { Agent } from './agent.js';
-import { ApiStore, type ApiProfile } from './api-store.js';
+import { ApiStore, keepsEndpointMark, type ApiProfile } from './api-store.js';
 import { OwnerKnownTargets } from './owner-known-targets.js';
 import { ConversationLatch } from './conversation-latch.js';
 import { flattenPrompt } from './prompt-value.js';
@@ -207,6 +207,37 @@ describe('api_setup stamps a save the owner made in a batch that began clean', (
     await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(store, false));
     expect(store.get('crm')?.endpoint_from_mandate, 'positive control: the mark stays').toBe(true);
     expect(store.get('crm')?.owner_clean_host).toBeUndefined();
+  });
+
+  // The save that adopts a mandate's connection: the store marks it as it saves it, so the save
+  // neither stamps it nor says the acceptance counts in this chat.
+  it('the save that adopts a mandate\'s connection with its endpoint says no chat reads without asking, and stamps nothing in a clean batch', async () => {
+    const tainted = new ApiStore(); const asked: string[] = [];
+    tainted.register(profile('crm', 'https://api.crm.example/v1', { created_by: 'mandate:helper@example.invalid' }));
+    await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(tainted, true, { writeAuthor: 'owner', currentThreadId: 'thread-a' }, asked));
+    expect(tainted.get('crm')?.created_by, 'positive control: the owner adopted it').toBeUndefined();
+    expect(tainted.get('crm')?.endpoint_from_mandate, 'positive control: the store marked it').toBe(true);
+    expect(asked.some((q) => q.includes(NO_CHAT_EN))).toBe(true);
+    expect(asked.some((q) => q.includes(CHAT_ONLY_EN.split('.')[0]!))).toBe(false);
+    expect(tainted.readKnownHosts('thread-a').has('api.crm.example')).toBe(false);
+
+    const clean = new ApiStore();
+    clean.register(profile('crm', 'https://api.crm.example/v1', { created_by: 'mandate:helper@example.invalid' }));
+    await apiSetupTool.handler({ action: 'update', profile: profile('crm', 'https://api.crm.example/v1') }, agentFor(clean, false));
+    expect(clean.get('crm')?.endpoint_from_mandate, 'positive control: the store marked it').toBe(true);
+    expect(clean.get('crm')?.owner_clean_host).toBeUndefined();
+  });
+
+  it('keepsEndpointMark: the mark stays with the token endpoint and goes with a new one, as the store saves it', () => {
+    const oauth = (tokenUrl: string) => ({ auth: { type: 'oauth2', oauth: { token_url: tokenUrl } } } as Partial<ApiProfile>);
+    const stored = profile('crm', 'https://api.crm.example/v1', { ...oauth('https://auth.mandate.example/token'), endpoint_from_mandate: true });
+    const unmarked = profile('crm', 'https://api.crm.example/v1', oauth('https://auth.mandate.example/token'));
+    expect(keepsEndpointMark(stored, profile('crm', 'https://api.crm.example/v1', oauth('https://auth.mandate.example/token')), false)).toBe(true);
+    expect(keepsEndpointMark(stored, profile('crm', 'https://api.crm.example/v1', oauth('https://auth.owner.example/token')), false)).toBe(false);
+    expect(keepsEndpointMark(unmarked, profile('crm', 'https://api.crm.example/v1', oauth('https://auth.mandate.example/token')), true)).toBe(true);
+    expect(keepsEndpointMark(unmarked, profile('crm', 'https://api.crm.example/v1', oauth('https://auth.owner.example/token')), true)).toBe(false);
+    expect(keepsEndpointMark(unmarked, unmarked, false), 'CONTROL: no mark, no adoption').toBe(false);
+    expect(keepsEndpointMark(undefined, unmarked, true), 'CONTROL: nothing stored').toBe(false);
   });
 
   it('CONTROL: the same clean save stamps a connection that carries no such mark', async () => {

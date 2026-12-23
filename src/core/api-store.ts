@@ -982,24 +982,23 @@ function tokenEndpointOf(profile: ApiProfile): string {
 }
 
 /**
- * The profile as a save stores it: {@link ApiProfile.endpoint_from_mandate} is set by an adopting
- * save and kept by any later one, both only while the token endpoint is the stored one; a save
- * with another endpoint stores the owner's choice and drops it. The value in the passed profile
- * is never read, so no input sets or drops it.
+ * Whether a save of `profile` over `stored` stores {@link ApiProfile.endpoint_from_mandate}: the save
+ * adopts a mandate's connection (`adopting`) or `stored` carries the mark, and the token endpoint
+ * is the stored one. A save with another endpoint stores the owner's choice and drops it.
  */
-/**
- * Whether a save of `profile` over `stored` that adopts nothing keeps {@link ApiProfile.endpoint_from_mandate}:
- * the stored profile carries it and the token endpoint stays the same ({@link withEndpointMark}).
- */
-export function keepsEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile): boolean {
-  return stored?.endpoint_from_mandate === true && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+export function keepsEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): boolean {
+  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
+  return (adopting || stored?.endpoint_from_mandate === true) && sameEndpoint;
 }
 
+/**
+ * The profile as a save stores it, with {@link ApiProfile.endpoint_from_mandate} as
+ * {@link keepsEndpointMark} decides. The value in the passed profile is never read, so no input
+ * sets or drops it.
+ */
 function withEndpointMark(stored: ApiProfile | undefined, profile: ApiProfile, adopting: boolean): ApiProfile {
   const { endpoint_from_mandate: _input, ...rest } = profile;
-  const sameEndpoint = stored !== undefined && tokenEndpointOf(stored) === tokenEndpointOf(profile);
-  const marked = adopting || stored?.endpoint_from_mandate === true;
-  return marked && sameEndpoint ? { ...rest, endpoint_from_mandate: true } : rest;
+  return keepsEndpointMark(stored, profile, adopting) ? { ...rest, endpoint_from_mandate: true } : rest;
 }
 
 /**

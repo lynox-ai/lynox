@@ -2804,10 +2804,15 @@ ${draftJson}
       const reserved = reservedAppNameRefusal(profile);
       if (reserved) return `Validation error: ${reserved}`;
       if (!isOwnerPrincipal(agent.principal)) profile.created_by = principalTag(agent.principal);
-      // Whether a mandate chose the token endpoint of the profile as this save stores it: it writes
-      // it, or the owner adopted its connection and keeps that endpoint. `ApiStore.readKnownHosts`
-      // counts neither a stamp nor an acceptance on such a profile, so neither is recorded or said.
-      const endpointStaysMandates = isMandateAuthored(profile) || keepsEndpointMark(prior, profile);
+      // The owner's save of a mandate's profile makes it the owner's, and the answer says what
+      // the mandate had chosen, so the owner adopts it knowingly rather than by a re-save.
+      const adopted = isOwnerPrincipal(agent.principal) && prior !== undefined && isMandateAuthored(prior) ? prior : undefined;
+      // Whether the profile as this save stores it carries a token endpoint a mandate chose: a
+      // mandate writes it, or the save keeps the mark as the store decides (`keepsEndpointMark`, the
+      // same call `ApiStore.save` makes), which also covers this save adopting a mandate's
+      // connection with its endpoint. `ApiStore.readKnownHosts` counts neither a stamp nor an
+      // acceptance on such a profile, so neither is recorded or said.
+      const endpointStaysMandates = isMandateAuthored(profile) || keepsEndpointMark(prior, profile, adopted !== undefined);
       // The owner chose this host in their own chat, in a tool batch that began before any
       // foreign content: a read from it after foreign content is then not asked about
       // (`ApiStore.readKnownHosts`), unless a mandate chose its token endpoint. The batch's snapshot, not the turn's: the dispatch counts
@@ -2857,9 +2862,6 @@ ${draftJson}
             : `Error: ${where}. Nothing was saved. Save the profile under a different id, so its tokens get names of their own.`;
         }
       }
-      // The owner's save of a mandate's profile makes it the owner's, and the answer says what
-      // the mandate had chosen, so the owner adopts it knowingly rather than by a re-save.
-      const adopted = isOwnerPrincipal(agent.principal) && prior !== undefined && isMandateAuthored(prior) ? prior : undefined;
 
       // Wave 5d BYOK liability gate: a profile pointed at a host outside
       // lynox's vetted sub-processor list cannot be saved without explicit
