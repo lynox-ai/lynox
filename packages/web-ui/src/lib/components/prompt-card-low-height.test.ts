@@ -63,7 +63,7 @@ describe('a long permission question at little height', () => {
 
 	it('the engine\'s confirmation shows its question through the field with the head and the count', () => {
 		const card = permissionCard();
-		expect(card).toContain('<PromptQuestionField head={split.head} lines={split.lines} bind:tooLow={promptTooLow} locale={cardLang} />');
+		expect(card).toContain('<PromptQuestionField head={split.head} lines={split.lines} block={split.block} bind:tooLow={promptTooLow} locale={cardLang} />');
 		expect(card).toContain('{@const split = splitPromptHead(pendingPermission.question, pendingPermission.segments)}');
 	});
 

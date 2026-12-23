@@ -11,14 +11,20 @@
 		head: BoxedSegment[];
 		/** The question's lines below the head, each as its segments; only these scroll. */
 		lines: BoxedSegment[][];
+		/** For each of `lines`: whether it is a line of the engine's code block (`splitPromptHead`). */
+		block?: boolean[];
 		/** Set when there is no room for about four lines: the card then keeps its height. */
 		tooLow?: boolean;
 		/** The language of the confirmation this field shows; its own words follow it. Absent: the page's. */
 		locale?: Locale | undefined;
 	}
 
-	let { head, lines, tooLow = $bindable(false), locale }: Props = $props();
+	let { head, lines, block = [], tooLow = $bindable(false), locale }: Props = $props();
 	const lang = $derived(locale ?? getLocale());
+
+	/** A line of the engine's code block: the block's lines stand together on one ground with a bar
+	 *  on the left, in a fixed-width font, so the block reads as one, apart from the system's words. */
+	const BLOCK_LINE_CLASS = 'block font-mono bg-bg-muted border-l-2 border-border px-2';
 
 	/** Ends a line of the field that is not the last, so a copy keeps the break (see the markup). */
 	const LINE_END = '\n';
@@ -100,8 +106,9 @@
      its pieces, and the frame's pair of marks around it moved inside, read only by a screen reader
      and in a copy. A full stop or a question mark of the frame right after a box stands with it in
      one row (`boxedTails`). Rendered as elements, not markup, so nothing in a value is ever read as
-     HTML. -->
-{#snippet box(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#each hyphenGlued(pp.text) as g, h (h)}{#if g.glued}<span data-hyphen-glued class="whitespace-nowrap">{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippet part(b: TailedSegment)}{#if b.seg.kind === 'value'}{#if b.tail !== ''}<span data-value-tail class={VALUE_TAIL_CLASS}>{@render box(b.seg)}{b.tail}</span>{:else}{@render box(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}
+     HTML. The text of the engine's code block has no box: the block is what sets it apart, its lines
+     on one ground (`BLOCK_LINE_CLASS`), the value as text, three backticks in it included. -->
+{#snippet box(seg: BoxedSegment)}<bdi data-prompt-value data-foreign-value dir="ltr" class={VALUE_BOX_CLASS}>{#if seg.marks?.open}<span class={VALUE_MARK_CLASS}>{seg.marks.open}</span>{/if}{#each valueBoxRuns(seg.text) as run, r (r)}{#if run.kind === 'space'}{run.text}{:else}{#each run.pieces as piece, p (p)}{#if p > 0}<wbr />{/if}<span class={VALUE_PIECE_CLASS}>{#each pieceParts(piece, seg.quoted === true) as pp, k (k)}{#if pp.hidden}<span class={VALUE_MARK_CLASS}>{pp.text}</span>{:else}{#each hyphenGlued(pp.text) as g, h (h)}{#if g.glued}<span data-hyphen-glued class="whitespace-nowrap">{g.text}</span>{:else}{g.text}{/if}{/each}{/if}{/each}</span>{/each}{/if}{/each}{#if seg.marks?.close}<span class={VALUE_MARK_CLASS}>{seg.marks.close}</span>{/if}</bdi>{/snippet}{#snippet code(seg: BoxedSegment)}<bdi data-prompt-value data-prompt-code dir="ltr">{seg.text}</bdi>{/snippet}{#snippet part(b: TailedSegment)}{#if b.seg.block === true}{@render code(b.seg)}{b.tail}{:else if b.seg.kind === 'value'}{#if b.tail !== ''}<span data-value-tail class={VALUE_TAIL_CLASS}>{@render box(b.seg)}{b.tail}</span>{:else}{@render box(b.seg)}{/if}{:else}{b.seg.text}{/if}{/snippet}
 
 <!-- The question opens with its head, which never scrolls; below it the value's lines scroll in
      their own field. While lines lie below the field's edge, a fade on the field and a button on its
@@ -115,7 +122,7 @@
 		<div data-prompt-head class="shrink-0 [white-space:break-spaces] [overflow-wrap:anywhere]">{#each boxedTails(head) as b, i (i)}{@render part(b)}{/each}</div>
 	{/if}
 	<div class="relative flex min-h-0 flex-1 flex-col">
-		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line class="block">{#if line.length === 0}<br />{:else}{#each boxedTails(line) as b, j (j)}{@render part(b)}{/each}{#if i < lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</pre>
+		<pre data-prompt-field bind:this={field} onscroll={schedule} class="relative min-h-0 flex-1 max-h-64 overflow-y-auto scrollbar-thin [white-space:break-spaces] font-sans [overflow-wrap:anywhere]">{#each lines as line, i (i)}<span data-prompt-line data-prompt-block-line={block.at(i) === true ? '' : undefined} class={block.at(i) === true ? BLOCK_LINE_CLASS : 'block'}>{#if line.length === 0}<br />{:else}{#each boxedTails(line) as b, j (j)}{@render part(b)}{/each}{#if i < lines.length - 1}{LINE_END}{/if}{/if}</span>{/each}</pre>
 		{#if below > 0}
 			<div data-prompt-fade bind:this={fade} class="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-bg-subtle to-transparent"></div>
 		{/if}
