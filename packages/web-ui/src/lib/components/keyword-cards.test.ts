@@ -134,18 +134,18 @@ describe('own terms typed on a list', () => {
 	});
 
 	it('reads the card and the counts of what the check added, and nothing of another shape', () => {
-		const added = { found: 2, missing: 0, alreadyFound: 1, alreadyMissing: 0 };
+		const added = { found: 2, missing: 0, alreadyFound: 1, alreadyMissing: 0, dropped: 0 };
 		const out = readTypedTermsResult({ card: CARD, typed: { found: [], notInCatalog: [] }, added });
 		expect(out).toEqual({ card: readKeywordCards({ cards: [CARD] })[0], added });
 		expect(readTypedTermsResult({ card: CARD })).toBeNull();
 		expect(readTypedTermsResult({ card: CARD, added: { ...added, found: -1 } })).toBeNull();
 		expect(readTypedTermsResult({ card: CARD, added: { ...added, missing: '0' } })).toBeNull();
-		expect(readTypedTermsResult({ card: CARD, added: { found: 2, missing: 0, alreadyFound: 1 } })).toBeNull();
+		expect(readTypedTermsResult({ card: CARD, added: { found: 2, missing: 0, alreadyFound: 1, alreadyMissing: 0 } })).toBeNull();
 		expect(readTypedTermsResult({ card: { id: 'k1' }, added })).toBeNull();
 	});
 
 	it('picks the result line by what was added, and says the rest was there only when something was added', () => {
-		const k = (found: number, missing: number, alreadyFound = 0, alreadyMissing = 0) => typedResultKeys({ found, missing, alreadyFound, alreadyMissing });
+		const k = (found: number, missing: number, alreadyFound = 0, alreadyMissing = 0, dropped = 0) => typedResultKeys({ found, missing, alreadyFound, alreadyMissing, dropped });
 		const R = 'keyword_card.typed.';
 		expect(k(2, 1)).toEqual({ line: `${R}result_both`, rest: null });
 		expect(k(2, 0)).toEqual({ line: `${R}result_found`, rest: null });
@@ -153,6 +153,11 @@ describe('own terms typed on a list', () => {
 		// Nothing added: all of them were there; no second sentence.
 		expect(k(0, 0)).toEqual({ line: `${R}result_already`, rest: null });
 		expect(k(0, 0, 2, 1)).toEqual({ line: `${R}result_already`, rest: null });
+		// Misses a full list did not take were not there: none found, alone, also with terms that were.
+		expect(k(0, 0, 0, 0, 2)).toEqual({ line: `${R}result_none`, rest: null });
+		expect(k(0, 0, 1, 1, 2)).toEqual({ line: `${R}result_none`, rest: null });
+		// Drops never make the rest sentence.
+		expect(k(1, 0, 0, 0, 3)).toEqual({ line: `${R}result_found`, rest: null });
 		// Only misses added, but a typed term was a form the card had: not "none found".
 		expect(k(0, 3, 1)).toEqual({ line: `${R}result_missing`, rest: `${R}result_rest` });
 		// Only misses added, and only misses were there: none was found.

@@ -493,7 +493,7 @@ describe('the keyword card routes (real engine)', () => {
       });
       expect(body.typed).toEqual({ found: [{ input: 'KERZE', term: 'kerze' }, { input: 'Fenster rahmen', term: 'fenster-rahmen' }], notInCatalog: ['wolke', 'Wolke'] });
       // What this check added: two new catalog forms, and "wolke" once.
-      expect((body as Record<string, unknown>)['added']).toEqual({ found: 2, missing: 1, alreadyFound: 0, alreadyMissing: 0 });
+      expect((body as Record<string, unknown>)['added']).toEqual({ found: 2, missing: 1, alreadyFound: 0, alreadyMissing: 0, dropped: 0 });
       // One read: for the person on the route, in the card's chat, of exactly the card's connection.
       expect(catalogRead.calls).toHaveLength(1);
       const [reader, , connection, threadId, terms] = catalogRead.calls[0]! as [Record<string, unknown>, unknown, unknown, string, string[]];

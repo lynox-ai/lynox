@@ -151,6 +151,8 @@ export interface TypedAdded {
   readonly alreadyFound: number;
   /** Misses the card listed already. */
   readonly alreadyMissing: number;
+  /** New misses not listed, because the not-in-catalog list was full. */
+  readonly dropped: number;
 }
 
 /** What {@link KeywordCardStore.addTyped} answers: the card and what the call added to it. */
@@ -495,11 +497,13 @@ export class KeywordCardStore {
     const notInCatalog = card.notInCatalog.filter((t) => !found.has(notInCatalogKey(t)));
     const listed = new Set(notInCatalog.map(notInCatalogKey));
     let missing = 0;
+    const dropped = new Set<string>();
     for (const raw of match.notInCatalog) {
-      if (notInCatalog.length >= CATALOG_TERMS_MAX) break;
       const term = String(raw);
       const key = notInCatalogKey(term);
       if (listed.has(key) || found.has(key)) continue;
+      // The list is full: the miss is counted, not listed.
+      if (notInCatalog.length >= CATALOG_TERMS_MAX) { dropped.add(key); continue; }
       listed.add(key);
       notInCatalog.push(term);
       missing += 1;
@@ -507,7 +511,7 @@ export class KeywordCardStore {
     const changes = this.db.prepare(`UPDATE keyword_cards SET accepted_json = ?, not_in_catalog_json = ?, version = version + 1
       WHERE id = ? AND state = 'proposed' AND version = ?`).run(JSON.stringify(accepted), JSON.stringify(notInCatalog), id, version).changes;
     if (changes !== 1) return { ok: false, refusal: 'stale' };
-    return { ok: true, card: this.get(id)!, added: { found: accepted.length - card.accepted.length, missing, alreadyFound, alreadyMissing } };
+    return { ok: true, card: this.get(id)!, added: { found: accepted.length - card.accepted.length, missing, alreadyFound, alreadyMissing, dropped: dropped.size } };
   }
 
   /**

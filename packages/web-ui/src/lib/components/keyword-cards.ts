@@ -165,6 +165,8 @@ export interface TypedAdded {
 	alreadyFound: number;
 	/** Misses the card listed already. */
 	alreadyMissing: number;
+	/** New misses not listed, because the card's not-in-catalog list was full. */
+	dropped: number;
 }
 
 /** The answer to a check of typed terms: the card as it is now and what this check added to it. */
@@ -175,7 +177,7 @@ export interface TypedTermsResult {
 
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null);
 
-/** `{card, added: {found, missing, alreadyFound, alreadyMissing}}`, or null when the answer has another shape. */
+/** `{card, added: {found, missing, alreadyFound, alreadyMissing, dropped}}`, or null when the answer has another shape. */
 export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
 	if (typeof body !== 'object' || body === null) return null;
 	const o = body as Record<string, unknown>;
@@ -185,8 +187,9 @@ export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
 	const missing = count(added?.['missing']);
 	const alreadyFound = count(added?.['alreadyFound']);
 	const alreadyMissing = count(added?.['alreadyMissing']);
-	if (card === null || found === null || missing === null || alreadyFound === null || alreadyMissing === null) return null;
-	return { card, added: { found, missing, alreadyFound, alreadyMissing } };
+	const dropped = count(added?.['dropped']);
+	if (card === null || found === null || missing === null || alreadyFound === null || alreadyMissing === null || dropped === null) return null;
+	return { card, added: { found, missing, alreadyFound, alreadyMissing, dropped } };
 }
 
 /**
@@ -199,7 +202,8 @@ export function typedResultKeys(added: TypedAdded): { line: string; rest: string
 	const { found, missing } = added;
 	const already = added.alreadyFound + added.alreadyMissing;
 	let line: string;
-	if (found === 0 && missing === 0) line = 'keyword_card.typed.result_already';
+	// Misses not listed because the list was full were not there: "none found", never "all there".
+	if (found === 0 && missing === 0) line = added.dropped > 0 ? 'keyword_card.typed.result_none' : 'keyword_card.typed.result_already';
 	else if (found === 0) line = added.alreadyFound > 0 ? 'keyword_card.typed.result_missing' : 'keyword_card.typed.result_none';
 	else line = missing === 0 ? 'keyword_card.typed.result_found' : 'keyword_card.typed.result_both';
 	const rest = already > 0 && (found > 0 || missing > 0) ? 'keyword_card.typed.result_rest' : null;
