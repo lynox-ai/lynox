@@ -12,7 +12,7 @@
 	import { getLocale, t, tf } from '../i18n.svelte.js';
 	import { tick } from 'svelte';
 	import { isOwnerSession, isViewerKnown, isViewerUnavailable, loadSettingsViewer } from '../stores/settings-viewer.svelte.js';
-	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, type TypedAdded, readTypedTermsResult, splitTypedTerms, typedResultKeys, typedTermsRefusalKey } from './keyword-cards.js';
+	import { type KeywordCardView, type KeywordSettingsAnswer, type KeywordSettingsRead, TYPED_TERMS_MAX, keywordCardRefusalKey, keywordLocationName, keywordToggleLabel, keywordLanguageName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, type TypedAdded, readTypedTermsResult, splitTypedTerms, typedMissCount, typedResultKeys, typedTermsRefusalKey } from './keyword-cards.js';
 
 	let { threadId }: { threadId: string } = $props();
 
@@ -395,7 +395,7 @@
 						{#if typedResult[card.id] !== undefined}
 							{@const added = typedResult[card.id]!}
 							{@const keys = typedResultKeys(added)}
-							<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf(keys.line, { found: String(added.found), missing: String(added.missing) })}{#if keys.rest !== null}<span class="ms-1" data-keyword-card-typed-rest>{t(keys.rest)}</span>{/if}</p>
+							<p class="text-[13px] md:text-xs text-text-muted" role="status" data-keyword-card-typed-result>{tf(keys.line, { found: String(added.found), missing: String(typedMissCount(added)) })}{#if keys.rest !== null}<span class="ms-1" data-keyword-card-typed-rest>{t(keys.rest)}</span>{/if}</p>
 						{/if}
 						{#if typedRefusal[card.id] !== undefined}
 							<p class="text-[13px] md:text-xs text-danger" role="alert"><span data-keyword-card-typed-refusal>{t(typedRefusal[card.id]!)}</span></p>

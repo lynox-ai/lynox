@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { type KeywordSettingsRead, keywordCardRefusalKey, readTypedTermsResult, splitTypedTerms, typedResultKeys, typedTermsRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
+import { type KeywordSettingsRead, keywordCardRefusalKey, readTypedTermsResult, splitTypedTerms, typedMissCount, typedResultKeys, typedTermsRefusalKey, keywordToggleLabel, keywordLanguageName, keywordLocationName, keywordSettingsKnown, nextKeywordSettingsRead, readKeywordCards, readKeywordSettings } from './keyword-cards.js';
 
 const CARD = {
 	id: 'k1', state: 'proposed', version: 3, accepted: [{ input: 'Lampe — Rot', term: 'lampe rot' }],
@@ -153,17 +153,28 @@ describe('own terms typed on a list', () => {
 		// Nothing added: all of them were there; no second sentence.
 		expect(k(0, 0)).toEqual({ line: `${R}result_already`, rest: null });
 		expect(k(0, 0, 2, 1)).toEqual({ line: `${R}result_already`, rest: null });
-		// Misses a full list did not take were not there: none found, alone, also with terms that were.
+		// A miss a full list did not take is a new miss: never "all there", and "none found" only when no
+		// typed term was a catalog form the card had; the rest sentence is left out then.
 		expect(k(0, 0, 0, 0, 2)).toEqual({ line: `${R}result_none`, rest: null });
-		expect(k(0, 0, 1, 1, 2)).toEqual({ line: `${R}result_none`, rest: null });
-		// Drops never make the rest sentence.
-		expect(k(1, 0, 0, 0, 3)).toEqual({ line: `${R}result_found`, rest: null });
+		expect(k(0, 0, 1, 1, 2)).toEqual({ line: `${R}result_missing`, rest: null });
+		expect(k(1, 0, 0, 0, 3)).toEqual({ line: `${R}result_both`, rest: null });
+		expect(k(1, 0, 1, 0, 2)).toEqual({ line: `${R}result_both`, rest: null });
+		expect(k(0, 1, 0, 1, 2)).toEqual({ line: `${R}result_none`, rest: null });
+		expect(k(0, 1, 1, 0, 2)).toEqual({ line: `${R}result_missing`, rest: null });
 		// Only misses added, but a typed term was a form the card had: not "none found".
 		expect(k(0, 3, 1)).toEqual({ line: `${R}result_missing`, rest: `${R}result_rest` });
 		// Only misses added, and only misses were there: none was found.
 		expect(k(0, 3, 0, 1)).toEqual({ line: `${R}result_none`, rest: `${R}result_rest` });
 		expect(k(2, 1, 0, 1)).toEqual({ line: `${R}result_both`, rest: `${R}result_rest` });
 		expect(k(2, 0, 1)).toEqual({ line: `${R}result_found`, rest: `${R}result_rest` });
+	});
+
+	it('counts the misses a full list did not take with the listed ones', () => {
+		const m = (missing: number, dropped: number) => typedMissCount({ found: 1, missing, alreadyFound: 0, alreadyMissing: 0, dropped });
+		expect(m(0, 0)).toBe(0);
+		expect(m(1, 0)).toBe(1);
+		expect(m(0, 2)).toBe(2);
+		expect(m(1, 2)).toBe(3);
 	});
 
 	it('gives every refusal code the route sends a key of its own', () => {

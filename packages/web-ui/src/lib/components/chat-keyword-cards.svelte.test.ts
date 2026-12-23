@@ -1146,6 +1146,16 @@ describe('own terms typed on a search term list', () => {
 		await check('kerze, regen, sturm');
 		expect(q('[data-keyword-card-typed-result]')!.firstChild?.textContent?.trim()).toBe('2 not found in the catalog, cannot be chosen.');
 		expect(rest()).toBe('The rest are already there.');
+		// The list is full and something was added: the misses it did not take count with the listed one,
+		// and no rest sentence, since the card does not show every term the check met.
+		typedAnswer = answer(9, { found: 1, missing: 1, alreadyFound: 1, alreadyMissing: 0, dropped: 2 });
+		await check('kerze, wolke, regen, sturm, hagel');
+		expect(text('[data-keyword-card-typed-result]')).toBe('1 found, ready to tick above. 3 not found in the catalog, cannot be chosen.');
+		expect(rest()).toBeNull();
+		typedAnswer = answer(10, { found: 0, missing: 1, alreadyFound: 1, alreadyMissing: 0, dropped: 2 });
+		await check('kerze, regen, sturm, hagel');
+		expect(text('[data-keyword-card-typed-result]')).toBe('3 not found in the catalog, cannot be chosen.');
+		expect(rest()).toBeNull();
 	});
 
 	it('offers no field to a mandate, nor on a decided list', async () => {

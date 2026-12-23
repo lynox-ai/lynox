@@ -197,17 +197,24 @@ export function readTypedTermsResult(body: unknown): TypedTermsResult | null {
  * already there and something was added too, the sentence that says so. Nothing added: all of them
  * were there. Only misses added: "none found" only when no typed term was a catalog form the card
  * had; otherwise just the misses, since some were found.
+ * A miss a full list did not take is still a new miss: it counts with the listed ones, and the
+ * rest sentence is left out then, since the card does not show every term this check met.
  */
 export function typedResultKeys(added: TypedAdded): { line: string; rest: string | null } {
-	const { found, missing } = added;
+	const { found } = added;
+	const missing = typedMissCount(added);
 	const already = added.alreadyFound + added.alreadyMissing;
 	let line: string;
-	// Misses not listed because the list was full were not there: "none found", never "all there".
-	if (found === 0 && missing === 0) line = added.dropped > 0 ? 'keyword_card.typed.result_none' : 'keyword_card.typed.result_already';
+	if (found === 0 && missing === 0) line = 'keyword_card.typed.result_already';
 	else if (found === 0) line = added.alreadyFound > 0 ? 'keyword_card.typed.result_missing' : 'keyword_card.typed.result_none';
 	else line = missing === 0 ? 'keyword_card.typed.result_found' : 'keyword_card.typed.result_both';
-	const rest = already > 0 && (found > 0 || missing > 0) ? 'keyword_card.typed.result_rest' : null;
+	const rest = added.dropped === 0 && already > 0 && (found > 0 || missing > 0) ? 'keyword_card.typed.result_rest' : null;
 	return { line, rest };
+}
+
+/** The new misses of a check, the listed ones and those a full list did not take: the `{missing}` of the result line. */
+export function typedMissCount(added: TypedAdded): number {
+	return added.missing + added.dropped;
 }
 
 /** The refusal codes of `POST …/typed`, each with its own words. */
