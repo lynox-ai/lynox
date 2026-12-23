@@ -14,8 +14,7 @@ import type { PromptText } from '../types/index.js';
  * check, so after the first answer (outside content) a later round is held: refused in a scheduled
  * run and asked about in a chat. Through a real engine, API store, task manager, worker loop,
  * session and `http_request` with its gates, under the `guarded` policy; the model stream and the
- * network below the pinned transport are stubbed, so nothing leaves the test. These tests check
- * that the round is held, not the refusal's wording; read-known-hosts.test.ts checks that.
+ * network below the pinned transport are stubbed, so nothing leaves the test.
  */
 
 vi.mock('@anthropic-ai/sdk', () => {
