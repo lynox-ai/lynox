@@ -191,7 +191,7 @@ describe('the yes for further reads of this host in this chat', () => {
     expect(String(result.content)).toContain('lynox then asks again, and they can allow it once or for this chat.');
     expect(ask.asked[0]!.consent).toBe('guard-read');
     expect(ask.asked[0]!.options).toEqual(['allow', 'allow-host', 'deny']);
-    expect(ask.asked[0]!.text).toContain('"Allow in this chat" also allows further pages of "docs.example.org", in this chat only');
+    expect(ask.asked[0]!.text).toContain('“Allow in this chat” also allows further pages of "docs.example.org", in this chat only');
   });
 
   it('lets further reads of exactly that host pass in this chat, a reload included, and nowhere else', async () => {

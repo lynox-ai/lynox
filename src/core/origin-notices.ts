@@ -584,8 +584,8 @@ function guardedReadAsk(head: PromptText, whole: PromptText, yes: PromptText, li
     ? promptFrame('This chat contains content from outside. Because of this instance\'s network settings, lynox then also asks before it reads a page from a host you named yourself.')
     : unchecked ? pv`This chat contains content from outside, and lynox could not check whether you named ${host}.` : pv`This chat contains content from outside, and you haven't named ${host}.`;
   if (!guarded.hostButton) return pv`${head} ${why} ${whole} ${yes}`;
-  const gets = promptFrame(`${many ? 'The hosts get' : 'The host gets'} the whole address, including the path and everything after the "?". "Allow" covers this one read only.`);
-  return pv`${head} ${why} ${gets}\n\n${promptFrame('"Allow in this chat" also allows further pages of')} ${list}${promptFrame(`, in this chat only. lynox then won't ask here again before it reads a page of ${many ? 'these hosts' : 'this host'}. For subdomains, other hosts and addresses with another address inside, lynox still asks.`)}`;
+  const gets = promptFrame(`${many ? 'The hosts get' : 'The host gets'} the whole address, including the path and everything after the “?”. “Allow” covers this one read only.`);
+  return pv`${head} ${why} ${gets}\n\n${promptFrame('“Allow in this chat” also allows further pages of')} ${list}${promptFrame(`, in this chat only. lynox then won't ask here again before it reads a page of ${many ? 'these hosts' : 'this host'}. For subdomains, other hosts and addresses with another address inside, lynox still asks.`)}`;
 }
 
 /**
@@ -998,7 +998,7 @@ export function originRefusedUnattended(targets: OriginTargets, origin: SendOrig
 function guardedNamedUnattended(targets: OriginTargets): string {
   const list = modelTargetList(targets, 'page');
   return `Not read: after content from outside, on this instance lynox also asks before it reads a page from a host the owner named, and this run has no reader, so lynox cannot ask the owner and does not read the page on ${list}. `
-    + 'Do not read this again, and do not try or offer another address. Do not ask anyone to allow it; no one can answer in this run. '
+    + 'Do not read this again, and do not try or offer another address. Do not ask anyone to allow it. No one can answer in this run. '
     + `In your result, state that it was not read because lynox could not ask the owner. Add: if it should be read, the owner can ask lynox in the chat, and lynox will ask them there. ${NOT_A_POLICY}`;
 }
 /**
@@ -1022,7 +1022,7 @@ export function originRefusedMandate(targets: OriginTargets, origin: SendOrigin,
   if (noun === 'page' && guardedNamed) {
     const list = modelTargetList(targets, 'page');
     return `Not read: after content from outside, on this instance lynox also asks the owner before it reads a page from a host the owner named, and in this session lynox cannot ask the owner, so it does not read the page on ${list}. `
-      + 'Do not read this again, and do not try or offer another address. Do not ask the user to allow it; they cannot. '
+      + 'Do not read this again, and do not try or offer another address. Do not ask the user to allow it. They cannot. '
       + `Tell the user that it was not read because lynox could not ask the owner. Only the owner can have it read, from their own chat. ${NOT_A_POLICY}` + heldTargets(targets, 'page');
   }
   const r = cameFrom(origin, countOf(targets) > 1);
